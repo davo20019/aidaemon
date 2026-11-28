@@ -2099,6 +2099,82 @@ async fn over_iroh_a_stranger_is_dropped_unless_a_pairing_is_open() {
     assert_eq!(response.status(), 401);
 }
 
+/// Redeeming an offer over iroh closes the handshake to every other key:
+/// a stranger arriving after the redeem is dropped, and once the owner
+/// approves, the redeemer's key is the new device's and still let in.
+#[tokio::test]
+async fn over_iroh_redeeming_an_offer_admits_only_the_redeemer() {
+    use aidaemon_remote::{
+        Access, Relays, RemoteClient, RemoteListener, RemotePeer, SecretKey, endpoint_hex,
+    };
+    let f = fixture(RiskLevel::Medium).await;
+    f.gateway.pairing().load_admission().await.unwrap();
+    let pairing = f.gateway.pairing().clone();
+    let listener = RemoteListener::bind(
+        SecretKey::generate(),
+        &Relays::Disabled,
+        Access::Only(Arc::new(move |peer| pairing.admits(&endpoint_hex(peer)))),
+        aidaemon_client_gateway::remote_router::<RemotePeer>(f.gateway.clone()),
+    )
+    .await
+    .unwrap();
+    let dropped = |client: RemoteClient| {
+        let addr = listener.addr();
+        async move {
+            match client.connect(addr).await {
+                Ok(conn) => conn.send(glance_request("acs_none")).await.is_err(),
+                Err(_) => true,
+            }
+        }
+    };
+
+    let offer = f.gateway.pairing().offer(None).await.unwrap();
+    let phone_key = SecretKey::generate();
+    let phone_id = endpoint_hex(&phone_key.public());
+    let phone = RemoteClient::bind(phone_key, &Relays::Disabled)
+        .await
+        .unwrap();
+    let conn = phone.connect(listener.addr()).await.unwrap();
+    let key = SigningKey::generate_from_rng(&mut rand::rng());
+    let redeem = http::Request::post("/client/v1/enrollments/redeem")
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(bytes::Bytes::from(
+            serde_json::to_vec(&RedeemRequest {
+                offer_id: offer.offer_id.clone(),
+                code: offer.code.clone(),
+                device_name: "Synthetic Phone".into(),
+                device_kind: ClientKind::Mobile,
+                public_key: URL_SAFE_NO_PAD
+                    .encode(key.verifying_key().to_sec1_point(false).as_bytes()),
+                scopes: Vec::new(),
+            })
+            .unwrap(),
+        )))
+        .unwrap();
+    let response = conn.send(redeem).await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+
+    let stranger = RemoteClient::bind(SecretKey::generate(), &Relays::Disabled)
+        .await
+        .unwrap();
+    assert!(
+        dropped(stranger).await,
+        "a stranger got in after the redeem"
+    );
+    assert!(f.gateway.pairing().admits(&phone_id), "the redeemer waits");
+
+    f.gateway
+        .pairing()
+        .decide(&offer.offer_id, true)
+        .await
+        .unwrap();
+    assert!(f.gateway.pairing().admits(&phone_id));
+    let late = RemoteClient::bind(SecretKey::generate(), &Relays::Disabled)
+        .await
+        .unwrap();
+    assert!(dropped(late).await, "the pairing left the door open");
+}
+
 #[tokio::test]
 async fn a_device_pairs_signs_in_and_is_held_to_its_scopes() {
     let f = fixture(RiskLevel::Medium).await;

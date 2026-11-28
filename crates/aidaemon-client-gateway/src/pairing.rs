@@ -38,6 +38,10 @@ use crate::bus::now_ms;
 const OFFER_TTL: Duration = Duration::from_secs(10 * 60);
 const CHALLENGE_TTL: Duration = Duration::from_secs(60);
 pub const ACCESS_TTL: Duration = Duration::from_secs(15 * 60);
+/// How long devices paired before endpoint keys were recorded keep the
+/// peer-to-peer door open to any key, from when recording began: after it,
+/// each must sign in once on this computer's network (or pair again).
+const UNRECORDED_GRACE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Wrong codes an offer takes before it closes.
 const MAX_ATTEMPTS: u32 = 5;
 /// The code's letters: no 0/O, 1/I/L.
@@ -140,17 +144,39 @@ struct PendingChallenge {
 struct Admission {
     /// Endpoint keys (hex) of active devices.
     known: HashSet<String>,
-    /// Any key until then: an offer is open, or a device just paired and
-    /// has not signed in yet.
+    /// Any key until then: offers still open when the daemon started,
+    /// read from the database once (their ids are not kept there).
     open_until_ms: u64,
-    /// Devices paired before endpoint keys were recorded that have not
-    /// signed in since: any key, until each has (or is revoked).
-    unrecorded: usize,
+    /// Whether [`Self::open_until_ms`] was read: later reloads leave it.
+    offers_loaded: bool,
+    /// Any key while each offer made since is open to redeem, by offer
+    /// id; redeeming one closes its door.
+    offers: HashMap<String, u64>,
+    /// The endpoint key that redeemed each offer waiting for the owner,
+    /// and until when: only that key is let in to wait and sign in, and
+    /// approving records it as the new device's.
+    redeemers: HashMap<String, (String, u64)>,
+    /// Any key until then: devices paired before endpoint keys were
+    /// recorded have not signed in since, and the grace for them runs to
+    /// it ([`UNRECORDED_GRACE`]); 0 when there are none.
+    unrecorded_until_ms: u64,
 }
 
 impl Admission {
     fn admits(&self, endpoint: &str, now_ms: u64) -> bool {
-        self.known.contains(endpoint) || now_ms < self.open_until_ms || self.unrecorded > 0
+        self.known.contains(endpoint)
+            || now_ms < self.open_until_ms
+            || now_ms < self.unrecorded_until_ms
+            || self.offers.values().any(|until| now_ms < *until)
+            || self
+                .redeemers
+                .values()
+                .any(|(key, until)| key == endpoint && now_ms < *until)
+    }
+
+    fn prune(&mut self, now_ms: u64) {
+        self.offers.retain(|_, until| now_ms < *until);
+        self.redeemers.retain(|_, (_, until)| now_ms < *until);
     }
 }
 
@@ -449,18 +475,37 @@ impl Pairing {
             .unrecorded_devices(since, &kind_text(ClientKind::Web))
             .await
             .map_err(internal)?;
+        let grace_until = since.saturating_add(ms(UNRECORDED_GRACE));
         if !unrecorded.is_empty() {
             let names: Vec<&str> = unrecorded.iter().map(|(_, name)| name.as_str()).collect();
-            warn!(
-                devices = %names.join(", "),
-                "Remote access admits any key until these devices sign in once with an \
-                 updated app (or are revoked)"
-            );
+            if now < grace_until {
+                warn!(
+                    devices = %names.join(", "),
+                    "Remote access admits any key until these devices sign in once with an \
+                     updated app (or are revoked), for {} more hours at most",
+                    (grace_until - now) / 3_600_000
+                );
+            } else {
+                warn!(
+                    devices = %names.join(", "),
+                    "These devices never signed in with an updated app; remote access no \
+                     longer admits them: sign each in once on this computer's network, or \
+                     pair it again"
+                );
+            }
         }
         let mut admission = self.admission.lock().unwrap_or_else(|p| p.into_inner());
         admission.known = known.into_iter().collect();
-        admission.open_until_ms = admission.open_until_ms.max(open_until.unwrap_or(0));
-        admission.unrecorded = unrecorded.len();
+        if !admission.offers_loaded {
+            admission.offers_loaded = true;
+            admission.open_until_ms = open_until.unwrap_or(0);
+        }
+        admission.unrecorded_until_ms = if unrecorded.is_empty() {
+            0
+        } else {
+            grace_until
+        };
+        admission.prune(now);
         Ok(())
     }
 
@@ -474,10 +519,68 @@ impl Pairing {
             .admits(endpoint, now_ms())
     }
 
-    /// Any key until `until_ms`: a device is pairing.
-    fn open_admission_until(&self, until_ms: u64) {
+    /// Any key until `until_ms` or until `offer_id` is redeemed: a device
+    /// is about to pair from a key not known yet.
+    fn admit_offer(&self, offer_id: &str, until_ms: u64) {
         let mut admission = self.admission.lock().unwrap_or_else(|p| p.into_inner());
-        admission.open_until_ms = admission.open_until_ms.max(until_ms);
+        admission.prune(now_ms());
+        admission.offers.insert(offer_id.to_string(), until_ms);
+    }
+
+    /// `offer_id` was redeemed: its door to any key closes.
+    fn close_offer(&self, offer_id: &str) {
+        self.admission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .offers
+            .remove(offer_id);
+    }
+
+    /// The endpoint key that redeemed `offer_id`. It stays let in until
+    /// the offer expires, so a device approved meanwhile is never shut
+    /// out while its key is being recorded (recording twice is a no-op).
+    fn redeemer(&self, offer_id: &str) -> Option<String> {
+        self.admission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .redeemers
+            .get(offer_id)
+            .map(|(key, _)| key.clone())
+    }
+
+    /// A denied offer's redeemer is let in no longer.
+    fn forget_redeemer(&self, offer_id: &str) {
+        self.admission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .redeemers
+            .remove(offer_id);
+    }
+
+    /// The peer-to-peer transport saw `endpoint` (hex) redeem the offer
+    /// `enrollment` answers: only that key is let in while the owner
+    /// decides, and it becomes the device's once approved.
+    pub(crate) async fn note_redeemer(&self, enrollment: &Enrollment, endpoint: &str) {
+        let Some(endpoint) = endpoint_of(endpoint) else {
+            return;
+        };
+        let Ok(Some(row)) = self.log.offer(&enrollment.offer_id).await else {
+            return;
+        };
+        {
+            let mut admission = self.admission.lock().unwrap_or_else(|p| p.into_inner());
+            admission.prune(now_ms());
+            admission
+                .redeemers
+                .insert(enrollment.offer_id.clone(), (endpoint, row.expires_at_ms));
+        }
+        // Approved already (a code shown here), or while this was noted.
+        if let Ok(now) = self.enrollment(&enrollment.offer_id).await
+            && let Some(device_id) = now.device_id
+            && let Some(endpoint) = self.redeemer(&enrollment.offer_id)
+        {
+            self.record_endpoint(&device_id, &endpoint).await;
+        }
     }
 
     /// Admit `endpoint` as `device_id`'s from now on.
@@ -603,7 +706,7 @@ impl Pairing {
         let code = new_code();
         let now = now_ms();
         let expires_at_ms = now + ms(OFFER_TTL);
-        self.open_admission_until(expires_at_ms);
+        self.admit_offer(&offer_id, expires_at_ms);
         self.log
             .create_offer(&PairingRow {
                 offer_id: offer_id.clone(),
@@ -722,6 +825,7 @@ impl Pairing {
                 "That code does not match an open pairing offer",
             ));
         }
+        self.close_offer(&request.offer_id);
         let row = self
             .log
             .offer(&request.offer_id)
@@ -848,10 +952,15 @@ impl Pairing {
                     .map_err(internal)?;
                 return Err(ProtocolError::new(ErrorCode::Conflict, "Already settled"));
             }
-            // The new device signs in next, from a key not known yet.
-            self.open_admission_until(now_ms() + ms(OFFER_TTL));
+            // The new device signs in next from the key that redeemed the
+            // offer, when the peer-to-peer transport saw it; redeemed
+            // anywhere else, it signs in there first.
+            if let Some(endpoint) = self.redeemer(offer_id) {
+                self.record_endpoint(&device_id, &endpoint).await;
+            }
             info!(device_id, "Paired a client device");
         } else {
+            self.forget_redeemer(offer_id);
             self.log
                 .decide_offer(offer_id, "denied", None)
                 .await
@@ -1750,12 +1859,11 @@ mod tests {
         }
     }
 
+    /// Every offer's door to any key shut, as when they expire.
     fn close_window(pairing: &Pairing) {
-        pairing
-            .admission
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .open_until_ms = 0;
+        let mut admission = pairing.admission.lock().unwrap_or_else(|p| p.into_inner());
+        admission.open_until_ms = 0;
+        admission.offers.clear();
     }
 
     const PHONE: &str = "11111111111111111111111111111111111111111111111111111111111111aa";
@@ -2106,10 +2214,8 @@ mod tests {
         // An offer opens the door until it expires.
         let offer = pairing.offer(None).await.unwrap();
         assert!(pairing.admits(STRANGER));
-        let open_until = pairing.admission.lock().unwrap().open_until_ms;
+        let open_until = pairing.admission.lock().unwrap().offers[&offer.offer_id];
         assert_eq!(open_until, offer.expires_at_ms);
-        close_window(&pairing);
-        assert!(!pairing.admits(STRANGER));
 
         // A device's recorded endpoint is admitted; others are not.
         pairing
@@ -2120,9 +2226,11 @@ mod tests {
         pairing
             .record_endpoint("dv-phone", &PHONE.to_uppercase())
             .await;
-        // Reading the database again keeps the still-open offer open.
+        // Reading the database again keeps the still-open offer open, and
+        // does not reopen it once shut.
         assert!(pairing.admits(STRANGER));
         close_window(&pairing);
+        pairing.load_admission().await.unwrap();
         assert!(pairing.admits(PHONE));
         assert!(!pairing.admits(STRANGER));
         // Not hex, or the wrong length: never recorded.
@@ -2177,6 +2285,81 @@ mod tests {
         assert!(files.signed(&id, &fresh).is_some());
     }
 
+    /// An offer redeemed over the peer-to-peer transport: the door to any
+    /// key closes, the key that redeemed it alone waits, and approving
+    /// makes it the device's; denying shuts it out.
+    #[tokio::test]
+    async fn redeeming_lets_in_only_the_redeemer_from_then_on() {
+        use p256::ecdsa::SigningKey;
+        use p256::elliptic_curve::Generate as _;
+        let pairing = Arc::new(pairing().await);
+        pairing.load_admission().await.unwrap();
+        let key = SigningKey::generate_from_rng(&mut rand::rng());
+        let redeem = |offer: &PairingOffer| RedeemRequest {
+            offer_id: offer.offer_id.clone(),
+            code: offer.code.clone(),
+            device_name: "Synthetic Phone".into(),
+            device_kind: ClientKind::Mobile,
+            public_key: URL_SAFE_NO_PAD.encode(key.verifying_key().to_sec1_point(false).as_bytes()),
+            scopes: Vec::new(),
+        };
+
+        let offer = pairing.offer(None).await.unwrap();
+        assert!(pairing.admits(STRANGER), "open to redeem");
+        let enrollment = pairing.redeem(redeem(&offer)).await.unwrap();
+        assert!(!pairing.admits(STRANGER), "redeemed: closed to any key");
+        pairing.note_redeemer(&enrollment, PHONE).await;
+        assert!(pairing.admits(PHONE), "the redeemer waits for the owner");
+        assert!(!pairing.admits(STRANGER));
+
+        let approved = pairing.decide(&offer.offer_id, true).await.unwrap();
+        let device_id = approved.device_id.unwrap();
+        assert!(pairing.admits(PHONE));
+        assert!(!pairing.admits(STRANGER), "no window after pairing");
+        assert!(
+            pairing
+                .log
+                .device_has_endpoint(&device_id, PHONE)
+                .await
+                .unwrap(),
+            "approval recorded the redeemer as the device's key"
+        );
+
+        // Denied: the redeemer is let in no longer.
+        let offer = pairing.offer(None).await.unwrap();
+        let enrollment = pairing.redeem(redeem(&offer)).await.unwrap();
+        pairing.note_redeemer(&enrollment, STRANGER).await;
+        assert!(pairing.admits(STRANGER));
+        pairing.decide(&offer.offer_id, false).await.unwrap();
+        assert!(!pairing.admits(STRANGER));
+    }
+
+    /// Redeemed where the transport saw no key (this computer, its
+    /// network): approving opens no door; the device signs in there first.
+    #[tokio::test]
+    async fn approving_an_offer_redeemed_elsewhere_opens_no_door() {
+        use p256::ecdsa::SigningKey;
+        use p256::elliptic_curve::Generate as _;
+        let pairing = Arc::new(pairing().await);
+        pairing.load_admission().await.unwrap();
+        let key = SigningKey::generate_from_rng(&mut rand::rng());
+        let offer = pairing.offer(None).await.unwrap();
+        pairing
+            .redeem(RedeemRequest {
+                offer_id: offer.offer_id.clone(),
+                code: offer.code.clone(),
+                device_name: "Synthetic Laptop".into(),
+                device_kind: ClientKind::Desktop,
+                public_key: URL_SAFE_NO_PAD
+                    .encode(key.verifying_key().to_sec1_point(false).as_bytes()),
+                scopes: Vec::new(),
+            })
+            .await
+            .unwrap();
+        pairing.decide(&offer.offer_id, true).await.unwrap();
+        assert!(!pairing.admits(STRANGER));
+    }
+
     #[tokio::test]
     async fn devices_paired_before_endpoints_were_recorded_keep_the_door_open_until_seen() {
         let pairing = pairing().await;
@@ -2196,6 +2379,17 @@ mod tests {
             pairing.admits(STRANGER),
             "the old phone has not signed in yet"
         );
+        // Only for the grace, counted from when recording began.
+        let since = pairing.log.endpoint_admission_since(0).await.unwrap();
+        let deadline = since + ms(UNRECORDED_GRACE);
+        {
+            let admission = pairing.admission.lock().unwrap();
+            assert!(admission.admits(STRANGER, deadline - 1));
+            assert!(
+                !admission.admits(STRANGER, deadline),
+                "past the grace the old phone must sign in on this network or pair again"
+            );
+        }
         pairing.record_endpoint("dv-old-phone", PHONE).await;
         assert!(pairing.admits(PHONE));
         assert!(!pairing.admits(STRANGER));

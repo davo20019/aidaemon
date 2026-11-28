@@ -27,7 +27,9 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
-use aidaemon_client_protocol::{AccessGrant, ErrorCode, SOCKET_SIGN_IN_HEADER, SocketSignIn};
+use aidaemon_client_protocol::{
+    AccessGrant, Enrollment, ErrorCode, SOCKET_SIGN_IN_HEADER, SocketSignIn,
+};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -188,6 +190,9 @@ where
         if method == Method::POST && path == "/client/v1/sessions" {
             return bind_grant(response, &gateway, &bindings, peer).await;
         }
+        if method == Method::POST && path == "/client/v1/enrollments/redeem" {
+            return note_redeemer(response, &gateway, peer).await;
+        }
         return response;
     }
     if method == Method::GET
@@ -251,6 +256,29 @@ async fn sign_in_socket<P: Clone + Eq + AsRef<[u8]>>(
     let revoked = revocation_of(gateway, &grant.access_token);
     bindings.bind(&grant.access_token, peer, grant.expires_at_ms, revoked);
     HeaderValue::from_str(&format!("Bearer {}", grant.access_token)).map_err(|_| malformed())
+}
+
+/// Read a successful redeem reply and note `peer` as the key that
+/// redeemed the offer: the door it was let in by closes to everyone else.
+async fn note_redeemer<P: AsRef<[u8]>>(
+    response: Response,
+    gateway: &ClientGateway,
+    peer: P,
+) -> Response {
+    if !response.status().is_success() {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_GRANT_BYTES).await else {
+        return error_response(ErrorCode::Internal, "The pairing reply could not be read");
+    };
+    if let Ok(enrollment) = serde_json::from_slice::<Enrollment>(&bytes) {
+        gateway
+            .pairing
+            .note_redeemer(&enrollment, &hex::encode(peer.as_ref()))
+            .await;
+    }
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// Read a successful sign-in reply and tie its token to `peer`.
