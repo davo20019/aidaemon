@@ -484,7 +484,11 @@ pub fn page(store: Store) -> View {
             move |event: &TerminalEvent| on_event(event),
             "Terminal",
         ))
-        .child(when(ui::touch, move || key_bar(store, ctrl)))
+        .child(when(ui::touch, move || {
+            view()
+                .child(super::terminal::touch_typing(store, Some(ctrl)))
+                .child(key_bar(store, ctrl))
+        }))
 }
 
 /// The keys a phone keyboard lacks, over it: Esc, Tab, Ctrl (held for the
@@ -531,5 +535,6 @@ fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
         .child(key("↓", "Down", "\x1b[B"))
         .child(key("←", "Left", "\x1b[D"))
         .child(key("→", "Right", "\x1b[C"))
+        .child(key("⌫", "Backspace", "\u{7f}"))
         .child(key("⏎", "Enter", "\r"))
 }

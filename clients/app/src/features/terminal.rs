@@ -131,6 +131,7 @@ fn shell_view(store: Store, session: String) -> View {
             move |event: &TerminalEvent| on_event(event),
             "The conversation's terminal",
         ))
+        .child(when(ui::touch, move || touch_typing(store, None)))
 }
 
 /// A terminal view attached to a shell on the daemon, shared by the
@@ -230,6 +231,62 @@ pub(crate) fn live_terminal(
         reattach,
         on_event,
     }
+}
+
+/// A phone's way to type into a terminal: a real field under it. A phone's
+/// browser raises its keyboard only for a field the finger lands on, not
+/// for the terminal's own hidden one focused from code, so the terminal
+/// alone could not be typed into. Each change goes at once: new characters
+/// as typed, deleted ones as Backspace, Return as Enter (the field then
+/// starts over). With `ctrl` held, a letter goes as its control key.
+pub(crate) fn touch_typing(store: Store, ctrl: Option<Signal<bool>>) -> View {
+    // What was sent from the field so far, and what the field shows (kept
+    // apart, so the field's own change handler, if it runs too, never
+    // makes a change look already sent).
+    let text = signal(String::new());
+    let shown = signal(String::new());
+    let on_change = move |now: &str| {
+        let before = text.get_untracked();
+        let held = ctrl.is_some_and(|c| c.get_untracked());
+        if let Some(added) = now.strip_prefix(before.as_str()) {
+            if !added.is_empty() {
+                if held && let Some(ctrl) = ctrl {
+                    ctrl.set(false);
+                    store.shell_input(&control_key(added));
+                    // A control key is not text: the field keeps what it had.
+                    shown.set(before);
+                    return;
+                }
+                store.shell_input(added);
+            }
+        } else {
+            // Deleted or replaced (an autocorrection): Backspace over what
+            // changed, then what it became.
+            let common = before
+                .chars()
+                .zip(now.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let gone = before.chars().count() - common;
+            let fresh: String = now.chars().skip(common).collect();
+            store.shell_input(&format!("{}{fresh}", "\u{7f}".repeat(gone)));
+        }
+        text.set(now.to_owned());
+        shown.set(now.to_owned());
+    };
+    view().px_2().pt_1().child(
+        ui::field("Type here", shown)
+            .on_change(on_change)
+            .on_submit(move |_: &str| {
+                store.shell_input("\r");
+                text.set(String::new());
+                shown.set(String::new());
+            })
+            .auto_correct(false)
+            .auto_capitalize(nsh_core::element::AutoCapitalize::None)
+            .font_family(ui::theme::MONO)
+            .label("Type into the terminal"),
+    )
 }
 
 /// `data` as its control key when it is one letter (Ctrl+C is ETX);
