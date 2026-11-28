@@ -1383,12 +1383,14 @@
       unpredict();
       if (!s) return;
       markup.strokes.push(s);
-      // Once per mark-up, after a real stroke: how the ink path runs here.
+      // After each real stroke: how the ink path ran in it (stroke count
+      // included, to see whether it slows the longer the page is used).
       var ms = Date.now() - s.at;
-      if (!markup.checked && ms > 300) {
+      if (ms > 300) {
         markup.checked = true;
+        inkStrokes++;
         var events = Math.max(1, penEvents - s.events);
-        markup.check = 'Ink: ' + Math.round((penSamples - s.samples) * 1000 / ms) + ' samples/s \u00b7 ' +
+        markup.check = 'Ink #' + inkStrokes + ': ' + Math.round((penSamples - s.samples) * 1000 / ms) + ' samples/s \u00b7 ' +
           Math.round(events * 1000 / ms) + ' updates/s \u00b7 held ' + Math.round((penHeld - s.held) / events) +
           ' ms \u00b7 raw ' + (penRaw ? 'on' : 'off') +
           ' \u00b7 low-latency ' + (lowLatency(inkCanvas()) ? 'on' : 'off');
@@ -1456,6 +1458,8 @@
   // Real ink goes on the screen and on its copy (the copy has no predicted
   // ink, so a wrong guess is erased by putting the copy back over it).
   var PREDICT_REACH = 40;
+  // Strokes measured since the page loaded.
+  var inkStrokes = 0;
   var PREDICT_EVERY_MS = 30;
 
   // Where the pen will be `lead` ms from its last sample if it keeps its
