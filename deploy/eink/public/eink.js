@@ -1123,6 +1123,10 @@
   var PEN_START_MS = 300;
   var TAP_MS = 200;
   var TOGETHER_MS = 50;
+  // Smoothing: the share of the way to each new sample at rest, and how
+  // much more per px/ms of pen speed (1 px/ms and faster: no smoothing).
+  var SMOOTH_MIN = 0.35;
+  var SMOOTH_PER_SPEED = 0.65;
   var strokePointer = null;
 
   function writingOpen() {
@@ -1139,6 +1143,22 @@
     // their samples since ([x, y, t, ...]).
     var waiting = {};
     var strokeStats = null;
+    // Light smoothing: the Kindle reports the pen like a finger, its
+    // positions a little rough. Each drawn point moves part of the way to
+    // the new sample: little when the pen is slow (where the roughness
+    // shows), nearly all when it is fast (no lag on quick strokes). The
+    // stroke still ends exactly where the pen lifted.
+    var sm = null;
+    function smoothMove(x, y, t) {
+      if (!sm) { sm = { x: x, y: y, t: t, rx: x, ry: y }; move(x, y, t); return; }
+      var dt = Math.max(1, t - sm.t);
+      var speed = Math.sqrt((x - sm.rx) * (x - sm.rx) + (y - sm.ry) * (y - sm.ry)) / dt;
+      var a = Math.min(1, SMOOTH_MIN + speed * SMOOTH_PER_SPEED);
+      sm.x += (x - sm.x) * a;
+      sm.y += (y - sm.y) * a;
+      sm.t = t; sm.rx = x; sm.ry = y;
+      move(sm.x, sm.y, t);
+    }
     function begin(id, pts) {
       var others = Object.keys(waiting).filter(function (k) { return +k !== id; });
       logInk('pen id=' + id + ' after ' + (pts.length / 3) + ' samples' +
@@ -1148,7 +1168,8 @@
       strokePointer = id;
       penDown = true;
       start(pts[0], pts[1]);
-      for (var i = 3; i < pts.length; i += 3) move(pts[i], pts[i + 1], pts[i + 2]);
+      sm = { x: pts[0], y: pts[1], t: pts[2], rx: pts[0], ry: pts[1] };
+      for (var i = 3; i < pts.length; i += 3) smoothMove(pts[i], pts[i + 1], pts[i + 2]);
     }
     c.addEventListener('pointerdown', function (e) {
       e.preventDefault();
@@ -1198,7 +1219,7 @@
         return;
       }
       if (!penDown || e.pointerId !== strokePointer) return;
-      for (var i = 0; i < list.length; i++) move(list[i].clientX, list[i].clientY, list[i].timeStamp || e.timeStamp);
+      for (var i = 0; i < list.length; i++) smoothMove(list[i].clientX, list[i].clientY, list[i].timeStamp || e.timeStamp);
       penSamples += list.length;
       penEvents++;
       // How long the browser held this sample before the page got it.
@@ -1234,6 +1255,9 @@
         return;
       }
       strokePointer = null;
+      // Close the smoothed line onto where the pen really lifted.
+      if (sm && e.type === 'pointerup' && (sm.x !== sm.rx || sm.y !== sm.ry)) move(sm.rx, sm.ry, e.timeStamp);
+      sm = null;
       penDown = false;
       // The Kindle cancels a touch it judges a palm, 50-170 ms after it
       // lands: by then a hand that moved may have begun a stroke. It goes.
@@ -1299,11 +1323,10 @@
   // it (about one input update ahead); or the pen's recent motion carried
   // on 60, 90 or 120 ms, to cover part of the screen's own delay.
   // Switched from the ink check; kept on this device.
-  var PREDICT_MODES = ['90', '120', '60', 'short', 'off'];
-  var inkPredict = '90';
+  var PREDICT_MODES = ['off', '60', '90', '120', 'short'];
+  var inkPredict = 'off';
   try {
-    var savedPredict = localStorage.getItem('aidaemon-eink-predict');
-    if (savedPredict === 'long') savedPredict = '60';
+    var savedPredict = localStorage.getItem('aidaemon-eink-predict-2');
     if (PREDICT_MODES.indexOf(savedPredict) >= 0) inkPredict = savedPredict;
   } catch (e) { /* blocked */ }
   function leadMs() { return /^\d+$/.test(inkPredict) ? +inkPredict : 0; }
@@ -1541,7 +1564,7 @@
     $('markup-note').addEventListener('click', function () {
       if (!markup.check) return;
       inkPredict = PREDICT_MODES[(PREDICT_MODES.indexOf(inkPredict) + 1) % PREDICT_MODES.length];
-      try { localStorage.setItem('aidaemon-eink-predict', inkPredict); } catch (e) { /* blocked */ }
+      try { localStorage.setItem('aidaemon-eink-predict-2', inkPredict); } catch (e) { /* blocked */ }
       // The numbers were measured with the old setting: the next stroke
       // measures again.
       markup.checked = false;
