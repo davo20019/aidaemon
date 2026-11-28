@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>AIDaemon E-Ink Browser Probe</title>
+  <link rel="stylesheet" href="./probe.css">
+  <script type="module" src="./wasm-loader.mjs"></script>
+  <script src="./probe.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>AIDaemon E-Ink Probe</h1>
+    <p class="sub">Checks what this browser supports over HTTPS for the Lite client and iroh relay.</p>
+  </header>
+
+  <section class="box" aria-labelledby="summary-heading">
+    <h2 id="summary-heading">Result Code</h2>
+    <p id="summary-code" class="mono">Running automatic checks...</p>
+    <p class="hint"><a href="./mock/">Open the e-ink page mockup &rarr;</a></p>
+    <p class="hint">Step 1: Read table below. Step 2: Reload page (or sleep/wake device) to test key persistence. Step 3: Do the typing (4) and pen (5) tests, then Save Drawing as PNG.</p>
+  </section>
+
+  <section class="box" aria-labelledby="actions-heading">
+    <h2 id="actions-heading">Interactive Tests</h2>
+    <div class="actions">
+      <button type="button" id="btn-reload">1. Reload Page (Test Persistence)</button>
+      <button type="button" id="btn-wasm">2. Run Iroh WASM + Relay Test (1.75 MB)</button>
+      <a class="btn-link" href="./sample.pdf">3. Test PDF Download</a>
+      <button type="button" id="btn-reset">Reset Stored Probe Keys</button>
+    </div>
+    <p id="action-status" class="mono"></p>
+  </section>
+
+  <section class="box" aria-labelledby="type-heading">
+    <h2 id="type-heading">4. Typing Test</h2>
+    <p class="hint">Tap the box. Does a keyboard appear? Type a few words, then tap Check Typing.</p>
+    <textarea id="type-box" rows="3" autocomplete="off" autocapitalize="sentences" spellcheck="false" placeholder="Tap here and type"></textarea>
+    <p class="hint">Also type in this one-line box (like a project name), and pick "blog" in the dropdown.</p>
+    <input id="line-box" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="one line">
+    <select id="pick-box"><option value="">Choose&hellip;</option><option value="aidaemon">aidaemon</option><option value="blog">blog</option></select>
+    <div class="actions"><button type="button" id="btn-type">Check Typing</button></div>
+  </section>
+
+  <section class="box" aria-labelledby="draw-heading">
+    <h2 id="draw-heading">5. Pen Drawing Test</h2>
+    <p class="hint">Write a word or draw a shape here with the pen. Then try a finger.</p>
+    <p><label><input type="checkbox" id="fast-ink" checked> Fast ink (pure black, no smoothing)</label></p>
+    <div class="actions">
+      <button type="button" data-pad-h="120">Pad 120px</button>
+      <button type="button" data-pad-h="240">Pad 240px</button>
+      <button type="button" data-pad-h="360">Pad 360px</button>
+    </div>
+    <canvas id="draw-pad"></canvas>
+    <p id="draw-status" class="mono">No strokes yet.</p>
+    <div class="actions">
+      <button type="button" id="btn-clear-draw">Clear Drawing</button>
+      <button type="button" id="btn-to-png">Save Drawing as PNG</button>
+    </div>
+    <div id="png-out"></div>
+  </section>
+
+  <section class="box" aria-labelledby="results-heading">
+    <h2 id="results-heading">Capability Table</h2>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Check</th>
+          <th scope="col">Status</th>
+          <th scope="col">Details</th>
+        </tr>
+      </thead>
+      <tbody id="results-body">
+        <tr>
+          <td>JavaScript</td>
+          <td>WAIT</td>
+          <td>Waiting for probe.js to run</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="box" aria-labelledby="env-heading">
+    <h2 id="env-heading">Device Environment</h2>
+    <pre id="env-info" class="mono"></pre>
+  </section>
+</body>
+</html>

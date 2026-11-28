@@ -1,0 +1,16 @@
+/*
+  Strict-Transport-Security: max-age=300; includeSubDomains
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://aidaemon-eink-probe.davo20019.workers.dev https://relay.aidaemon.ai wss://relay.aidaemon.ai; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+  Cross-Origin-Resource-Policy: same-origin
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
+  Cache-Control: no-cache
+
+/sample.pdf
+  Content-Type: application/pdf
+  Content-Disposition: attachment; filename="aidaemon-eink-sample.pdf"
+  Content-Security-Policy: default-src 'none'; sandbox
+  X-Content-Type-Options: nosniff

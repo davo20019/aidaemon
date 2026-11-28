@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>aidaemon e-ink</title>
+  <link rel="stylesheet" href="./mock.css">
+  <script src="./mock.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">aidaemon <span class="mocktag">mockup &middot; sample data</span></div>
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab" data-view="chat" role="tab">Chat <span id="chat-working" class="count">1</span></button>
+      <button type="button" class="tab" data-view="code" role="tab">Code <span id="code-running" class="count">2</span></button>
+      <button type="button" class="tab" data-view="approvals" role="tab">Approvals <span id="approval-count" class="count">2</span></button>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- CHAT LIST -->
+    <section id="view-chat" class="view">
+      <div class="bar">
+        <span class="updated muted">Updated</span>
+        <span>
+          <button type="button" class="btn" data-refresh>Refresh</button>
+          <button type="button" class="btn btn-strong" id="btn-new-chat">New chat</button>
+        </span>
+      </div>
+      <ul class="list" id="chat-list"></ul>
+    </section>
+
+    <!-- CONVERSATION -->
+    <section id="view-convo" class="view">
+      <div class="bar">
+        <button type="button" class="btn" data-back="chat">&larr; Chats</button>
+        <button type="button" class="btn" data-refresh>Refresh</button>
+      </div>
+      <h2 id="convo-title"></h2>
+      <div id="convo-messages"></div>
+      <div id="convo-composer"></div>
+    </section>
+
+    <!-- CODE LIST -->
+    <section id="view-code" class="view">
+      <div class="bar">
+        <span class="updated muted">Updated</span>
+        <span>
+          <button type="button" class="btn" data-refresh>Refresh</button>
+          <button type="button" class="btn btn-strong" id="btn-new-code">New session</button>
+        </span>
+      </div>
+      <h2>Running</h2>
+      <ul class="list" id="running-list"></ul>
+      <h2>Waiting on you</h2>
+      <ul class="list" id="waiting-list"></ul>
+      <h2>Finished today</h2>
+      <ul class="list" id="done-list"></ul>
+    </section>
+
+    <!-- NEW CODE SESSION -->
+    <section id="view-newcode" class="view">
+      <div class="bar"><button type="button" class="btn" data-back="code">&larr; Code</button></div>
+      <h2>New coding session</h2>
+      <label class="field-label" for="project">Project</label>
+      <select id="project">
+        <option>aidaemon</option>
+        <option>blog</option>
+      </select>
+      <div class="actions"><button type="button" class="btn" id="btn-new-project">+ New project</button></div>
+      <label class="field-label" for="agent">Agent</label>
+      <select id="agent">
+        <option>Claude Code</option>
+        <option>Codex</option>
+      </select>
+      <div id="newcode-composer"></div>
+    </section>
+
+    <!-- NEW PROJECT -->
+    <section id="view-newproject" class="view">
+      <div class="bar"><button type="button" class="btn" data-back="newcode">&larr; New session</button></div>
+      <h2>New project</h2>
+      <label class="field-label" for="np-name">Name</label>
+      <input id="np-name" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. garden-planner">
+      <label class="field-label" for="np-folder">Folder</label>
+      <input id="np-folder" type="text" autocomplete="off" spellcheck="false" autocapitalize="none">
+      <p class="muted">Folders must be inside your home folder.</p>
+      <div class="actions"><button type="button" class="btn btn-strong" id="btn-np-create">Create project</button></div>
+      <div id="np-missing" class="confirmbox">
+        <p class="big" id="np-missing-text"></p>
+        <div class="actions">
+          <button type="button" class="btn btn-strong" id="btn-np-make">Create the folder</button>
+          <button type="button" class="btn" id="btn-np-cancel">Cancel</button>
+        </div>
+      </div>
+      <p id="np-note" class="note"></p>
+    </section>
+
+    <!-- CODE SESSION -->
+    <section id="view-session" class="view">
+      <div class="bar">
+        <button type="button" class="btn" data-back="code">&larr; Code</button>
+        <button type="button" class="btn" data-refresh>Refresh</button>
+      </div>
+      <h2 id="run-title"></h2>
+      <p id="run-meta" class="muted"></p>
+      <div id="run-agents"></div>
+      <h3>Steps</h3>
+      <ol class="steps" id="run-steps"></ol>
+      <div id="run-actions" class="actions"></div>
+      <h3>Steer it</h3>
+      <div id="steer-to-row">
+        <label class="field-label" for="steer-to">Send to</label>
+        <select id="steer-to"></select>
+      </div>
+      <div id="session-composer"></div>
+    </section>
+
+    <!-- ONE AGENT -->
+    <section id="view-agent" class="view">
+      <div class="bar">
+        <button type="button" class="btn" data-back="session">&larr; Session</button>
+        <button type="button" class="btn" data-refresh>Refresh</button>
+      </div>
+      <h2 id="agent-title"></h2>
+      <p id="agent-meta" class="muted"></p>
+      <div id="agent-now"></div>
+      <h3>Steps</h3>
+      <ul class="list" id="agent-steps"></ul>
+      <h3>Files changed</h3>
+      <ul class="list" id="agent-files"></ul>
+      <div id="agent-actions" class="actions"></div>
+    </section>
+
+    <!-- STEP OR DIFF DETAIL -->
+    <section id="view-detail" class="view">
+      <div class="bar"><button type="button" class="btn" data-back="agent">&larr; Agent</button></div>
+      <h2 id="detail-title"></h2>
+      <pre id="detail-body" class="exact"></pre>
+    </section>
+
+    <!-- APPROVALS -->
+    <section id="view-approvals" class="view">
+      <div class="bar">
+        <span class="muted">Nothing runs until you decide.</span>
+        <button type="button" class="btn" data-refresh>Refresh</button>
+      </div>
+      <ul class="list" id="approval-list"></ul>
+    </section>
+
+    <!-- APPROVAL DETAIL -->
+    <section id="view-approval" class="view">
+      <div class="bar"><button type="button" class="btn" data-back="approvals">&larr; Approvals</button></div>
+      <h2 id="ap-title"></h2>
+      <table class="kv" id="ap-details"></table>
+      <h3>Exact request</h3>
+      <pre id="ap-exact" class="exact"></pre>
+      <div class="actions">
+        <button type="button" class="btn btn-strong" id="btn-approve">Approve&hellip;</button>
+        <button type="button" class="btn" id="btn-deny">Deny</button>
+      </div>
+    </section>
+
+    <!-- APPROVAL CONFIRM -->
+    <section id="view-confirm" class="view">
+      <h2>Confirm approval</h2>
+      <p id="cf-text" class="big"></p>
+      <pre id="cf-exact" class="exact"></pre>
+      <p class="muted">Approves this one request only. Signed with this Kindle's key.</p>
+      <div class="actions">
+        <button type="button" class="btn btn-strong" id="btn-confirm">Yes, approve</button>
+        <button type="button" class="btn" data-back="approval">Go back</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
