@@ -12,7 +12,8 @@ body { font-family: Georgia, "Bookerly", serif; font-size: 20px; line-height: 1.
 }
 .linktag:disabled { opacity: 1; }
 .linktag-offline { border-width: 2px; font-weight: bold; padding: 6px 12px; min-height: 44px; }
-.tabs { display: flex; }
+/* Hidden until the page knows this reader is paired (show() sets it). */
+.tabs { display: none; }
 .tab {
   flex: 1; font: inherit; font-size: 20px; background: #fff; color: #000;
   border: 2px solid #000; border-bottom: none; margin-right: -2px; padding: 14px 6px; min-height: 60px;
