@@ -47,6 +47,14 @@ pub trait LocalAgentStart: Send + Sync {
         cwd: Option<&str>,
         args: &[String],
     ) -> anyhow::Result<String>;
+
+    /// The bridge's key fingerprint (64 hex), once it is up. The Mini App
+    /// link carries it (`daemon_fp`), so the page checks the key it is
+    /// handed against the one sent through Telegram instead of asking the
+    /// owner to copy it from a log.
+    fn daemon_fingerprint(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The terminal surface of one Telegram bot.
@@ -83,6 +91,23 @@ impl TelegramTerminal {
     /// The Mini App URL.
     pub fn web_app_url(&self) -> &str {
         &self.web_app_url
+    }
+
+    /// The Mini App URL as links open it: with the bridge's fingerprint
+    /// when it is known, which the page pins without asking.
+    fn mini_app_url(&self) -> String {
+        let fingerprint = self
+            .local_start
+            .as_ref()
+            .and_then(|start| start.daemon_fingerprint())
+            .filter(|fp| fp.len() == 64 && fp.chars().all(|c| c.is_ascii_hexdigit()));
+        match (fingerprint, reqwest::Url::parse(self.web_app_url.trim())) {
+            (Some(fp), Ok(mut url)) => {
+                url.query_pairs_mut().append_pair("daemon_fp", &fp);
+                url.to_string()
+            }
+            _ => self.web_app_url.clone(),
+        }
     }
 
     /// The command prefixes terminal lite runs.
@@ -126,7 +151,7 @@ impl TelegramTerminal {
             bot_token: tg.bot_token().to_string(),
             allowed_user_ids: tg.allowed_user_ids(),
             owner_user_ids: tg.owner_user_ids().to_vec(),
-            terminal_web_app_url: self.web_app_url.clone(),
+            terminal_web_app_url: self.mini_app_url(),
             terminal_lite: &self.lite,
             local_start: self.local_start.as_deref(),
         }

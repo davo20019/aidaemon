@@ -52,6 +52,10 @@ impl LocalAgentStart for BridgeLocalStart {
     ) -> anyhow::Result<String> {
         aidaemon_terminal_bridge::request_local_start_session(agent, cwd, args).await
     }
+
+    fn daemon_fingerprint(&self) -> Option<String> {
+        aidaemon_terminal_bridge::bridge_fingerprint()
+    }
 }
 
 #[cfg(feature = "terminal-bridge")]

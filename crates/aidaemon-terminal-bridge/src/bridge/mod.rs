@@ -31,6 +31,7 @@ impl TerminalBridge {
         secrets: Arc<dyn SecretStore>,
     ) -> anyhow::Result<Self> {
         let key_material = load_or_create_key_material(secrets.as_ref()).await?;
+        let _ = BRIDGE_FINGERPRINT.set(key_material.fingerprint.clone());
         let device_id = cfg
             .device_id
             .clone()

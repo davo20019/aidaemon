@@ -125,6 +125,15 @@ use replay::*;
 use review::*;
 use session::*;
 pub use settings::*;
+
+/// This install's bridge key fingerprint, once the bridge has started.
+static BRIDGE_FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The bridge's key fingerprint (64 hex), once it has started: what the
+/// Mini App pins, sent to it through Telegram so the owner never types it.
+pub fn bridge_fingerprint() -> Option<String> {
+    BRIDGE_FINGERPRINT.get().cloned()
+}
 use shell::*;
 use stdin::*;
 use uploads::*;
