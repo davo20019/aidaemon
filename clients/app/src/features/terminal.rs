@@ -134,7 +134,7 @@ fn shell_view(store: Store, session: String) -> View {
             "The conversation's terminal",
         ))
         .child(when(ui::touch, move || {
-            super::terminals::key_bar(store, ctrl)
+            super::terminals::key_bar(store, ctrl, term)
         }))
 }
 

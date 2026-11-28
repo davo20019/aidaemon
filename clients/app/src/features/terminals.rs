@@ -487,14 +487,20 @@ pub fn page(store: Store) -> View {
         .child(when(ui::touch, move || {
             // Typing goes into the terminal itself (tapping it raises the
             // keyboard); the bar has the keys a phone keyboard lacks.
-            key_bar(store, ctrl)
+            key_bar(store, ctrl, term)
         }))
 }
 
-/// The keys a phone keyboard lacks, over it in two rows: Esc, Tab,
+/// The keys a phone keyboard lacks, over it in two rows: the keyboard
+/// itself (into `term`: on Android a tap on the terminal does not reach
+/// it), Esc, Tab,
 /// Shift+Tab (a coding agent's mode switch), Ctrl (held for the next
 /// letter), Ctrl+C; the arrows, Backspace and Enter.
-pub(crate) fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
+pub(crate) fn key_bar(
+    store: Store,
+    ctrl: Signal<bool>,
+    term: nsh_core::element::ComponentRef<nsh_base::Terminal>,
+) -> View {
     let key = move |label: &'static str, name: &'static str, send: &'static str| {
         btn(label, Variant::Secondary, Size::Sm, move || {
             store.shell_input(send)
@@ -503,7 +509,15 @@ pub(crate) fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
         .accessibility_label(name)
     };
     let row = || view().flex_row().gap_1();
+    let keyboard = btn("⌨", Variant::Secondary, Size::Sm, move || {
+        if let Some(api) = term.api::<nsh_base::TerminalApi>() {
+            api.focus();
+        }
+    })
+    .flex_1()
+    .accessibility_label("Show the keyboard");
     let first = row()
+        .child(keyboard)
         .child(key("esc", "Escape", "\x1b"))
         .child(key("tab", "Tab", "\t"))
         .child(key("⇧tab", "Shift Tab", "\x1b[Z"))
