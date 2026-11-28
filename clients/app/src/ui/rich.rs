@@ -133,7 +133,7 @@ pub fn output(
         .h(move || Length::from(px(rows() as f32 * LINE + 8.0)))
         .child(
             terminal()
-                .font_family(SharedString::from(MONO))
+                .font_family(super::face::mono)
                 .font_size(px(type_scale::XS))
                 .line_height(px(LINE))
                 .scrollback(5000)

@@ -174,10 +174,17 @@ fn terminal_row(store: Store, id: String) -> View {
         },
     ));
     // A long press (a right click) ends it from the list: running ones
-    // stop, ended ones go.
+    // stop, ended ones go. On a phone an × beside it does too.
+    let (cross, menu) = (gone.clone(), gone);
+    let row = row.child(when(ui::touch, move || {
+        let cross = cross.clone();
+        ui::icon_btn(Glyph::Close, "End this terminal", Size::Sm, move || {
+            ask_end_terminal(store, &cross)
+        })
+    }));
     let about = signal(false);
     let actions = vec![ui::MenuAction::new("End", move || {
-        end_terminal(store, &gone)
+        ask_end_terminal(store, &menu)
     })];
     ui::with_menu_about(
         move || {
@@ -191,6 +198,28 @@ fn terminal_row(store: Store, id: String) -> View {
         row.style_when(move || about.get(), ui::menu_target),
         actions,
     )
+}
+
+/// Ends terminal `id`, asking first while it runs (what it runs stops).
+fn ask_end_terminal(store: Store, id: &str) {
+    let Some(info) = untracked(|| store.terminal(id)) else {
+        return;
+    };
+    let id = id.to_owned();
+    if info.exit_code.is_some() {
+        end_terminal(store, &id);
+        return;
+    }
+    let name = terminal_name(store, &info);
+    ui::confirm(
+        format!("End {name}?"),
+        format!(
+            "It stops {name} in {} and what it is running.",
+            super::sidebar::short_path(&info.folder)
+        ),
+        "End",
+        move || end_terminal(store, &id),
+    );
 }
 
 /// Ends terminal `id`, leaving its page if it is the one shown.
