@@ -84,7 +84,9 @@ pub struct ShellsConfig {
     pub enabled: bool,
     /// Shells running at once, across conversations.
     pub max_shells: usize,
-    /// Output kept per shell for an app that attaches later, in bytes.
+    /// No longer used: an app that attaches later gets the shell's screen
+    /// and scrollback as the daemon's emulator has them (see
+    /// [`Attachment::backlog`]), however much the program wrote.
     pub backlog_bytes: usize,
     /// Lines the agent's view of a shell keeps above its screen.
     pub scrollback_lines: usize,
@@ -198,7 +200,8 @@ pub enum ShellChange {
 
 /// An app attached to a shell: what it wrote so far, then what it writes.
 pub struct Attachment {
-    /// The output kept so far, to replay into a fresh terminal.
+    /// What the shell shows now, its scrollback and its screen, as output
+    /// that redraws them in a fresh terminal of the shell's size.
     pub backlog: String,
     /// What it writes from now on. A receiver that falls behind gets
     /// `Lagged` and should attach again.
@@ -318,12 +321,10 @@ impl Utf8Carry {
     }
 }
 
-/// What a shell wrote: kept for late attachers, parsed for the agent, sent
-/// to whoever is attached. One lock, so an attach never misses or repeats
-/// a write.
+/// What a shell wrote: parsed (for the agent and for late attachers) and
+/// sent to whoever is attached. One lock, so an attach never misses or
+/// repeats a write.
 struct Output {
-    backlog: String,
-    limit: usize,
     parser: vt100::Parser<TitleWatch>,
     tx: broadcast::Sender<Arc<str>>,
 }
@@ -331,21 +332,63 @@ struct Output {
 impl Output {
     fn write(&mut self, text: &str) {
         self.parser.process(text.as_bytes());
-        self.backlog.push_str(text);
-        if self.backlog.len() > self.limit {
-            // Cut at a line start so the replay never begins inside an
-            // escape sequence (which ends before a line does).
-            let cut = self
-                .backlog
-                .ceil_char_boundary(self.backlog.len() - self.limit);
-            let cut = self.backlog[cut..]
-                .find('\n')
-                .map(|at| cut + at + 1)
-                .unwrap_or(cut);
-            self.backlog.drain(..cut);
-        }
         let _ = self.tx.send(Arc::from(text));
     }
+
+    /// The terminal as it stands, as output for a fresh terminal: the
+    /// scrollback's lines, pushed off its screen, then the screen with its
+    /// cursor and input modes. Replaying what the program wrote would not
+    /// do: programs that redraw in place (moving the cursor up over what
+    /// they drew) leave the wrong rows when their output is replayed from
+    /// partway, or at another size.
+    fn snapshot(&mut self) -> String {
+        let screen = self.parser.screen_mut();
+        let mut out = String::new();
+        let (rows, cols) = screen.size();
+        let rows = usize::from(rows.get());
+        if screen.alternate_screen() {
+            // A full-screen program: its screen alone (the one under it is
+            // not reachable here).
+            out.push_str("\x1b[?1049h");
+        } else {
+            let older = scrollback_rows(screen, cols.get());
+            if !older.is_empty() {
+                for line in &older {
+                    out.push('\r');
+                    out.push_str(line);
+                    out.push_str("\x1b[m\r\n");
+                }
+                // Push them off the screen into the scrollback: from
+                // wherever the cursor ended, `rows - 1` new lines do.
+                out.push_str(&"\n".repeat(rows - 1));
+            }
+        }
+        out.push_str(&screen.state_formatted());
+        out
+    }
+}
+
+/// The scrollback's lines, the oldest first, formatted. The view is the
+/// parser's own: it is put back before this returns.
+fn scrollback_rows(screen: &mut vt100::Screen, cols: u16) -> Vec<String> {
+    let rows = usize::from(screen.size().0.get());
+    let mut older: Vec<String> = Vec::new();
+    let mut back = 0;
+    loop {
+        screen.set_scrollback(back + rows);
+        let got = screen.scrollback();
+        if got == back {
+            break;
+        }
+        // The view's first `got - back` rows are new.
+        let fresh = got - back;
+        let mut page: Vec<String> = screen.rows_formatted(0, cols).take(fresh).collect();
+        page.append(&mut older);
+        older = page;
+        back = got;
+    }
+    screen.set_scrollback(0);
+    older
 }
 
 struct Shell {
@@ -592,8 +635,6 @@ impl ShellRegistry {
                 last_output_ms: now,
             }),
             output: Mutex::new(Output {
-                backlog: String::new(),
-                limit: self.inner.config.backlog_bytes.max(4096),
                 parser: vt100::Parser::new_with_callbacks(
                     nonzero(rows),
                     nonzero(cols),
@@ -668,9 +709,9 @@ impl ShellRegistry {
     /// Attach to a shell: what it wrote so far and what it writes next.
     pub fn attach(&self, id: &ShellId) -> Result<Attachment, ShellError> {
         let shell = self.shell(id).ok_or(ShellError::NotFound)?;
-        let output = lock(&shell.output);
+        let mut output = lock(&shell.output);
         Ok(Attachment {
-            backlog: output.backlog.clone(),
+            backlog: output.snapshot(),
             output: output.tx.subscribe(),
         })
     }

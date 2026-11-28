@@ -11,22 +11,98 @@ fn text_waits_for_a_character_cut_between_reads() {
     assert_eq!(carry.push(&[0x9b, b'2', b'J']), "\u{1b}[2J");
 }
 
-#[test]
-fn the_backlog_keeps_whole_lines_from_the_end() {
+fn output(rows: u16, cols: u16) -> Output {
     let (tx, _) = broadcast::channel(4);
-    let mut output = Output {
-        backlog: String::new(),
-        limit: 12,
+    Output {
         parser: vt100::Parser::new_with_callbacks(
-            nonzero(4),
-            nonzero(20),
-            0,
+            nonzero(rows),
+            nonzero(cols),
+            2000,
             TitleWatch::default(),
         ),
         tx,
-    };
-    output.write("first line\nsecond\nthird\n");
-    assert_eq!(output.backlog, "third\n");
+    }
+}
+
+/// Every line, the scrollback's and the screen's, as text.
+fn all_lines(parser: &mut vt100::Parser<impl vt100::Callbacks>) -> Vec<String> {
+    let screen = parser.screen_mut();
+    let cols = screen.size().1.get();
+    let older = scrollback_rows(screen, cols);
+    let mut lines: Vec<String> = older
+        .iter()
+        .map(|row| {
+            let mut plain = vt100::Parser::new(nonzero(1), nonzero(cols), 0);
+            plain.process(row.as_bytes());
+            plain.screen().contents()
+        })
+        .collect();
+    lines.extend(screen.rows(0, cols));
+    lines.iter().map(|l| l.trim_end().to_owned()).collect()
+}
+
+/// A program like a coding agent's: a reply that grows, redrawn in place
+/// (cursor up over what it drew, erase, draw again) under a spinner that
+/// ticks, until far more was written than a replay could keep. A fresh
+/// terminal fed the snapshot shows what the shell's does: every line,
+/// above the screen and on it, and the cursor where it was.
+#[test]
+fn an_attach_redraws_what_an_in_place_program_shows() {
+    let (rows, cols) = (12, 40);
+    let mut shell = output(rows, cols);
+    shell.write("$ ls\r\ntask-a\r\ntask-b\r\n$ agent\r\n");
+    let mut drawn = 0;
+    for step in 1..=400 {
+        // Up over the last frame, then the frame again with one more line.
+        let mut frame = String::new();
+        if drawn > 0 {
+            frame.push_str(&format!("\x1b[{drawn}A\r\x1b[J"));
+        }
+        let lines = step / 10 + 1;
+        for line in 0..lines {
+            frame.push_str(&format!("\x1b[1mreply line {line}\x1b[m\r\n"));
+        }
+        frame.push_str(&format!("* thinking {step}\r\n"));
+        drawn = (lines + 1).min(usize::from(rows) - 1);
+        shell.write(&frame);
+    }
+    let snapshot = shell.snapshot();
+
+    let mut fresh = vt100::Parser::new(nonzero(rows), nonzero(cols), 2000);
+    fresh.process(snapshot.as_bytes());
+    assert_eq!(all_lines(&mut fresh), all_lines(&mut shell.parser));
+    assert_eq!(
+        fresh.screen().cursor_position(),
+        shell.parser.screen().cursor_position()
+    );
+    // Bold stays bold.
+    let at = (0..rows)
+        .find(|&r| fresh.screen().contents_between(r, 0, r, 5) == "reply")
+        .expect("a reply line on the screen");
+    assert!(fresh.screen().cell(at, 0).unwrap().bold());
+}
+
+#[test]
+fn an_attach_to_a_full_screen_program_redraws_its_screen() {
+    let mut shell = output(6, 20);
+    shell.write("before\r\n\x1b[?1049h\x1b[2J\x1b[3;4Hediting\x1b[?1h");
+    let mut fresh = vt100::Parser::new(nonzero(6), nonzero(20), 100);
+    fresh.process(shell.snapshot().as_bytes());
+    assert!(fresh.screen().alternate_screen());
+    assert!(fresh.screen().application_cursor());
+    assert_eq!(fresh.screen().contents().trim(), "editing");
+    assert_eq!(fresh.screen().cursor_position(), (2, 10));
+}
+
+#[test]
+fn an_attach_to_a_new_shell_is_its_prompt() {
+    let mut shell = output(4, 20);
+    shell.write("$ ");
+    let mut fresh = vt100::Parser::new(nonzero(4), nonzero(20), 100);
+    fresh.process(shell.snapshot().as_bytes());
+    assert_eq!(fresh.screen().contents(), "$ ");
+    assert_eq!(fresh.screen().cursor_position(), (0, 2));
+    assert!(scrollback_rows(fresh.screen_mut(), 20).is_empty());
 }
 
 #[cfg(unix)]
