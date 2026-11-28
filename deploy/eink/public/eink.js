@@ -1136,6 +1136,7 @@
   function attachPen(c, start, move, end, predict) {
     c.addEventListener('pointerdown', function (e) {
       e.preventDefault();
+      noteContact(e);
       var palm = isPalm(e);
       if (strokePointer !== null && strokePointer !== e.pointerId) {
         // Another contact is already stroking: a large one never takes over;
@@ -1193,6 +1194,15 @@
     c.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
   }
   var penDown = false;
+  // The last few contacts as the browser describes them (kind, size,
+  // pressure, tilt), for telling the pen from a hand on this device.
+  var contacts = [];
+  function noteContact(e) {
+    contacts.push(String(e.pointerType || '?').charAt(0) + ' ' + Math.round(e.width || 0) + 'x' +
+      Math.round(e.height || 0) + ' p' + (Math.round((e.pressure || 0) * 100) / 100) +
+      ' t' + Math.round(e.tiltX || 0) + '/' + Math.round(e.tiltY || 0));
+    if (contacts.length > 4) contacts.shift();
+  }
   // For the ink check the mark-up bar shows: pen samples drawn, events
   // they came in (the screen updates ink can get), raw events seen.
   var penSamples = 0;
@@ -1465,7 +1475,7 @@
   }
 
   function showInkCheck() {
-    markNote(markup.check + ' \u00b7 predict ' + (leadMs() ? inkPredict + ' ms' : inkPredict) + ' (tap to switch)');
+    markNote(markup.check + ' \u00b7 touches: ' + contacts.join(' | ') + ' \u00b7 predict ' + (leadMs() ? inkPredict + ' ms' : inkPredict) + ' (tap to switch)');
   }
 
   // Real ink goes on the screen and on its copy (the copy has no predicted
