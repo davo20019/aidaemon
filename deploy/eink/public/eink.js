@@ -1159,7 +1159,12 @@
       sm.t = t; sm.rx = x; sm.ry = y;
       move(sm.x, sm.y, t);
     }
-    function begin(id, pts) {
+    // The pen's eraser end, where the browser tells it apart: a pen whose
+    // eraser button (32) is down, or button 5.
+    function isEraser(e) {
+      return e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+    }
+    function begin(id, pts, eraser) {
       var others = Object.keys(waiting).filter(function (k) { return +k !== id; });
       logInk('pen id=' + id + ' after ' + (pts.length / 3) + ' samples' +
         (others.length ? ', dropping waiting ' + others.join(',') : ''));
@@ -1167,7 +1172,7 @@
       waiting = {};
       strokePointer = id;
       penDown = true;
-      start(pts[0], pts[1]);
+      start(pts[0], pts[1], !!eraser);
       sm = { x: pts[0], y: pts[1], t: pts[2], rx: pts[0], ry: pts[1] };
       for (var i = 3; i < pts.length; i += 3) smoothMove(pts[i], pts[i + 1], pts[i + 2]);
     }
@@ -1175,7 +1180,8 @@
       e.preventDefault();
       noteContact(e);
       logInk('down id=' + e.pointerId + ' ' + (e.pointerType || '?') + ' ' + Math.round(e.width || 0) + 'x' +
-        Math.round(e.height || 0) + ' p' + e.pressure + ' at ' + Math.round(e.clientX) + ',' + Math.round(e.clientY) +
+        Math.round(e.height || 0) + ' p' + e.pressure + ' b' + e.button + '/' + e.buttons +
+        (isEraser(e) ? ' ERASER' : '') + ' at ' + Math.round(e.clientX) + ',' + Math.round(e.clientY) +
         (strokePointer !== null ? ' (stroke ' + strokePointer + ' going: ignored)' : ''));
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
       if (strokePointer !== null) return;
@@ -1186,8 +1192,8 @@
         together.forEach(function (k) { delete waiting[k]; });
         return;
       }
-      if (e.pointerType === 'pen') { begin(e.pointerId, [e.clientX, e.clientY, e.timeStamp]); return; }
-      waiting[e.pointerId] = { at: e.timeStamp, pts: [e.clientX, e.clientY, e.timeStamp] };
+      if (e.pointerType === 'pen') { begin(e.pointerId, [e.clientX, e.clientY, e.timeStamp], isEraser(e)); return; }
+      waiting[e.pointerId] = { at: e.timeStamp, pts: [e.clientX, e.clientY, e.timeStamp], eraser: isEraser(e) };
     });
     // pointerrawupdate comes as each pen sample arrives; pointermove waits
     // for the next frame (and batches the samples since). Ink drawn on the
@@ -1212,7 +1218,7 @@
           }
           w.pts.push(list[k].clientX, list[k].clientY, t);
           if (Math.abs(list[k].clientX - w.pts[0]) > PEN_MOVE_PX || Math.abs(list[k].clientY - w.pts[1]) > PEN_MOVE_PX) {
-            begin(e.pointerId, w.pts);
+            begin(e.pointerId, w.pts, w.eraser);
             break;
           }
         }
@@ -1242,7 +1248,7 @@
         // A quick tap that never moved: a dot.
         if (e.type === 'pointerup' && strokePointer === null && e.timeStamp - w.at < TAP_MS) {
           logInk('dot id=' + e.pointerId + ' (tap ' + Math.round(e.timeStamp - w.at) + ' ms)');
-          begin(e.pointerId, w.pts.slice(0, 3));
+          begin(e.pointerId, w.pts.slice(0, 3), w.eraser);
         } else {
           logInk(e.type + ' id=' + e.pointerId + ' after ' + Math.round(e.timeStamp - w.at) + ' ms: never drew');
           flushInkLogSoon();
@@ -1482,15 +1488,22 @@
   function inkCanvas() { return $('markup-ink'); }
 
   function setupMarkup() {
-    attachPen(inkCanvas(), function (x, y) {
+    attachPen(inkCanvas(), function (x, y, eraserEnd) {
       var top = window.pageYOffset;
       if (markup.noteLater) { clearTimeout(markup.noteLater); markup.noteLater = null; }
+      if (markup.erasing || eraserEnd) {
+        // An eraser stroke: no ink; marks it touches go as it passes.
+        markup.live = { erase: true, erased: [], last: { x: x, y: y + top } };
+        eraseAt(x, y + top);
+        return;
+      }
       markup.live = { top: top, pts: [x, y + top], minX: x, maxX: x, minY: y + top, maxY: y + top,
         at: Date.now(), samples: penSamples, events: penEvents, held: penHeld, recent: [] };
       inkLine({ x: x, y: y }, { x: x, y: y });
     }, function (x, y, t) {
       var s = markup.live;
       if (!s) return;
+      if (s.erase) { eraseAlong(s, x, y + window.pageYOffset); return; }
       var n = s.pts.length;
       var top = window.pageYOffset;
       // Real ink goes over the guess; the guess is replaced only every
@@ -1510,6 +1523,18 @@
       markup.live = null;
       unpredict();
       if (!s) return;
+      if (s.erase) {
+        if (!s.erased.length) return;
+        if (cancelled) {
+          // A hand the Kindle cancelled: what it erased comes back.
+          s.erased.forEach(function (gone) { markup.strokes.splice(gone.at, 0, gone.stroke); });
+          logInk('cancelled eraser: ' + s.erased.length + ' marks restored');
+          redrawInk();
+          return;
+        }
+        markup.history.push({ erased: s.erased });
+        return;
+      }
       if (cancelled) {
         // Its ink is on the screen and on the copy: draw the screen again
         // without it.
@@ -1519,6 +1544,7 @@
         return;
       }
       markup.strokes.push(s);
+      markup.history.push({ added: s });
       // After each real stroke: how the ink path ran in it (stroke count
       // included, to see whether it slows the longer the page is used).
       var ms = Date.now() - s.at;
@@ -1573,19 +1599,68 @@
     });
     $('btn-markup').addEventListener('click', startMarkup);
     $('btn-markup-cancel').addEventListener('click', stopMarkup);
+    // Undo steps back through what was drawn, erased and cleared.
     $('btn-markup-undo').addEventListener('click', function () {
-      markup.strokes.pop();
+      var last = markup.history.pop();
+      if (!last) return;
+      if (last.added) {
+        var i = markup.strokes.lastIndexOf(last.added);
+        if (i >= 0) markup.strokes.splice(i, 1);
+      } else if (last.erased) {
+        // Put back in the order they were taken out.
+        for (var k = last.erased.length - 1; k >= 0; k--) {
+          markup.strokes.splice(last.erased[k].at, 0, last.erased[k].stroke);
+        }
+      } else if (last.cleared) {
+        markup.strokes = last.cleared;
+      }
       redrawInk();
     });
     $('btn-markup-clear').addEventListener('click', function () {
+      if (!markup.strokes.length) return;
+      markup.history.push({ cleared: markup.strokes });
       markup.strokes = [];
       redrawInk();
+    });
+    $('btn-markup-eraser').addEventListener('click', function () {
+      markup.erasing = !markup.erasing;
+      $('btn-markup-eraser').className = markup.erasing ? 'btn btn-strong' : 'btn';
+      setText($('btn-markup-eraser'), markup.erasing ? 'Eraser on' : 'Eraser');
     });
     $('btn-markup-send').addEventListener('click', sendMarks);
     window.addEventListener('resize', function () { if (markup.on) { sizeInk(); redrawInk(); } });
   }
 
   function markNote(text) { setText($('markup-note'), text); }
+
+  // The eraser: a mark goes whole when the eraser passes within
+  // ERASE_PX of any of its points (page coordinates).
+  var ERASE_PX = 14;
+  function eraseAt(x, y) {
+    var s = markup.live;
+    for (var i = markup.strokes.length - 1; i >= 0; i--) {
+      var m = markup.strokes[i];
+      if (x < m.minX - ERASE_PX || x > m.maxX + ERASE_PX || y < m.minY - ERASE_PX || y > m.maxY + ERASE_PX) continue;
+      var p = m.pts;
+      for (var k = 0; k < p.length; k += 2) {
+        if (Math.abs(p[k] - x) <= ERASE_PX && Math.abs(p[k + 1] - y) <= ERASE_PX) {
+          markup.strokes.splice(i, 1);
+          s.erased.push({ at: i, stroke: m });
+          var top = window.pageYOffset;
+          redrawInk({ x: m.minX - 4, y: m.minY - top - 4, w: m.maxX - m.minX + 8, h: m.maxY - m.minY + 8 });
+          break;
+        }
+      }
+    }
+  }
+  // Along the eraser's path, a few pixels at a time, so a quick swipe
+  // misses nothing between two samples.
+  function eraseAlong(s, x, y) {
+    var dx = x - s.last.x, dy = y - s.last.y;
+    var n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / (ERASE_PX / 2)));
+    for (var i = 1; i <= n; i++) eraseAt(s.last.x + dx * i / n, s.last.y + dy * i / n);
+    s.last = { x: x, y: y };
+  }
 
   // Text below the page changes only once the pen has rested: on the
   // Kindle a repaint outside the ink holds back pen input while it runs,
@@ -1663,6 +1738,10 @@
     if (!current.readerTarget) return;
     markup.on = true;
     markup.strokes = [];
+    markup.history = [];
+    markup.erasing = false;
+    $('btn-markup-eraser').className = 'btn';
+    setText($('btn-markup-eraser'), 'Eraser');
     markup.live = null;
     markup.screen = null;
     markup.checked = false;
