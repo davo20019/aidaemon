@@ -485,6 +485,7 @@ impl ClientHost for Host {
                 mark: None,
             },
             line: "top".into(),
+            env: Vec::new(),
         }]
     }
     async fn terminal_folders(&self) -> Vec<std::path::PathBuf> {

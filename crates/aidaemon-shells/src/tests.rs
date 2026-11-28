@@ -7,6 +7,8 @@ fn text_waits_for_a_character_cut_between_reads() {
     assert_eq!(carry.push(&[b'a', e_acute[0]]), "a");
     assert_eq!(carry.push(&[e_acute[1], b'b']), "éb");
     assert_eq!(carry.push(&[0xff, b'c']), "\u{FFFD}c");
+    // A lone 8-bit CSI is a terminal's: its 7-bit form.
+    assert_eq!(carry.push(&[0x9b, b'2', b'J']), "\u{1b}[2J");
 }
 
 #[test]
@@ -150,12 +152,18 @@ mod live {
         let shells = ShellRegistry::new(ShellsConfig::default());
         let launch = Launch {
             program: "probe".into(),
-            line: "printf 'ran:%s\\n' $((20+1))".into(),
+            line: "printf 'ran:%s:%s\\n' $((20+1)) \"$PROBE_SET\"".into(),
+            env: vec![("PROBE_SET".into(), "quiet".into())],
         };
-        let first = shells
-            .open_terminal(folder.path(), Some(launch), 80, 24)
-            .unwrap();
-        let second = shells.open_terminal(folder.path(), None, 80, 24).unwrap();
+        let spec = |launch| TerminalSpec {
+            folder: folder.path().to_path_buf(),
+            shell: None,
+            launch,
+            cols: 80,
+            rows: 24,
+        };
+        let first = shells.open_terminal(spec(Some(launch))).unwrap();
+        let second = shells.open_terminal(spec(None)).unwrap();
         assert_ne!(first.id, second.id);
         assert!(first.standalone() && second.standalone());
         assert_eq!(first.program.as_deref(), Some("probe"));
@@ -163,13 +171,51 @@ mod live {
 
         let mut attached = shells.attach(&first.id).unwrap();
         let mut seen = attached.backlog.clone();
-        until(&mut attached.output, &mut seen, "ran:21").await;
+        until(&mut attached.output, &mut seen, "ran:21:quiet").await;
 
         // No conversation owns a terminal: closing one never reaches it.
         shells.close_session("");
         assert!(shells.for_session("").is_none());
         assert_eq!(shells.list().len(), 2);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ended_terminals_free_their_place_and_never_pile_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let shells = ShellRegistry::new(ShellsConfig {
+        max_shells: 1,
+        ..ShellsConfig::default()
+    });
+    let spec = || TerminalSpec {
+        folder: folder.path().to_path_buf(),
+        shell: None,
+        launch: None,
+        cols: 80,
+        rows: 24,
+    };
+    let mut changes = shells.subscribe();
+    let first = shells.open_terminal(spec()).unwrap();
+    assert_eq!(shells.open_terminal(spec()).err(), Some(ShellError::TooMany));
+    shells.write(&first.id, "exit\n").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if let Ok(ShellChange::Updated(now)) = changes.recv().await
+                && now.id == first.id
+                && !now.running()
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the terminal never ended");
+    // Its place is free; the ended one is dropped, keeping none beyond
+    // what may run.
+    let second = shells.open_terminal(spec()).unwrap();
+    assert_eq!(shells.list().len(), 1);
+    assert_eq!(shells.list()[0].id, second.id);
 }
 
 #[test]

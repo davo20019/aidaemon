@@ -1,11 +1,17 @@
-//! The PTY shell process an agent runs in, and its events.
+//! The shell an agent runs in, and its events. The shell is a terminal of
+//! the daemon's shell registry (`aidaemon-shells`), so the owner's apps list
+//! it among their terminals and may attach to it too; the bridge only turns
+//! its output into events and passes typing, sizes and its end along.
 
 use super::*;
 
+use aidaemon_shells::{Launch, ShellId, ShellRegistry, TerminalSpec};
+
 pub(crate) struct ShellProcess {
-    pub(crate) child: Box<dyn portable_pty::Child + Send + Sync>,
-    pub(crate) stdin_tx: Option<Sender<Vec<u8>>>,
-    pub(crate) master: Box<dyn MasterPty + Send>,
+    shells: ShellRegistry,
+    id: ShellId,
+    /// Forwards the terminal's output as [`ShellEvent::Output`].
+    forward: tokio::task::JoinHandle<()>,
 }
 
 #[derive(Debug)]
@@ -40,195 +46,104 @@ pub(crate) enum ShellEvent {
 }
 
 impl ShellProcess {
+    /// A new terminal running `shell` in `cwd`, named for `agent` when it
+    /// will run one; its output comes to `events_tx` as `session_id`'s.
     pub(crate) async fn spawn(
+        shells: &ShellRegistry,
         shell: &str,
         cwd: &Path,
         session_id: &str,
+        agent: Option<&str>,
         events_tx: tokio::sync::mpsc::UnboundedSender<ShellEvent>,
     ) -> anyhow::Result<Self> {
-        let pty_system = NativePtySystem::default();
-        let pair = pty_system.openpty(PtySize {
-            rows: PTY_DEFAULT_ROWS,
-            cols: PTY_DEFAULT_COLS,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
-
-        let mut cmd = CommandBuilder::new(shell);
-        if cfg!(windows) {
-            cmd.arg("-NoLogo");
-        } else {
-            cmd.arg("-i");
-        }
-        cmd.cwd(cwd);
-        // Start from a clean environment so parent process/session markers
-        // (including Claude nesting vars) cannot leak into the bridged PTY.
-        cmd.env_clear();
-        // Prevent nested Claude Code session detection when launching `claude`
-        // inside the bridged terminal shell.
-        cmd.env_remove("CLAUDECODE");
-        cmd.env_remove("CLAUDE_CODE");
-        for (k, v) in build_child_env() {
-            cmd.env(k, v);
-        }
-
-        let child = pair.slave.spawn_command(cmd)?;
-        drop(pair.slave);
-
-        let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
-
-        let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>();
-        let read_session_id = session_id.to_string();
-        std::thread::Builder::new()
-            .name("terminal-bridge-pty-reader".to_string())
-            .spawn(move || {
-                let mut buf = [0u8; 4096];
-                let mut utf8_carry = Vec::<u8>::new();
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let decoded = decode_utf8_stream_chunk(&mut utf8_carry, &buf[..n]);
-                            if decoded.is_empty() {
-                                continue;
-                            }
-                            if events_tx
-                                .send(ShellEvent::Output {
-                                    session_id: read_session_id.clone(),
-                                    data: decoded,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
+        let info = shells
+            .open_terminal(TerminalSpec {
+                folder: cwd.to_path_buf(),
+                shell: Some(shell.to_string()),
+                // The bridge types the agent's command itself, once the
+                // browser is ready for it.
+                launch: agent.map(|agent| Launch {
+                    program: agent.to_string(),
+                    line: String::new(),
+                    env: Vec::new(),
+                }),
+                cols: PTY_DEFAULT_COLS,
+                rows: PTY_DEFAULT_ROWS,
+            })
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut attached = shells
+            .attach(&info.id)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let session_id = session_id.to_string();
+        let forward = tokio::spawn(async move {
+            let output = |data: String| ShellEvent::Output {
+                session_id: session_id.clone(),
+                data,
+            };
+            if !attached.backlog.is_empty()
+                && events_tx
+                    .send(output(std::mem::take(&mut attached.backlog)))
+                    .is_err()
+            {
+                return;
+            }
+            loop {
+                match attached.output.recv().await {
+                    Ok(text) => {
+                        if events_tx.send(output(text.to_string())).is_err() {
+                            return;
                         }
-                        Err(_) => break,
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "Terminal bridge fell behind its shell's output");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
-                if !utf8_carry.is_empty() {
-                    let tail = String::from_utf8_lossy(&utf8_carry).to_string();
-                    if !tail.is_empty() {
-                        let _ = events_tx.send(ShellEvent::Output {
-                            session_id: read_session_id.clone(),
-                            data: tail,
-                        });
-                    }
-                }
-            })?;
-
-        std::thread::Builder::new()
-            .name("terminal-bridge-pty-writer".to_string())
-            .spawn(move || {
-                let mut writer = writer;
-                while let Ok(bytes) = stdin_rx.recv() {
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    if writer.write_all(&bytes).is_err() {
-                        break;
-                    }
-                    let _ = writer.flush();
-                }
-            })?;
-
+            }
+        });
         Ok(Self {
-            child,
-            stdin_tx: Some(stdin_tx),
-            master: pair.master,
+            shells: shells.clone(),
+            id: info.id,
+            forward,
         })
     }
 
     pub(crate) async fn write_stdin(&mut self, data: &str) -> anyhow::Result<()> {
-        let Some(tx) = self.stdin_tx.as_ref() else {
-            anyhow::bail!("shell stdin channel closed");
-        };
-        tx.send(data.as_bytes().to_vec())
-            .map_err(|_| anyhow::anyhow!("failed to send stdin to PTY writer"))?;
-        Ok(())
+        self.shells
+            .write(&self.id, data)
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     pub(crate) fn resize(&mut self, cols: u16, rows: u16) -> anyhow::Result<()> {
         if cols == 0 || rows == 0 {
             return Ok(());
         }
-        self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
-        Ok(())
+        self.shells
+            .resize(&self.id, cols, rows)
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     pub(crate) async fn stop(&mut self) {
-        self.stdin_tx.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.shells.close(&self.id);
+        self.forward.abort();
     }
 
+    /// Its exit code once it ended; one closed elsewhere (an app ended it)
+    /// reads as ended with -1.
     pub(crate) fn try_wait_code(&mut self) -> anyhow::Result<Option<i32>> {
-        match self.child.try_wait()? {
-            Some(status) => Ok(Some(exit_status_code(status))),
-            None => Ok(None),
-        }
+        Ok(match self.shells.get(&self.id) {
+            Some(info) => info
+                .exit_code
+                .map(|code| i32::try_from(code).unwrap_or(i32::MAX)),
+            None => Some(-1),
+        })
     }
 }
 
-pub(crate) fn decode_utf8_stream_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
-    if incoming.is_empty() {
-        return String::new();
+impl Drop for ShellProcess {
+    fn drop(&mut self) {
+        self.forward.abort();
     }
-    carry.extend_from_slice(incoming);
-    let mut out = String::new();
-    loop {
-        match std::str::from_utf8(carry.as_slice()) {
-            Ok(valid) => {
-                out.push_str(valid);
-                carry.clear();
-                break;
-            }
-            Err(err) => {
-                let valid_up_to = err.valid_up_to();
-                if valid_up_to > 0
-                    && let Ok(prefix) = std::str::from_utf8(&carry[..valid_up_to])
-                {
-                    out.push_str(prefix);
-                }
-                if let Some(error_len) = err.error_len() {
-                    let drain_to = valid_up_to.saturating_add(error_len).min(carry.len());
-                    let invalid = &carry[valid_up_to..drain_to];
-                    if invalid.len() == 1 {
-                        match invalid[0] {
-                            // C1 controls can appear in terminal streams (not UTF-8 text).
-                            // Normalize the common ones instead of printing replacement glyphs.
-                            0x9B => out.push_str("\u{001b}["),
-                            0x9D => out.push_str("\u{001b}]"),
-                            0x90 => out.push_str("\u{001b}P"),
-                            0x9C => out.push_str("\u{001b}\\"),
-                            b if (0x80..=0x9F).contains(&b) => {}
-                            _ => out.push('\u{FFFD}'),
-                        }
-                    } else {
-                        out.push('\u{FFFD}');
-                    }
-                    carry.drain(..drain_to);
-                    if carry.is_empty() {
-                        break;
-                    }
-                } else {
-                    // Incomplete UTF-8 sequence at the end. Keep trailing bytes for next read.
-                    carry.drain(..valid_up_to);
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
-
-pub(crate) fn exit_status_code(status: ExitStatus) -> i32 {
-    status.exit_code() as i32
 }
 
 pub(crate) fn build_child_env() -> Vec<(String, String)> {

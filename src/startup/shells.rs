@@ -61,10 +61,12 @@ pub(crate) async fn terminal_folders(state: &dyn StateStore) -> Vec<PathBuf> {
 }
 
 /// What a new terminal can start: the coding agents installed and ready on
-/// this computer, each as the command line that launches it (its launcher
-/// first, when it has one), typed into the terminal's shell. The agent
-/// signs in as it does in the owner's own terminal: the daemon passes it no
-/// key.
+/// this computer, each as the command line that launches it, typed into
+/// the terminal's shell. A launcher's `env NAME=value` words become the
+/// shell's variables instead, so a key never shows on screen or in the
+/// shell's history. The agent signs in as it does in the owner's own
+/// terminal: the daemon passes it no key of its own. An agent whose
+/// command cannot be typed safely is left out.
 pub(crate) async fn terminal_programs() -> Vec<aidaemon_client_gateway::TerminalProgram> {
     use aidaemon_runtime::tools::agent_mode::{self, Readiness};
     agent_mode::ensure_checked().await;
@@ -79,46 +81,82 @@ pub(crate) async fn terminal_programs() -> Vec<aidaemon_client_gateway::Terminal
                 readiness.is_usable()
             }
         })
-        .map(|info| {
-            let words: Vec<&str> = std::iter::once(info.command.as_str())
-                .chain(info.prefix.iter().map(String::as_str))
-                .collect();
-            aidaemon_client_gateway::TerminalProgram {
+        .filter_map(|info| {
+            let (env, words) = launch_words(&info.command, &info.prefix)?;
+            Some(aidaemon_client_gateway::TerminalProgram {
                 option: aidaemon_client_protocol::AgentOption {
                     name: info.agent.name().to_string(),
                     mark: info.agent.mark().map(str::to_string),
                     id: info.name,
                 },
-                line: command_line(&words),
-            }
+                line: command_line(&words)?,
+                env,
+            })
         })
         .collect()
 }
 
-/// `words` as one command line a shell reads back as the same words.
-fn command_line(words: &[&str]) -> String {
-    words
-        .iter()
-        .map(|word| quote(word))
-        .collect::<Vec<_>>()
-        .join(" ")
+/// An agent's launch as variables to set and words to type. `env` with
+/// only `NAME=value` words before the program is split; any other `env`
+/// use (its flags) is not offered. Machine format: a command line's words.
+fn launch_words<'a>(
+    command: &'a str,
+    prefix: &'a [String],
+) -> Option<(Vec<(String, String)>, Vec<&'a str>)> {
+    let is_env = std::path::Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some("env");
+    if !is_env {
+        return Some((Vec::new(), vec![command]));
+    }
+    let (program, assignments) = prefix.split_last()?;
+    let mut env = Vec::new();
+    for word in assignments {
+        let (name, value) = word.split_once('=')?;
+        let valid = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return None;
+        }
+        env.push((name.to_string(), value.to_string()));
+    }
+    Some((env, vec![program.as_str()]))
+}
+
+/// `words` as one command line a shell reads back as the same words;
+/// `None` when one cannot be typed safely.
+fn command_line(words: &[&str]) -> Option<String> {
+    Some(
+        words
+            .iter()
+            .map(|word| quote(word))
+            .collect::<Option<Vec<_>>>()?
+            .join(" "),
+    )
 }
 
 /// One word for a shell: as it is when plain, else single-quoted (POSIX).
-/// Windows' shells take it as it is, quoted with double quotes if spaced.
-fn quote(word: &str) -> String {
-    // Machine format: characters a POSIX shell reads literally in a word.
+/// Windows' shells have no quoting that stops expansion, so a word there
+/// with a quote, `%`, `!` or a line break is refused, and one with spaces
+/// is double-quoted.
+fn quote(word: &str) -> Option<String> {
+    // Machine format: characters a POSIX shell reads literally in a word
+    // (`=` only after the first, where zsh would expand it).
     let plain = !word.is_empty()
+        && !word.starts_with('=')
         && word
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c));
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@+,".contains(c));
     if plain {
-        word.to_string()
-    } else if cfg!(windows) {
-        format!("\"{word}\"")
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
+        return Some(word.to_string());
     }
+    if cfg!(windows) {
+        let unsafe_char = |c: char| matches!(c, '"' | '%' | '!' | '\n' | '\r');
+        return (!word.is_empty() && !word.chars().any(unsafe_char)).then(|| format!("\"{word}\""));
+    }
+    Some(format!("'{}'", word.replace('\'', r"'\''")))
 }
 
 #[cfg(test)]
@@ -127,12 +165,27 @@ mod tests {
 
     #[test]
     fn a_command_line_reads_back_as_its_words() {
-        assert_eq!(command_line(&["claude"]), "claude");
+        assert_eq!(command_line(&["claude"]).as_deref(), Some("claude"));
         if cfg!(not(windows)) {
             assert_eq!(
-                command_line(&["env", "NAME=a b", "it's"]),
-                r"env 'NAME=a b' 'it'\''s'"
+                command_line(&["a b", "it's", "=x", "100%"]).as_deref(),
+                Some(r"'a b' 'it'\''s' '=x' '100%'")
             );
         }
+    }
+
+    #[test]
+    fn a_launcher_s_variables_are_set_not_typed() {
+        let prefix = vec!["SYNTHETIC_KEY=sk-test-0".to_string(), "codex".to_string()];
+        let (env, words) = launch_words("/usr/bin/env", &prefix).unwrap();
+        assert_eq!(
+            env,
+            vec![("SYNTHETIC_KEY".to_string(), "sk-test-0".to_string())]
+        );
+        assert_eq!(words, vec!["codex"]);
+        // A flag of env's: not offered.
+        let flagged = vec!["-i".to_string(), "codex".to_string()];
+        assert!(launch_words("env", &flagged).is_none());
+        assert_eq!(launch_words("claude", &[]).unwrap().1, vec!["claude"]);
     }
 }

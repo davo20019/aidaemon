@@ -26,9 +26,11 @@ impl TerminalBridge {
         let session_id = self.allocate_local_relay_session_id();
         let cwd = resolve_session_cwd(cwd_hint.as_deref(), &self.cfg.default_cwd);
         let shell = ShellProcess::spawn(
+            &self.shells,
             &self.cfg.shell,
             &cwd,
             &session_id,
+            Some(&agent),
             self.shell_events_tx.clone(),
         )
         .await?;

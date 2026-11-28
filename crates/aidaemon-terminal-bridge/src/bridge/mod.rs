@@ -14,6 +14,8 @@ pub(crate) struct TerminalBridge {
     pub(crate) device_id: String,
     pub(crate) sessions: HashMap<String, ActiveSession>,
     pub(crate) host: Arc<dyn BridgeHost>,
+    /// Where its shells run: the daemon's registry, or its own.
+    pub(crate) shells: aidaemon_shells::ShellRegistry,
     pub(crate) http_client: reqwest::Client,
     pub(crate) shell_events_tx: tokio::sync::mpsc::UnboundedSender<ShellEvent>,
     pub(crate) shell_events_rx: tokio::sync::mpsc::UnboundedReceiver<ShellEvent>,
@@ -56,7 +58,11 @@ impl TerminalBridge {
             device_id = %device_id,
             "Terminal bridge initialized"
         );
+        let shells = host.shell_registry().unwrap_or_else(|| {
+            aidaemon_shells::ShellRegistry::new(aidaemon_shells::ShellsConfig::default())
+        });
         Ok(Self {
+            shells,
             cfg,
             key_material,
             device_id,

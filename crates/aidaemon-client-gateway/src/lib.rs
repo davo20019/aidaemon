@@ -115,6 +115,8 @@ pub struct TerminalProgram {
     pub option: aidaemon_client_protocol::AgentOption,
     /// Quoted already, as the owner would type it.
     pub line: String,
+    /// Variables its shell starts with (a launcher's), set, never typed.
+    pub env: Vec<(String, String)>,
 }
 
 /// What only the application knows: its sessions, their transcripts and
@@ -642,6 +644,9 @@ pub struct Caller {
     /// The caller's socket, when it declared `view_actions`: a message it
     /// sends makes it the session's view target.
     pub view_connection: Option<u64>,
+    /// It declared `terminals` (protocol 1.64): it tells the owner's own
+    /// terminals from conversations' shells.
+    pub terminals: bool,
 }
 
 impl Caller {
@@ -663,6 +668,7 @@ impl Caller {
             compact: false,
             principal: Principal::owner(),
             view_connection: None,
+            terminals: false,
         }
     }
 }
@@ -1411,6 +1417,11 @@ impl ClientGateway {
                 if !self.pairing.may_shell_now(&caller.principal) {
                     state.shells.clear();
                 }
+                // An app that does not know terminals would take one for a
+                // conversation's shell.
+                if !caller.terminals {
+                    state.shells.retain(|shell| !shell.session_id.is_empty());
+                }
                 Ok(CommandResult::Snapshot { seq, state })
             }
             Command::GetSystem => match self.host.system().await {
@@ -1930,6 +1941,7 @@ impl ClientGateway {
                         Some(aidaemon_shells::Launch {
                             program: found.option.id,
                             line: found.line,
+                            env: found.env,
                         })
                     }
                 };

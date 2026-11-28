@@ -6,5 +6,6 @@ mod connection;
 mod hello;
 mod replay;
 mod review;
+mod shell;
 mod stdin;
 mod uploads;

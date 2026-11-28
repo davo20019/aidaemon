@@ -423,9 +423,11 @@ impl TerminalBridge {
         );
 
         let shell = match ShellProcess::spawn(
+            &self.shells,
             &self.cfg.shell,
             &cwd,
             relay_session_id,
+            requested_agent.as_deref(),
             self.shell_events_tx.clone(),
         )
         .await

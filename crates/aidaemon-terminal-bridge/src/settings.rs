@@ -90,6 +90,12 @@ pub struct AttachHandoff {
 /// session records shared with the host's Telegram `/agent` command.
 #[async_trait::async_trait]
 pub trait BridgeHost: Send + Sync {
+    /// The daemon's shell registry: the bridge's shells are its terminals,
+    /// so the owner's apps see and may attach to them. `None`: the bridge
+    /// keeps a registry of its own.
+    fn shell_registry(&self) -> Option<aidaemon_shells::ShellRegistry> {
+        None
+    }
     /// Bots added at runtime; their Telegram tokens can mint a connect token.
     async fn runtime_bots(&self) -> anyhow::Result<Vec<RuntimeBot>>;
     /// Creates a handoff code for `relay_session_id`.

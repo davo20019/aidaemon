@@ -60,7 +60,10 @@ impl LocalAgentStart for BridgeLocalStart {
 pub fn spawn_if_configured(config: &AppConfig, state: Arc<dyn StateStore>) -> bool {
     aidaemon_terminal_bridge::spawn_if_configured(
         bridge_settings(config),
-        Arc::new(StateBridgeHost { state }),
+        Arc::new(StateBridgeHost {
+            state,
+            shells: super::shells::registry(config),
+        }),
         crate::config::shared_secret_store(),
     )
 }
@@ -138,6 +141,9 @@ fn resolve_daemon_bot_tokens(config: &AppConfig) -> Vec<String> {
 /// The bridge's host on the daemon's state store.
 struct StateBridgeHost {
     state: Arc<dyn StateStore>,
+    /// The daemon's one shell registry: Telegram's agent sessions are the
+    /// owner's terminals in the apps too.
+    shells: aidaemon_shells::ShellRegistry,
 }
 
 #[cfg(feature = "terminal-bridge")]
@@ -152,6 +158,10 @@ fn attach_handoff(handoff: TerminalAttachHandoff) -> AttachHandoff {
 #[cfg(feature = "terminal-bridge")]
 #[async_trait]
 impl BridgeHost for StateBridgeHost {
+    fn shell_registry(&self) -> Option<aidaemon_shells::ShellRegistry> {
+        Some(self.shells.clone())
+    }
+
     async fn runtime_bots(&self) -> anyhow::Result<Vec<RuntimeBot>> {
         Ok(self
             .state

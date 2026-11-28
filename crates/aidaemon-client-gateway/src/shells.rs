@@ -24,7 +24,9 @@ use aidaemon_client_protocol::shell::{MAX_CLIENT_MESSAGE, ShellClientMessage, Sh
 use aidaemon_client_protocol::{
     self as wire, CommandResult, ErrorCode, Event, ProtocolError, ShellTransport,
 };
-use aidaemon_shells::{Launch, ShellChange, ShellError, ShellId, ShellInfo, ShellRegistry};
+use aidaemon_shells::{
+    Launch, ShellChange, ShellError, ShellId, ShellInfo, ShellRegistry, TerminalSpec,
+};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, State};
 use axum::response::Response;
@@ -47,6 +49,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// The most output one message carries when the shell writes faster than
 /// the socket sends.
 const MAX_OUTPUT_MESSAGE: usize = 64 * 1024;
+/// Unused tickets a shell keeps at most (one per terminal opening it).
+const TICKETS_PER_SHELL: usize = 8;
 /// The device id the owner's local token acts as.
 const LOCAL_DEVICE: &str = "local";
 
@@ -143,7 +147,13 @@ impl ShellDesk {
     ) -> Result<CommandResult, ProtocolError> {
         let shell = self
             .registry
-            .open_terminal(folder, launch, cols, rows)
+            .open_terminal(TerminalSpec {
+                folder: folder.to_path_buf(),
+                shell: None,
+                launch,
+                cols,
+                rows,
+            })
             .map_err(refusal)?;
         Ok(self.opened(principal, shell, "Terminal opened from an app"))
     }
@@ -170,7 +180,19 @@ impl ShellDesk {
     /// `shell_opened` for `shell`, with a fresh ticket for its socket.
     fn opened(&self, principal: &Principal, shell: ShellInfo, what: &str) -> CommandResult {
         let ticket = format!("tkt_{}", uuid::Uuid::new_v4().simple());
-        lock(&self.tickets).push(Ticket {
+        let mut tickets = lock(&self.tickets);
+        // Unused ones go when they expire, and a shell keeps only its
+        // latest few: asking again and again never grows the list.
+        let now = Instant::now();
+        tickets.retain(|t| t.expires > now);
+        let id = shell.id.to_string();
+        let mine = tickets.iter().filter(|t| t.shell_id == id).count();
+        if mine >= TICKETS_PER_SHELL
+            && let Some(oldest) = tickets.iter().position(|t| t.shell_id == id)
+        {
+            tickets.remove(oldest);
+        }
+        tickets.push(Ticket {
             hash: sha(&ticket),
             shell_id: shell.id.to_string(),
             expires: Instant::now() + TICKET_TTL,

@@ -15,6 +15,9 @@ stability promise.
 ### Added
 - `aidaemon-client-protocol` 1.64: the owner's own terminals, tied to no conversation: `Command::OpenTerminal`, `Command::AttachShell`, `Command::GetTerminalOptions` and `CommandResult::TerminalOptions`, `ShellInfo::program`, `Capability::Terminals`.
 - `aidaemon-shells`: `ShellRegistry::open_terminal` and `Launch` (a program typed into the terminal's login shell); `ShellInfo::program` and `ShellInfo::standalone`.
+- `aidaemon-terminal-bridge`: the bridge's shells are terminals of `aidaemon-shells` (`BridgeHost::shell_registry`; the daemon passes its own), so Telegram `/agent` sessions are the owner's terminals in the apps too; its own PTY code and the `portable-pty` dependency are gone.
+- `aidaemon-shells`: `TerminalSpec` (a terminal's folder, shell, launch and size), `Launch::env` (variables set, never typed); only running shells count toward `max_shells`, and ended terminals beyond it are dropped, oldest first; a lone 8-bit C1 control reads as its 7-bit form; the owner's terminals keep `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `EDITOR` and `VISUAL`.
+- `aidaemon-client-gateway`: `Caller::terminals`; `get_snapshot` leaves terminals out for an app that does not declare them; unused shell tickets are pruned on every opening and capped per shell; `TerminalProgram::env`.
 - `aidaemon-client-core`: `State::terminals`, `Client::open_terminal`, `attach_terminal`, `close_terminal`, `refresh_terminal_options`, `Client::terminal_options` and `NEW_TERMINAL`.
 - `aidaemon-client-gateway`: `ClientHost::terminal_programs` and `ClientHost::terminal_folders`, `TerminalProgram`; terminals' events go to apps that declare `terminals`.
 - `aidaemon-client-protocol` 1.59: `Command::DeleteSession` and the durable `Event::SessionDeleted`, sent when a conversation is deleted or wiped; `aidaemon-client-core` drops it (`Client::delete_session`, `Client::can_delete_sessions`).

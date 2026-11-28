@@ -65,6 +65,18 @@ const KEPT_VARIABLES: &[&str] = &[
     "TMP",
 ];
 
+/// What the owner's own terminals keep besides [`KEPT_VARIABLES`]: their
+/// desktop session's agents and editor, as their own terminal has them
+/// (`git` over SSH, signing). A conversation's shell, which the agent may
+/// type into, never gets these.
+const OWNER_VARIABLES: &[&str] = &[
+    "SSH_AUTH_SOCK",
+    "GPG_AGENT_INFO",
+    "XDG_RUNTIME_DIR",
+    "EDITOR",
+    "VISUAL",
+];
+
 /// How shells behave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellsConfig {
@@ -147,13 +159,32 @@ impl ShellInfo {
     }
 }
 
-/// What a new terminal starts in its login shell.
+/// What a new terminal starts in its shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     /// What the terminal says it runs (an agent's id).
     pub program: String,
     /// The command line, typed into the shell as it is: quoted already.
+    /// Empty: nothing is typed (the opener types it itself, later).
     pub line: String,
+    /// Variables the shell starts with for it (a launcher's `env NAME=…`):
+    /// set, never typed, so a value never shows on screen, in what an
+    /// attaching app replays, or in the shell's history.
+    pub env: Vec<(String, String)>,
+}
+
+/// A new terminal of the owner's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalSpec {
+    /// The folder it starts in.
+    pub folder: PathBuf,
+    /// The shell program (started interactive); `None`: the owner's login
+    /// shell.
+    pub shell: Option<String>,
+    /// What it starts in the shell.
+    pub launch: Option<Launch>,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// What changed among the shells.
@@ -261,7 +292,16 @@ impl Utf8Carry {
                     out.push_str(std::str::from_utf8(good).unwrap_or_default());
                     match error.error_len() {
                         Some(bad) => {
-                            out.push('\u{FFFD}');
+                            // A lone C1 control (8-bit CSI, OSC, DCS, ST)
+                            // is a terminal's, not text: its 7-bit form.
+                            match after[..bad] {
+                                [0x9B] => out.push_str("\u{1b}["),
+                                [0x9D] => out.push_str("\u{1b}]"),
+                                [0x90] => out.push_str("\u{1b}P"),
+                                [0x9C] => out.push_str("\u{1b}\\"),
+                                [b] if (0x80..=0x9F).contains(&b) => {}
+                                _ => out.push('\u{FFFD}'),
+                            }
                             rest = &after[bad..];
                         }
                         // Cut short: the rest comes with the next read.
@@ -401,19 +441,20 @@ impl ShellRegistry {
         self.start(session_id, None, folder, cols, rows)
     }
 
-    /// A new terminal of the owner's own in `folder`: their login shell,
-    /// with `launch` typed into it when given.
-    pub fn open_terminal(
-        &self,
-        folder: &Path,
-        launch: Option<Launch>,
-        cols: u16,
-        rows: u16,
-    ) -> Result<ShellInfo, ShellError> {
+    /// A new terminal of the owner's own: their shell in its folder, with
+    /// its launch line typed into it when there is one.
+    pub fn open_terminal(&self, spec: TerminalSpec) -> Result<ShellInfo, ShellError> {
         if !self.enabled() {
             return Err(ShellError::Disabled);
         }
-        self.start("", launch, folder, cols, rows)
+        let TerminalSpec {
+            folder,
+            shell,
+            launch,
+            cols,
+            rows,
+        } = spec;
+        self.start_with("", shell.as_deref(), launch, &folder, cols, rows)
     }
 
     fn start(
@@ -424,18 +465,35 @@ impl ShellRegistry {
         cols: u16,
         rows: u16,
     ) -> Result<ShellInfo, ShellError> {
+        self.start_with(session_id, None, launch, folder, cols, rows)
+    }
+
+    fn start_with(
+        &self,
+        session_id: &str,
+        program: Option<&str>,
+        launch: Option<Launch>,
+        folder: &Path,
+        cols: u16,
+        rows: u16,
+    ) -> Result<ShellInfo, ShellError> {
         if !folder.is_dir() {
             return Err(ShellError::NoFolder);
         }
-        let running = lock(&self.inner.shells).len();
+        // Only running shells count: ended ones hold no process.
+        let running = lock(&self.inner.shells)
+            .values()
+            .filter(|s| lock(&s.info).running())
+            .count();
         if running >= self.inner.config.max_shells {
             return Err(ShellError::TooMany);
         }
+        self.forget_ended_terminals();
         let (cols, rows) = (cols.clamp(2, 1000), rows.clamp(1, 500));
-        let shell = self.spawn(session_id, launch.as_ref(), folder, cols, rows)?;
+        let shell = self.spawn(session_id, program, launch.as_ref(), folder, cols, rows)?;
         let info = lock(&shell.info).clone();
         lock(&self.inner.shells).insert(info.id.clone(), shell.clone());
-        if let Some(launch) = &launch {
+        if let Some(launch) = launch.as_ref().filter(|l| !l.line.is_empty()) {
             // Typed as the owner would: the shell reads it once it is up.
             let mut writer = lock(&shell.writer);
             let typed = writer
@@ -457,6 +515,7 @@ impl ShellRegistry {
     fn spawn(
         &self,
         session_id: &str,
+        program: Option<&str>,
         launch: Option<&Launch>,
         folder: &Path,
         cols: u16,
@@ -474,13 +533,29 @@ impl ShellRegistry {
                 pixel_height: 0,
             })
             .map_err(|e| failed("opening a terminal", &e))?;
-        // The owner's login shell (from the account, or `$SHELL`).
-        let mut command = CommandBuilder::new_default_prog();
+        // The owner's login shell (from the account, or `$SHELL`), or the
+        // shell asked for, interactive.
+        let mut command = match program {
+            None => CommandBuilder::new_default_prog(),
+            Some(program) => {
+                let mut command = CommandBuilder::new(program);
+                command.arg(if cfg!(windows) { "-NoLogo" } else { "-i" });
+                command
+            }
+        };
         command.env_clear();
-        for key in KEPT_VARIABLES {
+        let owners = if session_id.is_empty() {
+            OWNER_VARIABLES
+        } else {
+            &[]
+        };
+        for key in KEPT_VARIABLES.iter().chain(owners) {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
+        }
+        for (key, value) in launch.map(|l| l.env.as_slice()).unwrap_or_default() {
+            command.env(key, value);
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -714,6 +789,25 @@ impl ShellRegistry {
         // own terminals never go with one.
         if let Some(info) = self.for_session(session_id) {
             let _ = self.close(&info.id);
+        }
+    }
+
+    /// Ended terminals stay listed (with what they wrote) until the owner
+    /// removes them, but no more of them than shells may run: the oldest
+    /// to end goes first.
+    fn forget_ended_terminals(&self) {
+        let mut ended: Vec<(u64, ShellId)> = lock(&self.inner.shells)
+            .values()
+            .map(|s| lock(&s.info).clone())
+            .filter(|i| i.standalone() && !i.running())
+            .map(|i| (i.last_output_ms, i.id))
+            .collect();
+        let keep = self.inner.config.max_shells.saturating_sub(1);
+        if ended.len() > keep {
+            ended.sort();
+            for (_, id) in ended.drain(..ended.len() - keep) {
+                self.forget(&id);
+            }
         }
     }
 

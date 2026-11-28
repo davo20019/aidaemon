@@ -369,6 +369,7 @@ fn caller_of(
         device,
         principal,
         view_connection: None,
+        terminals: capabilities.contains(&Capability::Terminals),
     }
 }
 

@@ -32,21 +32,3 @@ fn test_normalize_stdin_for_pty_preserves_non_control_backslashes() {
 fn test_normalize_stdin_for_pty_preserves_non_ascii_hex_escapes() {
     assert_eq!(normalize_stdin_for_pty("\\x80"), "\\x80");
 }
-
-#[test]
-fn test_decode_utf8_stream_chunk_preserves_split_multibyte_chars() {
-    let mut carry = Vec::new();
-    let part1 = decode_utf8_stream_chunk(&mut carry, &[0xE2, 0x94]);
-    assert!(part1.is_empty());
-    let part2 = decode_utf8_stream_chunk(&mut carry, &[0x80, b'\n']);
-    assert_eq!(part2, "─\n");
-    assert!(carry.is_empty());
-}
-
-#[test]
-fn test_decode_utf8_stream_chunk_normalizes_c1_csi() {
-    let mut carry = Vec::new();
-    let out = decode_utf8_stream_chunk(&mut carry, &[0x9B, b'3', b'1', b'm']);
-    assert_eq!(out, "\u{001b}[31m");
-    assert!(carry.is_empty());
-}
