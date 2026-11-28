@@ -1365,7 +1365,9 @@
       if (!s) return;
       var n = s.pts.length;
       var top = window.pageYOffset;
-      unpredict();
+      // Real ink goes over the guess; the guess is replaced only every
+      // PREDICT_EVERY_MS (erasing and redrawing it at each update cost the
+      // Kindle a third of its updates).
       // The last ~50 ms of samples, for the long prediction's speed.
       s.recent.push(x, y, t);
       while (s.recent.length > 3 && t - s.recent[2] > 50) s.recent.splice(0, 3);
@@ -1396,6 +1398,10 @@
       }
     }, function (ahead) {
       if (inkPredict === 'off' || !markup.live) return;
+      var now = performance.now();
+      if (markup.predicted && now - markup.predictedAt < PREDICT_EVERY_MS) return;
+      unpredict();
+      markup.predictedAt = now;
       if (leadMs()) ahead = carryOn(markup.live.recent, leadMs());
       if (!ahead.length) return;
       // From the last real sample along the predicted points, no further
@@ -1450,6 +1456,7 @@
   // Real ink goes on the screen and on its copy (the copy has no predicted
   // ink, so a wrong guess is erased by putting the copy back over it).
   var PREDICT_REACH = 40;
+  var PREDICT_EVERY_MS = 30;
 
   // Where the pen will be `lead` ms from its last sample if it keeps its
   // speed and turn: velocity from the newest and oldest of the recent
