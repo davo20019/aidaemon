@@ -186,6 +186,21 @@ pub fn interactive_terminal(
         lit.set(true);
         on_event(&nsh_base::TerminalEvent::Data(data.clone()));
     };
+    // On a phone the keyboard coming and going would resize the terminal
+    // every time, and a program redraws for each size (Claude Code's
+    // redraw, made for the old size, lands in the wrong rows). The terminal
+    // keeps the tallest height its box had at this width instead, shown
+    // from its bottom (the cursor's and the input's end) while the
+    // keyboard takes the rest; a new width (the phone turned) starts over.
+    let tall = signal((0.0f32, 0.0f32));
+    let fit = move |b: &Bounds<Points>| {
+        let (w, h) = (b.size.width.0, b.size.height.0);
+        let (width, height) = tall.get_untracked();
+        if (w - width).abs() > 0.5 || h > height + 0.5 {
+            tall.set((w, h));
+        }
+    };
+    let held = super::touch();
     view()
         .flex_1()
         .w_full()
@@ -195,9 +210,16 @@ pub fn interactive_terminal(
         .bg(colors::INSET)
         .px_2()
         .py_1()
+        .overflow_hidden()
+        .justify_end()
+        .on_layout(move |b: &Bounds<Points>| {
+            if held {
+                fit(b)
+            }
+        })
         .child(
             terminal()
-                .font_family(SharedString::from(MONO))
+                .font_family(super::face::mono)
                 .font_size(px(type_scale::SM))
                 .line_height(px(18.0))
                 .scrollback(10_000)
@@ -208,7 +230,14 @@ pub fn interactive_terminal(
                 .on_data(on_data)
                 .on_resize(move |event: &nsh_base::TerminalEvent| on_resize(event))
                 .component_ref(&term)
-                .size_full(),
+                .w_full()
+                .when(held, |t| {
+                    t.flex_shrink_0().h(move || {
+                        // The content box: the padding (py_1) off.
+                        px((tall.get().1 - 8.0).max(0.0))
+                    })
+                })
+                .when(!held, |t| t.flex_1()),
         )
 }
 
