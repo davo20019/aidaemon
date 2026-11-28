@@ -50,7 +50,10 @@ instead of blocking. When a tool schema or the core API changes on purpose,
 update its snapshot in the same commit:
 `UPDATE_TOOL_GOLDENS=1 cargo test --all-features --lib catalog_` and
 `scripts/check-core-api.sh --bless`. Tests must not assume the host's time
-zone (CI runs on UTC), a fast shell (Windows) or a Unix-only command.
+zone (CI runs on UTC), a fast shell (Windows) or a Unix-only command, nor
+an installed outside CLI (use a fake script on `PATH`), nor a library's text
+format for floats or dates (format them explicitly; SQLite 3.54 changed how
+REAL prints).
 
 For CI parity on broad changes also run `cargo test --all-features`,
 `cargo test --lib harness_eval --all-features` and
@@ -80,9 +83,15 @@ and targeted patches. When unrelated files are modified, leave them alone.
 ## Releases
 
 The next release has an integration branch, `release/X.Y.Z` (now
-`release/0.26.1`): feature branches start from it and their pull requests
+`release/0.26.2`): feature branches start from it and their pull requests
 target it (CI runs on `release/**`), and it merges to `master` when the
 release is ready. Do not push feature work straight to `master`.
+
+Before choosing the version, run `scripts/check-semver.sh` (CI's semver
+job): a breaking change in a public-contract crate, even a new pub struct
+field, needs a minor bump, not a patch. Then build and test the release
+commit from a clean `git worktree`, never only the working tree: committed
+history has failed to build while the tree, with uncommitted work, did.
 
 Bump `Cargo.toml`, add a Keep a Changelog entry to `CHANGELOG.md`, run the
 pre-commit checklist, commit everything including `Cargo.lock` and push to
@@ -93,6 +102,13 @@ release and publishes the crates in `scripts/publish-order.py` order (CI's
 each from its package on master, so a release never meets an unbuilt one).
 `cargo publish` packages only git-tracked files: never use `--allow-dirty`;
 inspect size problems with `cargo package --list`.
+Every crate under `crates/` is published: no `publish = false`, and each
+needs `description`, `license` and `repository`.
+
+After the release is out: check crates.io shows the version; redeploy the
+bridge if `crates/aidaemon-bridge*` changed (`deploy/README.md`); deploy
+docs.aidaemon.ai (its updates page) and bump `FALLBACK_RELEASE` on
+aidaemon.ai, both with a local `npx wrangler deploy` in their own repos.
 
 ## Project Map
 
