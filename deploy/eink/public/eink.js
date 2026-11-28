@@ -1357,6 +1357,7 @@
   function setupMarkup() {
     attachPen(inkCanvas(), function (x, y) {
       var top = window.pageYOffset;
+      if (markup.noteLater) { clearTimeout(markup.noteLater); markup.noteLater = null; }
       markup.live = { top: top, pts: [x, y + top], minX: x, maxX: x, minY: y + top, maxY: y + top,
         at: Date.now(), samples: penSamples, events: penEvents, held: penHeld, recent: [] };
       inkLine({ x: x, y: y }, { x: x, y: y });
@@ -1394,9 +1395,9 @@
           Math.round(events * 1000 / ms) + ' updates/s \u00b7 held ' + Math.round((penHeld - s.held) / events) +
           ' ms \u00b7 raw ' + (penRaw ? 'on' : 'off') +
           ' \u00b7 low-latency ' + (lowLatency(inkCanvas()) ? 'on' : 'off');
-        showInkCheck();
+        noteWhenIdle(showInkCheck);
       } else if (!markup.checked) {
-        markNote('');
+        noteWhenIdle(function () { markNote(''); });
       }
     }, function (ahead) {
       if (inkPredict === 'off' || !markup.live) return;
@@ -1450,6 +1451,18 @@
   }
 
   function markNote(text) { setText($('markup-note'), text); }
+
+  // Text below the page changes only once the pen has rested: on the
+  // Kindle a repaint outside the ink holds back pen input while it runs,
+  // so a stroke started during it arrives in a few late batches.
+  var NOTE_IDLE_MS = 1500;
+  function noteWhenIdle(fn) {
+    if (markup.noteLater) clearTimeout(markup.noteLater);
+    markup.noteLater = setTimeout(function () {
+      markup.noteLater = null;
+      if (markup.on && !markup.live) fn();
+    }, NOTE_IDLE_MS);
+  }
 
   function showInkCheck() {
     markNote(markup.check + ' \u00b7 predict ' + (leadMs() ? inkPredict + ' ms' : inkPredict) + ' (tap to switch)');
