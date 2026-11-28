@@ -197,7 +197,10 @@ async fn ended_terminals_free_their_place_and_never_pile_up() {
     };
     let mut changes = shells.subscribe();
     let first = shells.open_terminal(spec()).unwrap();
-    assert_eq!(shells.open_terminal(spec()).err(), Some(ShellError::TooMany));
+    assert_eq!(
+        shells.open_terminal(spec()).err(),
+        Some(ShellError::TooMany)
+    );
     shells.write(&first.id, "exit\n").unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
