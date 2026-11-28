@@ -45,4 +45,20 @@ async fn a_bridge_shell_is_a_terminal_of_the_shared_registry() {
     // An app ends it: the bridge reads it as ended.
     shells.close(&listed[0].id).unwrap();
     assert_eq!(shell.try_wait_code().unwrap(), Some(-1));
+
+    // A bridge that goes away takes its shell with it.
+    let (events_tx, _events) = tokio::sync::mpsc::unbounded_channel();
+    let other = ShellProcess::spawn(
+        &shells,
+        "/bin/sh",
+        folder.path(),
+        "relay-2",
+        None,
+        events_tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(shells.list().len(), 1);
+    drop(other);
+    assert!(shells.list().is_empty());
 }

@@ -140,8 +140,11 @@ impl ShellProcess {
     }
 }
 
+/// A bridge that goes away takes its shells with it: the shared registry
+/// would otherwise keep them running, listed and typeable.
 impl Drop for ShellProcess {
     fn drop(&mut self) {
+        let _ = self.shells.close(&self.id);
         self.forward.abort();
     }
 }

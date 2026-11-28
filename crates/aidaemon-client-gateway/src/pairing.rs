@@ -694,7 +694,13 @@ impl Pairing {
         let scopes = if request.scopes.is_empty() {
             default_scopes(Some(request.device_kind))
         } else {
-            request.scopes.clone()
+            // `terminal` is an e-ink reader's grant alone, given later.
+            request
+                .scopes
+                .iter()
+                .copied()
+                .filter(|scope| *scope != Scope::Terminal)
+                .collect()
         };
         let redeemed = self
             .log
