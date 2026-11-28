@@ -31,9 +31,11 @@ fn shell_view(store: Store, session: String) -> View {
                 .text_color(colors::MUTED),
         );
     }
+    // Ctrl on the phone's key bar: the next letter goes as its control key.
+    let ctrl = signal(false);
     let live = live_terminal(
         store,
-        None,
+        Some(ctrl),
         Rc::new({
             let session = session.clone();
             move |cols, rows, sink| store.attach_shell(&session, cols, rows, sink)
@@ -132,7 +134,7 @@ fn shell_view(store: Store, session: String) -> View {
             "The conversation's terminal",
         ))
         .child(when(ui::touch, move || {
-            touch_typing(store, None, Typed::new())
+            super::terminals::key_bar(store, ctrl)
         }))
 }
 
@@ -235,117 +237,6 @@ pub(crate) fn live_terminal(
     }
 }
 
-/// What the phone typing field holds: what it sent and what it shows,
-/// both starting with [`MARK`].
-#[derive(Clone, Copy)]
-pub(crate) struct Typed {
-    sent: Signal<String>,
-    shown: Signal<String>,
-    composing: Signal<bool>,
-}
-
-/// An invisible character the field always starts with, so the phone
-/// keyboard's Backspace changes the field (and is sent) even when nothing
-/// else is in it: an empty field reports no change for it.
-const MARK: char = '\u{200B}';
-
-/// A field this long (in characters) starts afresh after a space, so it
-/// never holds much: a field that keeps everything can resend it all.
-const KEEP: usize = 32;
-
-impl Typed {
-    pub(crate) fn new() -> Self {
-        Self {
-            sent: signal(MARK.to_string()),
-            shown: signal(MARK.to_string()),
-            composing: signal(false),
-        }
-    }
-
-    /// Starts the field afresh (after Enter, a control key, Escape), unless
-    /// an input method is mid-word, which a reset would break.
-    pub(crate) fn reset(self) {
-        if self.composing.get_untracked() {
-            return;
-        }
-        self.sent.set(MARK.to_string());
-        self.shown.set(MARK.to_string());
-    }
-}
-
-/// What turns `before` into `now` in a terminal: a Backspace per character
-/// removed after their common start, then the new text.
-fn typed_change(before: &str, now: &str) -> String {
-    let common = before
-        .chars()
-        .zip(now.chars())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let gone = before.chars().count() - common;
-    let fresh: String = now.chars().skip(common).filter(|c| *c != MARK).collect();
-    format!("{}{fresh}", "\u{7f}".repeat(gone))
-}
-
-/// A field for typing into a shell on a phone (a phone's browser raises
-/// its keyboard only for a field the user taps): each change goes at once,
-/// deletions as Backspace, Return as Enter.
-pub(crate) fn touch_typing(store: Store, ctrl: Option<Signal<bool>>, typed: Typed) -> View {
-    let Typed {
-        sent,
-        shown,
-        composing,
-    } = typed;
-    let on_change = move |now: &str| {
-        let before = sent.get_untracked();
-        let held = ctrl.is_some_and(|c| c.get_untracked());
-        if held
-            && let Some(ctrl) = ctrl
-            && let Some(added) = now.strip_prefix(before.as_str())
-            && !added.is_empty()
-        {
-            ctrl.set(false);
-            store.shell_input(&control_key(added));
-            // A control key is not text: the field starts afresh.
-            shown.set(before);
-            typed.reset();
-            return;
-        }
-        let change = typed_change(&before, now);
-        if !change.is_empty() {
-            store.shell_input(&change);
-        }
-        sent.set(now.to_owned());
-        shown.set(now.to_owned());
-        // The mark was deleted (Backspace on an empty field), or the field
-        // grew long at a word's end: start afresh.
-        let long = now.ends_with(' ') && now.chars().count() > KEEP;
-        if !now.starts_with(MARK) || long {
-            typed.reset();
-        }
-    };
-    view().px_2().pt_1().child(
-        ui::field("Type here", shown)
-            .on_change(on_change)
-            .on_submit(move |_: &str| {
-                store.shell_input("\r");
-                typed.reset();
-            })
-            .on_composition_change(move |c: &nsh_core::element::Composition| {
-                composing.set(c.composing);
-            })
-            // The caret stays at the end: typing elsewhere in the field
-            // would not be where the shell's cursor is.
-            .selected_range(move || {
-                let end = shown.get().encode_utf16().count() as u32;
-                (end, end)
-            })
-            .auto_correct(false)
-            .auto_capitalize(nsh_core::element::AutoCapitalize::None)
-            .font_family(ui::theme::MONO)
-            .label("Type into the terminal"),
-    )
-}
-
 /// `data` as its control key when it is one letter (Ctrl+C is ETX);
 /// anything else as it is.
 pub(crate) fn control_key(data: &str) -> String {
@@ -360,7 +251,7 @@ pub(crate) fn control_key(data: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MARK, control_key, typed_change};
+    use super::control_key;
 
     #[test]
     fn a_letter_with_ctrl_is_its_control_key() {
@@ -368,19 +259,5 @@ mod tests {
         assert_eq!(control_key("D"), "\u{4}");
         assert_eq!(control_key("["), "\u{1b}");
         assert_eq!(control_key("ab"), "ab");
-    }
-
-    #[test]
-    fn the_field_sends_what_changed() {
-        let m = MARK.to_string();
-        // Typed at the end.
-        assert_eq!(typed_change(&m, &format!("{m}ls")), "ls");
-        // Backspace on an empty field deletes the mark: one Backspace.
-        assert_eq!(typed_change(&m, ""), "\u{7f}");
-        // An autocorrection: Backspace over the old word, then the new.
-        assert_eq!(
-            typed_change(&format!("{m}teh"), &format!("{m}the")),
-            "\u{7f}\u{7f}he"
-        );
     }
 }

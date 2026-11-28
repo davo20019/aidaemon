@@ -766,3 +766,23 @@ export function watchEndPull(testId, onPull) {
   document.addEventListener("touchend", end, { capture: true });
   document.addEventListener("touchcancel", end, { capture: true });
 }
+
+// A tap that focuses an input from its handler (the terminal's: tapping it
+// focuses its keyboard input, an input no finger reaches, which a
+// `pointer-events: none` marks) loses the focus again on a phone: after the
+// touch the browser sends a compatibility mousedown, whose default moves the
+// focus to what was tapped, and the keyboard closes as it opens. While that
+// input has the focus, a tap's mousedown keeps it: on the terminal, or on
+// the key bar under it. A tap on another text field still takes the focus.
+{
+  let touched = 0;
+  document.addEventListener("touchend", () => { touched = performance.now(); }, { capture: true, passive: true });
+  document.addEventListener("mousedown", (e) => {
+    if (performance.now() - touched > 1000) return;
+    const focused = document.activeElement;
+    const typing = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement;
+    if (!typing || getComputedStyle(focused).pointerEvents !== "none") return;
+    const field = e.target instanceof Element && e.target.closest("input, textarea, [contenteditable]");
+    if (!field) e.preventDefault();
+  }, { capture: true });
+}

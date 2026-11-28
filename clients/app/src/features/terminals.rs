@@ -485,24 +485,19 @@ pub fn page(store: Store) -> View {
             "Terminal",
         ))
         .child(when(ui::touch, move || {
-            let typed = super::terminal::Typed::new();
-            view()
-                .child(super::terminal::touch_typing(store, Some(ctrl), typed))
-                .child(key_bar(store, ctrl, typed))
+            // Typing goes into the terminal itself (tapping it raises the
+            // keyboard); the bar has the keys a phone keyboard lacks.
+            key_bar(store, ctrl)
         }))
 }
 
 /// The keys a phone keyboard lacks, over it in two rows: Esc, Tab,
 /// Shift+Tab (a coding agent's mode switch), Ctrl (held for the next
-/// letter), Ctrl+C; the arrows, Backspace and Enter. A key that ends a
-/// line or interrupts starts the typing field afresh.
-fn key_bar(store: Store, ctrl: Signal<bool>, typed: super::terminal::Typed) -> View {
+/// letter), Ctrl+C; the arrows, Backspace and Enter.
+pub(crate) fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
     let key = move |label: &'static str, name: &'static str, send: &'static str| {
         btn(label, Variant::Secondary, Size::Sm, move || {
-            store.shell_input(send);
-            if matches!(send, "\r" | "\x1b" | "\x03") {
-                typed.reset();
-            }
+            store.shell_input(send)
         })
         .flex_1()
         .accessibility_label(name)
