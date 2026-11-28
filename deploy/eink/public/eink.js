@@ -240,7 +240,8 @@
     $('tabs').style.display = view === 'pair' ? 'none' : 'flex';
     var tabs = document.querySelectorAll('.tab');
     for (var j = 0; j < tabs.length; j++) {
-      tabs[j].className = tabs[j].getAttribute('data-view') === tabFor(view) ? 'tab active' : 'tab';
+      var hidden = tabs[j].classList.contains('hidden') ? ' hidden' : '';
+      tabs[j].className = (tabs[j].getAttribute('data-view') === tabFor(view) ? 'tab active' : 'tab') + hidden;
       tabs[j].setAttribute('aria-selected', tabs[j].getAttribute('data-view') === tabFor(view) ? 'true' : 'false');
     }
     window.scrollTo(0, 0);
@@ -321,7 +322,10 @@
     // Terminals only for a reader the owner allowed them (never assumed
     // before a sign-in says so).
     var terminals = !!deviceScopes && deviceScopes.indexOf('terminal') >= 0;
-    $('tab-terminal').style.display = terminals ? '' : 'none';
+    // A class, not an inline style: the page's content policy allows
+    // styles from its stylesheet only, so an inline style attribute is
+    // ignored (and the tab showed until a sign-in hid it).
+    $('tab-terminal').classList.toggle('hidden', !terminals);
     var canChat = hasScope('chat');
     var newBtnCls = canChat ? 'btn btn-strong' : 'btn btn-strong hidden';
     if ($('btn-new-chat').className !== newBtnCls) $('btn-new-chat').className = newBtnCls;
