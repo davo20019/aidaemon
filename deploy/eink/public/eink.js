@@ -1122,6 +1122,7 @@
   var PEN_MOVE_PX = 6;
   var PEN_START_MS = 300;
   var TAP_MS = 200;
+  var TOGETHER_MS = 50;
   var strokePointer = null;
 
   function writingOpen() {
@@ -1157,6 +1158,13 @@
         (strokePointer !== null ? ' (stroke ' + strokePointer + ' going: ignored)' : ''));
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
       if (strokePointer !== null) return;
+      // Two touches landing together are a hand, not the pen: neither draws.
+      var together = Object.keys(waiting).filter(function (k) { return e.timeStamp - waiting[k].at < TOGETHER_MS; });
+      if (together.length) {
+        logInk('hand: id=' + e.pointerId + ' landed with ' + together.join(',') + '; neither draws');
+        together.forEach(function (k) { delete waiting[k]; });
+        return;
+      }
       if (e.pointerType === 'pen') { begin(e.pointerId, [e.clientX, e.clientY, e.timeStamp]); return; }
       waiting[e.pointerId] = { at: e.timeStamp, pts: [e.clientX, e.clientY, e.timeStamp] };
     });
@@ -1227,7 +1235,9 @@
       }
       strokePointer = null;
       penDown = false;
-      end();
+      // The Kindle cancels a touch it judges a palm, 50-170 ms after it
+      // lands: by then a hand that moved may have begun a stroke. It goes.
+      end(e.type === 'pointercancel');
       if (strokeStats && strokeStats.id === e.pointerId) {
         var ms = Math.max(1, performance.now() - strokeStats.at);
         var ev = Math.max(1, penEvents - strokeStats.events);
@@ -1299,8 +1309,12 @@
   function leadMs() { return /^\d+$/.test(inkPredict) ? +inkPredict : 0; }
 
   function setupStrip() {
+    var before = null;
     attachPen(strip(), function (x, y) {
       sizeStrip();
+      // The strip as it was, to put back if the Kindle cancels the stroke.
+      try { before = { image: stripCtx().getImageData(0, 0, strip().width, strip().height), inked: writing.inked }; }
+      catch (e) { before = null; }
       writing.drawing = true;
       writing.last = stripPoint(x, y);
     }, function (x, y) {
@@ -1308,9 +1322,15 @@
       var p = stripPoint(x, y);
       plot(writing.last, p);
       writing.last = p;
-    }, function () {
+    }, function (cancelled) {
       writing.drawing = false;
       writing.last = null;
+      if (cancelled && before) {
+        stripCtx().putImageData(before.image, 0, 0);
+        writing.inked = before.inked;
+        logInk('cancelled stroke erased (strip)');
+      }
+      before = null;
     });
     // Page-wide: while writing or marking up, a resting palm plus the pen
     // must not scroll or zoom the page (one finger alone still scrolls).
@@ -1462,11 +1482,19 @@
       if (x > s.maxX) s.maxX = x;
       if (y + top < s.minY) s.minY = y + top;
       if (y + top > s.maxY) s.maxY = y + top;
-    }, function () {
+    }, function (cancelled) {
       var s = markup.live;
       markup.live = null;
       unpredict();
       if (!s) return;
+      if (cancelled) {
+        // Its ink is on the screen and on the copy: draw the screen again
+        // without it.
+        logInk('cancelled stroke erased (mark up)');
+        var top = window.pageYOffset;
+        redrawInk({ x: s.minX - 4, y: s.minY - top - 4, w: s.maxX - s.minX + 8, h: s.maxY - s.minY + 8 });
+        return;
+      }
       markup.strokes.push(s);
       // After each real stroke: how the ink path ran in it (stroke count
       // included, to see whether it slows the longer the page is used).
@@ -1655,7 +1683,9 @@
 
   // The screen shown now, words and marks (after paging, undo or clear).
   // A screen's words are measured once and kept while it stays.
-  function redrawInk() {
+  // `area` (screen pixels), if given: only that part of the screen is put
+  // back (a smaller e-ink update).
+  function redrawInk(area) {
     var c = inkCanvas();
     var ctx = inkContext(c);
     var top = window.pageYOffset;
@@ -1670,7 +1700,10 @@
       drawStroke(base, s, top);
     });
     markup.predicted = null;
-    ctx.drawImage(markup.base, 0, 0);
+    if (!area) { ctx.drawImage(markup.base, 0, 0); return; }
+    var x = Math.max(0, Math.floor(area.x)), y = Math.max(0, Math.floor(area.y));
+    var w = Math.min(c.width - x, Math.ceil(area.w)), h = Math.min(c.height - y, Math.ceil(area.h));
+    if (w > 0 && h > 0) ctx.drawImage(markup.base, x, y, w, h, x, y, w, h);
   }
 
   // White paper and the words between `top` and `top + height` (page
