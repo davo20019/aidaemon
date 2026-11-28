@@ -176,6 +176,9 @@ pub fn interactive_terminal(
                 .line_height(px(18.0))
                 .scrollback(10_000)
                 .accessibility_label(label.into())
+                // A block over the cursor's cell, see-through so its letter
+                // shows (unstyled, the cursor box draws nothing).
+                .cursor_class(SharedString::from("bg-foreground/60"))
                 .on_data(move |data: &SharedString| {
                     on_data(&nsh_base::TerminalEvent::Data(data.clone()))
                 })
