@@ -1131,7 +1131,9 @@
   // Pen input on a canvas: start(x, y) when a stroke begins (a palm's
   // stroke restarts when the pen takes over), move(x, y) for each sample,
   // end() when it lifts. Coordinates are the page's client coordinates.
-  function attachPen(c, start, move, end) {
+  // predict(points), if given, gets where the browser expects the pen to be
+  // next ([x, y, ...], maybe empty) after each batch of real samples.
+  function attachPen(c, start, move, end, predict) {
     c.addEventListener('pointerdown', function (e) {
       e.preventDefault();
       var palm = isPalm(e);
@@ -1157,7 +1159,7 @@
     // sends it for this pen still draws from pointermove.
     var rawSeen = false;
     function sample(e) {
-      if (e.type === 'pointerrawupdate') rawSeen = true;
+      if (e.type === 'pointerrawupdate') { rawSeen = true; penRaw = true; }
       else if (rawSeen) return;
       if (!penDown || e.pointerId !== strokePointer) return;
       // A batched event carries every sample since the last; take them all.
@@ -1165,8 +1167,16 @@
       if (!list || !list.length) list = [e];
       for (var i = 0; i < list.length; i++) move(list[i].clientX, list[i].clientY);
       penSamples += list.length;
+      penEvents++;
+      if (predict) {
+        var ahead = [];
+        var guess = typeof e.getPredictedEvents === 'function' ? e.getPredictedEvents() : [];
+        for (var j = 0; guess && j < guess.length; j++) ahead.push(guess[j].clientX, guess[j].clientY);
+        predict(ahead);
+      }
     }
-    if (RAW_PEN) c.addEventListener('pointerrawupdate', sample);
+    // Listened to even where the browser does not say it has it.
+    c.addEventListener('pointerrawupdate', sample);
     c.addEventListener('pointermove', sample);
     function up(e) {
       if (e.pointerId !== strokePointer) return;
@@ -1180,9 +1190,15 @@
     c.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
   }
   var penDown = false;
-  var RAW_PEN = window.isSecureContext !== false && 'onpointerrawupdate' in window;
-  // Pen samples drawn, for the ink check the mark-up bar shows once.
+  // For the ink check the mark-up bar shows: pen samples drawn, events
+  // they came in (the screen updates ink can get), raw events seen.
   var penSamples = 0;
+  var penEvents = 0;
+  var penRaw = false;
+  // Drawing ahead of the pen where the browser predicts it (on unless
+  // switched off from the ink check; kept on this device).
+  var inkPredict = true;
+  try { inkPredict = localStorage.getItem('aidaemon-eink-predict') !== 'off'; } catch (e) { /* blocked */ }
 
   function setupStrip() {
     attachPen(strip(), function (x, y) {
@@ -1328,14 +1344,15 @@
     attachPen(inkCanvas(), function (x, y) {
       var top = window.pageYOffset;
       markup.live = { top: top, pts: [x, y + top], minX: x, maxX: x, minY: y + top, maxY: y + top,
-        at: Date.now(), samples: penSamples };
-      plotOn(inkContext(inkCanvas()), { x: x, y: y }, { x: x, y: y });
+        at: Date.now(), samples: penSamples, events: penEvents };
+      inkLine({ x: x, y: y }, { x: x, y: y });
     }, function (x, y) {
       var s = markup.live;
       if (!s) return;
       var n = s.pts.length;
       var top = window.pageYOffset;
-      plotOn(inkContext(inkCanvas()), { x: s.pts[n - 2], y: s.pts[n - 1] - top }, { x: x, y: y });
+      unpredict();
+      inkLine({ x: s.pts[n - 2], y: s.pts[n - 1] - top }, { x: x, y: y });
       s.pts.push(x, y + top);
       if (x < s.minX) s.minX = x;
       if (x > s.maxX) s.maxX = x;
@@ -1344,17 +1361,45 @@
     }, function () {
       var s = markup.live;
       markup.live = null;
+      unpredict();
       if (!s) return;
       markup.strokes.push(s);
       // Once per mark-up, after a real stroke: how the ink path runs here.
       var ms = Date.now() - s.at;
       if (!markup.checked && ms > 300) {
         markup.checked = true;
-        markNote('Ink: ' + Math.round((penSamples - s.samples) * 1000 / ms) + ' samples/s \u00b7 raw ' +
-          (RAW_PEN ? 'on' : 'off') + ' \u00b7 low-latency ' + (lowLatency(inkCanvas()) ? 'on' : 'off'));
+        markup.check = 'Ink: ' + Math.round((penSamples - s.samples) * 1000 / ms) + ' samples/s \u00b7 ' +
+          Math.round((penEvents - s.events) * 1000 / ms) + ' updates/s \u00b7 raw ' + (penRaw ? 'on' : 'off') +
+          ' \u00b7 low-latency ' + (lowLatency(inkCanvas()) ? 'on' : 'off');
+        showInkCheck();
       } else if (!markup.checked) {
         markNote('');
       }
+    }, function (ahead) {
+      if (!inkPredict || !markup.live || !ahead.length) return;
+      // From the last real sample along the predicted points, no further
+      // than a short reach (a wrong guess is erased at the next sample).
+      var p = markup.live.pts;
+      var top = window.pageYOffset;
+      var from = { x: p[p.length - 2], y: p[p.length - 1] - top };
+      var o = { x: from.x, y: from.y };
+      var r = { x0: from.x, y0: from.y, x1: from.x, y1: from.y };
+      var ctx = inkContext(inkCanvas());
+      for (var i = 0; i < ahead.length; i += 2) {
+        var to = { x: ahead[i], y: ahead[i + 1] };
+        if (Math.abs(to.x - o.x) > PREDICT_REACH || Math.abs(to.y - o.y) > PREDICT_REACH) break;
+        plotOn(ctx, from, to);
+        r.x0 = Math.min(r.x0, to.x); r.y0 = Math.min(r.y0, to.y);
+        r.x1 = Math.max(r.x1, to.x); r.y1 = Math.max(r.y1, to.y);
+        from = to;
+      }
+      if (from.x !== o.x || from.y !== o.y) markup.predicted = r;
+    });
+    $('markup-note').addEventListener('click', function () {
+      if (!markup.check) return;
+      inkPredict = !inkPredict;
+      try { localStorage.setItem('aidaemon-eink-predict', inkPredict ? 'on' : 'off'); } catch (e) { /* blocked */ }
+      showInkCheck();
     });
     $('btn-markup').addEventListener('click', startMarkup);
     $('btn-markup-cancel').addEventListener('click', stopMarkup);
@@ -1372,6 +1417,28 @@
 
   function markNote(text) { setText($('markup-note'), text); }
 
+  function showInkCheck() {
+    markNote(markup.check + ' \u00b7 predict ' + (inkPredict ? 'on' : 'off') + ' (tap to switch)');
+  }
+
+  // Real ink goes on the screen and on its copy (the copy has no predicted
+  // ink, so a wrong guess is erased by putting the copy back over it).
+  var PREDICT_REACH = 40;
+  function inkLine(a, b) {
+    plotOn(inkContext(inkCanvas()), a, b);
+    if (markup.base) plotOn(markup.base.getContext('2d'), a, b);
+  }
+
+  function unpredict() {
+    var r = markup.predicted;
+    if (!r) return;
+    markup.predicted = null;
+    var c = inkCanvas();
+    var x = Math.max(0, Math.floor(r.x0) - 2), y = Math.max(0, Math.floor(r.y0) - 2);
+    var w = Math.min(c.width, Math.ceil(r.x1) + 3) - x, h = Math.min(c.height, Math.ceil(r.y1) + 3) - y;
+    if (w > 0 && h > 0 && markup.base) inkContext(c).drawImage(markup.base, x, y, w, h, x, y, w, h);
+  }
+
   function startMarkup() {
     if (!current.readerTarget) return;
     markup.on = true;
@@ -1379,6 +1446,8 @@
     markup.live = null;
     markup.screen = null;
     markup.checked = false;
+    markup.check = '';
+    markup.predicted = null;
     $('view-reader').classList.add('marking');
     $('markup-bar').className = 'markup-bar';
     $('btn-markup').className = 'btn hidden';
@@ -1410,6 +1479,9 @@
     var h = Math.max(100, Math.floor(Math.min(window.innerHeight, $('reader-pager').getBoundingClientRect().top)));
     if (c.width !== w) c.width = w;
     if (c.height !== h) c.height = h;
+    if (!markup.base) markup.base = document.createElement('canvas');
+    if (markup.base.width !== w) markup.base.width = w;
+    if (markup.base.height !== h) markup.base.height = h;
   }
 
   // The screen shown now, words and marks (after paging, undo or clear).
@@ -1422,11 +1494,14 @@
     if (!markup.screen || markup.screen.top !== top || markup.screen.height !== c.height || markup.screen.width !== c.width) {
       markup.screen = { top: top, height: c.height, width: c.width, words: wordsOn([top], c.height) };
     }
-    paintWords(ctx, markup.screen.words, top, c.width, c.height);
+    var base = markup.base.getContext('2d');
+    paintWords(base, markup.screen.words, top, c.width, c.height);
     markup.strokes.forEach(function (s) {
       if (s.maxY < top || s.minY > top + c.height) return;
-      drawStroke(ctx, s, top);
+      drawStroke(base, s, top);
     });
+    markup.predicted = null;
+    ctx.drawImage(markup.base, 0, 0);
   }
 
   // White paper and the words between `top` and `top + height` (page
