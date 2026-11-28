@@ -232,7 +232,11 @@ pub fn interactive_terminal(
             .rposition(|line| !line.is_empty())
             .map_or(1, |at| at + 2)
             .min(rows);
-        (used as f32 * TERMINAL_LINE - (room - 8.0)).max(0.0)
+        // The rows sit at the bottom of the terminal's box: what is left
+        // of a row's height is above them.
+        let content = full - 8.0;
+        let above = (content - rows as f32 * TERMINAL_LINE).max(0.0);
+        (above + used as f32 * TERMINAL_LINE - (room - 8.0)).max(0.0)
     };
     let held = super::touch();
     view()

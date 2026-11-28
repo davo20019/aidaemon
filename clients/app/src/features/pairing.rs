@@ -461,8 +461,9 @@ pub fn pair_eink(store: Store) -> View {
                 .gap_3()
                 .child(text("Pair an e-ink device").font_weight(FontWeight::MEDIUM))
                 .child(hint(
-                    "Open AIDaemon's e-ink page on your Kindle and type the code it shows. \
-                     Turn on e-ink access first.",
+                    "Open AIDaemon's e-ink page on your Kindle and type the code it shows, \
+                     or point your phone's camera at its QR code. Turn on e-ink access \
+                     first.",
                 ))
                 .child(hint(EINK_AUTHORITY))
                 .child(ui::labeled(
