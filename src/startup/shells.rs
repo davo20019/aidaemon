@@ -96,13 +96,13 @@ pub(crate) async fn terminal_programs() -> Vec<aidaemon_client_gateway::Terminal
         .collect()
 }
 
+/// Variables to set, and words to type.
+type LaunchWords<'a> = (Vec<(String, String)>, Vec<&'a str>);
+
 /// An agent's launch as variables to set and words to type. `env` with
 /// only `NAME=value` words before the program is split; any other `env`
 /// use (its flags) is not offered. Machine format: a command line's words.
-fn launch_words<'a>(
-    command: &'a str,
-    prefix: &'a [String],
-) -> Option<(Vec<(String, String)>, Vec<&'a str>)> {
+fn launch_words<'a>(command: &'a str, prefix: &'a [String]) -> Option<LaunchWords<'a>> {
     let is_env = std::path::Path::new(command)
         .file_name()
         .and_then(|name| name.to_str())
