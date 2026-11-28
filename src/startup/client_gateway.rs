@@ -942,6 +942,14 @@ impl ClientHost for DaemonClientHost {
         super::shells::session_folder(self.state.as_ref(), session_id).await
     }
 
+    async fn terminal_programs(&self) -> Vec<aidaemon_client_gateway::TerminalProgram> {
+        super::shells::terminal_programs().await
+    }
+
+    async fn terminal_folders(&self) -> Vec<std::path::PathBuf> {
+        super::shells::terminal_folders(self.state.as_ref()).await
+    }
+
     async fn settings(&self) -> anyhow::Result<Option<aidaemon_client_protocol::Settings>> {
         self.settings.settings().await.map(Some)
     }

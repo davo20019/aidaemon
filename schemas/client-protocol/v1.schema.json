@@ -773,6 +773,11 @@
           "const": "shells",
           "description": "Conversation shells (protocol 1.42): `snapshot.shells`,\n`shell_updated` and `shell_closed` events, and the shell commands.\nOpening one also needs [`Scope::Control`] and a device that may\nanswer every approval.",
           "type": "string"
+        },
+        {
+          "const": "terminals",
+          "description": "The owner's own terminals (protocol 1.64): shells tied to no\nconversation (`session_id` empty) in `snapshot.shells` and the\nshell events, and `open_terminal`, `attach_shell` and\n`get_terminal_options`. Needs [`Capability::Shells`] too.",
+          "type": "string"
         }
       ]
     },
@@ -2451,7 +2456,7 @@
           "type": "object"
         },
         {
-          "description": "End a conversation's shell (protocol 1.42). Answers with `reply`;\n`shell_closed` follows.",
+          "description": "End a conversation's shell or a terminal (protocol 1.42). Answers\nwith `reply`; `shell_closed` follows.",
           "properties": {
             "shell_id": {
               "type": "string"
@@ -2464,6 +2469,89 @@
           "required": [
             "type",
             "shell_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A new terminal of the owner's own (protocol 1.64, capability\n`terminals`; the same device check as `open_shell`): their login\nshell in `folder` (`None`: their home folder), with `program` (an id\nfrom `get_terminal_options`) started in it. Answers with\n`shell_opened`.",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "program": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "open_terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Attach to a running shell or terminal by id (protocol 1.64), at\nthis size. Answers with `shell_opened`.",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shell_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "attach_shell",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "shell_id",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What a new terminal can run and where (protocol 1.64). Answers with\n`terminal_options`.",
+          "properties": {
+            "type": {
+              "const": "get_terminal_options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         },
@@ -3329,7 +3417,7 @@
           "type": "object"
         },
         {
-          "description": "`open_shell` (protocol 1.42): connect to `transport`.",
+          "description": "`open_shell`, `open_terminal` and `attach_shell` (protocol 1.42):\nconnect to `transport`.",
           "properties": {
             "shell": {
               "$ref": "#/$defs/ShellInfo"
@@ -3346,6 +3434,23 @@
             "type",
             "shell",
             "transport"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`get_terminal_options` (protocol 1.64).",
+          "properties": {
+            "options": {
+              "$ref": "#/$defs/TerminalOptions"
+            },
+            "type": {
+              "const": "terminal_options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "options"
           ],
           "type": "object"
         },
@@ -8500,6 +8605,13 @@
         "id": {
           "type": "string"
         },
+        "program": {
+          "description": "What a terminal started in its shell, an id from\n`get_terminal_options` (protocol 1.64); `None`: just the shell.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -8507,6 +8619,8 @@
           "type": "integer"
         },
         "session_id": {
+          "default": "",
+          "description": "Its conversation; empty for a terminal of the owner's own\n(protocol 1.64).",
           "type": "string"
         },
         "started_at_ms": {
@@ -8521,7 +8635,6 @@
       },
       "required": [
         "id",
-        "session_id",
         "folder",
         "cols",
         "rows",
@@ -9282,6 +9395,28 @@
         "state",
         "started_at_ms"
       ],
+      "type": "object"
+    },
+    "TerminalOptions": {
+      "description": "What a new terminal can run and where (protocol 1.64).",
+      "properties": {
+        "folders": {
+          "default": [],
+          "description": "Folders to start in, most likely first: the owner's projects', then\ntheir home folder.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "programs": {
+          "default": [],
+          "description": "The coding agents installed on the daemon's computer, each started\nin the terminal's shell as the owner would type it. A plain shell is\nalways offered too.",
+          "items": {
+            "$ref": "#/$defs/AgentOption"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "ToolCallInfo": {

@@ -39,7 +39,7 @@ pub mod shell;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 63;
+pub const PROTOCOL_MINOR: u16 = 64;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -217,6 +217,11 @@ pub enum Capability {
     /// Opening one also needs [`Scope::Control`] and a device that may
     /// answer every approval.
     Shells,
+    /// The owner's own terminals (protocol 1.64): shells tied to no
+    /// conversation (`session_id` empty) in `snapshot.shells` and the
+    /// shell events, and `open_terminal`, `attach_shell` and
+    /// `get_terminal_options`. Needs [`Capability::Shells`] too.
+    Terminals,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -550,9 +555,32 @@ pub enum Command {
         cols: u16,
         rows: u16,
     },
-    /// End a conversation's shell (protocol 1.42). Answers with `reply`;
-    /// `shell_closed` follows.
+    /// End a conversation's shell or a terminal (protocol 1.42). Answers
+    /// with `reply`; `shell_closed` follows.
     CloseShell { shell_id: String },
+    /// A new terminal of the owner's own (protocol 1.64, capability
+    /// `terminals`; the same device check as `open_shell`): their login
+    /// shell in `folder` (`None`: their home folder), with `program` (an id
+    /// from `get_terminal_options`) started in it. Answers with
+    /// `shell_opened`.
+    OpenTerminal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        cols: u16,
+        rows: u16,
+    },
+    /// Attach to a running shell or terminal by id (protocol 1.64), at
+    /// this size. Answers with `shell_opened`.
+    AttachShell {
+        shell_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// What a new terminal can run and where (protocol 1.64). Answers with
+    /// `terminal_options`.
+    GetTerminalOptions,
     /// Take control of a surface (protocol 1.30; scope `control`).
     /// Answers with `surface_control`.
     TakeControl { surface_id: String },
@@ -746,7 +774,14 @@ pub enum TransportKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct ShellInfo {
     pub id: String,
+    /// Its conversation; empty for a terminal of the owner's own
+    /// (protocol 1.64).
+    #[serde(default)]
     pub session_id: String,
+    /// What a terminal started in its shell, an id from
+    /// `get_terminal_options` (protocol 1.64); `None`: just the shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
     /// The folder it started in.
     pub folder: String,
     /// What the program called its window; show it as data.
@@ -758,6 +793,20 @@ pub struct ShellInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u32>,
     pub started_at_ms: u64,
+}
+
+/// What a new terminal can run and where (protocol 1.64).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TerminalOptions {
+    /// The coding agents installed on the daemon's computer, each started
+    /// in the terminal's shell as the owner would type it. A plain shell is
+    /// always offered too.
+    #[serde(default)]
+    pub programs: Vec<AgentOption>,
+    /// Folders to start in, most likely first: the owner's projects', then
+    /// their home folder.
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 /// Where a client connects for a shell's output (protocol 1.42); see
@@ -1088,10 +1137,15 @@ pub enum CommandResult {
     SurfaceControl {
         surface: SurfaceInfo,
     },
-    /// `open_shell` (protocol 1.42): connect to `transport`.
+    /// `open_shell`, `open_terminal` and `attach_shell` (protocol 1.42):
+    /// connect to `transport`.
     ShellOpened {
         shell: ShellInfo,
         transport: ShellTransport,
+    },
+    /// `get_terminal_options` (protocol 1.64).
+    TerminalOptions {
+        options: TerminalOptions,
     },
     /// `share_screen` (protocol 1.31): connect to `url` (a path on the
     /// gateway) and send `ticket` first.

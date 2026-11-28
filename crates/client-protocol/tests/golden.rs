@@ -166,6 +166,7 @@ fn shell() -> ShellInfo {
     ShellInfo {
         id: "sh_4b2e".into(),
         session_id: "app:6c1f".into(),
+        program: None,
         folder: "/home/synthetic/acme".into(),
         title: "acme".into(),
         cols: 100,
@@ -294,6 +295,9 @@ fn command_name(command: &Command) -> &'static str {
         Command::CloseSurface { .. } => "close_surface",
         Command::OpenShell { .. } => "open_shell",
         Command::CloseShell { .. } => "close_shell",
+        Command::OpenTerminal { .. } => "open_terminal",
+        Command::AttachShell { .. } => "attach_shell",
+        Command::GetTerminalOptions => "get_terminal_options",
         Command::TakeControl { .. } => "take_control",
         Command::ReleaseControl { .. } => "release_control",
         Command::PointAt { .. } => "point_at",
@@ -354,6 +358,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::SurfaceOpened { .. } => "surface_opened",
         CommandResult::SurfaceControl { .. } => "surface_control",
         CommandResult::ShellOpened { .. } => "shell_opened",
+        CommandResult::TerminalOptions { .. } => "terminal_options",
         CommandResult::ScreenShared { .. } => "screen_shared",
         CommandResult::Devices { .. } => "devices",
         CommandResult::EinkPaired { .. } => "eink_paired",
@@ -713,6 +718,24 @@ fn client_samples() -> Vec<ClientFrame> {
                 shell_id: "sh_4b2e".into(),
             },
         ),
+        command(
+            "5d0c2b1e-0063",
+            Command::OpenTerminal {
+                program: Some("claude".into()),
+                folder: Some("/home/synthetic/acme".into()),
+                cols: 100,
+                rows: 30,
+            },
+        ),
+        command(
+            "5d0c2b1e-0064",
+            Command::AttachShell {
+                shell_id: "sh_7c3d".into(),
+                cols: 100,
+                rows: 30,
+            },
+        ),
+        command("5d0c2b1e-0065", Command::GetTerminalOptions),
         command(
             "5d0c2b1e-0029",
             Command::TakeControl {
@@ -1739,6 +1762,16 @@ fn server_samples() -> Vec<ServerFrame> {
             transport: ShellTransport {
                 url: "/client/v1/shells/sh_4b2e/ws".into(),
                 ticket: "tkt_synthetic_0003".into(),
+            },
+        }),
+        ack(CommandResult::TerminalOptions {
+            options: TerminalOptions {
+                programs: vec![AgentOption {
+                    id: "claude".into(),
+                    name: "Claude Code".into(),
+                    mark: Some("anthropic".into()),
+                }],
+                folders: vec!["/home/synthetic/acme".into(), "/home/synthetic".into()],
             },
         }),
         ack(CommandResult::SurfaceControl {

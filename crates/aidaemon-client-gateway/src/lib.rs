@@ -108,6 +108,15 @@ const REPLY_MEMORY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often the log is trimmed.
 const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
+/// A program a new terminal can start (protocol 1.64): how apps show it,
+/// and the command line typed into the terminal's shell to start it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalProgram {
+    pub option: aidaemon_client_protocol::AgentOption,
+    /// Quoted already, as the owner would type it.
+    pub line: String,
+}
+
 /// What only the application knows: its sessions, their transcripts and
 /// its slash commands.
 #[async_trait]
@@ -185,6 +194,18 @@ pub trait ClientHost: Send + Sync {
     /// `session_id` worked in; empty when it worked in none.
     async fn changes(&self, _session_id: &str) -> anyhow::Result<SessionChanges> {
         Ok(SessionChanges::default())
+    }
+
+    /// What a new terminal can start (protocol 1.64): the coding agents
+    /// installed here. A plain shell needs no entry.
+    async fn terminal_programs(&self) -> Vec<TerminalProgram> {
+        Vec::new()
+    }
+
+    /// Folders a new terminal may start in, most likely first (protocol
+    /// 1.64): the owner's projects'. The home folder is added after them.
+    async fn terminal_folders(&self) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     /// The folder conversation `session_id`'s shell starts in (its
@@ -558,7 +579,11 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::TakeControl { .. }
         | Command::ReleaseControl { .. } => Some(Scope::Control),
         // A shell runs anything here: checked below, beyond a scope.
-        Command::OpenShell { .. } | Command::CloseShell { .. } => Some(Scope::Control),
+        Command::OpenShell { .. }
+        | Command::CloseShell { .. }
+        | Command::OpenTerminal { .. }
+        | Command::AttachShell { .. }
+        | Command::GetTerminalOptions => Some(Scope::Control),
         Command::Unknown => None,
     }
 }
@@ -1065,7 +1090,11 @@ impl ClientGateway {
         }
         if matches!(
             command,
-            Command::OpenShell { .. } | Command::CloseShell { .. }
+            Command::OpenShell { .. }
+                | Command::CloseShell { .. }
+                | Command::OpenTerminal { .. }
+                | Command::AttachShell { .. }
+                | Command::GetTerminalOptions
         ) && !self.pairing.may_shell_now(&caller.principal)
         {
             return Err(ProtocolError::new(
@@ -1874,6 +1903,73 @@ impl ClientGateway {
                 .shell_desk()
                 .ok_or_else(|| ProtocolError::new(ErrorCode::Forbidden, "Shells are turned off"))?
                 .close(&shell_id),
+            Command::OpenTerminal {
+                program,
+                folder,
+                cols,
+                rows,
+            } => {
+                let desk = self.shell_desk().ok_or_else(|| {
+                    ProtocolError::new(ErrorCode::Forbidden, "Shells are turned off")
+                })?;
+                let launch = match program {
+                    None => None,
+                    Some(id) => {
+                        let found = self
+                            .host
+                            .terminal_programs()
+                            .await
+                            .into_iter()
+                            .find(|p| p.option.id == id)
+                            .ok_or_else(|| {
+                                ProtocolError::new(
+                                    ErrorCode::Invalid,
+                                    "That program is not installed on this computer",
+                                )
+                            })?;
+                        Some(aidaemon_shells::Launch {
+                            program: found.option.id,
+                            line: found.line,
+                        })
+                    }
+                };
+                let folder = terminal_folder(folder.as_deref())?;
+                desk.open_terminal(&caller.principal, &folder, launch, cols, rows)
+            }
+            Command::AttachShell {
+                shell_id,
+                cols,
+                rows,
+            } => self
+                .shell_desk()
+                .ok_or_else(|| ProtocolError::new(ErrorCode::Forbidden, "Shells are turned off"))?
+                .attach(&caller.principal, &shell_id, cols, rows),
+            Command::GetTerminalOptions => {
+                if self.shell_desk().is_none() {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Forbidden,
+                        "Shells are turned off",
+                    ));
+                }
+                let programs = self
+                    .host
+                    .terminal_programs()
+                    .await
+                    .into_iter()
+                    .map(|p| p.option)
+                    .collect();
+                let mut folders: Vec<String> = Vec::new();
+                let home = dirs::home_dir();
+                for folder in self.host.terminal_folders().await.into_iter().chain(home) {
+                    let shown = folder.display().to_string();
+                    if folder.is_dir() && !folders.contains(&shown) {
+                        folders.push(shown);
+                    }
+                }
+                Ok(CommandResult::TerminalOptions {
+                    options: aidaemon_client_protocol::TerminalOptions { programs, folders },
+                })
+            }
             Command::CloseSurface { live_id } => {
                 self.need_surfaces()?.close(&caller.principal, &live_id)
             }
@@ -3109,6 +3205,31 @@ fn result_line(result: &aidaemon_client_protocol::RunResult) -> String {
         line.push_str(&format!(" Record disagrees: {}.", mismatches.join("; ")));
     }
     line
+}
+
+/// The folder a new terminal starts in: `asked` (`~` is the home folder),
+/// or the home folder. It must be a whole path to a folder.
+fn terminal_folder(asked: Option<&str>) -> Result<PathBuf, ProtocolError> {
+    let home = || {
+        dirs::home_dir().ok_or_else(|| {
+            ProtocolError::new(ErrorCode::Internal, "No home folder for the terminal")
+        })
+    };
+    let asked = asked.map(str::trim).filter(|a| !a.is_empty());
+    let folder = match asked {
+        None | Some("~") => home()?,
+        Some(path) => match path.strip_prefix("~/") {
+            Some(rest) => home()?.join(rest),
+            None => PathBuf::from(path),
+        },
+    };
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err(ProtocolError::new(
+            ErrorCode::Invalid,
+            "That folder does not exist on this computer",
+        ));
+    }
+    Ok(folder)
 }
 
 #[cfg(test)]

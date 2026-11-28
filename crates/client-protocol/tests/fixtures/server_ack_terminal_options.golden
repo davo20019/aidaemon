@@ -1,0 +1,20 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "options": {
+      "folders": [
+        "/home/synthetic/acme",
+        "/home/synthetic"
+      ],
+      "programs": [
+        {
+          "id": "claude",
+          "mark": "anthropic",
+          "name": "Claude Code"
+        }
+      ]
+    },
+    "type": "terminal_options"
+  },
+  "type": "ack"
+}

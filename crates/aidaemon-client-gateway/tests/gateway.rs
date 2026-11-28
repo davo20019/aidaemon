@@ -3703,6 +3703,98 @@ async fn a_conversation_shell_opens_on_its_socket_and_only_for_a_trusted_device(
     assert!(shells.list().is_empty());
 }
 
+/// The owner's own terminals: each `open_terminal` starts a new one tied
+/// to no conversation, `attach_shell` reconnects with a fresh ticket, and
+/// an unknown program or a folder that is not one is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn terminals_open_in_a_folder_and_attach_again_by_id() {
+    let f = fixture(RiskLevel::Medium).await;
+    let shells = aidaemon_shells::ShellRegistry::new(aidaemon_shells::ShellsConfig::default());
+    f.gateway.attach_shells(shells.clone());
+    let folder = tempfile::tempdir().unwrap();
+    let folder_path = folder.path().display().to_string();
+
+    let mut main = socket_with(&f, vec![Capability::Shells, Capability::Terminals]).await;
+    let open = |id: &str| {
+        command(
+            id,
+            Command::OpenTerminal {
+                program: None,
+                folder: Some(folder_path.clone()),
+                cols: 80,
+                rows: 24,
+            },
+        )
+    };
+    let (first, _) = command_on(&mut main, &open("t-1")).await;
+    let (second, _) = command_on(&mut main, &open("t-2")).await;
+    let (
+        CommandResult::ShellOpened {
+            shell: first,
+            transport: first_transport,
+        },
+        CommandResult::ShellOpened { shell: second, .. },
+    ) = (first, second)
+    else {
+        panic!("expected two shell_opened");
+    };
+    assert_ne!(first.id, second.id);
+    assert!(first.session_id.is_empty() && first.program.is_none());
+    assert_eq!(first.folder, folder_path);
+
+    let (attached, _) = command_on(
+        &mut main,
+        &command(
+            "t-3",
+            Command::AttachShell {
+                shell_id: first.id.clone(),
+                cols: 100,
+                rows: 30,
+            },
+        ),
+    )
+    .await;
+    let CommandResult::ShellOpened { shell, transport } = attached else {
+        panic!("expected shell_opened, got {attached:?}");
+    };
+    assert_eq!((shell.id.as_str(), shell.cols), (first.id.as_str(), 100));
+    assert_ne!(transport.ticket, first_transport.ticket);
+
+    let (options, _) = command_on(&mut main, &command("t-4", Command::GetTerminalOptions)).await;
+    let CommandResult::TerminalOptions { options } = options else {
+        panic!("expected terminal_options, got {options:?}");
+    };
+    if let Some(home) = dirs::home_dir() {
+        assert!(options.folders.contains(&home.display().to_string()));
+    }
+
+    for (id, program, folder) in [
+        ("t-5", Some("not-installed".to_string()), None),
+        ("t-6", None, Some("relative/folder".to_string())),
+    ] {
+        let refused = f
+            .post_as(
+                &f.token,
+                &command(
+                    id,
+                    Command::OpenTerminal {
+                        program,
+                        folder,
+                        cols: 80,
+                        rows: 24,
+                    },
+                ),
+            )
+            .await;
+        assert!(
+            matches!(&refused, ServerFrame::Error { error, .. } if error.code == ErrorCode::Invalid),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(shells.list().len(), 2);
+}
+
 /// `/trustall on` from an app takes Settings' check: a device that is the
 /// only one paired confirms it itself (a chat cannot answer the card, so it
 /// does not count), and with another device paired, only that one may.

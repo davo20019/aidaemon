@@ -1,0 +1,10 @@
+{
+  "command": {
+    "cols": 100,
+    "rows": 30,
+    "shell_id": "sh_7c3d",
+    "type": "attach_shell"
+  },
+  "request_id": "5d0c2b1e-0064",
+  "type": "command"
+}

@@ -352,6 +352,7 @@ fn server_capabilities(gateway: &ClientGateway) -> Vec<Capability> {
     }
     if gateway.shell_desk().is_some() {
         offered.push(Capability::Shells);
+        offered.push(Capability::Terminals);
     }
     offered
 }
@@ -1074,6 +1075,9 @@ async fn run_socket(
     let wants_shells = capabilities.contains(&Capability::Shells)
         && gateway.shell_desk().is_some()
         && gateway.pairing.may_shell_now(&caller.principal);
+    // The owner's own terminals only to an app that knows them: an older
+    // one would take one for a conversation's.
+    let wants_terminals = wants_shells && capabilities.contains(&Capability::Terminals);
 
     // Subscribe before reading the log, so nothing falls between them.
     let mut live = gateway.bus.subscribe();
@@ -1102,6 +1106,9 @@ async fn run_socket(
             }
             if !wants_shells {
                 state.shells.clear();
+            }
+            if !wants_terminals {
+                state.shells.retain(|shell| !shell.session_id.is_empty());
             }
             if let Some(frame) = fit(&ServerFrame::Snapshot { seq, state }, caller.compact) {
                 send(&mut socket, &frame).await?;
@@ -1219,6 +1226,19 @@ async fn run_socket(
                         ..
                     } = &*frame
                         && !wants_shells
+                    {
+                        continue;
+                    }
+                    if let ServerFrame::Event {
+                        event:
+                            Event::ShellUpdated {
+                                shell: aidaemon_client_protocol::ShellInfo { session_id, .. },
+                            }
+                            | Event::ShellClosed { session_id, .. },
+                        ..
+                    } = &*frame
+                        && session_id.is_empty()
+                        && !wants_terminals
                     {
                         continue;
                     }

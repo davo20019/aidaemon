@@ -8,6 +8,10 @@
 //! single-use ticket from `shell_opened`, bound to the device and the
 //! shell, sent as its first message (never in the URL).
 //!
+//! The owner's own terminals (protocol 1.64) are shells tied to no
+//! conversation: `open_terminal` starts one, `attach_shell` reconnects to
+//! any shell by id, and their events go to every app that may see shells.
+//!
 //! A shell runs anything on this computer, so only a device that may also
 //! answer every approval (scope `control` and `approve`, no risk ceiling)
 //! may open one. Nothing here logs what is typed or what a shell writes.
@@ -20,7 +24,7 @@ use aidaemon_client_protocol::shell::{MAX_CLIENT_MESSAGE, ShellClientMessage, Sh
 use aidaemon_client_protocol::{
     self as wire, CommandResult, ErrorCode, Event, ProtocolError, ShellTransport,
 };
-use aidaemon_shells::{ShellChange, ShellError, ShellId, ShellInfo, ShellRegistry};
+use aidaemon_shells::{Launch, ShellChange, ShellError, ShellId, ShellInfo, ShellRegistry};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, State};
 use axum::response::Response;
@@ -80,6 +84,7 @@ pub fn wire_shell(info: &ShellInfo) -> wire::ShellInfo {
     wire::ShellInfo {
         id: info.id.to_string(),
         session_id: info.session_id.clone(),
+        program: info.program.clone(),
         folder: info.folder.display().to_string(),
         title: info.title.clone(),
         cols: info.cols,
@@ -124,6 +129,46 @@ impl ShellDesk {
             .registry
             .open(session_id, folder, cols, rows)
             .map_err(refusal)?;
+        Ok(self.opened(principal, shell, "Conversation shell opened from an app"))
+    }
+
+    /// `open_terminal`: a new terminal in `folder`, `launch` typed into it.
+    pub fn open_terminal(
+        &self,
+        principal: &Principal,
+        folder: &Path,
+        launch: Option<Launch>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<CommandResult, ProtocolError> {
+        let shell = self
+            .registry
+            .open_terminal(folder, launch, cols, rows)
+            .map_err(refusal)?;
+        Ok(self.opened(principal, shell, "Terminal opened from an app"))
+    }
+
+    /// `attach_shell`: a running shell, resized to this terminal, and a
+    /// ticket for its socket.
+    pub fn attach(
+        &self,
+        principal: &Principal,
+        shell_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<CommandResult, ProtocolError> {
+        let id = ShellId::from_string(shell_id);
+        let shell = self
+            .registry
+            .get(&id)
+            .ok_or_else(|| refusal(ShellError::NotFound))?;
+        let _ = self.registry.resize(&id, cols, rows);
+        let shell = self.registry.get(&id).unwrap_or(shell);
+        Ok(self.opened(principal, shell, "Shell attached from an app"))
+    }
+
+    /// `shell_opened` for `shell`, with a fresh ticket for its socket.
+    fn opened(&self, principal: &Principal, shell: ShellInfo, what: &str) -> CommandResult {
         let ticket = format!("tkt_{}", uuid::Uuid::new_v4().simple());
         lock(&self.tickets).push(Ticket {
             hash: sha(&ticket),
@@ -134,15 +179,15 @@ impl ShellDesk {
         info!(
             shell = %shell.id,
             device = principal.device_id.as_deref().unwrap_or(LOCAL_DEVICE),
-            "Conversation shell opened from an app"
+            "{what}"
         );
-        Ok(CommandResult::ShellOpened {
+        CommandResult::ShellOpened {
             transport: ShellTransport {
                 url: format!("/client/v1/shells/{}/ws", shell.id),
                 ticket,
             },
             shell: wire_shell(&shell),
-        })
+        }
     }
 
     /// `close_shell`.
@@ -177,13 +222,13 @@ impl ShellDesk {
                 let Some(desk) = desk.upgrade() else { return };
                 match change {
                     Ok(ShellChange::Updated(info)) => publisher.publish(
-                        Some(info.session_id.clone()),
+                        conversation(&info.session_id),
                         Event::ShellUpdated {
                             shell: wire_shell(&info),
                         },
                     ),
                     Ok(ShellChange::Closed { id, session_id }) => publisher.publish(
-                        Some(session_id.clone()),
+                        conversation(&session_id),
                         Event::ShellClosed {
                             shell_id: id.to_string(),
                             session_id,
@@ -192,7 +237,7 @@ impl ShellDesk {
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         for info in desk.registry.list() {
                             publisher.publish(
-                                Some(info.session_id.clone()),
+                                conversation(&info.session_id),
                                 Event::ShellUpdated {
                                     shell: wire_shell(&info),
                                 },
@@ -204,6 +249,12 @@ impl ShellDesk {
             }
         });
     }
+}
+
+/// The conversation a shell's event belongs to; `None` for a terminal of
+/// the owner's own, which belongs to none.
+fn conversation(session_id: &str) -> Option<String> {
+    (!session_id.is_empty()).then(|| session_id.to_owned())
 }
 
 /// `GET /client/v1/shells/{shell_id}/ws`.
