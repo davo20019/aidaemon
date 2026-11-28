@@ -186,9 +186,19 @@
       <div class="bar"><button type="button" class="btn" id="btn-reader-back">&larr; Back</button></div>
       <p id="reader-from" class="muted"></p>
       <div id="reader-body" class="msg-text reader"></div>
-      <div class="pager">
+      <!-- Mark up: pen marks over the page, sent as pictures of what was marked -->
+      <canvas id="markup-ink" class="hidden"></canvas>
+      <div class="pager" id="reader-pager">
+        <div id="markup-bar" class="markup-bar hidden">
+          <button type="button" class="btn" id="btn-markup-undo">Undo</button>
+          <button type="button" class="btn" id="btn-markup-clear">Clear</button>
+          <button type="button" class="btn" id="btn-markup-cancel">Cancel</button>
+          <button type="button" class="btn btn-strong" id="btn-markup-send">Send marks &#9656;</button>
+          <span id="markup-note" class="muted"></span>
+        </div>
         <button type="button" class="btn" id="btn-page-up">&#9650; Previous page</button>
         <span id="reader-page" class="muted"></span>
+        <button type="button" class="btn hidden" id="btn-markup">&#9998; Mark up</button>
         <button type="button" class="btn btn-strong" id="btn-page-down">Next page &#9660;</button>
       </div>
     </section>

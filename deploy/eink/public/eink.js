@@ -225,6 +225,7 @@
   }
 
   function show(view, replaceRoute) {
+    if (markup.on && view !== 'reader') stopMarkup();
     if (current.view === 'convo' && view !== 'convo') {
       current.convoScroll = window.scrollY;
       $('convo-note').textContent = '';
@@ -619,11 +620,33 @@
 
   var blobUrls = [];
 
+  // Pictures sent from this page (handwriting, marks) by attachment id, as
+  // blob: URLs, so the conversation shows them without fetching them back.
+  var localPictures = {};
+  var localOrder = [];
+  function keepLocalPicture(id, base64) {
+    if (!id) return;
+    try {
+      var bin = atob(base64);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      localPictures[id] = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      localOrder.push(id);
+    } catch (e) { return; }
+    while (localOrder.length > 12) {
+      var old = localOrder.shift();
+      URL.revokeObjectURL(localPictures[old]);
+      delete localPictures[old];
+    }
+  }
+
   // Pictures in messages (handwriting, screenshots), one at a time through
   // the channel, shown as blob: URLs (the content policy allows those).
   async function loadImages(images, mine) {
     for (var i = 0; i < images.length; i++) {
       if (mine !== loads.history) return;
+      // A picture this page just sent shows from its own copy, at once.
+      if (images[i].id && localPictures[images[i].id]) { images[i].img.src = localPictures[images[i].id]; continue; }
       try {
         var path = images[i].url.replace(/^https?:\/\/[^\/]+/, '');
         var f = await (await ensureLink()).file(path);
@@ -712,7 +735,8 @@
   }
 
   // A message body: a short one whole, a long one previewed with Read all.
-  function messageBody(container, text, from) {
+  // `target` is where pen marks on it go (see markupTarget); none, no Mark up.
+  function messageBody(container, text, from, target) {
     var p = preview(text);
     var body = el('div', 'msg-text');
     richText(body, p.text);
@@ -720,29 +744,43 @@
     if (p.more) {
       var more = el('button', 'btn btn-small', 'Read all \u25b8');
       more.type = 'button';
-      more.addEventListener('click', function () { openReader(text, from); });
+      more.addEventListener('click', function () { openReader(text, from, target); });
       container.appendChild(more);
+    }
+    if (target && hasScope('chat')) {
+      var mark = el('button', 'btn btn-small', '\u270e Mark up');
+      mark.type = 'button';
+      mark.addEventListener('click', function () { openReader(text, from, target, true); });
+      container.appendChild(mark);
     }
   }
 
   var readerReturn = 0;
-  function openReader(text, from) {
+  function openReader(text, from, target, marking) {
     current.readerFrom = current.view === 'run' ? 'run' : 'convo';
+    current.readerTarget = target && hasScope('chat') ? target : null;
     readerReturn = window.pageYOffset;
     $('reader-from').textContent = from || '';
     var body = $('reader-body');
     clear(body);
     richText(body, text);
+    $('btn-markup').className = current.readerTarget ? 'btn' : 'btn hidden';
     show('reader');
     readerPage();
+    if (marking && current.readerTarget) startMarkup();
   }
 
-  // A screen at a time, keeping two lines from the last one.
-  function pageStep() { return Math.max(200, window.innerHeight - 140); }
+  // A screen at a time, keeping two lines from the last one (while marking
+  // up, a screen is what the ink layer covers, above the taller pager).
+  function pageStep() {
+    if (markup.on) return Math.max(200, $('markup-ink').height - 40);
+    return Math.max(200, window.innerHeight - 140);
+  }
 
   function pageBy(direction) {
     window.scrollBy(0, direction * pageStep());
     readerPage();
+    if (markup.on) redrawInk();
   }
 
   // "Page N of M" from where the reader is scrolled to, and no Previous on
@@ -766,7 +804,11 @@
   window.addEventListener('scroll', function () {
     if (current.view !== 'reader') return;
     if (readerSettle) clearTimeout(readerSettle);
-    readerSettle = setTimeout(function () { readerSettle = null; readerPage(); }, 250);
+    readerSettle = setTimeout(function () {
+      readerSettle = null;
+      readerPage();
+      if (markup.on && markup.drawnAt !== window.pageYOffset) redrawInk();
+    }, 250);
   });
 
   // While work runs in the open conversation, a small glance every few
@@ -915,7 +957,8 @@
           (r.took ? ' · ' + r.took : '')));
         // A run's result is { text, report, mismatches }: its answer is text.
         var said = r.result && typeof r.result.text === 'string' ? r.result.text : '';
-        messageBody(card, said || (r.phase === 'running' ? 'Working…' : 'No answer recorded.'), r.agent || 'Agent');
+        messageBody(card, said || (r.phase === 'running' ? 'Working…' : 'No answer recorded.'), r.agent || 'Agent',
+          said && r.session_id ? { view: 'convo', session_id: current.session.id, in_run: r.thread || r.id } : null);
         var steps = el('button', 'btn btn-small', 'Steps \u25b8');
         steps.type = 'button';
         steps.addEventListener('click', function () { openRun(r); });
@@ -934,7 +977,8 @@
       var m = item.message;
       var d = el('div', m.role === 'user' ? 'msg msg-you' : 'msg');
       d.appendChild(el('div', 'msg-from', m.role === 'user' ? 'You' : 'aidaemon'));
-      messageBody(d, m.text, m.role === 'user' ? 'You' : 'aidaemon');
+      messageBody(d, m.text, m.role === 'user' ? 'You' : 'aidaemon',
+        m.role === 'user' || !m.text ? null : { view: 'convo', session_id: current.session.id });
       (m.attachments || []).forEach(function (a) {
         if (!a.url || !/^image\//.test(a.mime || '')) {
           d.appendChild(el('div', 'meta', 'File: ' + a.name));
@@ -944,7 +988,7 @@
         img.className = 'msg-image';
         img.alt = a.name;
         d.appendChild(img);
-        images.push({ img: img, url: a.url });
+        images.push({ img: img, url: a.url, id: a.id });
       });
       box.appendChild(d);
     });
@@ -987,14 +1031,18 @@
   }
 
   function plot(a, b) {
-    var ctx = stripCtx();
+    plotOn(stripCtx(), a, b);
+    writing.inked = true;
+  }
+
+  // Fast ink from a to b: 3x3 black squares along the line.
+  function plotOn(ctx, a, b) {
     ctx.fillStyle = '#000';
     var dx = b.x - a.x, dy = b.y - a.y;
     var n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
     for (var i = 0; i <= n; i++) {
       ctx.fillRect(Math.round(a.x + dx * i / n) - 1, Math.round(a.y + dy * i / n) - 1, 3, 3);
     }
-    writing.inked = true;
   }
 
   function stripPoint(x, y) {
@@ -1021,8 +1069,10 @@
     return writing.mode === 'write' && $('write-box').className !== 'hidden';
   }
 
-  function setupStrip() {
-    var c = strip();
+  // Pen input on a canvas: start(x, y) when a stroke begins (a palm's
+  // stroke restarts when the pen takes over), move(x, y) for each sample,
+  // end() when it lifts. Coordinates are the page's client coordinates.
+  function attachPen(c, start, move, end) {
     c.addEventListener('pointerdown', function (e) {
       e.preventDefault();
       var palm = isPalm(e);
@@ -1031,43 +1081,56 @@
         // a small one (the pen) takes over from a large one (a palm).
         if (palm || !strokeIsPalm) return;
         try { c.releasePointerCapture(strokePointer); } catch (err) { /* gone */ }
+        end();
       }
-      sizeStrip();
       strokePointer = e.pointerId;
       // A large contact alone still draws (in case the pen reports a large
       // size); any smaller contact replaces it.
       strokeIsPalm = palm;
-      writing.drawing = true;
-      writing.last = stripPoint(e.clientX, e.clientY);
+      penDown = true;
+      start(e.clientX, e.clientY);
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
     });
     c.addEventListener('pointermove', function (e) {
-      if (!writing.drawing || e.pointerId !== strokePointer) return;
+      if (!penDown || e.pointerId !== strokePointer) return;
       // The browser batches pen samples; take them all for smooth curves.
       var list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       if (!list || !list.length) list = [e];
-      for (var i = 0; i < list.length; i++) {
-        var p = stripPoint(list[i].clientX, list[i].clientY);
-        plot(writing.last, p);
-        writing.last = p;
-      }
+      for (var i = 0; i < list.length; i++) move(list[i].clientX, list[i].clientY);
       e.preventDefault();
     });
-    function end(e) {
+    function up(e) {
       if (e.pointerId !== strokePointer) return;
       strokePointer = null;
-      writing.drawing = false;
-      writing.last = null;
+      penDown = false;
+      end();
     }
-    c.addEventListener('pointerup', end);
-    c.addEventListener('pointercancel', end);
+    c.addEventListener('pointerup', up);
+    c.addEventListener('pointercancel', up);
     c.addEventListener('touchstart', function (e) { e.preventDefault(); }, { passive: false });
     c.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
-    // Page-wide: while writing, a resting palm plus the pen must not scroll
-    // or zoom the page (one finger alone still scrolls).
+  }
+  var penDown = false;
+
+  function setupStrip() {
+    attachPen(strip(), function (x, y) {
+      sizeStrip();
+      writing.drawing = true;
+      writing.last = stripPoint(x, y);
+    }, function (x, y) {
+      if (!writing.drawing) return;
+      var p = stripPoint(x, y);
+      plot(writing.last, p);
+      writing.last = p;
+    }, function () {
+      writing.drawing = false;
+      writing.last = null;
+    });
+    // Page-wide: while writing or marking up, a resting palm plus the pen
+    // must not scroll or zoom the page (one finger alone still scrolls).
     function guard(e) {
-      if (!writingOpen()) return;
-      if (writing.drawing || (e.touches && e.touches.length > 1)) e.preventDefault();
+      if (!writingOpen() && !markup.on) return;
+      if (penDown || (e.touches && e.touches.length > 1)) e.preventDefault();
     }
     document.addEventListener('touchstart', guard, { passive: false });
     document.addEventListener('touchmove', guard, { passive: false });
@@ -1151,6 +1214,7 @@
       var up = await l.command({
         type: 'upload_file', name: 'handwriting-' + (i + 1) + '.png', mime: 'image/png', data: pngs[i]
       });
+      keepLocalPicture(up.attachment && up.attachment.id, pngs[i]);
       attachments.push(up.attachment);
     }
     return attachments;
@@ -1172,6 +1236,258 @@
       out.push(sheet.toDataURL('image/png').split(',')[1]);
     }
     return out;
+  }
+
+  // ---------------------------------------------------------------- mark up
+  // Pen marks over an answer in the reader: circles, underlines, notes in
+  // the margin. Ink shows at once on a layer over the page (fast ink, no
+  // redraw of the text); only at Send is each marked screen drawn into a
+  // picture: the words where the page laid them out, the marks on top.
+  // Strokes are kept in page coordinates, with the screen they were drawn
+  // on, so paging while marking keeps each mark on its words.
+  var MAX_MARK_SHEETS = 4;
+  var markup = { on: false, strokes: [], live: null, drawnAt: 0 };
+
+  function inkCanvas() { return $('markup-ink'); }
+
+  function setupMarkup() {
+    attachPen(inkCanvas(), function (x, y) {
+      var top = window.pageYOffset;
+      markup.live = { top: top, pts: [x, y + top], minX: x, maxX: x, minY: y + top, maxY: y + top };
+      plotOn(inkCanvas().getContext('2d'), { x: x, y: y }, { x: x, y: y });
+    }, function (x, y) {
+      var s = markup.live;
+      if (!s) return;
+      var n = s.pts.length;
+      var top = window.pageYOffset;
+      plotOn(inkCanvas().getContext('2d'), { x: s.pts[n - 2], y: s.pts[n - 1] - top }, { x: x, y: y });
+      s.pts.push(x, y + top);
+      if (x < s.minX) s.minX = x;
+      if (x > s.maxX) s.maxX = x;
+      if (y + top < s.minY) s.minY = y + top;
+      if (y + top > s.maxY) s.maxY = y + top;
+    }, function () {
+      if (markup.live) markup.strokes.push(markup.live);
+      markup.live = null;
+      markNote('');
+    });
+    $('btn-markup').addEventListener('click', startMarkup);
+    $('btn-markup-cancel').addEventListener('click', stopMarkup);
+    $('btn-markup-undo').addEventListener('click', function () {
+      markup.strokes.pop();
+      redrawInk();
+    });
+    $('btn-markup-clear').addEventListener('click', function () {
+      markup.strokes = [];
+      redrawInk();
+    });
+    $('btn-markup-send').addEventListener('click', sendMarks);
+    window.addEventListener('resize', function () { if (markup.on) { sizeInk(); redrawInk(); } });
+  }
+
+  function markNote(text) { setText($('markup-note'), text); }
+
+  function startMarkup() {
+    if (!current.readerTarget) return;
+    markup.on = true;
+    markup.strokes = [];
+    markup.live = null;
+    $('view-reader').classList.add('marking');
+    $('markup-bar').className = 'markup-bar';
+    $('btn-markup').className = 'btn hidden';
+    markNote('Write or circle on the page.');
+    sizeInk();
+    inkCanvas().className = '';
+    redrawInk();
+    readerPage();
+  }
+
+  function stopMarkup() {
+    markup.on = false;
+    markup.strokes = [];
+    markup.live = null;
+    $('view-reader').classList.remove('marking');
+    $('markup-bar').className = 'markup-bar hidden';
+    inkCanvas().className = 'hidden';
+    $('btn-markup').className = current.readerTarget ? 'btn' : 'btn hidden';
+    markNote('');
+    if (current.view === 'reader') readerPage();
+  }
+
+  // The layer covers the screen down to the pager, one canvas pixel per
+  // CSS pixel (what the strip does too: the least to redraw).
+  function sizeInk() {
+    var c = inkCanvas();
+    var w = document.documentElement.clientWidth;
+    var h = Math.max(100, Math.floor(Math.min(window.innerHeight, $('reader-pager').getBoundingClientRect().top)));
+    if (c.width !== w) c.width = w;
+    if (c.height !== h) c.height = h;
+  }
+
+  // The marks on the screen shown now (after paging, undo or clear).
+  function redrawInk() {
+    var c = inkCanvas();
+    var ctx = c.getContext('2d');
+    var top = window.pageYOffset;
+    markup.drawnAt = top;
+    ctx.clearRect(0, 0, c.width, c.height);
+    markup.strokes.forEach(function (s) {
+      if (s.maxY < top || s.minY > top + c.height) return;
+      drawStroke(ctx, s, top);
+    });
+  }
+
+  function drawStroke(ctx, s, top) {
+    var p = s.pts;
+    var last = { x: p[0], y: p[1] - top };
+    plotOn(ctx, last, last);
+    for (var i = 2; i < p.length; i += 2) {
+      var next = { x: p[i], y: p[i + 1] - top };
+      plotOn(ctx, last, next);
+      last = next;
+    }
+  }
+
+  // The reader's words with where they sit on the page, for the screens
+  // given (page tops, each `height` tall): only text near them is measured.
+  function wordsOn(tops, height) {
+    var body = $('reader-body');
+    var scroll = window.pageYOffset;
+    var range = document.createRange();
+    var fonts = [];
+    var words = [];
+    function near(t, b) {
+      for (var i = 0; i < tops.length; i++) if (b >= tops[i] && t <= tops[i] + height) return true;
+      return false;
+    }
+    var walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, null, false);
+    var node;
+    while ((node = walker.nextNode())) {
+      range.selectNodeContents(node);
+      var box = range.getBoundingClientRect();
+      if (!near(box.top + scroll, box.bottom + scroll)) continue;
+      var parent = node.parentNode;
+      var font = null;
+      for (var f = 0; f < fonts.length; f++) if (fonts[f].el === parent) font = fonts[f].font;
+      if (!font) {
+        var cs = window.getComputedStyle(parent);
+        font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+        fonts.push({ el: parent, font: font });
+      }
+      var text = node.nodeValue;
+      var re = /\S+/g;
+      var m;
+      while ((m = re.exec(text))) {
+        range.setStart(node, m.index);
+        range.setEnd(node, m.index + m[0].length);
+        var rects = range.getClientRects();
+        if (!rects.length) continue;
+        var r = rects[0];
+        words.push({
+          text: m[0], font: font, left: r.left, right: r.right,
+          top: r.top + scroll, bottom: r.bottom + scroll
+        });
+      }
+    }
+    return words;
+  }
+
+  // Each screen with marks as a PNG (base64), and the words the marks touch.
+  function markSheets() {
+    var c = inkCanvas();
+    var height = c.height;
+    var tops = [];
+    markup.strokes.forEach(function (s) { if (tops.indexOf(s.top) < 0) tops.push(s.top); });
+    tops.sort(function (a, b) { return a - b; });
+    var words = wordsOn(tops, height);
+    var pngs = tops.map(function (top) {
+      var sheet = document.createElement('canvas');
+      sheet.width = c.width;
+      sheet.height = height;
+      var ctx = sheet.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, sheet.width, sheet.height);
+      ctx.fillStyle = '#000';
+      ctx.textBaseline = 'middle';
+      var font = null;
+      words.forEach(function (w) {
+        if (w.bottom < top || w.top > top + height) return;
+        if (w.font !== font) { font = w.font; ctx.font = font; }
+        ctx.fillText(w.text, w.left, (w.top + w.bottom) / 2 - top);
+      });
+      markup.strokes.forEach(function (s) { if (s.top === top) drawStroke(ctx, s, top); });
+      return sheet.toDataURL('image/png').split(',')[1];
+    });
+    // Words under or inside a mark's box, in reading order, runs joined.
+    var PAD = 4;
+    var runs = [];
+    var run = [];
+    words.forEach(function (w) {
+      var hit = markup.strokes.some(function (s) {
+        return w.right >= s.minX - PAD && w.left <= s.maxX + PAD && w.bottom >= s.minY - PAD && w.top <= s.maxY + PAD;
+      });
+      if (hit) run.push(w.text);
+      else if (run.length) { runs.push(run.join(' ')); run = []; }
+    });
+    if (run.length) runs.push(run.join(' '));
+    var marked = runs.join(' … ');
+    if (marked.length > 600) marked = marked.slice(0, 600) + ' …';
+    return { pngs: pngs, marked: marked };
+  }
+
+  async function sendMarks() {
+    var target = current.readerTarget;
+    if (!target || markup.live) return;
+    if (!markup.strokes.length) { markNote('Mark the page first.'); return; }
+    var screens = [];
+    markup.strokes.forEach(function (s) { if (screens.indexOf(s.top) < 0) screens.push(s.top); });
+    if (screens.length > MAX_MARK_SHEETS) {
+      markNote('Marks on ' + screens.length + ' screens; one message takes ' + MAX_MARK_SHEETS + '. Undo some.');
+      return;
+    }
+    var ready = busyButton('btn-markup-send', 'Sending…');
+    markNote('');
+    try {
+      // Let "Sending…" show before the pictures are drawn.
+      await new Promise(function (r) { setTimeout(r, 0); });
+      var made = markSheets();
+      var l = await ensureLink();
+      var attachments = [];
+      for (var i = 0; i < made.pngs.length; i++) {
+        var up = await l.command({
+          type: 'upload_file', name: 'marks-' + (i + 1) + '.png', mime: 'image/png', data: made.pngs[i]
+        });
+        keepLocalPicture(up.attachment && up.attachment.id, made.pngs[i]);
+        attachments.push(up.attachment);
+      }
+      var text = 'I marked up your answer with my pen. ' +
+        (attachments.length > 1 ? 'The pictures show' : 'The picture shows') +
+        ' your text as I saw it, with my marks in black: circles, underlines and handwritten notes are my feedback on what they point at.';
+      if (made.marked) text += '\n\nWords under or inside my marks (from where I drew, approximate): ' + made.marked;
+      var command = { type: 'send_message', session_id: target.session_id, text: text, attachments: attachments };
+      if (target.in_run) command.in_run = target.in_run;
+      if (target.mid_run) command.mid_run = target.mid_run;
+      await l.command(command);
+      if (current.view !== 'reader' || current.readerTarget !== target) return;
+      stopMarkup();
+      if (target.view === 'run') {
+        show('run');
+        window.scrollTo(0, readerReturn);
+        $('run-note').textContent = 'Sent your marks to the agent.';
+        loadRun().catch(function () { /* the note stands */ });
+        return;
+      }
+      show('convo');
+      renderInlineApprovals();
+      $('convo-note').textContent = 'Sent your marks. The reply appears here when it is ready.';
+      current.toEnd = true;
+      watchConversation(target.session_id, false);
+      await loadHistory();
+    } catch (e) {
+      markNote(plainError(e));
+    } finally {
+      ready();
+    }
   }
 
   async function send() {
@@ -1453,7 +1769,12 @@
     if (typeof run.result === 'string' && run.result) {
       res.appendChild(el('h3', null, 'Result'));
       var card = el('div', 'msg');
-      messageBody(card, run.result, r.agent || 'Agent');
+      steerBox(r, run);
+      var mode = current.runMode;
+      messageBody(card, run.result, r.agent || 'Agent', mode && r.session_id ? {
+        view: 'run', session_id: r.session_id, in_run: r.id,
+        mid_run: mode === 'steer' || mode === 'queue' ? mode : null
+      } : null);
       res.appendChild(card);
     }
     steerBox(r, run);
@@ -1953,6 +2274,7 @@
     setupStrip();
     $('btn-page-down').addEventListener('click', function () { pageBy(1); });
     $('btn-page-up').addEventListener('click', function () { pageBy(-1); });
+    setupMarkup();
     $('btn-reader-back').addEventListener('click', function () {
       if (current.readerFrom === 'convo') { resumeConversation(false); return; }
       show(current.readerFrom || 'code');

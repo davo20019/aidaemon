@@ -156,6 +156,14 @@ div.step-running { border-bottom-width: 3px; }
 }
 .pager .btn { margin: 0; }
 .pager #reader-page { align-self: center; }
+/* Mark up: the ink layer covers the page above the pager, never the pager. */
+.pager { flex-wrap: wrap; z-index: 4; }
+.markup-bar { display: flex; align-items: center; width: 100%; margin: 0 0 8px; }
+.markup-bar .btn { margin: 0 8px 0 0; }
+.markup-bar #markup-note { margin-left: 4px; }
+.markup-bar #markup-note:empty { display: none; }
+#markup-ink { position: fixed; top: 0; left: 0; z-index: 3; touch-action: none; }
+.marking .reader { padding-bottom: 170px; }
 .steps.plain { list-style: none; padding-left: 0; }
 
 #convo-approvals { max-height: 45vh; overflow-y: auto; }
