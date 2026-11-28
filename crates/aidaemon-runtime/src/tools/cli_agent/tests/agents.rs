@@ -191,13 +191,20 @@ async fn test_run_without_tool_and_no_agents_errors() {
 /// daemon's own delegation is refused before launch; an agent in a Code
 /// session the owner watches may hand it work, with Google's word for them;
 /// the owner's own prompts (`direct_agent`) always reach it.
+/// An `agy` executable of its own, so the test needs none installed.
+#[cfg(unix)]
 #[tokio::test]
 async fn agy_on_its_own_sign_in_is_handed_work_only_while_the_owner_watches() {
+    use std::os::unix::fs::PermissionsExt;
     let (tool, _db) = setup_bash_tool().await;
+    let bin = tempfile::tempdir().unwrap();
+    let agy = bin.path().join("agy");
+    std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
     tool.tools.write().unwrap().insert(
         "agy".to_string(),
         CliToolEntry {
-            command: "agy".to_string(),
+            command: agy.display().to_string(),
             args: vec!["acp".to_string()],
             description: "Antigravity CLI".to_string(),
             timeout: Duration::from_secs(10),

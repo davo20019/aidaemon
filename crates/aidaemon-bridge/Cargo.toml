@@ -8,7 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-publish = false
+documentation = "https://docs.rs/aidaemon-bridge"
+keywords = ["agent", "e2ee", "relay", "eink"]
+categories = ["network-programming", "command-line-utilities"]
 
 [lib]
 path = "src/lib.rs"
@@ -18,7 +20,7 @@ name = "aidaemon-bridge"
 path = "src/main.rs"
 
 [dependencies]
-aidaemon-bridge-proto = { version = "=0.25.2", path = "../aidaemon-bridge-proto" }
+aidaemon-bridge-proto = { version = "=0.26.0", path = "../aidaemon-bridge-proto" }
 axum = { version = "0.8", features = ["ws"] }
 getrandom = "0.4"
 hex = "0.4"

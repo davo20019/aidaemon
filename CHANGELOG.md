@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.25.2] - 2026-11-28
+## [0.26.0] - 2026-11-28
+
+### Upgrading
+
+- **SDK:** `aidaemon_channels::context::ChannelContext` has a new public field, `sender_ceiling` (the device ceiling a message carries). A struct literal needs `sender_ceiling: None`, or start from `ChannelContext::internal()` / `ChannelContext::private(..)`.
 
 ### Added
 
