@@ -1165,9 +1165,12 @@
       // A batched event carries every sample since the last; take them all.
       var list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       if (!list || !list.length) list = [e];
-      for (var i = 0; i < list.length; i++) move(list[i].clientX, list[i].clientY);
+      for (var i = 0; i < list.length; i++) move(list[i].clientX, list[i].clientY, list[i].timeStamp || e.timeStamp);
       penSamples += list.length;
       penEvents++;
+      // How long the browser held this sample before the page got it.
+      var held = performance.now() - e.timeStamp;
+      if (held >= 0 && held < 1000) penHeld += held;
       if (predict) {
         var ahead = [];
         var guess = typeof e.getPredictedEvents === 'function' ? e.getPredictedEvents() : [];
@@ -1197,8 +1200,18 @@
   var penRaw = false;
   // Drawing ahead of the pen where the browser predicts it (on unless
   // switched off from the ink check; kept on this device).
-  var inkPredict = true;
-  try { inkPredict = localStorage.getItem('aidaemon-eink-predict') !== 'off'; } catch (e) { /* blocked */ }
+  var penHeld = 0;
+  // Ink drawn ahead of the pen: off; 'short', where the browser predicts
+  // it (about one input update ahead); or 'long', the pen's recent motion
+  // carried on LONG_LEAD_MS, to cover part of the screen's own delay.
+  // Switched from the ink check; kept on this device.
+  var PREDICT_MODES = ['long', 'short', 'off'];
+  var inkPredict = 'long';
+  try {
+    var savedPredict = localStorage.getItem('aidaemon-eink-predict');
+    if (PREDICT_MODES.indexOf(savedPredict) >= 0) inkPredict = savedPredict;
+  } catch (e) { /* blocked */ }
+  var LONG_LEAD_MS = 60;
 
   function setupStrip() {
     attachPen(strip(), function (x, y) {
@@ -1344,14 +1357,17 @@
     attachPen(inkCanvas(), function (x, y) {
       var top = window.pageYOffset;
       markup.live = { top: top, pts: [x, y + top], minX: x, maxX: x, minY: y + top, maxY: y + top,
-        at: Date.now(), samples: penSamples, events: penEvents };
+        at: Date.now(), samples: penSamples, events: penEvents, held: penHeld, recent: [] };
       inkLine({ x: x, y: y }, { x: x, y: y });
-    }, function (x, y) {
+    }, function (x, y, t) {
       var s = markup.live;
       if (!s) return;
       var n = s.pts.length;
       var top = window.pageYOffset;
       unpredict();
+      // The last ~50 ms of samples, for the long prediction's speed.
+      s.recent.push(x, y, t);
+      while (s.recent.length > 3 && t - s.recent[2] > 50) s.recent.splice(0, 3);
       inkLine({ x: s.pts[n - 2], y: s.pts[n - 1] - top }, { x: x, y: y });
       s.pts.push(x, y + top);
       if (x < s.minX) s.minX = x;
@@ -1368,15 +1384,19 @@
       var ms = Date.now() - s.at;
       if (!markup.checked && ms > 300) {
         markup.checked = true;
+        var events = Math.max(1, penEvents - s.events);
         markup.check = 'Ink: ' + Math.round((penSamples - s.samples) * 1000 / ms) + ' samples/s \u00b7 ' +
-          Math.round((penEvents - s.events) * 1000 / ms) + ' updates/s \u00b7 raw ' + (penRaw ? 'on' : 'off') +
+          Math.round(events * 1000 / ms) + ' updates/s \u00b7 held ' + Math.round((penHeld - s.held) / events) +
+          ' ms \u00b7 raw ' + (penRaw ? 'on' : 'off') +
           ' \u00b7 low-latency ' + (lowLatency(inkCanvas()) ? 'on' : 'off');
         showInkCheck();
       } else if (!markup.checked) {
         markNote('');
       }
     }, function (ahead) {
-      if (!inkPredict || !markup.live || !ahead.length) return;
+      if (inkPredict === 'off' || !markup.live) return;
+      if (inkPredict === 'long') ahead = carryOn(markup.live.recent);
+      if (!ahead.length) return;
       // From the last real sample along the predicted points, no further
       // than a short reach (a wrong guess is erased at the next sample).
       var p = markup.live.pts;
@@ -1387,7 +1407,8 @@
       var ctx = inkContext(inkCanvas());
       for (var i = 0; i < ahead.length; i += 2) {
         var to = { x: ahead[i], y: ahead[i + 1] };
-        if (Math.abs(to.x - o.x) > PREDICT_REACH || Math.abs(to.y - o.y) > PREDICT_REACH) break;
+        var reach = inkPredict === 'long' ? LONG_REACH : PREDICT_REACH;
+        if (Math.abs(to.x - o.x) > reach || Math.abs(to.y - o.y) > reach) break;
         plotOn(ctx, from, to);
         r.x0 = Math.min(r.x0, to.x); r.y0 = Math.min(r.y0, to.y);
         r.x1 = Math.max(r.x1, to.x); r.y1 = Math.max(r.y1, to.y);
@@ -1397,8 +1418,8 @@
     });
     $('markup-note').addEventListener('click', function () {
       if (!markup.check) return;
-      inkPredict = !inkPredict;
-      try { localStorage.setItem('aidaemon-eink-predict', inkPredict ? 'on' : 'off'); } catch (e) { /* blocked */ }
+      inkPredict = PREDICT_MODES[(PREDICT_MODES.indexOf(inkPredict) + 1) % PREDICT_MODES.length];
+      try { localStorage.setItem('aidaemon-eink-predict', inkPredict); } catch (e) { /* blocked */ }
       showInkCheck();
     });
     $('btn-markup').addEventListener('click', startMarkup);
@@ -1418,12 +1439,39 @@
   function markNote(text) { setText($('markup-note'), text); }
 
   function showInkCheck() {
-    markNote(markup.check + ' \u00b7 predict ' + (inkPredict ? 'on' : 'off') + ' (tap to switch)');
+    markNote(markup.check + ' \u00b7 predict ' + inkPredict + ' (tap to switch)');
   }
 
   // Real ink goes on the screen and on its copy (the copy has no predicted
   // ink, so a wrong guess is erased by putting the copy back over it).
   var PREDICT_REACH = 40;
+  var LONG_REACH = 70;
+
+  // Where the pen will be LONG_LEAD_MS from its last sample if it keeps
+  // its speed and turn: velocity from the newest and oldest of the recent
+  // samples, the turn from how that velocity changed across them (halved:
+  // a turn guessed too sharp looks worse than one too wide). Points along
+  // the way so a curve stays a curve. None when the pen is nearly still.
+  function carryOn(r) {
+    var n = r.length / 3;
+    if (n < 3) return [];
+    var x2 = r[r.length - 3], y2 = r[r.length - 2], t2 = r[r.length - 1];
+    var mid = Math.floor(n / 2) * 3;
+    var x1 = r[mid], y1 = r[mid + 1], t1 = r[mid + 2];
+    var x0 = r[0], y0 = r[1], t0 = r[2];
+    var da = t1 - t0, db = t2 - t1;
+    if (da < 4 || db < 4) return [];
+    var vx = (x2 - x1) / db, vy = (y2 - y1) / db;
+    if (Math.abs(vx) + Math.abs(vy) < 0.05) return [];
+    var ax = (vx - (x1 - x0) / da) / ((da + db) / 2) * 0.5;
+    var ay = (vy - (y1 - y0) / da) / ((da + db) / 2) * 0.5;
+    var out = [];
+    for (var k = 1; k <= 4; k++) {
+      var dt = LONG_LEAD_MS * k / 4;
+      out.push(x2 + vx * dt + ax * dt * dt / 2, y2 + vy * dt + ay * dt * dt / 2);
+    }
+    return out;
+  }
   function inkLine(a, b) {
     plotOn(inkContext(inkCanvas()), a, b);
     if (markup.base) plotOn(markup.base.getContext('2d'), a, b);
