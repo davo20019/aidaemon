@@ -57,6 +57,15 @@ pub fn sidebar_section(store: Store) -> View {
             .map(|t| t.id)
             .collect::<Vec<_>>()
     });
+    // Their programs' names come with the launcher's options: ask once
+    // there is a terminal to name.
+    effect(move || {
+        if !ids.with(Vec::is_empty)
+            && matches!(untracked(|| store.terminal_options()), Read::NotYet)
+        {
+            store.refresh_terminal_options();
+        }
+    });
     view().gap(px(1.0)).child(when(
         move || !ids.with(Vec::is_empty),
         move || {
@@ -552,15 +561,27 @@ fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
         .border_color(colors::LINE)
         .child(key("esc", "Escape", "\x1b"))
         .child(key("tab", "Tab", "\t"))
-        .child(
-            ui::chip(
-                "ctrl",
-                move || ctrl.get(),
-                move || ctrl.update(|on| *on = !*on),
-            )
-            .flex_1()
-            .accessibility_label("Control, for the next letter"),
-        )
+        // Lit while held for the next letter.
+        .child(dynamic(move || {
+            let held = ctrl.get();
+            Some(untracked(move || {
+                let variant = if held {
+                    Variant::Primary
+                } else {
+                    Variant::Secondary
+                };
+                btn("ctrl", variant, Size::Sm, move || {
+                    ctrl.update(|on| *on = !*on)
+                })
+                .flex_1()
+                .accessibility_label(if held {
+                    "Control, held for the next letter"
+                } else {
+                    "Control, for the next letter"
+                })
+                .into_element()
+            }))
+        }))
         .child(key("↑", "Up", "\x1b[A"))
         .child(key("↓", "Down", "\x1b[B"))
         .child(key("←", "Left", "\x1b[D"))

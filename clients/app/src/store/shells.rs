@@ -296,6 +296,12 @@ impl Store {
         self.act(|c| c.refresh_terminal_options());
     }
 
+    /// Ask what a new terminal can run and where (also names terminals'
+    /// programs).
+    pub fn refresh_terminal_options(&self) {
+        self.act(|c| c.refresh_terminal_options());
+    }
+
     /// Leave Terminal on the new screen (Chat or Code was chosen).
     pub fn leave_terminal(&self) {
         self.new_terminal.set(false);

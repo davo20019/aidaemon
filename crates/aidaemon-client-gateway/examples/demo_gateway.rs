@@ -476,6 +476,24 @@ impl ClientHost for Host {
             .ok()
             .map(std::path::PathBuf::from))
     }
+    /// A full-screen program stands in for a coding agent's own.
+    async fn terminal_programs(&self) -> Vec<aidaemon_client_gateway::TerminalProgram> {
+        vec![aidaemon_client_gateway::TerminalProgram {
+            option: aidaemon_client_protocol::AgentOption {
+                id: "top".into(),
+                name: "top (demo)".into(),
+                mark: None,
+            },
+            line: "top".into(),
+        }]
+    }
+    async fn terminal_folders(&self) -> Vec<std::path::PathBuf> {
+        std::env::var("AIDAEMON_DEMO_PROJECT_DIR")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .collect()
+    }
     async fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>> {
         Ok(vec![ProjectSummary {
             id: "project-acme".into(),
