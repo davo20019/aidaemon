@@ -14,9 +14,9 @@ name = "aidaemon-app"
 path = "src/main.rs"
 
 [dependencies]
-nsh-extra = { version = "0.7.1", features = ["speech"] }
-nsh-core = "0.7.1"
-nsh-base = "0.7.1"
+nsh-extra = { version = "0.7.2", features = ["speech"] }
+nsh-core = "0.7.2"
+nsh-base = "0.7.2"
 env_logger = "0.11"
 log = "0.4"
 serde_json = "1"
@@ -37,9 +37,9 @@ dirs = "6"
 # The terminal build (`--tui`, the desktops only): NSH's terminal surface
 # and its input glue. iOS and Android build the library alone.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-nsh-platform-tui = { version = "0.7.1", default-features = false, features = ["run-app"] }
-nsh-tui-host = "0.7.1"
-nsh-engine = "0.7.1"
+nsh-platform-tui = { version = "0.7.2", default-features = false, features = ["run-app"] }
+nsh-tui-host = "0.7.2"
+nsh-engine = "0.7.2"
 ratatui-core = { version = "0.1.2", features = ["std", "layout-cache", "underline-color"] }
 ratatui-crossterm = "0.1.2"
 crossterm = "0.29"
@@ -53,18 +53,18 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
-nsh-engine = "0.7.1"
-nsh-testing = "0.7.1"
+nsh-engine = "0.7.2"
+nsh-testing = "0.7.2"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.7.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }
+nsh-platform-linux = { version = "0.7.2", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.7.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }
+nsh-platform-macos = { version = "0.7.2", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.7.1", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }
+nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }
 
 [build-dependencies]
 serde_json = "1"

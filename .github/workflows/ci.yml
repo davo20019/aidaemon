@@ -801,7 +801,7 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     env:
-      NSH_VERSION: "0.7.1"
+      NSH_VERSION: "0.7.2"
       NSH_LINUX_SHA256: "04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3"
       WASM_BINDGEN_CLI_VERSION: "0.2.129"
     steps:
@@ -855,7 +855,7 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     env:
-      NSH_VERSION: "0.7.1"
+      NSH_VERSION: "0.7.2"
       NSH_LINUX_SHA256: "04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -906,7 +906,7 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
     env:
-      NSH_VERSION: "0.7.1"
+      NSH_VERSION: "0.7.2"
       NSH_MACOS_SHA256: "28e349b59c0b46e964010c8f858a78af5db4d26012d213c03d15ce28ddff0650"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

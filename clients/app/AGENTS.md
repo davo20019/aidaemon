@@ -1,6 +1,6 @@
 # clients/app: agent guide
 
-The AIDaemon app: one Rust crate on Native Shell (nsh 0.7.1 from
+The AIDaemon app: one Rust crate on Native Shell (nsh 0.7.2 from
 crates.io; CI and releases pin the matching nsh CLI) for desktop, web,
 terminal, iOS and Android. `CLAUDE.md` is a symlink to this file.
 It is its own Cargo workspace; the root workspace excludes it, so the

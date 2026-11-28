@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NSH_VERSION: "0.7.1"
+  NSH_VERSION: "0.7.2"
   NSH_LINUX_SHA256: "04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3"
 
 jobs:
