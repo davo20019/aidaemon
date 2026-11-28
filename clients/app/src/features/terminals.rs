@@ -485,31 +485,33 @@ pub fn page(store: Store) -> View {
             "Terminal",
         ))
         .child(when(ui::touch, move || {
+            let typed = super::terminal::Typed::new();
             view()
-                .child(super::terminal::touch_typing(store, Some(ctrl)))
-                .child(key_bar(store, ctrl))
+                .child(super::terminal::touch_typing(store, Some(ctrl), typed))
+                .child(key_bar(store, ctrl, typed))
         }))
 }
 
-/// The keys a phone keyboard lacks, over it: Esc, Tab, Ctrl (held for the
-/// next letter), the arrows and Enter.
-fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
-    let key = |label: &'static str, name: &'static str, send: &'static str| {
+/// The keys a phone keyboard lacks, over it in two rows: Esc, Tab,
+/// Shift+Tab (a coding agent's mode switch), Ctrl (held for the next
+/// letter), Ctrl+C; the arrows, Backspace and Enter. A key that ends a
+/// line or interrupts starts the typing field afresh.
+fn key_bar(store: Store, ctrl: Signal<bool>, typed: super::terminal::Typed) -> View {
+    let key = move |label: &'static str, name: &'static str, send: &'static str| {
         btn(label, Variant::Secondary, Size::Sm, move || {
-            store.shell_input(send)
+            store.shell_input(send);
+            if matches!(send, "\r" | "\x1b" | "\x03") {
+                typed.reset();
+            }
         })
         .flex_1()
         .accessibility_label(name)
     };
-    view()
-        .flex_row()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .border_t_1()
-        .border_color(colors::LINE)
+    let row = || view().flex_row().gap_1();
+    let first = row()
         .child(key("esc", "Escape", "\x1b"))
         .child(key("tab", "Tab", "\t"))
+        .child(key("⇧tab", "Shift Tab", "\x1b[Z"))
         // Lit while held for the next letter.
         .child(dynamic(move || {
             let held = ctrl.get();
@@ -531,10 +533,20 @@ fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
                 .into_element()
             }))
         }))
+        .child(key("^C", "Control C, interrupt", "\x03"));
+    let second = row()
+        .child(key("←", "Left", "\x1b[D"))
         .child(key("↑", "Up", "\x1b[A"))
         .child(key("↓", "Down", "\x1b[B"))
-        .child(key("←", "Left", "\x1b[D"))
         .child(key("→", "Right", "\x1b[C"))
         .child(key("⌫", "Backspace", "\u{7f}"))
-        .child(key("⏎", "Enter", "\r"))
+        .child(key("⏎", "Enter", "\r"));
+    view()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .border_t_1()
+        .border_color(colors::LINE)
+        .child(first)
+        .child(second)
 }
