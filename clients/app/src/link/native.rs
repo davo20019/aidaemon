@@ -79,6 +79,7 @@ pub fn start(store: Store) {
             Capability::ViewActions,
             Capability::Surfaces,
             Capability::Shells,
+            Capability::Terminals,
         ],
     };
     let (updates_tx, mut updates) = tokio::sync::mpsc::unbounded_channel::<Update>();

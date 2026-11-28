@@ -9,8 +9,7 @@
 
 use aidaemon_client_protocol::{
     AgentMode, AgentReadiness, AgentSignIn, AgentSignInNote, CodingAgent, PermissionLevel,
-    SecretText, Setting,
-    Settings, SettingsChange,
+    SecretText, Setting, Settings, SettingsChange,
 };
 use nsh_core::prelude::*;
 

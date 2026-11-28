@@ -20,7 +20,7 @@ use aidaemon_client_protocol::{Pane, ViewAction};
 use nsh_core::prelude::*;
 
 mod shells;
-pub use shells::{ShellLink, ShellSink};
+pub use shells::{ShellLink, ShellSink, TerminalTarget};
 
 pub use aidaemon_client_core::client::{
     Activity, ActivityKind, Bot, Connection, DraftFile, DraftFileState, Felt, MemoriesState, Read,
@@ -116,6 +116,9 @@ pub enum Page {
     Automations,
     /// A project's files, opened from its page (no conversation needed).
     Files,
+    /// One of the owner's own terminals, or one being started (protocol
+    /// 1.64).
+    Terminal,
 }
 
 /// How much of each turn's tool use the transcript shows.
@@ -211,6 +214,9 @@ pub fn detail_tabs(coding: bool, compact: bool, agents: bool) -> Vec<(usize, &'s
 /// Where drafts are kept between runs.
 const DRAFT_KEY: &str = "aidaemon.draft.";
 const PINS_KEY: &str = "aidaemon.pins";
+/// What this device last ran and where, in a new terminal.
+const TERMINAL_PROGRAM_KEY: &str = "aidaemon.terminal-program";
+const TERMINAL_FOLDER_KEY: &str = "aidaemon.terminal-folder";
 /// The projects kept at the top of the sidebar, and the order the owner put
 /// the projects in, one id a line.
 const PROJECT_PINS_KEY: &str = "aidaemon.project-pins";
@@ -503,6 +509,19 @@ pub struct Store {
     new_project: Signal<Option<String>>,
     /// Code was chosen for the new conversation while no project exists.
     new_code: Signal<bool>,
+    /// Terminal was chosen on the new screen: it starts a terminal, not a
+    /// conversation.
+    new_terminal: Signal<bool>,
+    /// What a new terminal runs (`None`: the shell) and where (`None`:
+    /// home), as chosen on the new screen.
+    terminal_program: Signal<Option<String>>,
+    terminal_folder: Signal<Option<String>>,
+    /// The terminal page's terminal: the one it was opened on (`shells`).
+    terminal_target: Stored<Option<shells::TerminalTarget>>,
+    /// Each opening of the terminal page (a new view each time).
+    terminal_view: Signal<u64>,
+    /// The terminal the terminal page shows now, once the daemon named it.
+    terminal_shown: Signal<Option<String>>,
     /// The folder the app was started in (the terminal's): new
     /// conversations start in the project of that folder.
     here: Stored<Option<String>>,
@@ -649,6 +668,17 @@ impl Store {
             gateway_base: stored(String::new()),
             new_project: signal(None),
             new_code: signal(false),
+            new_terminal: signal(false),
+            terminal_program: signal(
+                nsh_core::storage::Storage::get_item(TERMINAL_PROGRAM_KEY)
+                    .filter(|p| !p.is_empty()),
+            ),
+            terminal_folder: signal(
+                nsh_core::storage::Storage::get_item(TERMINAL_FOLDER_KEY).filter(|f| !f.is_empty()),
+            ),
+            terminal_target: stored(None),
+            terminal_view: signal(0),
+            terminal_shown: signal(None),
             here: stored(None),
             open_projects: signal(BTreeSet::new()),
             project_form: signal(false),
@@ -918,9 +948,9 @@ impl Store {
             Effect::CloseLive => self.close_media(),
             Effect::OpenShell {
                 session_id,
+                shell_id,
                 transport,
-                ..
-            } => self.connect_shell(&session_id, &transport),
+            } => self.connect_shell(&session_id, &shell_id, &transport),
         }
     }
 
@@ -3210,6 +3240,7 @@ impl Store {
             None
         });
         self.new_code.set(false);
+        self.new_terminal.set(false);
         let picked = id.is_some();
         if picked {
             // Opening a conversation is reading it: no keyboard over it.

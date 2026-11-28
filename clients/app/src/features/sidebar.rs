@@ -706,6 +706,7 @@ fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View
     view()
         .gap(px(1.0))
         .child(group(store, "Needs you", needs))
+        .child(super::terminals::sidebar_section(store))
         .child(group(store, "Pinned", pinned))
         .child(sidebar_section_header("Projects", None))
         .child(when(

@@ -542,6 +542,7 @@ pub fn start(store: Store) {
                 Capability::ViewActions,
                 Capability::Surfaces,
                 Capability::Shells,
+                Capability::Terminals,
             ],
         );
         let (commands_tx, mut commands) = mpsc::unbounded::<(String, Command)>();

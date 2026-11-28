@@ -22,3 +22,4 @@ pub mod setup;
 pub mod sidebar;
 pub mod system;
 pub mod terminal;
+pub mod terminals;

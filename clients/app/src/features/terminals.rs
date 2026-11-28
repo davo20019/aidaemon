@@ -1,0 +1,582 @@
+//! The owner's own terminals (protocol 1.64): "your terminal, from
+//! anywhere". A terminal is a shell on the daemon's computer tied to no
+//! conversation, in a folder the owner chose, optionally running a coding
+//! agent's own program in it. The drawer lists them (Terminals), the new
+//! screen starts one (Chat · Code · Terminal), and the Terminal page shows
+//! one in the whole main area.
+//!
+//! The terminal reaches the daemon the way the rest of the app does
+//! (directly, through a tunnel, or by key through the relay), since its
+//! socket is a path on the gateway.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use aidaemon_client_core::client::Read;
+use aidaemon_client_core::shells::ShellEvent;
+use aidaemon_client_protocol::ShellInfo;
+use nsh_base::{Terminal, TerminalApi, TerminalEvent};
+use nsh_core::prelude::*;
+
+use crate::store::{Page, ShellSink, Store, TerminalTarget};
+use crate::ui::{self, Glyph, Size, Variant, btn, colors, type_scale};
+
+/// What a terminal runs, in words: the agent's name, or "Shell".
+pub fn program_name(store: Store, program: Option<&str>) -> String {
+    let Some(id) = program else {
+        return "Shell".to_owned();
+    };
+    match store.terminal_options() {
+        Read::Ready(options) => options
+            .programs
+            .iter()
+            .find(|p| p.id == id)
+            .map_or_else(|| id.to_owned(), |p| p.name.clone()),
+        _ => id.to_owned(),
+    }
+}
+
+/// A terminal's name in a list: what it runs, or the title its program
+/// gave its window when it is just the shell.
+fn terminal_name(store: Store, info: &ShellInfo) -> String {
+    match (&info.program, info.title.is_empty()) {
+        (None, false) => info.title.clone(),
+        (program, _) => program_name(store, program.as_deref()),
+    }
+}
+
+// ----- The drawer's section --------------------------------------------
+
+/// The drawer's Terminals: running ones, and ended ones until removed.
+/// Hidden while there are none; "+" opens the new screen on Terminal.
+pub fn sidebar_section(store: Store) -> View {
+    let ids = computed(move || {
+        store
+            .terminals()
+            .into_iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>()
+    });
+    view().gap(px(1.0)).child(when(
+        move || !ids.with(Vec::is_empty),
+        move || {
+            view()
+                .gap(px(1.0))
+                .child(ui::sidebar_section_header(
+                    "Terminals",
+                    Some(ui::icon_btn(
+                        Glyph::Plus,
+                        "New terminal",
+                        Size::Sm,
+                        move || {
+                            store.leave_drawer(move || {
+                                store.select(None);
+                                store.place_terminal();
+                            })
+                        },
+                    )),
+                ))
+                .child(each(
+                    ids,
+                    |id: &String| id.clone(),
+                    move |id, _| terminal_row(store, id.get_untracked()),
+                ))
+        },
+    ))
+}
+
+fn terminal_row(store: Store, id: String) -> View {
+    let (lit, open, read) = (id.clone(), id.clone(), id);
+    let info = computed(move || store.terminal(&read));
+    let row = ui::sidebar_row(
+        move || {
+            store.page() == Page::Terminal
+                && store.terminal_shown().as_deref() == Some(lit.as_str())
+        },
+        move || {
+            let open = open.clone();
+            store.leave_drawer(move || store.open_terminal(&open))
+        },
+    )
+    .min_h(px(ui::fit::compact_row()))
+    .accessibility_label(move || {
+        info.with(|info| {
+            info.as_ref().map(|info| {
+                let state = if info.exit_code.is_some() {
+                    ", ended"
+                } else {
+                    ""
+                };
+                SharedString::from(format!(
+                    "Terminal: {}, {}{state}",
+                    terminal_name(store, info),
+                    info.folder
+                ))
+            })
+        })
+    })
+    .child(
+        ui::icon(Glyph::Command)
+            .text_color(colors::MUTED)
+            .accessibility_elements_hidden(true),
+    )
+    .child(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(
+                text(move || {
+                    info.with(|i| {
+                        i.as_ref()
+                            .map(|i| terminal_name(store, i))
+                            .unwrap_or_default()
+                    })
+                })
+                .number_of_lines(1)
+                .text_size(px(ui::fit::body()))
+                .text_color(move || {
+                    if info.with(|i| i.as_ref().is_some_and(|i| i.exit_code.is_some())) {
+                        colors::MUTED
+                    } else {
+                        colors::TEXT
+                    }
+                }),
+            )
+            .child(
+                text(move || {
+                    info.with(|i| {
+                        i.as_ref()
+                            .map(|i| super::sidebar::short_path(&i.folder))
+                            .unwrap_or_default()
+                    })
+                })
+                .number_of_lines(1)
+                .font_family(ui::theme::MONO)
+                .text_size(px(ui::fit::meta()))
+                .text_color(colors::FAINT),
+            ),
+    )
+    .child(when(
+        move || info.with(|i| i.as_ref().is_some_and(|i| i.exit_code.is_some())),
+        || {
+            text("ended")
+                .text_size(px(ui::fit::meta()))
+                .text_color(colors::FAINT)
+        },
+    ));
+    view().child(row)
+}
+
+// ----- The new screen's launcher ---------------------------------------
+
+/// Terminal on the new screen: what to run (the shell, or an installed
+/// coding agent), where, and Start.
+pub fn launcher(store: Store) -> View {
+    let options = computed(move || store.terminal_options());
+    view()
+        .w_full()
+        .max_w(px(420.0))
+        .gap_3()
+        .child(dynamic(move || {
+            let read = options.get();
+            Some(untracked(move || match read {
+                Read::Failed(why) => view().child(
+                    text(format!("This daemon can't open terminals: {why}"))
+                        .text_center()
+                        .text_size(px(type_scale::SM))
+                        .text_color(colors::MUTED),
+                ),
+                Read::Ready(options) => choices(store, options),
+                Read::NotYet | Read::Loading => view().child(
+                    text("Looking for what's installed…")
+                        .text_center()
+                        .text_size(px(type_scale::SM))
+                        .text_color(colors::FAINT),
+                ),
+            }))
+        }))
+}
+
+fn choices(store: Store, options: aidaemon_client_protocol::TerminalOptions) -> View {
+    // A program chosen on another computer may not be here: the shell.
+    if let Some(chosen) = untracked(|| store.terminal_program())
+        && !options.programs.iter().any(|p| p.id == chosen)
+    {
+        store.set_terminal_program(None);
+    }
+    if let Some(chosen) = untracked(|| store.terminal_folder())
+        && !options.folders.contains(&chosen)
+    {
+        store.set_terminal_folder(None);
+    }
+    let mut programs = view()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .gap_2()
+        .child({
+            let shell = computed(move || store.terminal_program().is_none());
+            ui::chip(
+                "Shell",
+                move || shell.get(),
+                move || store.set_terminal_program(None),
+            )
+        });
+    for program in &options.programs {
+        let (id, pick) = (program.id.clone(), program.id.clone());
+        let chosen = computed(move || store.terminal_program().as_deref() == Some(id.as_str()));
+        programs = programs.child(ui::chip(
+            program.name.clone(),
+            move || chosen.get(),
+            move || store.set_terminal_program(Some(pick.clone())),
+        ));
+    }
+    let folders = options.folders.clone();
+    let home = folders.last().cloned().unwrap_or_default();
+    let folders = Rc::new(folders);
+    let shown = computed(move || store.terminal_folder().unwrap_or_else(|| home.clone()));
+    let items = computed(move || {
+        let folder_items = &folders;
+        let chosen = store.terminal_folder();
+        folder_items
+            .iter()
+            .enumerate()
+            .map(|(at, folder)| {
+                let checked = match &chosen {
+                    Some(c) => c == folder,
+                    None => at + 1 == folder_items.len(),
+                };
+                ui::PickItem::new(folder.clone(), super::sidebar::short_path(folder))
+                    .detail(folder.clone())
+                    .glyph(Glyph::Folder)
+                    .checked(checked)
+            })
+            .collect::<Vec<_>>()
+    });
+    view()
+        .w_full()
+        .items_center()
+        .gap_3()
+        .child(programs)
+        .child(ui::pick_list(
+            ui::Picker {
+                title: "Start in",
+                items: move || items.get(),
+                pick: move |folder: String| store.set_terminal_folder(Some(folder)),
+                action: None,
+            },
+            move || format!("Start in {}, change", shown.get()),
+            folder_card(shown),
+            true,
+        ))
+        .child(dynamic(move || {
+            let label = format!("Start {}", program_name(store, store.terminal_program().as_deref()));
+            Some(untracked(move || {
+                btn(label, Variant::Primary, Size::Md, move || store.start_terminal())
+                    .test_id("start-terminal")
+                    .into_element()
+            }))
+        }))
+        .child(
+            text("Runs as you on the daemon's computer. Agents sign in as they do in your own terminal.")
+                .text_center()
+                .text_size(px(type_scale::XS))
+                .text_color(colors::FAINT),
+        )
+}
+
+fn folder_card(shown: Memo<String>) -> View {
+    view()
+        .w_full()
+        .min_h(px(if ui::touch() { 52.0 } else { 44.0 }))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .rounded(px(ui::radius::CONTROL))
+        .border_1()
+        .border_color(colors::EDGE)
+        .bg(colors::SURFACE)
+        .child(
+            ui::icon(Glyph::Folder)
+                .text_color(colors::MUTED)
+                .accessibility_elements_hidden(true),
+        )
+        .child(
+            text(move || shown.get())
+                .flex_1()
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .font_family(ui::theme::MONO)
+                .text_size(px(type_scale::SM))
+                .text_color(colors::TEXT),
+        )
+        .child(
+            ui::icon(Glyph::Chevron)
+                .text_color(colors::FAINT)
+                .accessibility_elements_hidden(true),
+        )
+}
+
+// ----- The Terminal page -----------------------------------------------
+
+/// One terminal in the whole main area: a bar (the drawer, what it runs
+/// and where, End), the terminal, and on a phone a row of the keys its
+/// keyboard lacks.
+pub fn page(store: Store) -> View {
+    let Some(target) = untracked(|| store.terminal_target()) else {
+        return view();
+    };
+    let term = component_ref::<Terminal>();
+    let ended = signal(None::<Option<u32>>);
+    let dropped = signal(None::<String>);
+    let attached = Rc::new(Cell::new(false));
+    let size = Rc::new(Cell::new((0u32, 0u32)));
+    // Ctrl on the key bar: the next letter typed is sent as its control key.
+    let ctrl = signal(false);
+
+    let sink: ShellSink = Rc::new(move |event| {
+        let api = term.api::<TerminalApi>();
+        match event {
+            ShellEvent::Ready => dropped.set(None),
+            ShellEvent::Output(data) => {
+                if let Some(api) = api {
+                    api.write(data);
+                }
+            }
+            ShellEvent::Reset => {
+                if let Some(api) = api {
+                    api.reset();
+                }
+            }
+            ShellEvent::Ended(code) => ended.set(Some(code)),
+            ShellEvent::Closed(why) => dropped.set(Some(why)),
+        }
+    });
+
+    // Attach once laid out (a new one starts at this size); later sizes
+    // resize it. Reattaching uses the id the daemon gave it.
+    let attach = {
+        let (sink, attached, size) = (sink.clone(), attached.clone(), size.clone());
+        let target = target.clone();
+        move |again: Option<TerminalTarget>| {
+            let (cols, rows) = size.get();
+            if cols < 2 || rows < 1 {
+                return;
+            }
+            attached.set(true);
+            ended.set(None);
+            dropped.set(None);
+            let target = again
+                .or_else(|| untracked(|| store.terminal_target()))
+                .unwrap_or_else(|| target.clone());
+            store.attach_terminal(&target, cols, rows, sink.clone());
+        }
+    };
+    let on_event = {
+        let (attach, attached, size) = (attach.clone(), attached.clone(), size.clone());
+        move |event: &TerminalEvent| match event {
+            TerminalEvent::Data(data) => {
+                if ctrl.get_untracked() {
+                    ctrl.set(false);
+                    store.shell_input(&control_key(data));
+                } else {
+                    store.shell_input(data);
+                }
+            }
+            TerminalEvent::Resize(cols, rows) => {
+                size.set((*cols, *rows));
+                if attached.get() {
+                    store.shell_resize(*cols, *rows);
+                } else {
+                    attach(None);
+                }
+            }
+            _ => {}
+        }
+    };
+    cleanup(move || store.detach_shell());
+
+    let info = computed(move || store.terminal_shown().and_then(|id| store.terminal(&id)));
+    let starting = match &target {
+        TerminalTarget::New { program, .. } => program.clone(),
+        TerminalTarget::Id(_) => None,
+    };
+    let title = move || {
+        info.with(|i| match i {
+            Some(i) => terminal_name(store, i),
+            None => program_name(store, starting.as_deref()),
+        })
+    };
+    let place = move || {
+        info.with(|i| {
+            i.as_ref().map_or_else(
+                || "Starting…".to_owned(),
+                |i| super::sidebar::short_path(&i.folder),
+            )
+        })
+    };
+    let end = move || {
+        if let Some(id) = untracked(|| store.terminal_shown()) {
+            store.close_terminal(&id);
+        }
+        store.select(None);
+    };
+    let again = {
+        let attach = attach.clone();
+        move || {
+            if let Some(api) = term.api::<TerminalApi>() {
+                api.reset();
+            }
+            // An ended one starts over as it was; a dropped one reconnects.
+            let restart = ended.get_untracked().is_some();
+            let target = untracked(|| info.get()).map(|i| {
+                if restart {
+                    TerminalTarget::New {
+                        program: i.program,
+                        folder: Some(i.folder),
+                    }
+                } else {
+                    TerminalTarget::Id(i.id)
+                }
+            });
+            attach(target);
+        }
+    };
+    let action_size = if ui::touch() { Size::Sm } else { Size::Md };
+    view()
+        .test_id("terminal-page")
+        .flex_1()
+        .min_w(px(0.0))
+        .child(
+            view()
+                .min_h(px(ui::fit::bar()))
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(if ui::touch() { 6.0 } else { 12.0 }))
+                .border_b_1()
+                .border_color(colors::LINE)
+                .child(when(
+                    move || store.is_compact() || !store.sidebar_open(),
+                    move || {
+                        ui::icon_btn(Glyph::Sidebar, "Conversations", action_size, move || {
+                            store.open_sidebar()
+                        })
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .px_2()
+                        .child(
+                            text(title)
+                                .role(AccessibilityRole::Header)
+                                .number_of_lines(1)
+                                .text_size(px(ui::fit::body()))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            text(place)
+                                .number_of_lines(1)
+                                .font_family(ui::theme::MONO)
+                                .text_size(px(type_scale::XS))
+                                .text_color(colors::MUTED),
+                        ),
+                )
+                .child(dynamic(move || {
+                    let (over, gone) = (ended.get().is_some(), dropped.get().is_some());
+                    let (again, end) = (again.clone(), end);
+                    Some(untracked(move || {
+                        let mut bar = view().flex_row().gap_1();
+                        if over || gone {
+                            let label = if over { "Start again" } else { "Reconnect" };
+                            bar = bar.child(btn(label, Variant::Ghost, Size::Sm, again));
+                        }
+                        let label = if over { "Remove" } else { "End" };
+                        bar.child(btn(label, Variant::Ghost, Size::Sm, end))
+                            .into_element()
+                    }))
+                })),
+        )
+        .child(dynamic(move || {
+            let line = match (store.terminal_error(), ended.get(), dropped.get()) {
+                (Some(why), ..) => why,
+                (None, Some(Some(code)), _) => format!("It exited ({code})."),
+                (None, Some(None), _) => "It exited.".to_owned(),
+                (None, None, Some(why)) => format!("Disconnected: {why}."),
+                (None, None, None) => return None,
+            };
+            Some(untracked(move || {
+                text(line)
+                    .px_3()
+                    .py_1()
+                    .text_size(px(type_scale::XS))
+                    .text_color(colors::MUTED)
+                    .into_element()
+            }))
+        }))
+        .child(ui::interactive_terminal(term, on_event, "Terminal"))
+        .child(when(ui::touch, move || key_bar(store, ctrl)))
+}
+
+/// `data` as its control key when it is one letter (Ctrl+C is ETX);
+/// anything else as it is.
+fn control_key(data: &str) -> String {
+    let mut chars = data.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() || "@[\\]^_".contains(c) => {
+            char::from((c.to_ascii_uppercase() as u8) & 0x1f).to_string()
+        }
+        _ => data.to_owned(),
+    }
+}
+
+/// The keys a phone keyboard lacks, over it: Esc, Tab, Ctrl (held for the
+/// next letter), the arrows and Enter.
+fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
+    let key = |label: &'static str, name: &'static str, send: &'static str| {
+        btn(label, Variant::Secondary, Size::Sm, move || {
+            store.shell_input(send)
+        })
+        .flex_1()
+        .accessibility_label(name)
+    };
+    view()
+        .flex_row()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .border_t_1()
+        .border_color(colors::LINE)
+        .child(key("esc", "Escape", "\x1b"))
+        .child(key("tab", "Tab", "\t"))
+        .child(
+            ui::chip(
+                "ctrl",
+                move || ctrl.get(),
+                move || ctrl.update(|on| *on = !*on),
+            )
+            .flex_1()
+            .accessibility_label("Control, for the next letter"),
+        )
+        .child(key("↑", "Up", "\x1b[A"))
+        .child(key("↓", "Down", "\x1b[B"))
+        .child(key("←", "Left", "\x1b[D"))
+        .child(key("→", "Right", "\x1b[C"))
+        .child(key("⏎", "Enter", "\r"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::control_key;
+
+    #[test]
+    fn a_letter_with_ctrl_is_its_control_key() {
+        assert_eq!(control_key("c"), "\u{3}");
+        assert_eq!(control_key("D"), "\u{4}");
+        assert_eq!(control_key("["), "\u{1b}");
+        assert_eq!(control_key("ab"), "ab");
+    }
+}

@@ -396,6 +396,14 @@ fn page(store: Store, in_setup: Memo<bool>) -> impl IntoElement {
                     crate::features::files::page(store).key("files")
                 }));
             }
+            if store.page() == crate::store::Page::Terminal {
+                // A new view each time one is opened; none as the daemon
+                // names a new one.
+                let opening = store.terminal_view();
+                return Some(untracked(move || {
+                    crate::features::terminals::page(store).key(format!("terminal-{opening}"))
+                }));
+            }
             if store.page() == crate::store::Page::System {
                 return Some(untracked(|| {
                     crate::features::system::page(store).key("system")

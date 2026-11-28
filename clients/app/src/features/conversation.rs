@@ -351,6 +351,12 @@ pub fn page(store: Store, session: Option<String>) -> View {
                 .otherwise(move || group_gate(store, id.clone()))
                 .into_element()
             }
+            // Terminal on the new screen starts with its own button.
+            None => when(
+                move || !store.new_is_terminal(),
+                move || composer(store, None),
+            )
+            .into_element(),
             _ => composer(store, session).into_element(),
         })
 }
@@ -1836,12 +1842,32 @@ fn header(store: Store, session: Option<String>) -> View {
 /// What a new conversation is, in its header: a chat, or work on code in
 /// a project's folder. Said before the first word, so the two never look
 /// like the same thing.
+/// A third choice, Terminal, starts one of the owner's own terminals
+/// instead (not in the terminal build, which is a terminal already).
 fn new_kind(store: Store) -> View {
+    let kinds: &'static [&'static str] = if idiom() == nsh_core::platform::Idiom::Terminal {
+        &["Chat", "Code"]
+    } else {
+        &["Chat", "Code", "Terminal"]
+    };
     ui::segmented(
-        "What this conversation is",
-        &["Chat", "Code"],
-        move || usize::from(store.new_is_code()),
+        "What to start",
+        kinds,
+        move || {
+            if store.new_is_terminal() {
+                2
+            } else {
+                usize::from(store.new_is_code())
+            }
+        },
         move |at| {
+            if at == 2 {
+                if !untracked(|| store.new_is_terminal()) {
+                    store.place_terminal();
+                }
+                return;
+            }
+            store.leave_terminal();
             if (at == 1) != untracked(|| store.new_is_code()) {
                 store.place_new(at == 1);
             }
@@ -1856,6 +1882,7 @@ fn new_kind(store: Store) -> View {
 /// The sidebar already lists past conversations.
 fn welcome(store: Store) -> View {
     let code = computed(move || store.new_is_code());
+    let terminal = computed(move || store.new_is_terminal());
     view()
         .flex_1()
         .items_center()
@@ -1869,7 +1896,9 @@ fn welcome(store: Store) -> View {
                 .gap_3()
                 .child(
                     text(move || {
-                        if code.get() {
+                        if terminal.get() {
+                            "What do you want to run?"
+                        } else if code.get() {
                             "Which project is this for?"
                         } else {
                             "What can I help you with?"
@@ -1886,7 +1915,18 @@ fn welcome(store: Store) -> View {
                         .w_full()
                         .items_center()
                         .min_h(px(if ui::touch() { 72.0 } else { 56.0 }))
-                        .child(when(move || code.get(), move || code_start(store))),
+                        .child(
+                            when(
+                                move || terminal.get(),
+                                move || crate::features::terminals::launcher(store),
+                            )
+                            .otherwise(move || {
+                                view()
+                                    .w_full()
+                                    .items_center()
+                                    .child(when(move || code.get(), move || code_start(store)))
+                            }),
+                        ),
                 ),
         )
         // On a phone all of it sits by the composer, under the thumb; in a
