@@ -143,6 +143,42 @@ mod live {
         .unwrap();
         assert_eq!(closed, (info.id, "session-c".to_string()));
     }
+
+    #[tokio::test]
+    async fn terminals_are_many_start_their_program_and_outlive_conversations() {
+        let folder = tempfile::tempdir().unwrap();
+        let shells = ShellRegistry::new(ShellsConfig::default());
+        let launch = Launch {
+            program: "probe".into(),
+            line: "printf 'ran:%s\\n' $((20+1))".into(),
+        };
+        let first = shells
+            .open_terminal(folder.path(), Some(launch), 80, 24)
+            .unwrap();
+        let second = shells.open_terminal(folder.path(), None, 80, 24).unwrap();
+        assert_ne!(first.id, second.id);
+        assert!(first.standalone() && second.standalone());
+        assert_eq!(first.program.as_deref(), Some("probe"));
+        assert_eq!(second.program, None);
+
+        let mut attached = shells.attach(&first.id).unwrap();
+        let mut seen = attached.backlog.clone();
+        until(&mut attached.output, &mut seen, "ran:21").await;
+
+        // No conversation owns a terminal: closing one never reaches it.
+        shells.close_session("");
+        assert!(shells.for_session("").is_none());
+        assert_eq!(shells.list().len(), 2);
+    }
+}
+
+#[test]
+fn a_conversation_shell_needs_its_conversation() {
+    let shells = ShellRegistry::new(ShellsConfig::default());
+    assert_eq!(
+        shells.open("", Path::new("."), 80, 24).err(),
+        Some(ShellError::NotFound)
+    );
 }
 
 #[test]

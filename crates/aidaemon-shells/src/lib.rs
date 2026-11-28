@@ -1,6 +1,8 @@
 //! Conversation shells: one pseudo-terminal per conversation, started in
 //! that conversation's folder and kept running while the owner looks at
-//! another one.
+//! another one. Also the owner's own terminals: as many as they open, each
+//! in a folder they chose, tied to no conversation (an empty
+//! `session_id`), running their login shell or a program started in it.
 //!
 //! The owner's apps attach to a shell (its output so far, then what it
 //! writes as it writes it) and type into it; the agent reads its screen and
@@ -10,11 +12,14 @@
 //!
 //! Invariants:
 //! - At most one running shell per conversation; opening it again attaches
-//!   to the one that runs.
+//!   to the one that runs. Opening a terminal always starts a new one.
 //! - A shell starts with a clean environment (the owner's login settings,
 //!   never the daemon's variables or secrets).
 //! - A shell ends when the owner closes it, its program exits or its
 //!   conversation goes; never on a clock.
+//! - A program a terminal starts is typed into the login shell (as the
+//!   owner would type it), so it finds what their shell finds and the
+//!   terminal stays a shell once it quits.
 
 // Feature unification only (cargo-hakari); keeps the unused-dependency lint quiet.
 use workspace_hack as _;
@@ -112,7 +117,11 @@ impl std::fmt::Display for ShellId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellInfo {
     pub id: ShellId,
+    /// Its conversation; empty for a terminal of its own.
     pub session_id: String,
+    /// What a terminal started in its shell (an agent's id, as the
+    /// launcher named it); `None`: just the shell.
+    pub program: Option<String>,
     /// The folder it started in.
     pub folder: PathBuf,
     /// What the program called its window (often the folder it is in), or
@@ -131,6 +140,20 @@ impl ShellInfo {
     pub fn running(&self) -> bool {
         self.exit_code.is_none()
     }
+
+    /// A terminal of its own, tied to no conversation.
+    pub fn standalone(&self) -> bool {
+        self.session_id.is_empty()
+    }
+}
+
+/// What a new terminal starts in its login shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// What the terminal says it runs (an agent's id).
+    pub program: String,
+    /// The command line, typed into the shell as it is: quoted already.
+    pub line: String,
 }
 
 /// What changed among the shells.
@@ -341,6 +364,9 @@ impl ShellRegistry {
 
     /// The conversation's shell, running or ended.
     pub fn for_session(&self, session_id: &str) -> Option<ShellInfo> {
+        if session_id.is_empty() {
+            return None;
+        }
         lock(&self.inner.shells)
             .values()
             .map(|s| lock(&s.info).clone())
@@ -363,12 +389,41 @@ impl ShellRegistry {
         if !self.enabled() {
             return Err(ShellError::Disabled);
         }
+        if session_id.is_empty() {
+            return Err(ShellError::NotFound);
+        }
         if let Some(info) = self.for_session(session_id) {
             if info.running() {
                 return Ok(info);
             }
             self.forget(&info.id);
         }
+        self.start(session_id, None, folder, cols, rows)
+    }
+
+    /// A new terminal of the owner's own in `folder`: their login shell,
+    /// with `launch` typed into it when given.
+    pub fn open_terminal(
+        &self,
+        folder: &Path,
+        launch: Option<Launch>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<ShellInfo, ShellError> {
+        if !self.enabled() {
+            return Err(ShellError::Disabled);
+        }
+        self.start("", launch, folder, cols, rows)
+    }
+
+    fn start(
+        &self,
+        session_id: &str,
+        launch: Option<Launch>,
+        folder: &Path,
+        cols: u16,
+        rows: u16,
+    ) -> Result<ShellInfo, ShellError> {
         if !folder.is_dir() {
             return Err(ShellError::NoFolder);
         }
@@ -377,10 +432,24 @@ impl ShellRegistry {
             return Err(ShellError::TooMany);
         }
         let (cols, rows) = (cols.clamp(2, 1000), rows.clamp(1, 500));
-        let shell = self.spawn(session_id, folder, cols, rows)?;
+        let shell = self.spawn(session_id, launch.as_ref(), folder, cols, rows)?;
         let info = lock(&shell.info).clone();
-        lock(&self.inner.shells).insert(info.id.clone(), shell);
-        info!(shell = %info.id, session_id, "Conversation shell started");
+        lock(&self.inner.shells).insert(info.id.clone(), shell.clone());
+        if let Some(launch) = &launch {
+            // Typed as the owner would: the shell reads it once it is up.
+            let mut writer = lock(&shell.writer);
+            let typed = writer
+                .write_all(format!("{}\r", launch.line).as_bytes())
+                .and_then(|()| writer.flush());
+            if let Err(error) = typed {
+                warn!(%error, "Terminal: typing its program failed");
+            }
+        }
+        if info.standalone() {
+            info!(shell = %info.id, program = ?info.program, "Terminal started");
+        } else {
+            info!(shell = %info.id, session_id, "Conversation shell started");
+        }
         let _ = self.inner.changes.send(ShellChange::Updated(info.clone()));
         Ok(info)
     }
@@ -388,6 +457,7 @@ impl ShellRegistry {
     fn spawn(
         &self,
         session_id: &str,
+        launch: Option<&Launch>,
         folder: &Path,
         cols: u16,
         rows: u16,
@@ -437,6 +507,7 @@ impl ShellRegistry {
             info: Mutex::new(ShellInfo {
                 id: id.clone(),
                 session_id: session_id.to_string(),
+                program: launch.map(|l| l.program.clone()),
                 folder: folder.to_path_buf(),
                 title: String::new(),
                 cols,
@@ -639,6 +710,8 @@ impl ShellRegistry {
 
     /// A conversation went (archived, deleted): its shell goes with it.
     pub fn close_session(&self, session_id: &str) {
+        // `for_session` finds no conversation in an empty id: the owner's
+        // own terminals never go with one.
         if let Some(info) = self.for_session(session_id) {
             let _ = self.close(&info.id);
         }
