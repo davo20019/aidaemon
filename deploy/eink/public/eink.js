@@ -1287,10 +1287,14 @@
   // Pen debugging lines, sent to the daemon's log (client_log, protocol
   // 1.66) once the pen has rested, never while it draws. A daemon without
   // client_log refuses them; they are then dropped.
+  // Debugging the pen: opened as .../?debug, the page sends these lines
+  // and shows the ink check under the page; otherwise neither.
+  var INK_DEBUG = /[?&]debug(=|&|$)/.test(window.location.search);
   var inkLog = [];
   var inkLogDropped = 0;
   var inkLogTimer = null;
   function logInk(line) {
+    if (!INK_DEBUG) return;
     if (inkLog.length >= 400) { inkLogDropped++; return; }
     inkLog.push(Math.round(performance.now()) + ' ' + line);
   }
@@ -1548,7 +1552,11 @@
       // After each real stroke: how the ink path ran in it (stroke count
       // included, to see whether it slows the longer the page is used).
       var ms = Date.now() - s.at;
-      if (ms > 300) {
+      if (!INK_DEBUG) {
+        // The hint under the page goes once the first mark is down.
+        // (Until it has gone: a stroke begun within the wait puts it off.)
+        if (!markup.checked) noteWhenIdle(function () { markup.checked = true; markNote(''); });
+      } else if (ms > 300) {
         markup.checked = true;
         inkStrokes++;
         var events = Math.max(1, penEvents - s.events);
@@ -1588,7 +1596,7 @@
       if (from.x !== o.x || from.y !== o.y) markup.predicted = r;
     });
     $('markup-note').addEventListener('click', function () {
-      if (!markup.check) return;
+      if (!INK_DEBUG || !markup.check) return;
       inkPredict = PREDICT_MODES[(PREDICT_MODES.indexOf(inkPredict) + 1) % PREDICT_MODES.length];
       try { localStorage.setItem('aidaemon-eink-predict-2', inkPredict); } catch (e) { /* blocked */ }
       // The numbers were measured with the old setting: the next stroke
