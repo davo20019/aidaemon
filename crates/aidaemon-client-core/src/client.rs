@@ -4113,6 +4113,17 @@ impl Client {
         }));
     }
 
+    /// Let e-ink reader `device_id` read and type into the owner's
+    /// terminals, or stop it (protocol 1.65; only at Full access). The
+    /// devices as they are after answer; a refusal is in `devices_error`.
+    pub fn set_eink_terminal(&mut self, device_id: &str, allowed: bool) {
+        self.devices_error = None;
+        self.devices_request = Some(self.send(Command::SetEinkTerminal {
+            device_id: device_id.to_owned(),
+            allowed,
+        }));
+    }
+
     /// Let `device_id` watch and control screens, or not.
     pub fn set_device_control(&mut self, device_id: &str, on: bool) {
         let Some((devices, _)) = self.devices.ready() else {
@@ -5136,6 +5147,30 @@ mod tests {
         );
         assert_eq!(client.close_surface(), vec![Effect::CloseLive]);
         assert!(client.live.is_none());
+    }
+
+    #[test]
+    fn allowing_a_reader_terminals_sends_its_grant_and_reads_the_answer() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.set_eink_terminal("dev_eink_1", true);
+        let (request, command) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(
+            command,
+            Command::SetEinkTerminal { ref device_id, allowed: true } if device_id == "dev_eink_1"
+        ));
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{request}","result":{{"type":"devices","devices":[{{"device_id":"dev_eink_1","name":"Synthetic Kindle","kind":"eink","scopes":["observe","chat","approve","terminal"],"risk_ceiling":"high","eink_access":"full","created_at_ms":1}}],"can_change":true}}}}"#
+            )),
+            &cx(None),
+        );
+        let (devices, _) = client.devices.ready().unwrap();
+        assert!(
+            devices[0]
+                .scopes
+                .contains(&aidaemon_client_protocol::Scope::Terminal)
+        );
     }
 
     #[test]

@@ -1328,7 +1328,8 @@ impl Pairing {
         let scopes: Vec<Scope> = scopes
             .iter()
             .copied()
-            .filter(|scope| *scope != Scope::Unknown)
+            // `terminal` is an e-ink reader's grant alone.
+            .filter(|scope| !matches!(scope, Scope::Unknown | Scope::Terminal))
             .collect();
         let changed = self
             .log
@@ -1403,6 +1404,86 @@ impl Pairing {
             .values()
             .find(|a| a.principal.device_id.as_deref() == Some(device_id))
             .map_or_else(|| may(principal), |a| may(&a.principal))
+    }
+
+    /// Whether `principal` may read the owner's terminals as text and type
+    /// into them now (protocol 1.65): a device that may use a shell, or an
+    /// e-ink reader at Full access the owner granted `terminal`. From the
+    /// device's live record, as [`Self::may_shell_now`].
+    pub fn may_use_terminals_now(&self, principal: &Principal) -> bool {
+        if self.may_shell_now(principal) {
+            return true;
+        }
+        let granted = |p: &Principal| {
+            p.eink
+                && p.may(Scope::Terminal)
+                && crate::eink::level(p) == aidaemon_client_protocol::EinkAccess::Full
+        };
+        let Some(device_id) = principal.device_id.as_deref() else {
+            return false;
+        };
+        if principal.revoked.is_cancelled() {
+            return false;
+        }
+        let access = self.access.lock().unwrap_or_else(|p| p.into_inner());
+        access
+            .values()
+            .find(|a| a.principal.device_id.as_deref() == Some(device_id))
+            .map_or_else(|| granted(principal), |a| granted(&a.principal))
+    }
+
+    /// Let e-ink reader `device_id` use the owner's terminals, or stop it
+    /// (the caller checked who asks). Only a reader at Full access may be
+    /// allowed. Its live tokens change with it. `false`: no such reader.
+    pub async fn set_eink_terminal(
+        &self,
+        device_id: &str,
+        allowed: bool,
+    ) -> Result<bool, ProtocolError> {
+        let Some(level) = self.eink_access(device_id).await? else {
+            return Ok(false);
+        };
+        if allowed && level != EinkAccess::Full {
+            return Err(ProtocolError::new(
+                ErrorCode::Conflict,
+                "Give this e-ink device Full access first",
+            ));
+        }
+        let Some(record) = self
+            .log
+            .devices()
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .find(|d| d.device_id == device_id && d.revoked_at_ms.is_none())
+        else {
+            return Ok(false);
+        };
+        let mut scopes: Vec<Scope> = scopes_of(&record.scopes)
+            .into_iter()
+            .filter(|s| *s != Scope::Terminal)
+            .collect();
+        if allowed {
+            scopes.push(Scope::Terminal);
+        }
+        self.log
+            .set_device_scopes(device_id, &scopes_text(&scopes))
+            .await
+            .map_err(internal)?;
+        for access in self
+            .access
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values_mut()
+            .filter(|a| a.principal.device_id.as_deref() == Some(device_id))
+        {
+            access.principal.scopes = scopes.clone();
+        }
+        info!(
+            device_id,
+            allowed, "Set whether an e-ink device may use terminals"
+        );
+        Ok(true)
     }
 
     /// The message files whose links revoking a device ends.
@@ -1557,6 +1638,57 @@ mod tests {
         assert!(
             !pairing
                 .set_eink_access("dv-phone", EinkAccess::Full)
+                .await
+                .unwrap()
+        );
+    }
+
+    /// A reader may use the owner's terminals only once granted, only at
+    /// Full access, and never a shell; changing its level takes the grant
+    /// away.
+    #[tokio::test]
+    async fn a_reader_uses_terminals_only_when_granted_at_full() {
+        let pairing = pairing().await;
+        let id = pairing
+            .add_bridge_device("Synthetic Kindle", &[4u8; 65])
+            .await
+            .unwrap();
+        let row = pairing
+            .log
+            .devices()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.device_id == id)
+            .unwrap();
+        let grant = pairing.grant(&row).await;
+        let live = || pairing.principal(&grant.access_token).unwrap();
+        assert!(!pairing.may_use_terminals_now(&live()), "not by default");
+        assert!(pairing.set_eink_terminal(&id, true).await.unwrap());
+        assert!(pairing.may_use_terminals_now(&live()));
+        assert!(!pairing.may_shell_now(&live()), "never a shell");
+        assert!(
+            pairing.devices().await.unwrap()[0]
+                .scopes
+                .contains(&Scope::Terminal)
+        );
+        // A new level is a new grant: the terminal one goes.
+        assert!(
+            pairing
+                .set_eink_access(&id, EinkAccess::Limited)
+                .await
+                .unwrap()
+        );
+        assert!(!pairing.may_use_terminals_now(&live()));
+        assert_eq!(
+            pairing.set_eink_terminal(&id, true).await.unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        // Taking it away is always allowed.
+        assert!(pairing.set_eink_terminal(&id, false).await.unwrap());
+        assert!(
+            !pairing
+                .set_eink_terminal("dv-missing", false)
                 .await
                 .unwrap()
         );

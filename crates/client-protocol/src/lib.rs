@@ -39,7 +39,7 @@ pub mod shell;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 64;
+pub const PROTOCOL_MINOR: u16 = 65;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -581,6 +581,26 @@ pub enum Command {
     /// What a new terminal can run and where (protocol 1.64). Answers with
     /// `terminal_options`.
     GetTerminalOptions,
+    /// The owner's own terminals, running or ended (protocol 1.65; a device
+    /// that may use a shell, or an e-ink reader granted `terminal`).
+    /// Answers with `terminals`.
+    ListTerminals,
+    /// Terminal `shell_id`'s screen as text (protocol 1.65; as
+    /// `list_terminals`). Answers with `terminal_screen`.
+    ReadTerminal { shell_id: String },
+    /// Send terminal `shell_id` a line or a key (protocol 1.65; as
+    /// `list_terminals`), for a client without a live terminal. Answers
+    /// with `terminal_screen`, a moment after.
+    TypeInTerminal {
+        shell_id: String,
+        input: TerminalInput,
+    },
+    /// Let e-ink reader `device_id` read and type into the owner's
+    /// terminals, or stop it (protocol 1.65): only at Full access, and
+    /// only the owner's local token or a device that may answer every
+    /// approval, never a reader. Changing its level takes it away. Answers
+    /// with `devices`.
+    SetEinkTerminal { device_id: String, allowed: bool },
     /// Take control of a surface (protocol 1.30; scope `control`).
     /// Answers with `surface_control`.
     TakeControl { surface_id: String },
@@ -793,6 +813,71 @@ pub struct ShellInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u32>,
     pub started_at_ms: u64,
+}
+
+/// A terminal's screen as text (protocol 1.65): for a client that shows it
+/// as text, not as a live terminal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TerminalScreen {
+    pub shell: ShellInfo,
+    /// Lines above the screen, then the screen's, trailing blanks left out.
+    pub lines: Vec<String>,
+    /// The cursor's line in `lines` and its column, from 0.
+    pub cursor_line: u32,
+    pub cursor_column: u16,
+    /// A full-screen program (an editor, an agent's own interface) has the
+    /// screen: there are no lines above it.
+    pub full_screen: bool,
+}
+
+/// What a client without a live terminal sends one (protocol 1.65).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TerminalInput {
+    /// A line of text, then Enter. No control characters.
+    Line { text: String },
+    /// One key.
+    Key { key: TerminalKey },
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// A key a client without a keyboard of its own sends (protocol 1.65).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalKey {
+    Enter,
+    /// Interrupt (Ctrl+C).
+    Interrupt,
+    Escape,
+    Tab,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+impl TerminalKey {
+    /// What the key sends to a terminal; `None` for one not known.
+    pub fn bytes(self) -> Option<&'static str> {
+        Some(match self {
+            TerminalKey::Enter => "\r",
+            TerminalKey::Interrupt => "\u{3}",
+            TerminalKey::Escape => "\u{1b}",
+            TerminalKey::Tab => "\t",
+            TerminalKey::Backspace => "\u{7f}",
+            TerminalKey::Up => "\u{1b}[A",
+            TerminalKey::Down => "\u{1b}[B",
+            TerminalKey::Right => "\u{1b}[C",
+            TerminalKey::Left => "\u{1b}[D",
+            TerminalKey::Unknown => return None,
+        })
+    }
 }
 
 /// What a new terminal can run and where (protocol 1.64).
@@ -1146,6 +1231,14 @@ pub enum CommandResult {
     /// `get_terminal_options` (protocol 1.64).
     TerminalOptions {
         options: TerminalOptions,
+    },
+    /// `list_terminals` (protocol 1.65): the newest first.
+    Terminals {
+        terminals: Vec<ShellInfo>,
+    },
+    /// `read_terminal` and `type_in_terminal` (protocol 1.65).
+    TerminalScreen {
+        screen: TerminalScreen,
     },
     /// `share_screen` (protocol 1.31): connect to `url` (a path on the
     /// gateway) and send `ticket` first.
@@ -3961,6 +4054,11 @@ pub enum Scope {
     /// Watch and control live surfaces: the agent's browser, the screen
     /// (protocol 1.30).
     Control,
+    /// Read the owner's own terminals as text and send them a line or a
+    /// key (protocol 1.65): granted to an e-ink reader at Full access by
+    /// the owner (`set_eink_terminal`), never by default. A device that may
+    /// use a shell needs no such grant.
+    Terminal,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,

@@ -2556,6 +2556,78 @@
           "type": "object"
         },
         {
+          "description": "The owner's own terminals, running or ended (protocol 1.65; a device\nthat may use a shell, or an e-ink reader granted `terminal`).\nAnswers with `terminals`.",
+          "properties": {
+            "type": {
+              "const": "list_terminals",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Terminal `shell_id`'s screen as text (protocol 1.65; as\n`list_terminals`). Answers with `terminal_screen`.",
+          "properties": {
+            "shell_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "read_terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "shell_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Send terminal `shell_id` a line or a key (protocol 1.65; as\n`list_terminals`), for a client without a live terminal. Answers\nwith `terminal_screen`, a moment after.",
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/TerminalInput"
+            },
+            "shell_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "type_in_terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "shell_id",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Let e-ink reader `device_id` read and type into the owner's\nterminals, or stop it (protocol 1.65): only at Full access, and\nonly the owner's local token or a device that may answer every\napproval, never a reader. Changing its level takes it away. Answers\nwith `devices`.",
+          "properties": {
+            "allowed": {
+              "type": "boolean"
+            },
+            "device_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "set_eink_terminal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "device_id",
+            "allowed"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Take control of a surface (protocol 1.30; scope `control`).\nAnswers with `surface_control`.",
           "properties": {
             "surface_id": {
@@ -3451,6 +3523,43 @@
           "required": [
             "type",
             "options"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`list_terminals` (protocol 1.65): the newest first.",
+          "properties": {
+            "terminals": {
+              "items": {
+                "$ref": "#/$defs/ShellInfo"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "terminals",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminals"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`read_terminal` and `type_in_terminal` (protocol 1.65).",
+          "properties": {
+            "screen": {
+              "$ref": "#/$defs/TerminalScreen"
+            },
+            "type": {
+              "const": "terminal_screen",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "screen"
           ],
           "type": "object"
         },
@@ -7171,6 +7280,11 @@
           "const": "control",
           "description": "Watch and control live surfaces: the agent's browser, the screen\n(protocol 1.30).",
           "type": "string"
+        },
+        {
+          "const": "terminal",
+          "description": "Read the owner's own terminals as text and send them a line or a\nkey (protocol 1.65): granted to an e-ink reader at Full access by\nthe owner (`set_eink_terminal`), never by default. A device that may\nuse a shell needs no such grant.",
+          "type": "string"
         }
       ]
     },
@@ -9397,6 +9511,68 @@
       ],
       "type": "object"
     },
+    "TerminalInput": {
+      "description": "What a client without a live terminal sends one (protocol 1.65).",
+      "oneOf": [
+        {
+          "description": "A line of text, then Enter. No control characters.",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "line",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One key.",
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/TerminalKey"
+            },
+            "type": {
+              "const": "key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "key"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TerminalKey": {
+      "description": "A key a client without a keyboard of its own sends (protocol 1.65).",
+      "oneOf": [
+        {
+          "enum": [
+            "enter",
+            "escape",
+            "tab",
+            "backspace",
+            "up",
+            "down",
+            "left",
+            "right"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "interrupt",
+          "description": "Interrupt (Ctrl+C).",
+          "type": "string"
+        }
+      ]
+    },
     "TerminalOptions": {
       "description": "What a new terminal can run and where (protocol 1.64).",
       "properties": {
@@ -9417,6 +9593,45 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "TerminalScreen": {
+      "description": "A terminal's screen as text (protocol 1.65): for a client that shows it\nas text, not as a live terminal.",
+      "properties": {
+        "cursor_column": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor_line": {
+          "description": "The cursor's line in `lines` and its column, from 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "full_screen": {
+          "description": "A full-screen program (an editor, an agent's own interface) has the\nscreen: there are no lines above it.",
+          "type": "boolean"
+        },
+        "lines": {
+          "description": "Lines above the screen, then the screen's, trailing blanks left out.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "shell": {
+          "$ref": "#/$defs/ShellInfo"
+        }
+      },
+      "required": [
+        "shell",
+        "lines",
+        "cursor_line",
+        "cursor_column",
+        "full_screen"
+      ],
       "type": "object"
     },
     "ToolCallInfo": {

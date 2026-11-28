@@ -2075,7 +2075,16 @@ fn devices(store: Store) -> View {
                         let id = device.device_id.clone();
                         let name = device.name.clone();
                         let control: View = if let Some(level) = device.eink_access {
-                            eink_level(store, device.device_id.clone(), device.name.clone(), level)
+                            let terminal = device
+                                .scopes
+                                .contains(&aidaemon_client_protocol::Scope::Terminal);
+                            eink_level(
+                                store,
+                                device.device_id.clone(),
+                                device.name.clone(),
+                                level,
+                                terminal,
+                            )
                         } else if can_change {
                             view().child(
                                 ui::toggle(
@@ -2262,10 +2271,16 @@ fn eink_level_line(level: aidaemon_client_protocol::EinkAccess) -> &'static str 
         }
         _ => {
             "Chats and answers agent approvals up to high risk once; its runs follow your \
-             settings. Never a shell, settings, pairing or lasting grants."
+             settings. Never settings, pairing or lasting grants, and your terminals only if \
+             you allow them below."
         }
     }
 }
+
+/// What allowing a reader terminals means, said before it is allowed.
+const EINK_TERMINAL_WARNING: &str = "It can read what your terminals show and send them a line \
+     or a key, so whoever holds it could run any command as you. It cannot start terminals or \
+     see conversations' shells. Changing its access level turns this off.";
 
 /// The warning under Full: the reader's browser is old.
 const EINK_FULL_WARNING: &str =
@@ -2278,7 +2293,10 @@ fn eink_level(
     device_id: String,
     name: String,
     level: aidaemon_client_protocol::EinkAccess,
+    terminal: bool,
 ) -> View {
+    let (terminal_id, terminal_name) = (device_id.clone(), name.clone());
+    let terminal_label = format!("Let {name} read and type into your terminals");
     use aidaemon_client_protocol::EinkAccess;
     const LEVELS: [EinkAccess; 3] = [EinkAccess::ViewOnly, EinkAccess::Limited, EinkAccess::Full];
     const NAMES: [&str; 3] = ["View only", "Limited", "Full"];
@@ -2312,6 +2330,28 @@ fn eink_level(
         .child(muted(eink_level_line(level)));
     if level == EinkAccess::Full {
         column = column.child(ui::banner(EINK_FULL_WARNING, Tone::Warning));
+        // Its terminals grant: asked for on its own, confirmed, and gone
+        // with any change of level.
+        column = column.child(
+            ui::toggle(
+                "Can read and type into your terminals",
+                move || terminal,
+                move |next: bool| {
+                    if !next {
+                        store.set_eink_terminal(&terminal_id, false);
+                        return;
+                    }
+                    let id = terminal_id.clone();
+                    ui::confirm(
+                        format!("Let {terminal_name} use your terminals?"),
+                        EINK_TERMINAL_WARNING.to_owned(),
+                        "Allow",
+                        move || store.set_eink_terminal(&id, true),
+                    );
+                },
+            )
+            .accessibility_label(terminal_label),
+        );
     }
     column.child(dynamic(move || {
         let note = store.eink_access_note()?;

@@ -49,6 +49,12 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// The most output one message carries when the shell writes faster than
 /// the socket sends.
 const MAX_OUTPUT_MESSAGE: usize = 64 * 1024;
+/// Lines above the screen `read_terminal` sends.
+const SCREEN_ABOVE: usize = 200;
+/// The longest line `type_in_terminal` takes, in characters.
+const MAX_LINE: usize = 4096;
+/// How long `type_in_terminal` waits before reading the screen back.
+const SETTLE: Duration = Duration::from_millis(400);
 /// Unused tickets a shell keeps at most (one per terminal opening it).
 const TICKETS_PER_SHELL: usize = 8;
 /// The device id the owner's local token acts as.
@@ -210,6 +216,86 @@ impl ShellDesk {
             },
             shell: wire_shell(&shell),
         }
+    }
+
+    /// `list_terminals`: the owner's own terminals, the newest first.
+    pub fn terminals(&self) -> Vec<wire::ShellInfo> {
+        let mut all: Vec<ShellInfo> = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(ShellInfo::standalone)
+            .collect();
+        all.sort_by_key(|t| std::cmp::Reverse(t.started_ms));
+        all.iter().map(wire_shell).collect()
+    }
+
+    /// One of the owner's own terminals; a conversation's shell is not one.
+    fn terminal(&self, shell_id: &str) -> Result<(ShellId, ShellInfo), ProtocolError> {
+        let id = ShellId::from_string(shell_id);
+        let info = self
+            .registry
+            .get(&id)
+            .filter(ShellInfo::standalone)
+            .ok_or_else(|| refusal(ShellError::NotFound))?;
+        Ok((id, info))
+    }
+
+    /// `read_terminal`: its screen as text, with what scrolled above it.
+    pub fn read_terminal(&self, shell_id: &str) -> Result<CommandResult, ProtocolError> {
+        let (id, info) = self.terminal(shell_id)?;
+        let text = self.registry.screen(&id, SCREEN_ABOVE).map_err(refusal)?;
+        let above = u32::try_from(text.above.len()).unwrap_or(u32::MAX);
+        let mut lines = text.above;
+        lines.extend(text.screen);
+        Ok(CommandResult::TerminalScreen {
+            screen: wire::TerminalScreen {
+                shell: wire_shell(&info),
+                lines,
+                cursor_line: above.saturating_add(u32::from(text.cursor.0)),
+                cursor_column: text.cursor.1,
+                full_screen: text.full_screen,
+            },
+        })
+    }
+
+    /// `type_in_terminal`: a line (then Enter) or a key, then its screen
+    /// a moment after. Nothing typed is logged.
+    pub async fn type_in_terminal(
+        &self,
+        principal: &Principal,
+        shell_id: &str,
+        input: wire::TerminalInput,
+    ) -> Result<CommandResult, ProtocolError> {
+        let (id, _) = self.terminal(shell_id)?;
+        let data = match input {
+            wire::TerminalInput::Line { text } => {
+                if text.chars().count() > MAX_LINE || text.chars().any(char::is_control) {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Invalid,
+                        "Send one line of text, without control characters",
+                    ));
+                }
+                format!("{text}\r")
+            }
+            wire::TerminalInput::Key { key } => key
+                .bytes()
+                .ok_or_else(|| ProtocolError::new(ErrorCode::Invalid, "Unknown key"))?
+                .to_string(),
+            wire::TerminalInput::Unknown => {
+                return Err(ProtocolError::new(ErrorCode::Invalid, "Unknown input"));
+            }
+        };
+        self.registry.write(&id, &data).map_err(refusal)?;
+        info!(
+            shell = %id,
+            device = principal.device_id.as_deref().unwrap_or(LOCAL_DEVICE),
+            "Typed into a terminal as text"
+        );
+        // Long enough for most programs to answer; the client can read
+        // again for the rest.
+        tokio::time::sleep(SETTLE).await;
+        self.read_terminal(shell_id)
     }
 
     /// `close_shell`.

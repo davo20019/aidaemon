@@ -298,6 +298,10 @@ fn command_name(command: &Command) -> &'static str {
         Command::OpenTerminal { .. } => "open_terminal",
         Command::AttachShell { .. } => "attach_shell",
         Command::GetTerminalOptions => "get_terminal_options",
+        Command::ListTerminals => "list_terminals",
+        Command::ReadTerminal { .. } => "read_terminal",
+        Command::TypeInTerminal { .. } => "type_in_terminal",
+        Command::SetEinkTerminal { .. } => "set_eink_terminal",
         Command::TakeControl { .. } => "take_control",
         Command::ReleaseControl { .. } => "release_control",
         Command::PointAt { .. } => "point_at",
@@ -359,6 +363,8 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::SurfaceControl { .. } => "surface_control",
         CommandResult::ShellOpened { .. } => "shell_opened",
         CommandResult::TerminalOptions { .. } => "terminal_options",
+        CommandResult::Terminals { .. } => "terminals",
+        CommandResult::TerminalScreen { .. } => "terminal_screen",
         CommandResult::ScreenShared { .. } => "screen_shared",
         CommandResult::Devices { .. } => "devices",
         CommandResult::EinkPaired { .. } => "eink_paired",
@@ -736,6 +742,29 @@ fn client_samples() -> Vec<ClientFrame> {
             },
         ),
         command("5d0c2b1e-0065", Command::GetTerminalOptions),
+        command("5d0c2b1e-0066", Command::ListTerminals),
+        command(
+            "5d0c2b1e-0067",
+            Command::ReadTerminal {
+                shell_id: "sh_7c3d".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-0068",
+            Command::TypeInTerminal {
+                shell_id: "sh_7c3d".into(),
+                input: TerminalInput::Line {
+                    text: "git status".into(),
+                },
+            },
+        ),
+        command(
+            "5d0c2b1e-0069",
+            Command::SetEinkTerminal {
+                device_id: "dev_eink_1".into(),
+                allowed: true,
+            },
+        ),
         command(
             "5d0c2b1e-0029",
             Command::TakeControl {
@@ -1772,6 +1801,25 @@ fn server_samples() -> Vec<ServerFrame> {
                     mark: Some("anthropic".into()),
                 }],
                 folders: vec!["/home/synthetic/acme".into(), "/home/synthetic".into()],
+            },
+        }),
+        ack(CommandResult::Terminals {
+            terminals: vec![ShellInfo {
+                session_id: String::new(),
+                program: Some("claude".into()),
+                ..shell()
+            }],
+        }),
+        ack(CommandResult::TerminalScreen {
+            screen: TerminalScreen {
+                shell: ShellInfo {
+                    session_id: String::new(),
+                    ..shell()
+                },
+                lines: vec!["$ git status".into(), "On branch main".into(), "$".into()],
+                cursor_line: 2,
+                cursor_column: 2,
+                full_screen: false,
             },
         }),
         ack(CommandResult::SurfaceControl {

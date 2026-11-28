@@ -1006,6 +1006,10 @@ impl Store {
     }
 
     /// Set an e-ink reader's access level (a raise is approved first).
+    pub fn set_eink_terminal(&self, device_id: &str, allowed: bool) {
+        self.act(|c| c.set_eink_terminal(device_id, allowed));
+    }
+
     pub fn set_eink_access(&self, device_id: &str, level: aidaemon_client_protocol::EinkAccess) {
         self.act(|c| c.set_eink_access(device_id, level));
     }

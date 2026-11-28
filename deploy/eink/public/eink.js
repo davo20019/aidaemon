@@ -209,7 +209,7 @@
   }
 
   var TAB_OF = { pair: null, reader: null, chat: 'chat', convo: 'chat', code: 'code', newcode: 'code', run: 'code',
-    approvals: 'approvals', approval: 'approvals', confirm: 'approvals' };
+    approvals: 'approvals', approval: 'approvals', confirm: 'approvals', terminal: 'terminal', term: 'terminal' };
   var current = { view: 'chat', session: null, approval: null, run: null, runStack: [], runBack: 'code',
     historyRuns: {}, readerFrom: 'convo' };
   // Bumped by each load of a screen, so an older load that finishes late
@@ -258,6 +258,8 @@
     }
     if (view === 'convo') return '#chat/new';
     if (view === 'newcode') return '#code/new';
+    if (view === 'term' && current.terminal) return '#terminal/' + encodeURIComponent(current.terminal.id);
+    if (view === 'terminal') return '#terminal';
     if (view === 'chat' || view === 'code' || view === 'approvals') return '#' + view;
     return null;
   }
@@ -277,6 +279,12 @@
 
   // Go where the address says (on load, and when the back button changes it).
   function followRoute() {
+    var t = /^#terminal(?:\/(.+))?$/.exec(window.location.hash || '');
+    if (t) {
+      if (t[1]) { openTerm({ id: decodeURIComponent(t[1]) }); return true; }
+      show('terminal');
+      return false;
+    }
     var m = /^#(chat|code|approvals)(?:\/(.+))?$/.exec(window.location.hash || '');
     if (!m) { show('chat'); return false; }
     // A form to start something new (no conversation id is "new").
@@ -310,6 +318,10 @@
   }
 
   function applyScopes() {
+    // Terminals only for a reader the owner allowed them (never assumed
+    // before a sign-in says so).
+    var terminals = !!deviceScopes && deviceScopes.indexOf('terminal') >= 0;
+    $('tab-terminal').style.display = terminals ? '' : 'none';
     var canChat = hasScope('chat');
     var newBtnCls = canChat ? 'btn btn-strong' : 'btn btn-strong hidden';
     if ($('btn-new-chat').className !== newBtnCls) $('btn-new-chat').className = newBtnCls;
@@ -1612,6 +1624,94 @@
     }
   }
 
+  // -------------------------------------------------------------- terminals
+  // The owner's own terminals, as text: a reader the owner allowed reads
+  // a terminal's screen and sends it a line or a key. Nothing here starts
+  // a terminal; the daemon checks the grant on every request.
+  function terminalName(t) {
+    return t.program || t.title || 'Shell';
+  }
+
+  function terminalMeta(t) {
+    var state = t.exit_code === undefined || t.exit_code === null ? 'running' : 'ended';
+    return (t.folder || '') + ' · ' + state + ' · ' + whenOf(t.started_at_ms);
+  }
+
+  async function loadTerminals() {
+    var ul = $('terminal-list');
+    try {
+      var l = await ensureLink();
+      var list = (await l.command({ type: 'list_terminals' })).terminals || [];
+      $('terminal-note').textContent = '';
+      clear(ul);
+      list.forEach(function (t) {
+        var li = el('li');
+        var b = el('button', 'item');
+        b.type = 'button';
+        b.appendChild(el('span', 'title', terminalName(t)));
+        b.appendChild(el('span', 'meta', terminalMeta(t)));
+        b.addEventListener('click', function () { openTerm(t); });
+        li.appendChild(b);
+        ul.appendChild(li);
+      });
+      if (!list.length) ul.appendChild(el('li', 'empty muted', 'No terminals open.'));
+      updated(Date.now());
+    } catch (e) { $('terminal-note').textContent = plainError(e); }
+  }
+
+  function renderScreen(screen) {
+    var t = screen.shell;
+    current.terminal = t;
+    setText($('term-title'), terminalName(t));
+    setText($('term-meta'), terminalMeta(t));
+    setText($('term-screen'), (screen.lines || []).join('\n'));
+    // The newest lines are at the bottom: keep them in view.
+    var pre = $('term-screen');
+    pre.scrollTop = pre.scrollHeight;
+  }
+
+  async function readTerm() {
+    if (!current.terminal) return;
+    try {
+      var l = await ensureLink();
+      renderScreen((await l.command({ type: 'read_terminal', shell_id: current.terminal.id })).screen);
+      $('term-note').textContent = '';
+    } catch (e) { $('term-note').textContent = plainError(e); }
+  }
+
+  async function openTerm(t) {
+    current.terminal = t;
+    setText($('term-title'), terminalName(t));
+    setText($('term-meta'), t.folder ? terminalMeta(t) : '');
+    setText($('term-screen'), '');
+    $('term-note').textContent = '';
+    show('term');
+    await readTerm();
+  }
+
+  async function termSend(input, triggerEl) {
+    if (!current.terminal) return;
+    var ready = busyButton(triggerEl, 'Sending…');
+    try {
+      var l = await ensureLink();
+      var result = await l.command({ type: 'type_in_terminal', shell_id: current.terminal.id, input: input });
+      renderScreen(result.screen);
+      $('term-note').textContent = '';
+      return true;
+    } catch (e) {
+      $('term-note').textContent = plainError(e);
+      return false;
+    } finally {
+      ready();
+    }
+  }
+
+  async function sendLine() {
+    var text = $('term-line').value;
+    if (!text) return;
+    if (await termSend({ type: 'line', text: text }, $('btn-term-send'))) $('term-line').value = '';
+  }
+
   // -------------------------------------------------------------- approvals
   var approvals = [];
   var approvalPoll = null;
@@ -1794,6 +1894,8 @@
       if (current.view === 'convo') await loadHistory();
       else if (current.view === 'run') await loadRun();
       else if (current.view === 'newcode') await loadNewCodeOptions();
+      else if (current.view === 'terminal') await loadTerminals();
+      else if (current.view === 'term') await readTerm();
       else await loadSnapshot();
     } catch (e) {
       if (e.message !== 'Not paired') { link = null; note(plainError(e, 'Could not refresh')); setLink('offline'); }
@@ -1858,6 +1960,17 @@
     $('btn-more-code').addEventListener('click', function () { loadMore('code'); });
     $('btn-start-code').addEventListener('click', startCode);
     $('btn-steer').addEventListener('click', steer);
+    $('btn-term-refresh').addEventListener('click', readTerm);
+    $('btn-term-send').addEventListener('click', sendLine);
+    $('term-line').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); sendLine(); }
+    });
+    var keys = document.querySelectorAll('[data-key]');
+    for (var q = 0; q < keys.length; q++) {
+      keys[q].addEventListener('click', function () {
+        termSend({ type: 'key', key: this.getAttribute('data-key') }, this);
+      });
+    }
     $('btn-approve').addEventListener('click', function () {
       $('cf-text').textContent = current.approval.summary;
       renderWarnings('cf-warnings', current.approval.warnings);

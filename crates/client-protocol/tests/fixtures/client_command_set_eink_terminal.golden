@@ -1,0 +1,9 @@
+{
+  "command": {
+    "allowed": true,
+    "device_id": "dev_eink_1",
+    "type": "set_eink_terminal"
+  },
+  "request_id": "5d0c2b1e-0069",
+  "type": "command"
+}

@@ -1,0 +1,19 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "terminals": [
+      {
+        "cols": 100,
+        "folder": "/home/synthetic/acme",
+        "id": "sh_4b2e",
+        "program": "claude",
+        "rows": 30,
+        "session_id": "",
+        "started_at_ms": 1767225600000,
+        "title": "acme"
+      }
+    ],
+    "type": "terminals"
+  },
+  "type": "ack"
+}

@@ -586,6 +586,11 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::OpenTerminal { .. }
         | Command::AttachShell { .. }
         | Command::GetTerminalOptions => Some(Scope::Control),
+        // Text terminals: checked below, beyond a scope.
+        Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. } => {
+            Some(Scope::Observe)
+        }
+        Command::SetEinkTerminal { .. } => Some(Scope::Approve),
         Command::Unknown => None,
     }
 }
@@ -1106,6 +1111,16 @@ impl ClientGateway {
             return Err(ProtocolError::new(
                 ErrorCode::Forbidden,
                 "Only a device that may answer every approval may use a shell",
+            ));
+        }
+        if matches!(
+            command,
+            Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. }
+        ) && !self.pairing.may_use_terminals_now(&caller.principal)
+        {
+            return Err(ProtocolError::new(
+                ErrorCode::Forbidden,
+                "This device may not use your terminals: allow it in the app",
             ));
         }
         // A setup step can connect a chat bot (a new way in, with an owner
@@ -1956,6 +1971,25 @@ impl ClientGateway {
                 .shell_desk()
                 .ok_or_else(|| ProtocolError::new(ErrorCode::Forbidden, "Shells are turned off"))?
                 .attach(&caller.principal, &shell_id, cols, rows),
+            Command::ListTerminals => Ok(CommandResult::Terminals {
+                terminals: self.need_shells()?.terminals(),
+            }),
+            Command::ReadTerminal { shell_id } => self.need_shells()?.read_terminal(&shell_id),
+            Command::TypeInTerminal { shell_id, input } => {
+                self.need_shells()?
+                    .type_in_terminal(&caller.principal, &shell_id, input)
+                    .await
+            }
+            Command::SetEinkTerminal { device_id, allowed } => {
+                eink::may_pair(&caller.principal)?;
+                if !self.pairing.set_eink_terminal(&device_id, allowed).await? {
+                    return Err(ProtocolError::new(
+                        ErrorCode::NotFound,
+                        "No such e-ink device",
+                    ));
+                }
+                self.devices_for(caller).await
+            }
             Command::GetTerminalOptions => {
                 if self.shell_desk().is_none() {
                     return Err(ProtocolError::new(
@@ -2037,6 +2071,11 @@ impl ClientGateway {
             can_change: caller.principal.device_id.is_none(),
             this_device: caller.principal.device_id.clone(),
         })
+    }
+
+    fn need_shells(&self) -> Result<Arc<shells::ShellDesk>, ProtocolError> {
+        self.shell_desk()
+            .ok_or_else(|| ProtocolError::new(ErrorCode::Forbidden, "Shells are turned off"))
     }
 
     fn need_surfaces(&self) -> Result<Arc<surfaces::SurfaceDesk>, ProtocolError> {

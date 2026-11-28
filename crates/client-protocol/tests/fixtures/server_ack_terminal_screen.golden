@@ -1,0 +1,26 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "screen": {
+      "cursor_column": 2,
+      "cursor_line": 2,
+      "full_screen": false,
+      "lines": [
+        "$ git status",
+        "On branch main",
+        "$"
+      ],
+      "shell": {
+        "cols": 100,
+        "folder": "/home/synthetic/acme",
+        "id": "sh_4b2e",
+        "rows": 30,
+        "session_id": "",
+        "started_at_ms": 1767225600000,
+        "title": "acme"
+      }
+    },
+    "type": "terminal_screen"
+  },
+  "type": "ack"
+}

@@ -3793,6 +3793,82 @@ async fn terminals_open_in_a_folder_and_attach_again_by_id() {
         );
     }
     assert_eq!(shells.list().len(), 2);
+
+    // As text, for a client without a live terminal (an e-ink reader).
+    let listed = f.post(&[], &command("t-7", Command::ListTerminals)).await;
+    assert!(
+        matches!(&listed, ServerFrame::Ack { result: CommandResult::Terminals { terminals }, .. } if terminals.len() == 2),
+        "{listed:?}"
+    );
+    let typed = f
+        .post(
+            &[],
+            &command(
+                "t-8",
+                Command::TypeInTerminal {
+                    shell_id: first.id.clone(),
+                    input: TerminalInput::Line {
+                        text: "echo text:$((40+2))".into(),
+                    },
+                },
+            ),
+        )
+        .await;
+    assert!(
+        matches!(
+            &typed,
+            ServerFrame::Ack {
+                result: CommandResult::TerminalScreen { .. },
+                ..
+            }
+        ),
+        "{typed:?}"
+    );
+    let mut shown = String::new();
+    for attempt in 0..60 {
+        let read = f
+            .post(
+                &[],
+                &command(
+                    &format!("t-9-{attempt}"),
+                    Command::ReadTerminal {
+                        shell_id: first.id.clone(),
+                    },
+                ),
+            )
+            .await;
+        if let ServerFrame::Ack {
+            result: CommandResult::TerminalScreen { screen },
+            ..
+        } = read
+        {
+            shown = screen.lines.join("\n");
+            if shown.lines().any(|l| l.trim() == "text:42") {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(shown.lines().any(|l| l.trim() == "text:42"), "{shown}");
+    // A line with a control character is refused, not typed.
+    let refused = f
+        .post(
+            &[],
+            &command(
+                "t-10",
+                Command::TypeInTerminal {
+                    shell_id: first.id.clone(),
+                    input: TerminalInput::Line {
+                        text: "ls\u{3}".into(),
+                    },
+                },
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&refused, ServerFrame::Error { error, .. } if error.code == ErrorCode::Invalid),
+        "{refused:?}"
+    );
 }
 
 /// `/trustall on` from an app takes Settings' check: a device that is the

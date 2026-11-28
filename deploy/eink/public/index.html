@@ -18,6 +18,7 @@
       <button type="button" class="tab" data-view="chat" role="tab" aria-selected="false">Chat <span id="chat-working" class="count"></span></button>
       <button type="button" class="tab" data-view="code" role="tab" aria-selected="false">Code <span id="code-running" class="count"></span></button>
       <button type="button" class="tab" data-view="approvals" role="tab" aria-selected="false">Approvals <span id="approval-count" class="count"></span></button>
+      <button type="button" class="tab" data-view="terminal" role="tab" aria-selected="false" id="tab-terminal" style="display:none">Terminal</button>
     </nav>
   </header>
 
@@ -102,6 +103,41 @@
       <h2>Recent</h2>
       <ul class="list" id="done-list"></ul>
       <div class="actions"><button type="button" class="btn hidden" id="btn-more-code">Load more</button></div>
+    </section>
+
+    <!-- TERMINALS (only when the owner allowed this reader) -->
+    <section id="view-terminal" class="view">
+      <div class="bar">
+        <span class="updated muted"></span>
+        <button type="button" class="btn" data-refresh>Refresh</button>
+      </div>
+      <h2>Your terminals</h2>
+      <p class="muted">Start one in the app on your phone or computer.</p>
+      <ul class="list" id="terminal-list"></ul>
+      <p id="terminal-note" class="note"></p>
+    </section>
+
+    <!-- ONE TERMINAL -->
+    <section id="view-term" class="view">
+      <div class="bar">
+        <button type="button" class="btn" data-back="terminal">&larr; Terminals</button>
+        <button type="button" class="btn" id="btn-term-refresh">Refresh</button>
+      </div>
+      <h2 id="term-title"></h2>
+      <p id="term-meta" class="muted"></p>
+      <pre id="term-screen" class="term"></pre>
+      <div class="keys">
+        <button type="button" class="btn btn-small" data-key="enter">Enter</button>
+        <button type="button" class="btn btn-small" data-key="interrupt">Ctrl+C</button>
+        <button type="button" class="btn btn-small" data-key="escape">Esc</button>
+        <button type="button" class="btn btn-small" data-key="tab">Tab</button>
+        <button type="button" class="btn btn-small" data-key="up">&uarr;</button>
+        <button type="button" class="btn btn-small" data-key="down">&darr;</button>
+      </div>
+      <label class="field-label" for="term-line">Send a line</label>
+      <input type="text" id="term-line" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="actions"><button type="button" class="btn btn-strong" id="btn-term-send">Send</button></div>
+      <p id="term-note" class="note"></p>
     </section>
 
     <!-- NEW CODE SESSION -->

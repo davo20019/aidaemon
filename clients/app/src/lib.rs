@@ -133,6 +133,7 @@ pub fn Offline() -> impl IntoElement {
             "list_devices",
             "pair_eink_device",
             "set_eink_access",
+            "set_eink_terminal",
             "revoke_device",
             "get_system",
             "cancel_task",

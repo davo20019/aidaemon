@@ -154,6 +154,19 @@ pub(crate) fn check(
             Some(path) => check_project_folder(path, home),
         },
         Command::UploadFile { data, .. } => check_png(data),
+        // Reading and typing into the owner's terminals: at Full access,
+        // and only once the owner granted it (checked with the device's
+        // record, beside every shell check).
+        Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. }
+            if level == EinkAccess::Full =>
+        {
+            Ok(())
+        }
+        Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. } => {
+            Err(refused(
+                "Give this e-ink device Full access, then allow it terminals, in the app",
+            ))
+        }
         _ => Err(refused("This e-ink device may not do that")),
     }
 }

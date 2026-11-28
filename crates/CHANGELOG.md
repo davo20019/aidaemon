@@ -15,6 +15,9 @@ stability promise.
 ### Added
 - `aidaemon-client-protocol` 1.64: the owner's own terminals, tied to no conversation: `Command::OpenTerminal`, `Command::AttachShell`, `Command::GetTerminalOptions` and `CommandResult::TerminalOptions`, `ShellInfo::program`, `Capability::Terminals`.
 - `aidaemon-shells`: `ShellRegistry::open_terminal` and `Launch` (a program typed into the terminal's login shell); `ShellInfo::program` and `ShellInfo::standalone`.
+- `aidaemon-client-protocol` 1.65: the owner's terminals as text for an e-ink reader: `Scope::Terminal`, `Command::ListTerminals`, `ReadTerminal`, `TypeInTerminal` and `SetEinkTerminal`, `CommandResult::Terminals` and `TerminalScreen`, `TerminalInput`, `TerminalKey`.
+- `aidaemon-client-gateway`: `Pairing::may_use_terminals_now` and `Pairing::set_eink_terminal`: a reader at Full access reads and types into the owner's terminals only once the owner allows it from a trusted device, never a shell or a conversation's; a new level takes the grant away.
+- `aidaemon-client-core`: `Client::set_eink_terminal`.
 - `aidaemon-terminal-bridge`: the bridge's shells are terminals of `aidaemon-shells` (`BridgeHost::shell_registry`; the daemon passes its own), so Telegram `/agent` sessions are the owner's terminals in the apps too; its own PTY code and the `portable-pty` dependency are gone.
 - `aidaemon-shells`: `TerminalSpec` (a terminal's folder, shell, launch and size), `Launch::env` (variables set, never typed); only running shells count toward `max_shells`, and ended terminals beyond it are dropped, oldest first; a lone 8-bit C1 control reads as its 7-bit form; the owner's terminals keep `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `EDITOR` and `VISUAL`.
 - `aidaemon-client-gateway`: `Caller::terminals`; `get_snapshot` leaves terminals out for an app that does not declare them; unused shell tickets are pruned on every opening and capped per shell; `TerminalProgram::env`.
