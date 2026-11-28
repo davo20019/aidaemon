@@ -77,6 +77,9 @@ select { min-height: 56px; }
 }
 .lines:empty, #global-note:empty, #run-status:empty, .warnings:empty { display: none; }
 .note { font-size: 18px; font-weight: bold; min-height: 1em; }
+/* What the open conversation's work is doing, while it works. */
+.status { font-size: 18px; font-weight: bold; border: 2px solid #000; padding: 6px 10px; margin: 0 0 8px; }
+.status:empty { display: none; }
 .warnings {
   border: 2px dashed #000; padding: 8px 12px 8px 30px; margin: 12px 0; font-size: 18px; font-weight: bold;
 }

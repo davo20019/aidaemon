@@ -686,7 +686,7 @@
     inlineSig = null;
     renderInlineApprovals();
     current.toEnd = true;
-    if (s && s.id && (started || conversationActive(s.id))) watchConversation(s.id, !started);
+    if (s && s.id && (started || conversationActive(s.id))) watchConversation(s.id, !started, false, started);
     await loadHistory();
   }
 
@@ -818,7 +818,7 @@
   var FIRST_LOOK_MS = 4000;
   var watching = null;
 
-  function watchConversation(id, expectWork, preserveScroll) {
+  function watchConversation(id, expectWork, preserveScroll, justSent) {
     stopWatching();
     var sawWork = !!expectWork;
     var quietChecks = 0;
@@ -827,6 +827,7 @@
     // (or after watching stopped) changes nothing.
     var token = {};
     watchToken = token;
+    workStatus(sawWork ? 'Working\u2026' : (justSent ? 'Sent \u00b7 waiting for it to start\u2026' : ''));
     var tick = async function () {
       if (checking || watchToken !== token) return;
       if (current.view !== 'convo' || !current.session || current.session.id !== id) { stopWatching(); return; }
@@ -836,9 +837,15 @@
         if (watchToken !== token || current.view !== 'convo') return;
         applyGlance(glance);
         renderInlineApprovals();
-        var busy = (glance.running_tasks || []).some(function (t) { return t.session_id === id; });
+        var tasks = (glance.running_tasks || []).filter(function (t) { return t.session_id === id; });
         var waiting = (glance.pending_approvals || []).some(function (a) { return a.session_id === id; });
-        if (busy || waiting) { sawWork = true; quietChecks = 0; return; }
+        if (waiting) { sawWork = true; quietChecks = 0; workStatus('Waiting for your OK (above)'); return; }
+        if (tasks.length) {
+          sawWork = true;
+          quietChecks = 0;
+          workStatus('Working \u00b7 ' + (tasks[0].description || 'aidaemon') + ' \u00b7 ' + since(tasks[0].started_at_ms));
+          return;
+        }
         // aidaemon's own turn is over (handing work to a coding agent ends it
         // at once): look at the conversation now, redrawn only if something
         // changed, and keep watching while an agent runs. Just after sending,
@@ -846,8 +853,17 @@
         current.toEnd = !preserveScroll;
         var agentsRunning = await loadHistory();
         if (watchToken !== token) return;
-        if (agentsRunning) { sawWork = true; quietChecks = 0; return; }
+        if (agentsRunning) {
+          sawWork = true;
+          quietChecks = 0;
+          var run = runningRun();
+          workStatus(run ? (run.agent || 'Agent') + ' working' + (run.step ? ' \u00b7 ' + run.step : '') +
+            ' \u00b7 ' + since(run.started_at_ms) : 'Working\u2026');
+          return;
+        }
         if (!sawWork && ++quietChecks < 4) return;
+        // Its answer is on screen now: "Sent…, the reply appears here" is done.
+        if (sawWork) setText($('convo-note'), '');
         stopWatching();
       } catch (e) {
         if (watchToken === token) stopWatching();
@@ -899,7 +915,31 @@
     });
   }
 
+  // The status line over the message box: what the work is doing and for
+  // how long, refreshed at each check; empty when nothing runs. Set only
+  // when it changes (each change redraws on e-ink).
+  function workStatus(text) { setText($('convo-status'), text ? '\u25cf ' + drawable(text).slice(0, 160) : ''); }
+
+  function since(ms) {
+    var s = Math.max(0, Math.round((Date.now() - (ms || Date.now())) / 1000));
+    if (s < 60) return s + 's';
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + 'm ' + (s % 60) + 's';
+    return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+  }
+
+  // The latest-started run still running in the open conversation.
+  function runningRun() {
+    var best = null;
+    Object.keys(current.historyRuns || {}).forEach(function (k) {
+      var r = current.historyRuns[k];
+      if (r.phase === 'running' && (!best || (r.started_at_ms || 0) > (best.started_at_ms || 0))) best = r;
+    });
+    return best;
+  }
+
   function stopWatching() {
+    workStatus('');
     if (firstLook) { clearTimeout(firstLook); firstLook = null; }
     if (watching) { clearInterval(watching); watching = null; }
     watchToken = null;
@@ -1400,10 +1440,23 @@
     markup.strokes.forEach(function (s) { if (tops.indexOf(s.top) < 0) tops.push(s.top); });
     tops.sort(function (a, b) { return a - b; });
     var words = wordsOn(tops, height);
-    var pngs = tops.map(function (top) {
+    var pngs = tops.map(function (screen) {
+      // Only the rows with words or marks (the screen's empty header and
+      // foot would only make the picture bigger to send).
+      var lo = Infinity, hi = -Infinity;
+      words.forEach(function (w) {
+        if (w.bottom < screen || w.top > screen + height) return;
+        lo = Math.min(lo, w.top); hi = Math.max(hi, w.bottom);
+      });
+      markup.strokes.forEach(function (s) {
+        if (s.top !== screen) return;
+        lo = Math.min(lo, s.minY); hi = Math.max(hi, s.maxY);
+      });
+      var top = Math.max(screen, Math.floor(lo) - 16);
+      var bottom = Math.min(screen + height, Math.ceil(hi) + 16);
       var sheet = document.createElement('canvas');
       sheet.width = c.width;
-      sheet.height = height;
+      sheet.height = Math.max(1, bottom - top);
       var ctx = sheet.getContext('2d');
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, sheet.width, sheet.height);
@@ -1411,11 +1464,11 @@
       ctx.textBaseline = 'middle';
       var font = null;
       words.forEach(function (w) {
-        if (w.bottom < top || w.top > top + height) return;
+        if (w.bottom < screen || w.top > screen + height) return;
         if (w.font !== font) { font = w.font; ctx.font = font; }
         ctx.fillText(w.text, w.left, (w.top + w.bottom) / 2 - top);
       });
-      markup.strokes.forEach(function (s) { if (s.top === top) drawStroke(ctx, s, top); });
+      markup.strokes.forEach(function (s) { if (s.top === screen) drawStroke(ctx, s, top); });
       return sheet.toDataURL('image/png').split(',')[1];
     });
     // Words under or inside a mark's box, in reading order, runs joined.
@@ -1481,7 +1534,7 @@
       renderInlineApprovals();
       $('convo-note').textContent = 'Sent your marks. The reply appears here when it is ready.';
       current.toEnd = true;
-      watchConversation(target.session_id, false);
+      watchConversation(target.session_id, false, false, true);
       await loadHistory();
     } catch (e) {
       markNote(plainError(e));
@@ -1521,7 +1574,7 @@
       }
       $('convo-note').textContent = command.in_run ? 'Sent to ' + $('reply-to-label').textContent.replace(/^Replying to /, '') + '. Its answer appears here.' : 'Sent. The reply appears here when it is ready.';
       current.toEnd = true;
-      watchConversation(current.session.id, false);
+      watchConversation(current.session.id, false, false, true);
       await loadHistory();
     } catch (e) {
       $('convo-note').textContent = plainError(e);
