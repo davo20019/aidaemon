@@ -716,6 +716,19 @@ impl ShellRegistry {
         })
     }
 
+    /// Attach again after the terminal was resized: its screen as it is
+    /// now (cleared and drawn again, the cursor and input modes too) and
+    /// what it writes next. The app's scrollback stays as it was; its
+    /// screen is the shell's again, whatever the resize moved.
+    pub fn redraw(&self, id: &ShellId) -> Result<Attachment, ShellError> {
+        let shell = self.shell(id).ok_or(ShellError::NotFound)?;
+        let output = lock(&shell.output);
+        Ok(Attachment {
+            backlog: output.parser.screen().state_formatted(),
+            output: output.tx.subscribe(),
+        })
+    }
+
     /// Type into a shell: keys, a paste, the terminal's answers.
     pub fn write(&self, id: &ShellId, data: &str) -> Result<(), ShellError> {
         let shell = self.shell(id).ok_or(ShellError::NotFound)?;

@@ -82,6 +82,20 @@ fn an_attach_redraws_what_an_in_place_program_shows() {
     assert!(fresh.screen().cell(at, 0).unwrap().bold());
 }
 
+/// After a resize the app's screen may hold other rows than the shell's
+/// (its terminal moves rows between screen and scrollback differently):
+/// the screen alone, drawn again, makes it the shell's.
+#[test]
+fn a_redraw_puts_the_shells_screen_over_a_stale_one() {
+    let mut shell = output(6, 20);
+    shell.write("one\r\ntwo\r\nthree\r\n$ ");
+    let mut app = vt100::Parser::new(nonzero(6), nonzero(20), 100);
+    app.process(b"stale\r\nrows\r\nhere\r\nand\r\nmore\r\n%");
+    app.process(shell.parser.screen().state_formatted().as_bytes());
+    assert_eq!(app.screen().contents(), shell.parser.screen().contents());
+    assert_eq!(app.screen().cursor_position(), (3, 2));
+}
+
 #[test]
 fn an_attach_to_a_full_screen_program_redraws_its_screen() {
     let mut shell = output(6, 20);

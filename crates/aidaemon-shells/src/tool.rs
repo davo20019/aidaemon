@@ -401,9 +401,8 @@ mod tests {
         let shell = shells.open("app:s1", folder.path(), 80, 24).unwrap();
         // As in the owner's app: the shell is up (its prompt shown) first.
         let mut started = shells.attach(&shell.id).unwrap();
-        let mut seen = started.backlog.clone();
-        while seen.is_empty() {
-            seen.push_str(&started.output.recv().await.unwrap());
+        while shells.screen(&shell.id, 0).unwrap().screen.is_empty() {
+            let _ = started.output.recv().await.unwrap();
         }
         let _ = collect_until_quiet(&mut started.output).await;
         let typed = json!({"action": "type", "text": "printf 'sum:%s\\n' $((40+2))"});

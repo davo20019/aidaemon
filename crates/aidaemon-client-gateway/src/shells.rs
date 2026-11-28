@@ -444,8 +444,15 @@ async fn pump(
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = Instant::now();
     let mut ended_sent = false;
+    // After a resize the app keeps its scrollback and gets the screen.
+    let mut resized = false;
     'attach: loop {
-        let Ok(mut attached) = desk.registry.attach(id) else {
+        let attached = if std::mem::take(&mut resized) {
+            desk.registry.redraw(id)
+        } else {
+            desk.registry.attach(id)
+        };
+        let Ok(mut attached) = attached else {
             return Ok("The shell was closed");
         };
         if !attached.backlog.is_empty() {
@@ -521,7 +528,21 @@ async fn pump(
                             }
                         }
                         Ok(ShellClientMessage::Resize { cols, rows }) => {
+                            // A new size moves rows between the screen and
+                            // the scrollback, and the app's terminal does
+                            // not move them as the shell's does (growing,
+                            // it adds blank rows where the shell's brings
+                            // lines back): from then on a program that
+                            // places its cursor would draw on the wrong
+                            // rows. So the app's screen is drawn again from
+                            // the shell's at the new size.
+                            let size = |d: &ShellDesk| d.registry.get(id).map(|i| (i.cols, i.rows));
+                            let before = size(desk);
                             let _ = desk.registry.resize(id, cols, rows);
+                            if size(desk) != before {
+                                resized = true;
+                                continue 'attach;
+                            }
                         }
                         Ok(_) | Err(_) => {}
                     }
