@@ -1109,20 +1109,20 @@
     return { x: x - r.left, y: y - r.top };
   }
 
-  // The Kindle reports the pen as a "touch", like a finger or a resting
-  // palm. So: one pointer draws a stroke at a time; a large contact (a
-  // palm) never draws, and a smaller one (the pen) takes over from it; and
-  // while the strip is out, two touches at once (pen plus palm) never become
-  // a page scroll or zoom, which would cancel the pen's stroke.
-  var PALM_PX = 24;
+  // The Kindle's browser reports the pen and a hand alike: every contact a
+  // "touch" of 50x50 at pressure 0.5, no tilt. What tells them apart is how
+  // they move: the pen moves at once, a resting hand stays put. So a touch
+  // draws only once it has moved PEN_MOVE_PX within PEN_START_MS of landing
+  // (its first samples are then drawn from where it landed); the first to
+  // do so is the stroke, and the others are ignored until it lifts. A touch
+  // that lifts within TAP_MS without moving is a dot (the pen's i and full
+  // stop). One that rests longer is a hand and never draws. A contact the
+  // browser calls a pen draws at once. And while the strip is out, two
+  // touches at once never become a page scroll or zoom.
+  var PEN_MOVE_PX = 6;
+  var PEN_START_MS = 300;
+  var TAP_MS = 200;
   var strokePointer = null;
-  var strokeIsPalm = false;
-
-  function isPalm(e) {
-    // Width and height are the contact's size in CSS pixels (0 or 1 when
-    // the browser does not know).
-    return (e.width || 0) > PALM_PX || (e.height || 0) > PALM_PX;
-  }
 
   function writingOpen() {
     return writing.mode === 'write' && $('write-box').className !== 'hidden';
@@ -1134,24 +1134,23 @@
   // predict(points), if given, gets where the browser expects the pen to be
   // next ([x, y, ...], maybe empty) after each batch of real samples.
   function attachPen(c, start, move, end, predict) {
+    // Touches that may yet be the pen, by pointer id: where they landed and
+    // their samples since ([x, y, t, ...]).
+    var waiting = {};
+    function begin(id, pts) {
+      waiting = {};
+      strokePointer = id;
+      penDown = true;
+      start(pts[0], pts[1]);
+      for (var i = 3; i < pts.length; i += 3) move(pts[i], pts[i + 1], pts[i + 2]);
+    }
     c.addEventListener('pointerdown', function (e) {
       e.preventDefault();
       noteContact(e);
-      var palm = isPalm(e);
-      if (strokePointer !== null && strokePointer !== e.pointerId) {
-        // Another contact is already stroking: a large one never takes over;
-        // a small one (the pen) takes over from a large one (a palm).
-        if (palm || !strokeIsPalm) return;
-        try { c.releasePointerCapture(strokePointer); } catch (err) { /* gone */ }
-        end();
-      }
-      strokePointer = e.pointerId;
-      // A large contact alone still draws (in case the pen reports a large
-      // size); any smaller contact replaces it.
-      strokeIsPalm = palm;
-      penDown = true;
-      start(e.clientX, e.clientY);
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
+      if (strokePointer !== null) return;
+      if (e.pointerType === 'pen') { begin(e.pointerId, [e.clientX, e.clientY, e.timeStamp]); return; }
+      waiting[e.pointerId] = { at: e.timeStamp, pts: [e.clientX, e.clientY, e.timeStamp] };
     });
     // pointerrawupdate comes as each pen sample arrives; pointermove waits
     // for the next frame (and batches the samples since). Ink drawn on the
@@ -1162,10 +1161,23 @@
     function sample(e) {
       if (e.type === 'pointerrawupdate') { rawSeen = true; penRaw = true; }
       else if (rawSeen) return;
-      if (!penDown || e.pointerId !== strokePointer) return;
       // A batched event carries every sample since the last; take them all.
       var list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       if (!list || !list.length) list = [e];
+      var w = waiting[e.pointerId];
+      if (w && strokePointer === null) {
+        for (var k = 0; k < list.length; k++) {
+          var t = list[k].timeStamp || e.timeStamp;
+          if (t - w.at > PEN_START_MS) { delete waiting[e.pointerId]; return; }
+          w.pts.push(list[k].clientX, list[k].clientY, t);
+          if (Math.abs(list[k].clientX - w.pts[0]) > PEN_MOVE_PX || Math.abs(list[k].clientY - w.pts[1]) > PEN_MOVE_PX) {
+            begin(e.pointerId, w.pts);
+            break;
+          }
+        }
+        return;
+      }
+      if (!penDown || e.pointerId !== strokePointer) return;
       for (var i = 0; i < list.length; i++) move(list[i].clientX, list[i].clientY, list[i].timeStamp || e.timeStamp);
       penSamples += list.length;
       penEvents++;
@@ -1183,6 +1195,16 @@
     c.addEventListener('pointerrawupdate', sample);
     c.addEventListener('pointermove', sample);
     function up(e) {
+      var w = waiting[e.pointerId];
+      if (w) {
+        delete waiting[e.pointerId];
+        // A quick tap that never moved: a dot.
+        if (e.type === 'pointerup' && strokePointer === null && e.timeStamp - w.at < TAP_MS) {
+          begin(e.pointerId, w.pts.slice(0, 3));
+        } else {
+          return;
+        }
+      }
       if (e.pointerId !== strokePointer) return;
       strokePointer = null;
       penDown = false;
