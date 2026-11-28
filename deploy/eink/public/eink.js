@@ -232,6 +232,7 @@
     }
     if (view !== current.view) note('');
     if (view !== 'convo') stopWatching();
+    if (view !== 'term') stopTermWatch();
     if (view === 'approvals') startApprovalPolling();
     else stopApprovalPolling();
     current.view = view;
@@ -2488,19 +2489,51 @@
     current.terminal = t;
     setText($('term-title'), terminalName(t));
     setText($('term-meta'), terminalMeta(t));
-    setText($('term-screen'), (screen.lines || []).join('\n'));
-    // The newest lines are at the bottom: keep them in view.
     var pre = $('term-screen');
-    pre.scrollTop = pre.scrollHeight;
+    var text = (screen.lines || []).join('\n');
+    if (pre.textContent === text) return false;
+    pre.textContent = text;
+    return true;
   }
 
+  // Returns whether the screen changed.
   async function readTerm() {
-    if (!current.terminal) return;
+    if (!current.terminal) return false;
     try {
       var l = await ensureLink();
-      renderScreen((await l.command({ type: 'read_terminal', shell_id: current.terminal.id })).screen);
+      var changed = renderScreen((await l.command({ type: 'read_terminal', shell_id: current.terminal.id })).screen);
       $('term-note').textContent = '';
-    } catch (e) { $('term-note').textContent = plainError(e); }
+      return changed;
+    } catch (e) { $('term-note').textContent = plainError(e); return false; }
+  }
+
+  // While a terminal is open it is read again by itself, every few seconds
+  // while it changes (a program at work) and less often once it has been
+  // still for a minute. Only a changed screen is redrawn (e-ink).
+  var TERM_WATCH_MS = 3000;
+  var TERM_QUIET_MS = 15000;
+  var termWatch = null;
+
+  function watchTerm() {
+    stopTermWatch();
+    var still = 0;
+    var token = {};
+    termWatch = token;
+    var next = function () {
+      if (termWatch !== token) return;
+      token.timer = setTimeout(async function () {
+        if (termWatch !== token || current.view !== 'term') return;
+        if (document.hidden) { next(); return; }
+        still = (await readTerm()) ? 0 : still + 1;
+        next();
+      }, still >= 20 ? TERM_QUIET_MS : TERM_WATCH_MS);
+    };
+    next();
+  }
+
+  function stopTermWatch() {
+    if (termWatch && termWatch.timer) clearTimeout(termWatch.timer);
+    termWatch = null;
   }
 
   async function openTerm(t) {
@@ -2511,6 +2544,7 @@
     $('term-note').textContent = '';
     show('term');
     await readTerm();
+    watchTerm();
   }
 
   async function termSend(input, triggerEl) {
