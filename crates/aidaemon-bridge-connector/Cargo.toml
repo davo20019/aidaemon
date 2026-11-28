@@ -13,9 +13,9 @@ keywords = ["agent", "e2ee", "relay", "eink"]
 categories = ["network-programming"]
 
 [dependencies]
-aidaemon-bridge-proto = { version = "=0.26.0", path = "../aidaemon-bridge-proto" }
-aidaemon-client-gateway = { version = "0.26.0", path = "../aidaemon-client-gateway" }
-aidaemon-client-protocol = { version = "0.26.0", path = "../client-protocol" }
+aidaemon-bridge-proto = { version = "=0.26.1", path = "../aidaemon-bridge-proto" }
+aidaemon-client-gateway = { version = "0.26.1", path = "../aidaemon-client-gateway" }
+aidaemon-client-protocol = { version = "0.26.1", path = "../client-protocol" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8" }

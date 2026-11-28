@@ -236,10 +236,17 @@ pub(crate) fn chatgpt_signed_in() -> bool {
     crate::providers::chatgpt_login::is_connected()
 }
 
+/// How long a sign-in stays open: the loopback wait's own limit, now kept
+/// by a pasted sign-in too, which otherwise stayed open (and was joined by
+/// every later "Sign in") until someone pressed Cancel.
+const SIGN_IN_TTL: std::time::Duration = std::time::Duration::from_secs(900);
+
 /// A sign-in or key check under way from the Providers tab.
 #[derive(Default)]
 struct FlowState {
     sign_in: Option<SignIn>,
+    /// When the sign-in under way ends unfinished ([`SIGN_IN_TTL`]).
+    expires: Option<std::time::Instant>,
     /// The sign-in a pasted address may finish (its loopback wait, if any,
     /// holds it too).
     pasted: Option<Arc<aidaemon_providers::chatgpt_login::LoginAttempt>>,
@@ -254,9 +261,20 @@ struct FlowState {
 }
 
 impl FlowState {
+    /// End the sign-in under way once it is older than [`SIGN_IN_TTL`].
+    fn expire(&mut self) {
+        if self
+            .expires
+            .is_some_and(|expires| std::time::Instant::now() >= expires)
+        {
+            self.end_sign_in();
+        }
+    }
+
     /// Drop the sign-in under way (and stop its loopback wait).
     fn end_sign_in(&mut self) -> bool {
         self.generation += 1;
+        self.expires = None;
         self.pasted = None;
         self.attempt = None;
         if let Some(waiting) = self.waiting.take() {
@@ -273,7 +291,8 @@ pub(crate) struct ProviderFlow(Arc<Mutex<FlowState>>);
 impl ProviderFlow {
     /// The sign-in and the key checked, for the settings.
     pub(crate) async fn shown(&self) -> (Option<SignIn>, Option<CheckedKey>) {
-        let state = self.0.lock().await;
+        let mut state = self.0.lock().await;
+        state.expire();
         (state.sign_in.clone(), state.checked.clone())
     }
 
@@ -324,6 +343,7 @@ impl ProviderFlow {
     ) -> Result<String, String> {
         {
             let mut state = self.0.lock().await;
+            state.expire();
             if let Some(attempt) = state.attempt.clone()
                 && let Some(sign_in) = state.sign_in.as_mut()
             {
@@ -358,6 +378,7 @@ impl ProviderFlow {
             });
             state.pasted = paste.then(|| attempt.clone());
             state.attempt = Some(attempt.clone());
+            state.expires = Some(std::time::Instant::now() + SIGN_IN_TTL);
             state.generation
         };
         if !loopback {
@@ -398,7 +419,8 @@ impl ProviderFlow {
     /// Finish a sign-in with the address its browser ended on.
     pub(crate) async fn finish_sign_in(&self, redirect: &str) -> Result<String, String> {
         let (attempt, generation) = {
-            let state = self.0.lock().await;
+            let mut state = self.0.lock().await;
+            state.expire();
             let attempt = state
                 .pasted
                 .clone()
@@ -473,6 +495,35 @@ mod tests {
         assert!(sign_in.paste);
         assert!(Arc::ptr_eq(state.pasted.as_ref().unwrap(), &attempt));
         assert_eq!(state.generation, 7);
+    }
+
+    /// A sign-in left open past its lifetime ends: a pasted one no longer
+    /// waits (and is joined) until someone presses Cancel.
+    #[tokio::test]
+    async fn a_sign_in_left_open_expires() {
+        use aidaemon_providers::chatgpt_login::{ChatGptCredentialManager, LoginSettings};
+        let manager = ChatGptCredentialManager::new(
+            Arc::new(aidaemon_secrets::MemorySecretStore::new()),
+            LoginSettings::new("aidaemon", "aidaemon auth login openai"),
+        );
+        let attempt = Arc::new(manager.start_login(false).await.unwrap());
+        let flow = ProviderFlow::default();
+        {
+            let mut state = flow.0.lock().await;
+            state.sign_in = Some(SignIn {
+                url: attempt.url.clone(),
+                paste: true,
+            });
+            state.pasted = Some(attempt.clone());
+            state.attempt = Some(attempt);
+            state.expires = Some(std::time::Instant::now());
+        }
+        assert!(flow.shown().await.0.is_none());
+        let refused = flow
+            .finish_sign_in("http://localhost:1455/auth/callback?code=c&state=s")
+            .await
+            .unwrap_err();
+        assert!(refused.contains("no sign-in waiting"), "{refused}");
     }
 
     #[test]

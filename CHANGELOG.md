@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-11-28
+
+### Security
+
+- **The e-ink bridge's rate limits also count each IPv6 /48 (8× one address's limit) and /32 (32×),** so a network holding a large block can no longer fill the bridge's caps one /64 at a time.
+- **A ChatGPT sign-in left open ends after 15 minutes,** the loopback wait's own limit: a sign-in finished by pasting the address no longer stays open, joined by every later Sign in, until someone presses Cancel.
+
 ## [0.26.0] - 2026-11-28
 
 ### Upgrading
