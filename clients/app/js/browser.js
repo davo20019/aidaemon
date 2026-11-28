@@ -786,3 +786,16 @@ export function watchEndPull(testId, onPull) {
     if (!field) e.preventDefault();
   }, { capture: true });
 }
+
+// That input is a terminal's keys, not a form field: Chrome on Android
+// otherwise offers saved passwords, cards and addresses in a strip over the
+// keyboard. Marked when it first takes the focus, the browser's offer is
+// asked again (blur and focus, in one task, so the keyboard stays).
+document.addEventListener("focusin", (e) => {
+  const input = e.target;
+  if (!(input instanceof HTMLInputElement) || input.getAttribute("autocomplete") === "off") return;
+  if (getComputedStyle(input).pointerEvents !== "none") return;
+  input.setAttribute("autocomplete", "off");
+  input.blur();
+  input.focus({ preventScroll: true });
+}, { capture: true });
