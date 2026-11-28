@@ -47,6 +47,7 @@ fn shell_view(store: Store, session: String) -> View {
     }
     let LiveTerminal {
         term,
+        wrote,
         ended,
         dropped,
         reattach,
@@ -130,6 +131,7 @@ fn shell_view(store: Store, session: String) -> View {
         }))
         .child(ui::interactive_terminal(
             term,
+            wrote,
             move |event: &TerminalEvent| on_event(event),
             "The conversation's terminal",
         ))
@@ -146,6 +148,8 @@ fn shell_view(store: Store, session: String) -> View {
 /// `ctrl`, a letter typed while it is set goes as its control key.
 pub(crate) struct LiveTerminal {
     pub term: ComponentRef<Terminal>,
+    /// Counts what the program wrote (and resets), for views that follow it.
+    pub wrote: Signal<u64>,
     /// The shell ended, with its exit code when it gave one.
     pub ended: Signal<Option<Option<u32>>>,
     /// The socket closed, and why.
@@ -165,6 +169,7 @@ pub(crate) fn live_terminal(
     attach: Attach,
 ) -> LiveTerminal {
     let term = component_ref::<Terminal>();
+    let wrote = signal(0u64);
     let ended = signal(None::<Option<u32>>);
     let dropped = signal(None::<String>);
     let attached = Rc::new(Cell::new(false));
@@ -178,11 +183,13 @@ pub(crate) fn live_terminal(
                 if let Some(api) = api {
                     api.write(data);
                 }
+                wrote.update(|n| *n += 1);
             }
             ShellEvent::Reset => {
                 if let Some(api) = api {
                     api.reset();
                 }
+                wrote.update(|n| *n += 1);
             }
             ShellEvent::Ended(code) => ended.set(Some(code)),
             ShellEvent::Closed(why) => dropped.set(Some(why)),
@@ -230,6 +237,7 @@ pub(crate) fn live_terminal(
     });
     LiveTerminal {
         term,
+        wrote,
         ended,
         dropped,
         reattach,

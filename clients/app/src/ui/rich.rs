@@ -152,11 +152,15 @@ pub fn output(
 /// How long a blinking terminal cursor stays on, and then off.
 const CURSOR_BLINK_MS: u64 = 530;
 
+/// The height of a terminal's row, in points.
+const TERMINAL_LINE: f32 = 18.0;
+
 /// A terminal the owner types into, filling its box: a conversation's
 /// shell. `term` takes what the program writes (`write`, `reset`);
 /// `on_event` gets the typing, the size in cells and the title.
 pub fn interactive_terminal(
     term: nsh_core::element::ComponentRef<nsh_base::Terminal>,
+    wrote: Signal<u64>,
     on_event: impl Fn(&nsh_base::TerminalEvent) + Clone + 'static,
     label: impl Into<SharedString>,
 ) -> View {
@@ -189,16 +193,46 @@ pub fn interactive_terminal(
     // On a phone the keyboard coming and going would resize the terminal
     // every time, and a program redraws for each size (Claude Code's
     // redraw, made for the old size, lands in the wrong rows). The terminal
-    // keeps the tallest height its box had at this width instead, shown
-    // from its bottom (the cursor's and the input's end) while the
-    // keyboard takes the rest; a new width (the phone turned) starts over.
+    // keeps the tallest height its box had at this width instead (a new
+    // width, the phone turned, starts over). While the keyboard takes part
+    // of it, the terminal slides up only as far as its last written row
+    // and the cursor's under it need: a new shell's prompt on the top row
+    // stays in view, a long session shows its end.
     let tall = signal((0.0f32, 0.0f32));
+    let seen = signal(0.0f32);
+    // The terminal's rows, as it last reported them.
+    let rows = signal(0usize);
     let fit = move |b: &Bounds<Points>| {
         let (w, h) = (b.size.width.0, b.size.height.0);
         let (width, height) = tall.get_untracked();
         if (w - width).abs() > 0.5 || h > height + 0.5 {
             tall.set((w, h));
         }
+        if (h - seen.get_untracked()).abs() > 0.5 {
+            seen.set(h);
+        }
+    };
+    let lift = move || -> f32 {
+        let full = tall.get().1;
+        let room = seen.get();
+        if room + 0.5 >= full {
+            return 0.0;
+        }
+        let _ = wrote.get();
+        let Some(api) = term.api::<nsh_base::TerminalApi>() else {
+            return 0.0;
+        };
+        let rows = rows.get().max(1);
+        let text = api.text();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let screen = &lines[lines.len().saturating_sub(rows)..];
+        // The last row written, and one under it for the cursor.
+        let used = screen
+            .iter()
+            .rposition(|line| !line.is_empty())
+            .map_or(1, |at| at + 2)
+            .min(rows);
+        (used as f32 * TERMINAL_LINE - (room - 8.0)).max(0.0)
     };
     let held = super::touch();
     view()
@@ -211,7 +245,6 @@ pub fn interactive_terminal(
         .px_2()
         .py_1()
         .overflow_hidden()
-        .justify_end()
         .on_layout(move |b: &Bounds<Points>| {
             if held {
                 fit(b)
@@ -221,21 +254,28 @@ pub fn interactive_terminal(
             terminal()
                 .font_family(super::face::mono)
                 .font_size(px(type_scale::SM))
-                .line_height(px(18.0))
+                .line_height(px(TERMINAL_LINE))
                 .scrollback(10_000)
                 .accessibility_label(label.into())
                 // A block over the cursor's cell, see-through so its letter
                 // shows (unstyled, the cursor box draws nothing).
                 .cursor_class(move || lit.get().then(|| SharedString::from("bg-foreground/60")))
                 .on_data(on_data)
-                .on_resize(move |event: &nsh_base::TerminalEvent| on_resize(event))
+                .on_resize(move |event: &nsh_base::TerminalEvent| {
+                    if let nsh_base::TerminalEvent::Resize(_, r) = event {
+                        rows.set(*r as usize);
+                    }
+                    on_resize(event)
+                })
                 .component_ref(&term)
                 .w_full()
                 .when(held, |t| {
-                    t.flex_shrink_0().h(move || {
-                        // The content box: the padding (py_1) off.
-                        px((tall.get().1 - 8.0).max(0.0))
-                    })
+                    t.flex_shrink_0()
+                        .h(move || {
+                            // The content box: the padding (py_1) off.
+                            px((tall.get().1 - 8.0).max(0.0))
+                        })
+                        .mt(move || px(-lift()))
                 })
                 .when(!held, |t| t.flex_1()),
         )

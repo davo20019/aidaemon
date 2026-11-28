@@ -416,6 +416,7 @@ pub fn page(store: Store) -> View {
     cleanup(move || store.detach_shell());
     let LiveTerminal {
         term,
+        wrote,
         ended,
         dropped,
         reattach,
@@ -549,6 +550,7 @@ pub fn page(store: Store) -> View {
         }))
         .child(ui::interactive_terminal(
             term,
+            wrote,
             move |event: &TerminalEvent| on_event(event),
             "Terminal",
         ))
