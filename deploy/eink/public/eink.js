@@ -1421,6 +1421,10 @@
       if (!markup.check) return;
       inkPredict = PREDICT_MODES[(PREDICT_MODES.indexOf(inkPredict) + 1) % PREDICT_MODES.length];
       try { localStorage.setItem('aidaemon-eink-predict', inkPredict); } catch (e) { /* blocked */ }
+      // The numbers were measured with the old setting: the next stroke
+      // measures again.
+      markup.checked = false;
+      markup.check = 'Ink: measuring with the next stroke';
       showInkCheck();
     });
     $('btn-markup').addEventListener('click', startMarkup);
