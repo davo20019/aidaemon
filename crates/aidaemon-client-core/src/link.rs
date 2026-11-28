@@ -284,10 +284,11 @@ impl Link {
         let tls = crate::tls::client_config().map_err(failed)?;
         let (socket, _) = tokio::time::timeout(
             CONNECT_TIMEOUT,
+            // Nagle off: small frames (a keystroke, a word) go at once.
             tokio_tungstenite::connect_async_tls_with_config(
                 request,
                 None,
-                false,
+                true,
                 Some(tokio_tungstenite::Connector::Rustls(tls)),
             ),
         )

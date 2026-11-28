@@ -82,7 +82,11 @@ struct Route {
 async fn serve(listener: tokio::net::TcpListener, route: Arc<Route>) {
     loop {
         let tcp = match listener.accept().await {
-            Ok((tcp, _)) => tcp,
+            Ok((tcp, _)) => {
+                // Nagle off: a keystroke crosses the bridge at once.
+                let _ = tcp.set_nodelay(true);
+                tcp
+            }
             Err(error) => {
                 debug!(%error, "The local bridge could not accept");
                 tokio::time::sleep(Duration::from_millis(100)).await;

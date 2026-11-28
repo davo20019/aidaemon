@@ -155,6 +155,12 @@ pub async fn serve(gateway: Arc<ClientGateway>) -> anyhow::Result<()> {
     let addr = gateway.config.bind_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!(%addr, "Client Gateway listening");
+    // Nagle off: a terminal's keystrokes and echoes are a few bytes each,
+    // and must not wait for the previous segment's ACK.
+    use axum::serve::ListenerExt;
+    let listener = listener.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     axum::serve(listener, local_router(gateway)).await?;
     Ok(())
 }

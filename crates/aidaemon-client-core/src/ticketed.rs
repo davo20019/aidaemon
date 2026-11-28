@@ -44,10 +44,11 @@ pub(crate) async fn run<E>(
         Ok(tls) => tls,
         Err(error) => return format!("could not set up TLS: {error}"),
     };
+    // Nagle off: a keystroke goes at once, not after the last one's ACK.
     let socket = tokio_tungstenite::connect_async_tls_with_config(
         url.as_str(),
         None,
-        false,
+        true,
         Some(tokio_tungstenite::Connector::Rustls(tls)),
     )
     .await;
