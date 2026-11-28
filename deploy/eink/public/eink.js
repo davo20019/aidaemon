@@ -1052,7 +1052,26 @@
   var writing = { mode: 'type', lines: [], inked: false, drawing: false, last: null };
 
   function strip() { return $('strip'); }
-  function stripCtx() { return strip().getContext('2d'); }
+  function stripCtx() { return inkContext(strip()); }
+
+  // A drawing surface for the pen. Opaque and "desynchronized": Chrome may
+  // then draw it straight to the screen (front buffer) instead of waiting
+  // for the next composited frame, the browser's lowest-latency ink. Both
+  // ink canvases are opaque (white paper, or the page drawn onto it), which
+  // that path needs. The options count only on the first call per canvas.
+  function inkContext(c) {
+    if (!c.inkCtx) {
+      var ctx = null;
+      try { ctx = c.getContext('2d', { alpha: false, desynchronized: true }); } catch (e) { ctx = null; }
+      c.inkCtx = ctx || c.getContext('2d');
+    }
+    return c.inkCtx;
+  }
+  function lowLatency(c) {
+    var ctx = inkContext(c);
+    var a = typeof ctx.getContextAttributes === 'function' ? ctx.getContextAttributes() : null;
+    return !!(a && a.desynchronized);
+  }
 
   function sizeStrip() {
     var c = strip();
@@ -1131,14 +1150,24 @@
       start(e.clientX, e.clientY);
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
     });
-    c.addEventListener('pointermove', function (e) {
+    // pointerrawupdate comes as each pen sample arrives; pointermove waits
+    // for the next frame (and batches the samples since). Ink drawn on the
+    // raw event shows a frame sooner.
+    // Both are listened to: a browser that has the raw event but never
+    // sends it for this pen still draws from pointermove.
+    var rawSeen = false;
+    function sample(e) {
+      if (e.type === 'pointerrawupdate') rawSeen = true;
+      else if (rawSeen) return;
       if (!penDown || e.pointerId !== strokePointer) return;
-      // The browser batches pen samples; take them all for smooth curves.
+      // A batched event carries every sample since the last; take them all.
       var list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       if (!list || !list.length) list = [e];
       for (var i = 0; i < list.length; i++) move(list[i].clientX, list[i].clientY);
-      e.preventDefault();
-    });
+      penSamples += list.length;
+    }
+    if (RAW_PEN) c.addEventListener('pointerrawupdate', sample);
+    c.addEventListener('pointermove', sample);
     function up(e) {
       if (e.pointerId !== strokePointer) return;
       strokePointer = null;
@@ -1151,6 +1180,9 @@
     c.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
   }
   var penDown = false;
+  var RAW_PEN = window.isSecureContext !== false && 'onpointerrawupdate' in window;
+  // Pen samples drawn, for the ink check the mark-up bar shows once.
+  var penSamples = 0;
 
   function setupStrip() {
     attachPen(strip(), function (x, y) {
@@ -1280,36 +1312,49 @@
 
   // ---------------------------------------------------------------- mark up
   // Pen marks over an answer in the reader: circles, underlines, notes in
-  // the margin. Ink shows at once on a layer over the page (fast ink, no
-  // redraw of the text); only at Send is each marked screen drawn into a
-  // picture: the words where the page laid them out, the marks on top.
+  // the margin. While marking, the screen is one opaque canvas: the page's
+  // words drawn where the page laid them out, then the ink. Ink then goes
+  // straight onto that canvas (fast ink, on the low-latency path when the
+  // browser has it) with no page layer under it to composite. At Send each
+  // marked screen is drawn the same way into a picture.
   // Strokes are kept in page coordinates, with the screen they were drawn
   // on, so paging while marking keeps each mark on its words.
   var MAX_MARK_SHEETS = 4;
-  var markup = { on: false, strokes: [], live: null, drawnAt: 0 };
+  var markup = { on: false, strokes: [], live: null, drawnAt: 0, screen: null, checked: false };
 
   function inkCanvas() { return $('markup-ink'); }
 
   function setupMarkup() {
     attachPen(inkCanvas(), function (x, y) {
       var top = window.pageYOffset;
-      markup.live = { top: top, pts: [x, y + top], minX: x, maxX: x, minY: y + top, maxY: y + top };
-      plotOn(inkCanvas().getContext('2d'), { x: x, y: y }, { x: x, y: y });
+      markup.live = { top: top, pts: [x, y + top], minX: x, maxX: x, minY: y + top, maxY: y + top,
+        at: Date.now(), samples: penSamples };
+      plotOn(inkContext(inkCanvas()), { x: x, y: y }, { x: x, y: y });
     }, function (x, y) {
       var s = markup.live;
       if (!s) return;
       var n = s.pts.length;
       var top = window.pageYOffset;
-      plotOn(inkCanvas().getContext('2d'), { x: s.pts[n - 2], y: s.pts[n - 1] - top }, { x: x, y: y });
+      plotOn(inkContext(inkCanvas()), { x: s.pts[n - 2], y: s.pts[n - 1] - top }, { x: x, y: y });
       s.pts.push(x, y + top);
       if (x < s.minX) s.minX = x;
       if (x > s.maxX) s.maxX = x;
       if (y + top < s.minY) s.minY = y + top;
       if (y + top > s.maxY) s.maxY = y + top;
     }, function () {
-      if (markup.live) markup.strokes.push(markup.live);
+      var s = markup.live;
       markup.live = null;
-      markNote('');
+      if (!s) return;
+      markup.strokes.push(s);
+      // Once per mark-up, after a real stroke: how the ink path runs here.
+      var ms = Date.now() - s.at;
+      if (!markup.checked && ms > 300) {
+        markup.checked = true;
+        markNote('Ink: ' + Math.round((penSamples - s.samples) * 1000 / ms) + ' samples/s \u00b7 raw ' +
+          (RAW_PEN ? 'on' : 'off') + ' \u00b7 low-latency ' + (lowLatency(inkCanvas()) ? 'on' : 'off'));
+      } else if (!markup.checked) {
+        markNote('');
+      }
     });
     $('btn-markup').addEventListener('click', startMarkup);
     $('btn-markup-cancel').addEventListener('click', stopMarkup);
@@ -1332,13 +1377,16 @@
     markup.on = true;
     markup.strokes = [];
     markup.live = null;
+    markup.screen = null;
+    markup.checked = false;
     $('view-reader').classList.add('marking');
     $('markup-bar').className = 'markup-bar';
     $('btn-markup').className = 'btn hidden';
     markNote('Write or circle on the page.');
     sizeInk();
-    inkCanvas().className = '';
+    // Painted before it shows: an opaque canvas starts black.
     redrawInk();
+    inkCanvas().className = '';
     readerPage();
   }
 
@@ -1364,16 +1412,35 @@
     if (c.height !== h) c.height = h;
   }
 
-  // The marks on the screen shown now (after paging, undo or clear).
+  // The screen shown now, words and marks (after paging, undo or clear).
+  // A screen's words are measured once and kept while it stays.
   function redrawInk() {
     var c = inkCanvas();
-    var ctx = c.getContext('2d');
+    var ctx = inkContext(c);
     var top = window.pageYOffset;
     markup.drawnAt = top;
-    ctx.clearRect(0, 0, c.width, c.height);
+    if (!markup.screen || markup.screen.top !== top || markup.screen.height !== c.height || markup.screen.width !== c.width) {
+      markup.screen = { top: top, height: c.height, width: c.width, words: wordsOn([top], c.height) };
+    }
+    paintWords(ctx, markup.screen.words, top, c.width, c.height);
     markup.strokes.forEach(function (s) {
       if (s.maxY < top || s.minY > top + c.height) return;
       drawStroke(ctx, s, top);
+    });
+  }
+
+  // White paper and the words between `top` and `top + height` (page
+  // coordinates), drawn `top` higher.
+  function paintWords(ctx, words, top, width, height) {
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#000';
+    ctx.textBaseline = 'middle';
+    var font = null;
+    words.forEach(function (w) {
+      if (w.bottom < top || w.top > top + height) return;
+      if (w.font !== font) { font = w.font; ctx.font = font; }
+      ctx.fillText(w.text, w.left, (w.top + w.bottom) / 2 - top);
     });
   }
 
@@ -1458,16 +1525,8 @@
       sheet.width = c.width;
       sheet.height = Math.max(1, bottom - top);
       var ctx = sheet.getContext('2d');
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, sheet.width, sheet.height);
-      ctx.fillStyle = '#000';
-      ctx.textBaseline = 'middle';
-      var font = null;
-      words.forEach(function (w) {
-        if (w.bottom < screen || w.top > screen + height) return;
-        if (w.font !== font) { font = w.font; ctx.font = font; }
-        ctx.fillText(w.text, w.left, (w.top + w.bottom) / 2 - top);
-      });
+      paintWords(ctx, words.filter(function (w) { return w.bottom >= screen && w.top <= screen + height; }),
+        top, sheet.width, sheet.height);
       markup.strokes.forEach(function (s) { if (s.top === screen) drawStroke(ctx, s, top); });
       return sheet.toDataURL('image/png').split(',')[1];
     });
