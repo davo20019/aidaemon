@@ -56,17 +56,23 @@ impl Store {
     /// `rows` cells: attach it to the conversation's shell (started in its
     /// folder when none runs). Its events go to `sink`.
     pub fn attach_shell(&self, session_id: &str, cols: u32, rows: u32, sink: ShellSink) {
+        let (cols, rows) = self.attach_view(session_id.to_owned(), cols, rows, sink);
+        self.act(|c| c.open_shell(session_id, cols, rows));
+    }
+
+    /// Detach what was attached and attach a terminal as `key` (what its
+    /// shell is opened as); the size in cells the daemon takes.
+    fn attach_view(&self, key: String, cols: u32, rows: u32, sink: ShellSink) -> (u16, u16) {
         self.detach_shell();
         let epoch = self.shell_epoch.with(|e| *e) + 1;
         self.shell_epoch.replace(epoch);
         self.shell.replace(Some(Attached {
-            session_id: session_id.to_owned(),
+            session_id: key,
             sink,
             link: None,
             epoch,
         }));
-        let (cols, rows) = shells::cells(cols, rows);
-        self.act(|c| c.open_shell(session_id, cols, rows));
+        shells::cells(cols, rows)
     }
 
     /// The terminal went away (another conversation, another tab).
@@ -249,20 +255,11 @@ impl Store {
     /// The Terminal page's view is laid out at `cols` by `rows`: attach it
     /// to `target` (starting it when new). Its events go to `sink`.
     pub fn attach_terminal(&self, target: &TerminalTarget, cols: u32, rows: u32, sink: ShellSink) {
-        self.detach_shell();
-        let epoch = self.shell_epoch.with(|e| *e) + 1;
-        self.shell_epoch.replace(epoch);
         let key = match target {
             TerminalTarget::New { .. } => NEW_TERMINAL.to_owned(),
             TerminalTarget::Id(id) => id.clone(),
         };
-        self.shell.replace(Some(Attached {
-            session_id: key,
-            sink,
-            link: None,
-            epoch,
-        }));
-        let (cols, rows) = shells::cells(cols, rows);
+        let (cols, rows) = self.attach_view(key, cols, rows, sink);
         match target {
             TerminalTarget::New { program, folder } => {
                 self.act(|c| c.open_terminal(program.as_deref(), folder.as_deref(), cols, rows))

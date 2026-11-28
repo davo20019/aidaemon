@@ -9,16 +9,16 @@
 //! (directly, through a tunnel, or by key through the relay), since its
 //! socket is a path on the gateway.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use aidaemon_client_core::client::Read;
-use aidaemon_client_core::shells::ShellEvent;
 use aidaemon_client_protocol::ShellInfo;
-use nsh_base::{Terminal, TerminalApi, TerminalEvent};
+use nsh_base::TerminalEvent;
 use nsh_core::prelude::*;
 
-use crate::store::{Page, ShellSink, Store, TerminalTarget};
+use super::terminal::{LiveTerminal, live_terminal};
+use crate::store::{Page, Store, TerminalTarget};
 use crate::ui::{self, Glyph, Size, Variant, btn, colors, type_scale};
 
 /// What a terminal runs, in words: the agent's name, or "Shell".
@@ -336,75 +336,34 @@ pub fn page(store: Store) -> View {
     let Some(target) = untracked(|| store.terminal_target()) else {
         return view();
     };
-    let term = component_ref::<Terminal>();
-    let ended = signal(None::<Option<u32>>);
-    let dropped = signal(None::<String>);
-    let attached = Rc::new(Cell::new(false));
-    let size = Rc::new(Cell::new((0u32, 0u32)));
     // Ctrl on the key bar: the next letter typed is sent as its control key.
     let ctrl = signal(false);
-
-    let sink: ShellSink = Rc::new(move |event| {
-        let api = term.api::<TerminalApi>();
-        match event {
-            ShellEvent::Ready => dropped.set(None),
-            ShellEvent::Output(data) => {
-                if let Some(api) = api {
-                    api.write(data);
-                }
+    // What attaching again opens: the terminal by its id once the daemon
+    // named it, or a new one like an ended one ("Start again").
+    let next = Rc::new(RefCell::new(None::<TerminalTarget>));
+    let live = live_terminal(
+        store,
+        Some(ctrl),
+        Rc::new({
+            let (next, target) = (next.clone(), target.clone());
+            move |cols, rows, sink| {
+                let target = next
+                    .borrow_mut()
+                    .take()
+                    .or_else(|| untracked(|| store.terminal_target()))
+                    .unwrap_or_else(|| target.clone());
+                store.attach_terminal(&target, cols, rows, sink);
             }
-            ShellEvent::Reset => {
-                if let Some(api) = api {
-                    api.reset();
-                }
-            }
-            ShellEvent::Ended(code) => ended.set(Some(code)),
-            ShellEvent::Closed(why) => dropped.set(Some(why)),
-        }
-    });
-
-    // Attach once laid out (a new one starts at this size); later sizes
-    // resize it. Reattaching uses the id the daemon gave it.
-    let attach = {
-        let (sink, attached, size) = (sink.clone(), attached.clone(), size.clone());
-        let target = target.clone();
-        move |again: Option<TerminalTarget>| {
-            let (cols, rows) = size.get();
-            if cols < 2 || rows < 1 {
-                return;
-            }
-            attached.set(true);
-            ended.set(None);
-            dropped.set(None);
-            let target = again
-                .or_else(|| untracked(|| store.terminal_target()))
-                .unwrap_or_else(|| target.clone());
-            store.attach_terminal(&target, cols, rows, sink.clone());
-        }
-    };
-    let on_event = {
-        let (attach, attached, size) = (attach.clone(), attached.clone(), size.clone());
-        move |event: &TerminalEvent| match event {
-            TerminalEvent::Data(data) => {
-                if ctrl.get_untracked() {
-                    ctrl.set(false);
-                    store.shell_input(&control_key(data));
-                } else {
-                    store.shell_input(data);
-                }
-            }
-            TerminalEvent::Resize(cols, rows) => {
-                size.set((*cols, *rows));
-                if attached.get() {
-                    store.shell_resize(*cols, *rows);
-                } else {
-                    attach(None);
-                }
-            }
-            _ => {}
-        }
-    };
+        }),
+    );
     cleanup(move || store.detach_shell());
+    let LiveTerminal {
+        term,
+        ended,
+        dropped,
+        reattach,
+        on_event,
+    } = live;
 
     let info = computed(move || store.terminal_shown().and_then(|id| store.terminal(&id)));
     let starting = match &target {
@@ -431,26 +390,20 @@ pub fn page(store: Store) -> View {
         }
         store.select(None);
     };
-    let again = {
-        let attach = attach.clone();
-        move || {
-            if let Some(api) = term.api::<TerminalApi>() {
-                api.reset();
-            }
-            // An ended one starts over as it was; a dropped one reconnects.
-            let restart = ended.get_untracked().is_some();
-            let target = untracked(|| info.get()).map(|i| {
-                if restart {
-                    TerminalTarget::New {
-                        program: i.program,
-                        folder: Some(i.folder),
-                    }
-                } else {
-                    TerminalTarget::Id(i.id)
+    let again = move || {
+        // An ended one starts over as it was; a dropped one reconnects.
+        let restart = ended.get_untracked().is_some();
+        *next.borrow_mut() = untracked(|| info.get()).map(|i| {
+            if restart {
+                TerminalTarget::New {
+                    program: i.program,
+                    folder: Some(i.folder),
                 }
-            });
-            attach(target);
-        }
+            } else {
+                TerminalTarget::Id(i.id)
+            }
+        });
+        reattach();
     };
     let action_size = if ui::touch() { Size::Sm } else { Size::Md };
     view()
@@ -526,20 +479,12 @@ pub fn page(store: Store) -> View {
                     .into_element()
             }))
         }))
-        .child(ui::interactive_terminal(term, on_event, "Terminal"))
+        .child(ui::interactive_terminal(
+            term,
+            move |event: &TerminalEvent| on_event(event),
+            "Terminal",
+        ))
         .child(when(ui::touch, move || key_bar(store, ctrl)))
-}
-
-/// `data` as its control key when it is one letter (Ctrl+C is ETX);
-/// anything else as it is.
-fn control_key(data: &str) -> String {
-    let mut chars = data.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) if c.is_ascii_alphabetic() || "@[\\]^_".contains(c) => {
-            char::from((c.to_ascii_uppercase() as u8) & 0x1f).to_string()
-        }
-        _ => data.to_owned(),
-    }
 }
 
 /// The keys a phone keyboard lacks, over it: Esc, Tab, Ctrl (held for the
@@ -587,17 +532,4 @@ fn key_bar(store: Store, ctrl: Signal<bool>) -> View {
         .child(key("←", "Left", "\x1b[D"))
         .child(key("→", "Right", "\x1b[C"))
         .child(key("⏎", "Enter", "\r"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::control_key;
-
-    #[test]
-    fn a_letter_with_ctrl_is_its_control_key() {
-        assert_eq!(control_key("c"), "\u{3}");
-        assert_eq!(control_key("D"), "\u{4}");
-        assert_eq!(control_key("["), "\u{1b}");
-        assert_eq!(control_key("ab"), "ab");
-    }
 }

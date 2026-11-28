@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use aidaemon_client_core::shells::ShellEvent;
 use nsh_base::{Terminal, TerminalApi, TerminalEvent};
+use nsh_core::element::ComponentRef;
 use nsh_core::prelude::*;
 
 use crate::store::{ShellSink, Store};
@@ -30,71 +31,25 @@ fn shell_view(store: Store, session: String) -> View {
                 .text_color(colors::MUTED),
         );
     }
-    let term = component_ref::<Terminal>();
-    // The shell ended (its exit code), or the socket closed (why).
-    let ended = signal(None::<Option<u32>>);
-    let dropped = signal(None::<String>);
-    let attached = Rc::new(Cell::new(false));
-    let size = Rc::new(Cell::new((0u32, 0u32)));
-
-    let sink: ShellSink = Rc::new(move |event| {
-        let api = term.api::<TerminalApi>();
-        match event {
-            ShellEvent::Ready => dropped.set(None),
-            ShellEvent::Output(data) => {
-                if let Some(api) = api {
-                    api.write(data);
-                }
-            }
-            ShellEvent::Reset => {
-                if let Some(api) = api {
-                    api.reset();
-                }
-            }
-            ShellEvent::Ended(code) => ended.set(Some(code)),
-            ShellEvent::Closed(why) => dropped.set(Some(why)),
-        }
-    });
-
-    // Attach once laid out (the daemon starts it at this size); later
-    // sizes resize it.
-    let attach = {
-        let (session, sink, attached, size) = (
-            session.clone(),
-            sink.clone(),
-            attached.clone(),
-            size.clone(),
-        );
-        move || {
-            let (cols, rows) = size.get();
-            if cols < 2 || rows < 1 {
-                return;
-            }
-            attached.set(true);
-            ended.set(None);
-            dropped.set(None);
-            store.attach_shell(&session, cols, rows, sink.clone());
-        }
-    };
-    let on_event = {
-        let (attach, attached, size) = (attach.clone(), attached.clone(), size.clone());
-        move |event: &TerminalEvent| match event {
-            TerminalEvent::Data(data) => store.shell_input(data),
-            TerminalEvent::Resize(cols, rows) => {
-                size.set((*cols, *rows));
-                if attached.get() {
-                    store.shell_resize(*cols, *rows);
-                } else {
-                    attach();
-                }
-            }
-            _ => {}
-        }
-    };
+    let live = live_terminal(
+        store,
+        None,
+        Rc::new({
+            let session = session.clone();
+            move |cols, rows, sink| store.attach_shell(&session, cols, rows, sink)
+        }),
+    );
     {
         let session = session.clone();
         cleanup(move || store.detach_shell_of(&session));
     }
+    let LiveTerminal {
+        term,
+        ended,
+        dropped,
+        reattach,
+        on_event,
+    } = live;
 
     let folder = {
         let session = session.clone();
@@ -115,15 +70,7 @@ fn shell_view(store: Store, session: String) -> View {
         let session = session.clone();
         move || store.shell_error(&session)
     };
-    let restart = {
-        let attach = attach.clone();
-        move || {
-            if let Some(api) = term.api::<TerminalApi>() {
-                api.reset();
-            }
-            attach();
-        }
-    };
+    let restart = move || reattach();
     let close = {
         let session = session.clone();
         move || store.close_shell(&session)
@@ -181,7 +128,131 @@ fn shell_view(store: Store, session: String) -> View {
         }))
         .child(ui::interactive_terminal(
             term,
-            on_event,
+            move |event: &TerminalEvent| on_event(event),
             "The conversation's terminal",
         ))
+}
+
+/// A terminal view attached to a shell on the daemon, shared by the
+/// details' Terminal tab and the Terminal page: its emulator, whether the
+/// shell ended or its socket dropped, attaching again, and what the
+/// emulator's events do. It attaches through `attach` once laid out (the
+/// shell starts or is resized to that size); later sizes resize it. With
+/// `ctrl`, a letter typed while it is set goes as its control key.
+pub(crate) struct LiveTerminal {
+    pub term: ComponentRef<Terminal>,
+    /// The shell ended, with its exit code when it gave one.
+    pub ended: Signal<Option<Option<u32>>>,
+    /// The socket closed, and why.
+    pub dropped: Signal<Option<String>>,
+    /// Clear the emulator and attach again.
+    pub reattach: Rc<dyn Fn()>,
+    pub on_event: Rc<dyn Fn(&TerminalEvent)>,
+}
+
+/// How a [`LiveTerminal`] attaches: its size in cells and where its
+/// shell's events go.
+pub(crate) type Attach = Rc<dyn Fn(u32, u32, ShellSink)>;
+
+pub(crate) fn live_terminal(
+    store: Store,
+    ctrl: Option<Signal<bool>>,
+    attach: Attach,
+) -> LiveTerminal {
+    let term = component_ref::<Terminal>();
+    let ended = signal(None::<Option<u32>>);
+    let dropped = signal(None::<String>);
+    let attached = Rc::new(Cell::new(false));
+    let size = Rc::new(Cell::new((0u32, 0u32)));
+
+    let sink: ShellSink = Rc::new(move |event| {
+        let api = term.api::<TerminalApi>();
+        match event {
+            ShellEvent::Ready => dropped.set(None),
+            ShellEvent::Output(data) => {
+                if let Some(api) = api {
+                    api.write(data);
+                }
+            }
+            ShellEvent::Reset => {
+                if let Some(api) = api {
+                    api.reset();
+                }
+            }
+            ShellEvent::Ended(code) => ended.set(Some(code)),
+            ShellEvent::Closed(why) => dropped.set(Some(why)),
+        }
+    });
+    let connect: Rc<dyn Fn()> = {
+        let (attached, size) = (attached.clone(), size.clone());
+        Rc::new(move || {
+            let (cols, rows) = size.get();
+            if cols < 2 || rows < 1 {
+                return;
+            }
+            attached.set(true);
+            ended.set(None);
+            dropped.set(None);
+            attach(cols, rows, sink.clone());
+        })
+    };
+    let on_event: Rc<dyn Fn(&TerminalEvent)> = {
+        let connect = connect.clone();
+        Rc::new(move |event: &TerminalEvent| match event {
+            TerminalEvent::Data(data) => match ctrl {
+                Some(ctrl) if ctrl.get_untracked() => {
+                    ctrl.set(false);
+                    store.shell_input(&control_key(data));
+                }
+                _ => store.shell_input(data),
+            },
+            TerminalEvent::Resize(cols, rows) => {
+                size.set((*cols, *rows));
+                if attached.get() {
+                    store.shell_resize(*cols, *rows);
+                } else {
+                    connect();
+                }
+            }
+            _ => {}
+        })
+    };
+    let reattach: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(api) = term.api::<TerminalApi>() {
+            api.reset();
+        }
+        connect();
+    });
+    LiveTerminal {
+        term,
+        ended,
+        dropped,
+        reattach,
+        on_event,
+    }
+}
+
+/// `data` as its control key when it is one letter (Ctrl+C is ETX);
+/// anything else as it is.
+pub(crate) fn control_key(data: &str) -> String {
+    let mut chars = data.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() || "@[\\]^_".contains(c) => {
+            char::from((c.to_ascii_uppercase() as u8) & 0x1f).to_string()
+        }
+        _ => data.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::control_key;
+
+    #[test]
+    fn a_letter_with_ctrl_is_its_control_key() {
+        assert_eq!(control_key("c"), "\u{3}");
+        assert_eq!(control_key("D"), "\u{4}");
+        assert_eq!(control_key("["), "\u{1b}");
+        assert_eq!(control_key("ab"), "ab");
+    }
 }
