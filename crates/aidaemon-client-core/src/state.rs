@@ -147,6 +147,10 @@ pub struct State {
     /// `shells`): one per conversation at most.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shells: BTreeMap<String, ShellInfo>,
+    /// The owner's own terminals, by shell id (protocol 1.64, capability
+    /// `terminals`): shells tied to no conversation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub terminals: BTreeMap<String, ShellInfo>,
     /// Helper runs, by id (protocol 1.46): sub-agents, launched coding
     /// agents and background commands, running or recently ended
     /// ([`MAX_ENDED_RUNS`] ended ones per conversation).
@@ -249,10 +253,17 @@ impl State {
             .into_iter()
             .map(|surface| (surface.id.clone(), surface))
             .collect();
-        self.shells = state
+        let (terminals, shells): (Vec<ShellInfo>, Vec<ShellInfo>) = state
             .shells
             .into_iter()
+            .partition(|shell| shell.session_id.is_empty());
+        self.shells = shells
+            .into_iter()
             .map(|shell| (shell.session_id.clone(), shell))
+            .collect();
+        self.terminals = terminals
+            .into_iter()
+            .map(|shell| (shell.id.clone(), shell))
             .collect();
         for summary in state.sessions {
             let id = summary.id.clone();
@@ -511,8 +522,17 @@ impl State {
             Event::SurfaceClosed { surface_id } => {
                 self.surfaces.remove(&surface_id);
             }
+            Event::ShellUpdated { shell } if shell.session_id.is_empty() => {
+                self.terminals.insert(shell.id.clone(), shell);
+            }
             Event::ShellUpdated { shell } => {
                 self.shells.insert(shell.session_id.clone(), shell);
+            }
+            Event::ShellClosed {
+                shell_id,
+                session_id,
+            } if session_id.is_empty() => {
+                self.terminals.remove(&shell_id);
             }
             Event::ShellClosed {
                 shell_id,

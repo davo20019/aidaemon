@@ -15,6 +15,7 @@ stability promise.
 ### Added
 - `aidaemon-client-protocol` 1.64: the owner's own terminals, tied to no conversation: `Command::OpenTerminal`, `Command::AttachShell`, `Command::GetTerminalOptions` and `CommandResult::TerminalOptions`, `ShellInfo::program`, `Capability::Terminals`.
 - `aidaemon-shells`: `ShellRegistry::open_terminal` and `Launch` (a program typed into the terminal's login shell); `ShellInfo::program` and `ShellInfo::standalone`.
+- `aidaemon-client-core`: `State::terminals`, `Client::open_terminal`, `attach_terminal`, `close_terminal`, `refresh_terminal_options`, `Client::terminal_options` and `NEW_TERMINAL`.
 - `aidaemon-client-gateway`: `ClientHost::terminal_programs` and `ClientHost::terminal_folders`, `TerminalProgram`; terminals' events go to apps that declare `terminals`.
 - `aidaemon-client-protocol` 1.59: `Command::DeleteSession` and the durable `Event::SessionDeleted`, sent when a conversation is deleted or wiped; `aidaemon-client-core` drops it (`Client::delete_session`, `Client::can_delete_sessions`).
 - `aidaemon-channels`: `TurnObserver::session_erased`; `SharedCommands::erase_session`, the erase a confirmed `/wipe` makes.

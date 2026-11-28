@@ -377,14 +377,19 @@ pub enum Effect {
     /// The live view ended (closed here, or its surface went away): close
     /// its frame socket.
     CloseLive,
-    /// A conversation's shell opened (protocol 1.42): connect its terminal
-    /// to the shell's socket.
+    /// A conversation's shell or a terminal opened (protocol 1.42): connect
+    /// its terminal to the shell's socket. `session_id` is what it was
+    /// opened as: the conversation, a terminal's id, or [`NEW_TERMINAL`].
     OpenShell {
         session_id: String,
         shell_id: String,
         transport: aidaemon_client_protocol::ShellTransport,
     },
 }
+
+/// What a terminal being started is opened as until the daemon names it
+/// (protocol 1.64): its [`Effect::OpenShell`] and any refusal use it.
+pub const NEW_TERMINAL: &str = "terminal:new";
 
 /// The client, as [`crate::client`] describes it.
 /// Who the composer addresses when the owner sends a message in a conversation.
@@ -595,10 +600,15 @@ pub struct Client {
     /// This device asked for control and has not given it back: the
     /// surface's owner controller is this device.
     live_controller_is_mine: bool,
-    /// Shells asked for (protocol 1.42): request id to conversation.
+    /// Shells asked for (protocol 1.42): request id to conversation (or a
+    /// terminal's id, or [`NEW_TERMINAL`]).
     shell_requests: BTreeMap<String, String>,
-    /// Why a conversation's shell could not open, by conversation.
+    /// Why a conversation's shell or a terminal could not open, by what it
+    /// was opened as.
     pub shell_errors: BTreeMap<String, String>,
+    /// What a new terminal can run and where (protocol 1.64).
+    pub terminal_options: Read<aidaemon_client_protocol::TerminalOptions>,
+    terminal_options_request: Option<String>,
     /// The paired devices (protocol 1.31), and whether this client may
     /// change what they may do.
     pub devices: Read<(Vec<aidaemon_client_protocol::DeviceInfo>, bool)>,
@@ -3976,6 +3986,55 @@ impl Client {
         }
     }
 
+    // ----- The owner's own terminals (protocol 1.64) ----------------------
+
+    /// Start a terminal in `folder` (`None`: home) running `program` (an id
+    /// from [`Self::terminal_options`]; `None`: the shell alone). The answer
+    /// brings [`Effect::OpenShell`] as [`NEW_TERMINAL`], naming the new id.
+    pub fn open_terminal(
+        &mut self,
+        program: Option<&str>,
+        folder: Option<&str>,
+        cols: u16,
+        rows: u16,
+    ) {
+        self.shell_errors.remove(NEW_TERMINAL);
+        let request = self.send(Command::OpenTerminal {
+            program: program.map(str::to_owned),
+            folder: folder.map(str::to_owned),
+            cols,
+            rows,
+        });
+        self.shell_requests.insert(request, NEW_TERMINAL.to_owned());
+    }
+
+    /// Attach to terminal `shell_id` at this size; the answer brings
+    /// [`Effect::OpenShell`] as `shell_id`.
+    pub fn attach_terminal(&mut self, shell_id: &str, cols: u16, rows: u16) {
+        self.shell_errors.remove(shell_id);
+        let request = self.send(Command::AttachShell {
+            shell_id: shell_id.to_owned(),
+            cols,
+            rows,
+        });
+        self.shell_requests.insert(request, shell_id.to_owned());
+    }
+
+    /// End terminal `shell_id`; `shell_closed` takes it off the list.
+    pub fn close_terminal(&mut self, shell_id: &str) {
+        self.send(Command::CloseShell {
+            shell_id: shell_id.to_owned(),
+        });
+    }
+
+    /// Ask what a new terminal can run and where.
+    pub fn refresh_terminal_options(&mut self) {
+        if !self.terminal_options.is_ready() {
+            self.terminal_options = Read::Loading;
+        }
+        self.terminal_options_request = Some(self.send(Command::GetTerminalOptions));
+    }
+
     /// Close the live view, if one is open.
     pub fn close_surface(&mut self) -> Vec<Effect> {
         let Some(live) = self.live.take() else {
@@ -4086,6 +4145,24 @@ impl Client {
         match frame {
             ServerFrame::Ack {
                 request_id,
+                result: CommandResult::TerminalOptions { options },
+            } if self.terminal_options_request.as_deref() == Some(request_id) => {
+                self.terminal_options_request = None;
+                self.terminal_options = Read::Ready(options.clone());
+                true
+            }
+            ServerFrame::Error {
+                request_id: Some(request_id),
+                error,
+            } if self.terminal_options_request.as_deref() == Some(request_id) => {
+                self.terminal_options_request = None;
+                if !self.terminal_options.is_ready() {
+                    self.terminal_options = Read::Failed(error.message.clone());
+                }
+                true
+            }
+            ServerFrame::Ack {
+                request_id,
                 result:
                     CommandResult::Devices {
                         devices,
@@ -4115,9 +4192,13 @@ impl Client {
             } if self.shell_requests.contains_key(request_id) => {
                 let session_id = self.shell_requests.remove(request_id).unwrap_or_default();
                 let shell_id = shell.id.clone();
-                self.state
-                    .shells
-                    .insert(shell.session_id.clone(), shell.clone());
+                if shell.session_id.is_empty() {
+                    self.state.terminals.insert(shell_id.clone(), shell.clone());
+                } else {
+                    self.state
+                        .shells
+                        .insert(shell.session_id.clone(), shell.clone());
+                }
                 out.push(Effect::OpenShell {
                     session_id,
                     shell_id,
@@ -4867,6 +4948,59 @@ mod tests {
             &cx(None),
         );
         assert!(client.shell_errors["app:s2"].contains("every approval"));
+    }
+
+    #[test]
+    fn a_terminal_opens_as_new_and_is_listed_by_its_id_apart_from_conversations() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.open_terminal(Some("claude"), Some("/home/synthetic/acme"), 100, 30);
+        let (request, command) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(
+            command,
+            Command::OpenTerminal { ref program, cols: 100, .. } if program.as_deref() == Some("claude")
+        ));
+        let opened = r#"{"id":"sh_9","session_id":"","program":"claude","folder":"/home/synthetic/acme","cols":100,"rows":30,"started_at_ms":1}"#;
+        let effects = client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{request}","result":{{"type":"shell_opened","shell":{opened},"transport":{{"url":"/client/v1/shells/sh_9/ws","ticket":"tkt_9"}}}}}}"#
+            )),
+            &cx(None),
+        );
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::OpenShell { session_id, shell_id, .. }
+                if session_id == NEW_TERMINAL && shell_id == "sh_9"
+        )));
+        assert_eq!(
+            client.state.terminals["sh_9"].program.as_deref(),
+            Some("claude")
+        );
+        assert!(client.state.shells.is_empty());
+
+        client.attach_terminal("sh_9", 80, 24);
+        assert!(matches!(
+            client.take_outgoing().pop().unwrap().1,
+            Command::AttachShell { ref shell_id, cols: 80, rows: 24 } if shell_id == "sh_9"
+        ));
+
+        client.update(
+            frame(r#"{"type":"event","at_ms":2,"event":{"type":"shell_closed","shell_id":"sh_9","session_id":""}}"#),
+            &cx(None),
+        );
+        assert!(client.state.terminals.is_empty());
+
+        client.refresh_terminal_options();
+        let (request, _) = client.take_outgoing().pop().unwrap();
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{request}","result":{{"type":"terminal_options","options":{{"programs":[{{"id":"claude","name":"Claude Code"}}],"folders":["/home/synthetic"]}}}}}}"#
+            )),
+            &cx(None),
+        );
+        let options = client.terminal_options.ready().unwrap();
+        assert_eq!(options.programs[0].id, "claude");
+        assert_eq!(options.folders, vec!["/home/synthetic".to_string()]);
     }
 
     #[test]
