@@ -1,0 +1,11 @@
+{
+  "command": {
+    "lines": [
+      "ink 72 updates/s",
+      "touch 50x50 p0.5"
+    ],
+    "type": "client_log"
+  },
+  "request_id": "5d0c2b1e-0070",
+  "type": "command"
+}

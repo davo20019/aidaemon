@@ -567,6 +567,8 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::ChangeSettings { .. }
         | Command::Setup { .. } => Some(Scope::Chat),
         Command::ListDevices => Some(Scope::Observe),
+        // A client's lines about itself, only written to the daemon's log.
+        Command::ClientLog { .. } => Some(Scope::Observe),
         // The agent's screens (their sites and titles) are for a device
         // that may watch them.
         Command::ListSurfaces => Some(Scope::Control),
@@ -1479,6 +1481,9 @@ impl ClientGateway {
                 data,
                 marked_from,
             } => self.upload(name, mime, data, marked_from),
+            Command::ClientLog { lines } => {
+                client_log(caller.principal.device_id.as_deref(), &lines)
+            }
             Command::ForgetMemory { memory_id } => match self.host.forget(&memory_id).await {
                 Ok(true) => Ok(CommandResult::Forgotten { memory_id }),
                 Ok(false) => Err(ProtocolError::new(ErrorCode::NotFound, "No such memory")),
@@ -3281,6 +3286,52 @@ fn terminal_folder(asked: Option<&str>) -> Result<PathBuf, ProtocolError> {
         ));
     }
     Ok(folder)
+}
+
+/// `client_log`: a client's lines about itself, written to the daemon's log
+/// under its device (and nowhere else: no agent reads them, nothing runs).
+/// Control characters are dropped so a line cannot forge another.
+fn client_log(device: Option<&str>, lines: &[String]) -> Result<CommandResult, ProtocolError> {
+    use aidaemon_client_protocol::{CLIENT_LOG_MAX_LINE, CLIENT_LOG_MAX_LINES};
+    if lines.len() > CLIENT_LOG_MAX_LINES {
+        return Err(ProtocolError::new(
+            ErrorCode::Invalid,
+            format!("At most {CLIENT_LOG_MAX_LINES} log lines at a time"),
+        ));
+    }
+    if lines.iter().any(|line| line.len() > CLIENT_LOG_MAX_LINE) {
+        return Err(ProtocolError::new(
+            ErrorCode::Invalid,
+            format!("A log line may be at most {CLIENT_LOG_MAX_LINE} bytes"),
+        ));
+    }
+    let device = device.unwrap_or("owner");
+    for line in lines {
+        let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+        info!(target: "aidaemon_client_gateway::client_log", device, "{clean}");
+    }
+    Ok(CommandResult::Logged {
+        lines: u32::try_from(lines.len()).unwrap_or(u32::MAX),
+    })
+}
+
+#[cfg(test)]
+mod client_log_tests {
+    use super::*;
+    use aidaemon_client_protocol::{CLIENT_LOG_MAX_LINE, CLIENT_LOG_MAX_LINES};
+
+    #[test]
+    fn writes_lines_within_limits_and_refuses_more() {
+        let lines = vec!["ink 72 updates/s".to_string(), "touch\n50x50".to_string()];
+        assert!(matches!(
+            client_log(Some("dv-synthetic-reader"), &lines),
+            Ok(CommandResult::Logged { lines: 2 })
+        ));
+        let many = vec![String::new(); CLIENT_LOG_MAX_LINES + 1];
+        assert!(client_log(None, &many).is_err());
+        let long = vec!["x".repeat(CLIENT_LOG_MAX_LINE + 1)];
+        assert!(client_log(None, &long).is_err());
+    }
 }
 
 #[cfg(test)]

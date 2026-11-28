@@ -36,10 +36,15 @@ pub mod media;
 pub mod participants;
 pub mod shell;
 
+/// Most lines one `client_log` takes.
+pub const CLIENT_LOG_MAX_LINES: usize = 200;
+/// Longest line `client_log` takes, in bytes.
+pub const CLIENT_LOG_MAX_LINE: usize = 2000;
+
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 65;
+pub const PROTOCOL_MINOR: u16 = 66;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -595,6 +600,13 @@ pub enum Command {
         shell_id: String,
         input: TerminalInput,
     },
+    /// Lines a client wrote about itself for debugging it (protocol 1.66):
+    /// how its input, drawing and screens behave on its device. The daemon
+    /// appends them to its own log under the device's id, nothing more:
+    /// no agent reads them and nothing runs. At most
+    /// [`CLIENT_LOG_MAX_LINES`] lines of [`CLIENT_LOG_MAX_LINE`] bytes.
+    /// Answers with `logged`.
+    ClientLog { lines: Vec<String> },
     /// Let e-ink reader `device_id` read and type into the owner's
     /// terminals, or stop it (protocol 1.65): only at Full access, and
     /// only the owner's local token or a device that may answer every
@@ -1127,6 +1139,8 @@ pub enum CommandResult {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         archived: Vec<MemoryItem>,
     },
+    /// `client_log`: how many lines were written (protocol 1.66).
+    Logged { lines: u32 },
     /// `forget_memory`: the fact is no longer recalled.
     Forgotten {
         memory_id: String,

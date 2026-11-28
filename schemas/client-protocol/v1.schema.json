@@ -2607,6 +2607,26 @@
           "type": "object"
         },
         {
+          "description": "Lines a client wrote about itself for debugging it (protocol 1.66):\nhow its input, drawing and screens behave on its device. The daemon\nappends them to its own log under the device's id, nothing more:\nno agent reads them and nothing runs. At most\n[`CLIENT_LOG_MAX_LINES`] lines of [`CLIENT_LOG_MAX_LINE`] bytes.\nAnswers with `logged`.",
+          "properties": {
+            "lines": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "client_log",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "lines"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Let e-ink reader `device_id` read and type into the owner's\nterminals, or stop it (protocol 1.65): only at Full access, and\nonly the owner's local token or a device that may answer every\napproval, never a reader. Changing its level takes it away. Answers\nwith `devices`.",
           "properties": {
             "allowed": {
@@ -3092,6 +3112,25 @@
           "required": [
             "type",
             "memories"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`client_log`: how many lines were written (protocol 1.66).",
+          "properties": {
+            "lines": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "logged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "lines"
           ],
           "type": "object"
         },

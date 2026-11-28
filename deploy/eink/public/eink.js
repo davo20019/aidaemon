@@ -1137,7 +1137,12 @@
     // Touches that may yet be the pen, by pointer id: where they landed and
     // their samples since ([x, y, t, ...]).
     var waiting = {};
+    var strokeStats = null;
     function begin(id, pts) {
+      var others = Object.keys(waiting).filter(function (k) { return +k !== id; });
+      logInk('pen id=' + id + ' after ' + (pts.length / 3) + ' samples' +
+        (others.length ? ', dropping waiting ' + others.join(',') : ''));
+      strokeStats = { id: id, at: performance.now(), samples: penSamples, events: penEvents, held: penHeld };
       waiting = {};
       strokePointer = id;
       penDown = true;
@@ -1147,6 +1152,9 @@
     c.addEventListener('pointerdown', function (e) {
       e.preventDefault();
       noteContact(e);
+      logInk('down id=' + e.pointerId + ' ' + (e.pointerType || '?') + ' ' + Math.round(e.width || 0) + 'x' +
+        Math.round(e.height || 0) + ' p' + e.pressure + ' at ' + Math.round(e.clientX) + ',' + Math.round(e.clientY) +
+        (strokePointer !== null ? ' (stroke ' + strokePointer + ' going: ignored)' : ''));
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
       if (strokePointer !== null) return;
       if (e.pointerType === 'pen') { begin(e.pointerId, [e.clientX, e.clientY, e.timeStamp]); return; }
@@ -1168,7 +1176,11 @@
       if (w && strokePointer === null) {
         for (var k = 0; k < list.length; k++) {
           var t = list[k].timeStamp || e.timeStamp;
-          if (t - w.at > PEN_START_MS) { delete waiting[e.pointerId]; return; }
+          if (t - w.at > PEN_START_MS) {
+            logInk('rest id=' + e.pointerId + ': no ' + PEN_MOVE_PX + ' px move in ' + PEN_START_MS + ' ms, a hand');
+            delete waiting[e.pointerId];
+            return;
+          }
           w.pts.push(list[k].clientX, list[k].clientY, t);
           if (Math.abs(list[k].clientX - w.pts[0]) > PEN_MOVE_PX || Math.abs(list[k].clientY - w.pts[1]) > PEN_MOVE_PX) {
             begin(e.pointerId, w.pts);
@@ -1200,15 +1212,30 @@
         delete waiting[e.pointerId];
         // A quick tap that never moved: a dot.
         if (e.type === 'pointerup' && strokePointer === null && e.timeStamp - w.at < TAP_MS) {
+          logInk('dot id=' + e.pointerId + ' (tap ' + Math.round(e.timeStamp - w.at) + ' ms)');
           begin(e.pointerId, w.pts.slice(0, 3));
         } else {
+          logInk(e.type + ' id=' + e.pointerId + ' after ' + Math.round(e.timeStamp - w.at) + ' ms: never drew');
+          flushInkLogSoon();
           return;
         }
       }
-      if (e.pointerId !== strokePointer) return;
+      if (e.pointerId !== strokePointer) {
+        logInk(e.type + ' id=' + e.pointerId + ' (not the stroke)');
+        flushInkLogSoon();
+        return;
+      }
       strokePointer = null;
       penDown = false;
       end();
+      if (strokeStats && strokeStats.id === e.pointerId) {
+        var ms = Math.max(1, performance.now() - strokeStats.at);
+        var ev = Math.max(1, penEvents - strokeStats.events);
+        logInk(e.type + ' id=' + e.pointerId + ' stroke ' + Math.round(ms) + ' ms, ' + (penSamples - strokeStats.samples) +
+          ' samples, ' + (penEvents - strokeStats.events) + ' updates (' + Math.round(ev * 1000 / ms) + '/s), held ' +
+          Math.round((penHeld - strokeStats.held) / ev) + ' ms, predict ' + inkPredict);
+      }
+      flushInkLogSoon();
     }
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
@@ -1216,6 +1243,31 @@
     c.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
   }
   var penDown = false;
+
+  // Pen debugging lines, sent to the daemon's log (client_log, protocol
+  // 1.66) once the pen has rested, never while it draws. A daemon without
+  // client_log refuses them; they are then dropped.
+  var inkLog = [];
+  var inkLogDropped = 0;
+  var inkLogTimer = null;
+  function logInk(line) {
+    if (inkLog.length >= 400) { inkLogDropped++; return; }
+    inkLog.push(Math.round(performance.now()) + ' ' + line);
+  }
+  function flushInkLogSoon() {
+    if (inkLogTimer) clearTimeout(inkLogTimer);
+    inkLogTimer = setTimeout(flushInkLog, 1500);
+  }
+  async function flushInkLog() {
+    inkLogTimer = null;
+    if (penDown || !inkLog.length) return;
+    var lines = inkLog.splice(0, 200);
+    if (inkLogDropped) { lines.push('dropped ' + inkLogDropped + ' lines'); inkLogDropped = 0; }
+    try {
+      await (await ensureLink()).command({ type: 'client_log', lines: lines });
+    } catch (e) { return; }
+    if (inkLog.length) flushInkLogSoon();
+  }
   // The last few contacts as the browser describes them (kind, size,
   // pressure, tilt), for telling the pen from a hand on this device.
   var contacts = [];
@@ -1492,7 +1544,7 @@
     if (markup.noteLater) clearTimeout(markup.noteLater);
     markup.noteLater = setTimeout(function () {
       markup.noteLater = null;
-      if (markup.on && !markup.live) fn();
+      if (markup.on && !markup.live) { logInk('readout repaint'); fn(); }
     }, NOTE_IDLE_MS);
   }
 

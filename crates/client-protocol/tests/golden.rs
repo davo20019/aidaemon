@@ -302,6 +302,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::ReadTerminal { .. } => "read_terminal",
         Command::TypeInTerminal { .. } => "type_in_terminal",
         Command::SetEinkTerminal { .. } => "set_eink_terminal",
+        Command::ClientLog { .. } => "client_log",
         Command::TakeControl { .. } => "take_control",
         Command::ReleaseControl { .. } => "release_control",
         Command::PointAt { .. } => "point_at",
@@ -340,6 +341,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::SearchResults { .. } => "search_results",
         CommandResult::Commands { .. } => "commands",
         CommandResult::Memories { .. } => "memories",
+        CommandResult::Logged { .. } => "logged",
         CommandResult::Forgotten { .. } => "forgotten",
         CommandResult::MemoryUpdated { .. } => "memory_updated",
         CommandResult::MemoryArchived { .. } => "memory_archived",
@@ -743,6 +745,12 @@ fn client_samples() -> Vec<ClientFrame> {
         ),
         command("5d0c2b1e-0065", Command::GetTerminalOptions),
         command("5d0c2b1e-0066", Command::ListTerminals),
+        command(
+            "5d0c2b1e-0070",
+            Command::ClientLog {
+                lines: vec!["ink 72 updates/s".into(), "touch 50x50 p0.5".into()],
+            },
+        ),
         command(
             "5d0c2b1e-0067",
             Command::ReadTerminal {
@@ -1279,6 +1287,7 @@ fn server_samples() -> Vec<ServerFrame> {
         ack(CommandResult::Forgotten {
             memory_id: "41".into(),
         }),
+        ack(CommandResult::Logged { lines: 2 }),
         ack(CommandResult::MemoryUpdated {
             memory: MemoryItem {
                 id: "41".into(),

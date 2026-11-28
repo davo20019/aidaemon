@@ -130,6 +130,7 @@ pub(crate) fn check(
             | Command::GetChanges { .. }
             | Command::ListProjects
             | Command::ListModels
+            | Command::ClientLog { .. }
     );
     if level == EinkAccess::ViewOnly && !reads {
         return Err(refused(
@@ -148,6 +149,7 @@ pub(crate) fn check(
         | Command::GetChanges { .. }
         | Command::ListProjects
         | Command::ListModels
+        | Command::ClientLog { .. }
         | Command::ResolveApproval { .. } => Ok(()),
         Command::CreateProject { path, .. } => match path.as_deref() {
             None | Some("") => Ok(()),
@@ -539,6 +541,9 @@ mod tests {
             Command::GetSnapshot,
             Command::ListProjects,
             Command::ListModels,
+            Command::ClientLog {
+                lines: vec!["ink 72 updates/s".into()],
+            },
         ] {
             assert!(check(&read, EinkAccess::ViewOnly, None).is_ok(), "{read:?}");
         }
