@@ -95,7 +95,7 @@ pub fn sidebar_section(store: Store) -> View {
 }
 
 fn terminal_row(store: Store, id: String) -> View {
-    let (lit, open, read) = (id.clone(), id.clone(), id);
+    let (lit, open, read, gone) = (id.clone(), id.clone(), id.clone(), id);
     let info = computed(move || store.terminal(&read));
     let row = ui::sidebar_row(
         move || {
@@ -173,7 +173,35 @@ fn terminal_row(store: Store, id: String) -> View {
                 .text_color(colors::FAINT)
         },
     ));
-    view().child(row)
+    // A long press (a right click) ends it from the list: running ones
+    // stop, ended ones go.
+    let about = signal(false);
+    let actions = vec![ui::MenuAction::new("End", move || {
+        end_terminal(store, &gone)
+    })];
+    ui::with_menu_about(
+        move || {
+            info.with(|i| {
+                i.as_ref()
+                    .map(|i| format!("{} in {}", terminal_name(store, i), i.folder))
+                    .unwrap_or_default()
+            })
+        },
+        about,
+        row.style_when(move || about.get(), ui::menu_target),
+        actions,
+    )
+}
+
+/// Ends terminal `id`, leaving its page if it is the one shown.
+fn end_terminal(store: Store, id: &str) {
+    let shown = untracked(|| {
+        store.page() == Page::Terminal && store.terminal_shown().as_deref() == Some(id)
+    });
+    store.close_terminal(id);
+    if shown {
+        store.select(None);
+    }
 }
 
 // ----- The new screen's launcher ---------------------------------------
