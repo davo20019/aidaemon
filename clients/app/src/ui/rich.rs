@@ -149,6 +149,9 @@ pub fn output(
         )
 }
 
+/// How long a blinking terminal cursor stays on, and then off.
+const CURSOR_BLINK_MS: u64 = 530;
+
 /// A terminal the owner types into, filling its box: a conversation's
 /// shell. `term` takes what the program writes (`write`, `reset`);
 /// `on_event` gets the typing, the size in cells and the title.
@@ -159,7 +162,30 @@ pub fn interactive_terminal(
 ) -> View {
     use super::theme::colors;
     use nsh_base::terminal;
-    let on_data = on_event.clone();
+    // The cursor blinks as a terminal's does, on and off every half second,
+    // and stays on while the owner types (a blink paused for a beat after
+    // each key). Steady with reduced motion.
+    let lit = signal(true);
+    let typing = signal(false);
+    if !reduce_motion() {
+        set_interval(
+            std::time::Duration::from_millis(CURSOR_BLINK_MS),
+            move || {
+                if typing.get_untracked() {
+                    typing.set(false);
+                    lit.set(true);
+                } else {
+                    lit.update(|on| *on = !*on);
+                }
+            },
+        );
+    }
+    let on_resize = on_event.clone();
+    let on_data = move |data: &SharedString| {
+        typing.set(true);
+        lit.set(true);
+        on_event(&nsh_base::TerminalEvent::Data(data.clone()));
+    };
     view()
         .flex_1()
         .w_full()
@@ -178,11 +204,9 @@ pub fn interactive_terminal(
                 .accessibility_label(label.into())
                 // A block over the cursor's cell, see-through so its letter
                 // shows (unstyled, the cursor box draws nothing).
-                .cursor_class(SharedString::from("bg-foreground/60"))
-                .on_data(move |data: &SharedString| {
-                    on_data(&nsh_base::TerminalEvent::Data(data.clone()))
-                })
-                .on_resize(move |event: &nsh_base::TerminalEvent| on_event(event))
+                .cursor_class(move || lit.get().then(|| SharedString::from("bg-foreground/60")))
+                .on_data(on_data)
+                .on_resize(move |event: &nsh_base::TerminalEvent| on_resize(event))
                 .component_ref(&term)
                 .size_full(),
         )
