@@ -175,10 +175,20 @@ pub(crate) fn live_terminal(
     let attached = Rc::new(Cell::new(false));
     let size = Rc::new(Cell::new((0u32, 0u32)));
 
+    let ready_size = size.clone();
     let sink: ShellSink = Rc::new(move |event| {
         let api = term.api::<TerminalApi>();
         match event {
-            ShellEvent::Ready => dropped.set(None),
+            ShellEvent::Ready => {
+                dropped.set(None);
+                // The size it has now: the one it attached with may be a
+                // first layout's (a box not laid out yet, one row tall), and
+                // a resize before the socket opened went nowhere.
+                let (cols, rows) = ready_size.get();
+                if cols >= 2 && rows >= 1 {
+                    store.shell_resize(cols, rows);
+                }
+            }
             ShellEvent::Output(data) => {
                 if let Some(api) = api {
                     api.write(data);
