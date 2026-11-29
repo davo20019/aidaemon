@@ -3806,6 +3806,8 @@ async fn a_conversation_shell_opens_on_its_socket_and_only_for_a_trusted_device(
             match serde_json::from_str::<ShellServerMessage>(&text).unwrap() {
                 ShellServerMessage::Ready { .. } => ready = true,
                 ShellServerMessage::Output { data } => seen.push_str(&data),
+                // The shell's size, for a screen of another size (1.68).
+                ShellServerMessage::Size { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -4492,14 +4494,18 @@ async fn the_screen_typed_on_holds_a_shared_terminals_size() {
     let mut desk = connect(desk_ticket).await;
     settle().await;
     assert_eq!(size(), (110, 40));
+    // The phone, already on it, is told the computer's size.
+    assert_eq!(last_size(&mut phone).await, Some((110, 40)));
 
-    // Typing on the phone takes it back.
+    // Typing on the phone takes it back, and the computer, watching, is
+    // told the shell's new size (it draws the phone's cells scaled).
     phone
         .send(say(ShellClientMessage::Input { data: "x".into() }))
         .await
         .unwrap();
     settle().await;
     assert_eq!(size(), (50, 30));
+    assert_eq!(last_size(&mut desk).await, Some((50, 30)));
 
     // The computer, watching, resizes its window: the shell keeps the
     // phone's size.
@@ -4531,6 +4537,7 @@ async fn the_screen_typed_on_holds_a_shared_terminals_size() {
     drop(phone);
     settle().await;
     assert_eq!(size(), (120, 40));
+    assert_eq!(last_size(&mut desk).await, Some((120, 40)));
     drop(desk);
 }
 
@@ -4998,4 +5005,24 @@ async fn first_run_codes_stop_once_a_device_is_paired() {
         FirstRunEnd::DevicePaired
     );
     assert!(shown.lock().unwrap().is_empty());
+}
+
+/// The last shell size a shell socket was told, of what it has been sent.
+#[cfg(unix)]
+async fn last_size<S>(socket: &mut S) -> Option<(u16, u16)>
+where
+    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    use aidaemon_client_protocol::shell::ShellServerMessage;
+    let mut last = None;
+    while let Ok(Some(Ok(message))) =
+        tokio::time::timeout(Duration::from_millis(200), socket.next()).await
+    {
+        if let Message::Text(text) = message
+            && let Ok(ShellServerMessage::Size { cols, rows }) = serde_json::from_str(&text)
+        {
+            last = Some((cols, rows));
+        }
+    }
+    last
 }

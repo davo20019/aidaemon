@@ -54,6 +54,11 @@ pub enum ShellServerMessage {
     },
     /// The socket closes, and why.
     Closed { reason: String },
+    /// The shell's size in cells (protocol 1.68): sent once it is ready and
+    /// whenever it changes. A shell has one size, the screen typed on last;
+    /// a screen of another size draws the shell's cells scaled to fit, so
+    /// the program's lines keep their layout on every screen.
+    Size { cols: u16, rows: u16 },
     #[serde(other)]
     #[schemars(skip)]
     Unknown,

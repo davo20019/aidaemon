@@ -183,6 +183,11 @@ const CURSOR_BLINK_MS: u64 = 530;
 
 /// The height of a terminal's row, in points.
 const TERMINAL_LINE: f32 = 18.0;
+/// How far a screen scales a shell another screen sized: small enough for a
+/// phone to show a computer's terminal whole, large enough for a computer
+/// to show a phone's at a readable size.
+const TERMINAL_MIN_SCALE: f32 = 0.3;
+const TERMINAL_MAX_SCALE: f32 = 1.8;
 
 /// A terminal the owner types into, filling its box: a conversation's
 /// shell. `term` takes what the program writes (`write`, `reset`);
@@ -190,6 +195,7 @@ const TERMINAL_LINE: f32 = 18.0;
 pub fn interactive_terminal(
     term: nsh_core::element::ComponentRef<nsh_base::Terminal>,
     wrote: Signal<u64>,
+    shell: Signal<Option<(u16, u16)>>,
     on_event: impl Fn(&nsh_base::TerminalEvent) + Clone + 'static,
     label: impl Into<SharedString>,
 ) -> View {
@@ -213,7 +219,58 @@ pub fn interactive_terminal(
             },
         );
     }
-    let on_resize = on_event.clone();
+    // A shell has one size, the screen typed on last's. While another
+    // screen holds it, this one draws the shell's columns scaled to fit its
+    // own width (smaller on a phone showing a computer's terminal, larger on
+    // a computer showing a phone's) rather than wrap the program's lines at
+    // its own: every screen keeps the program's layout, and none resizes
+    // another. It still tells the daemon its own size, the one the shell
+    // takes when the owner types here.
+    let cell = {
+        let css = format!(
+            "{}px {}",
+            type_scale::SM,
+            nsh_core::css_font_families(&super::face::mono())
+        );
+        (measure_text(&css, "0000000000").0 / 10.0).max(1.0)
+    };
+    // The width the cells have: the box's, its padding (px_2) off.
+    let room = signal(0.0f32);
+    let scale = computed(move || {
+        let width = room.get();
+        let Some((cols, _)) = shell.get() else {
+            return 1.0f32;
+        };
+        if width <= 0.0 || cols == 0 {
+            return 1.0;
+        }
+        let own = (width / cell).floor();
+        if (own - f32::from(cols)).abs() < 1.0 {
+            return 1.0;
+        }
+        // Just under the fit, so the emulator's whole columns are the shell's.
+        (width / (f32::from(cols) * cell) * 0.995).clamp(TERMINAL_MIN_SCALE, TERMINAL_MAX_SCALE)
+    });
+    let line = move || TERMINAL_LINE * scale.get();
+    let on_resize = {
+        let on_event = on_event.clone();
+        move |event: &nsh_base::TerminalEvent| match event {
+            // Scaled, the emulator's size is the shell's: the daemon is told
+            // this screen's own.
+            nsh_base::TerminalEvent::Resize(cols, rows) => {
+                let s = scale.get_untracked();
+                if (s - 1.0).abs() < f32::EPSILON {
+                    on_event(event);
+                } else {
+                    let own_cols = (room.get_untracked() / cell).floor().max(1.0) as u32;
+                    let own_rows = ((*rows as f32) * s).floor().max(1.0) as u32;
+                    let _ = cols;
+                    on_event(&nsh_base::TerminalEvent::Resize(own_cols, own_rows));
+                }
+            }
+            _ => on_event(event),
+        }
+    };
     let on_data = move |data: &SharedString| {
         typing.set(true);
         lit.set(true);
@@ -264,8 +321,9 @@ pub fn interactive_terminal(
         // The rows sit at the bottom of the terminal's box: what is left
         // of a row's height is above them.
         let content = full - 8.0;
-        let above = (content - rows as f32 * TERMINAL_LINE).max(0.0);
-        (above + used as f32 * TERMINAL_LINE - (room - 8.0)).max(0.0)
+        let line = line();
+        let above = (content - rows as f32 * line).max(0.0);
+        (above + used as f32 * line - (room - 8.0)).max(0.0)
     };
     let held = super::touch();
     view()
@@ -279,6 +337,10 @@ pub fn interactive_terminal(
         .py_1()
         .overflow_hidden()
         .on_layout(move |b: &Bounds<Points>| {
+            let width = (b.size.width.0 - 16.0).max(0.0);
+            if (width - room.get_untracked()).abs() > 0.5 {
+                room.set(width);
+            }
             if held {
                 fit(b)
             }
@@ -286,8 +348,8 @@ pub fn interactive_terminal(
         .child(
             live_typing(terminal(), held)
                 .font_family(super::face::mono)
-                .font_size(px(type_scale::SM))
-                .line_height(px(TERMINAL_LINE))
+                .font_size(move || px(type_scale::SM * scale.get()))
+                .line_height(move || px(line()))
                 .scrollback(10_000)
                 .accessibility_label(label.into())
                 // A block over the cursor's cell, see-through so its letter
@@ -301,7 +363,18 @@ pub fn interactive_terminal(
                     on_resize(event)
                 })
                 .component_ref(&term)
-                .w_full()
+                // Its width set, not only its font: the emulator counts its
+                // cells when its box changes, so a new scale is a new box.
+                .w(move || {
+                    let s = scale.get();
+                    let width = room.get();
+                    if (s - 1.0).abs() < f32::EPSILON {
+                        px(width)
+                    } else {
+                        let cols = shell.get().map_or(0.0, |(c, _)| f32::from(c));
+                        px((cols * cell * s + 0.5).min(width))
+                    }
+                })
                 .when(held, |t| {
                     t.flex_shrink_0()
                         .h(move || {

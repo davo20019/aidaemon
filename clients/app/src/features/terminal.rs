@@ -50,6 +50,7 @@ fn shell_view(store: Store, session: String) -> View {
         wrote,
         ended,
         dropped,
+        shell,
         reattach,
         on_event,
     } = live;
@@ -132,6 +133,7 @@ fn shell_view(store: Store, session: String) -> View {
         .child(ui::interactive_terminal(
             term,
             wrote,
+            shell,
             move |event: &TerminalEvent| on_event(event),
             "The conversation's terminal",
         ))
@@ -159,6 +161,9 @@ pub(crate) struct LiveTerminal {
     pub ended: Signal<Option<Option<u32>>>,
     /// The socket closed, and why.
     pub dropped: Signal<Option<String>>,
+    /// The shell's size in cells as the daemon last told it (protocol
+    /// 1.68): when another screen holds it, this one draws it scaled.
+    pub shell: Signal<Option<(u16, u16)>>,
     /// Clear the emulator and attach again.
     pub reattach: Rc<dyn Fn()>,
     pub on_event: Rc<dyn Fn(&TerminalEvent)>,
@@ -177,6 +182,7 @@ pub(crate) fn live_terminal(
     let wrote = signal(0u64);
     let ended = signal(None::<Option<u32>>);
     let dropped = signal(None::<String>);
+    let shell = signal(None::<(u16, u16)>);
     let attached = Rc::new(Cell::new(false));
     let size = Rc::new(Cell::new((0u32, 0u32)));
 
@@ -208,6 +214,7 @@ pub(crate) fn live_terminal(
             }
             ShellEvent::Ended(code) => ended.set(Some(code)),
             ShellEvent::Closed(why) => dropped.set(Some(why)),
+            ShellEvent::Size(cols, rows) => shell.set(Some((cols, rows))),
         }
     });
     let connect: Rc<dyn Fn()> = {
@@ -260,6 +267,7 @@ pub(crate) fn live_terminal(
         wrote,
         ended,
         dropped,
+        shell,
         reattach,
         on_event,
     }
