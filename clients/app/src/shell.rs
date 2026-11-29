@@ -352,8 +352,51 @@ fn toasts(store: Store) -> impl IntoElement {
     )
 }
 
+/// Which page shows beside the panes.
+#[derive(Clone, PartialEq)]
+enum Shown {
+    Where,
+    Setup,
+    Pairing,
+    Memory,
+    Settings,
+    Automations,
+    Files,
+    /// The Terminal page, its `n`th opening.
+    Terminal(u64),
+    System,
+    Conversation(Option<String>),
+}
+
 /// The page beside the panes: setup, pairing, a page or a conversation.
+/// Built again only when which one it is changes, not whenever what
+/// decided it does (the connection going down and up again would rebuild
+/// the page, and a terminal on it attached again each time).
 fn page(store: Store, in_setup: Memo<bool>) -> impl IntoElement {
+    let shown = computed(move || {
+        use crate::store::Page;
+        if store.connection() == Connection::NoDaemon {
+            return Shown::Where;
+        }
+        if in_setup.get() {
+            return Shown::Setup;
+        }
+        if store.connection() == Connection::NeedsPairing {
+            return Shown::Pairing;
+        }
+        match store.page() {
+            Page::Memory => Shown::Memory,
+            Page::Settings => Shown::Settings,
+            Page::Automations => Shown::Automations,
+            Page::Files => Shown::Files,
+            // A new view each time one is opened; none as the daemon
+            // names a new one.
+            Page::Terminal => Shown::Terminal(store.terminal_view()),
+            Page::System => Shown::System,
+            // A new page per conversation: its list and draft are its own.
+            Page::Conversation => Shown::Conversation(store.selected()),
+        }
+    });
     // A row, as the page's own `flex_1` grows along it: in a column it would
     // take only the width its content asks for.
     view()
@@ -361,59 +404,21 @@ fn page(store: Store, in_setup: Memo<bool>) -> impl IntoElement {
         .flex_row()
         .min_w(px(0.0))
         .child(dynamic(move || {
-            if store.connection() == Connection::NoDaemon {
-                return Some(untracked(|| {
-                    crate::features::setup::where_page(store).key("where")
-                }));
-            }
-            if in_setup.get() {
-                return Some(untracked(|| {
-                    crate::features::setup::page(store).key("setup")
-                }));
-            }
-            if store.connection() == Connection::NeedsPairing {
-                return Some(untracked(|| {
-                    crate::features::pairing::pairing(store).key("pairing")
-                }));
-            }
-            if store.page() == crate::store::Page::Memory {
-                return Some(untracked(|| {
-                    crate::features::memory::page(store).key("memory")
-                }));
-            }
-            if store.page() == crate::store::Page::Settings {
-                return Some(untracked(|| {
-                    crate::features::settings::page(store).key("settings")
-                }));
-            }
-            if store.page() == crate::store::Page::Automations {
-                return Some(untracked(|| {
-                    crate::features::automations::page(store).key("automations")
-                }));
-            }
-            if store.page() == crate::store::Page::Files {
-                return Some(untracked(|| {
-                    crate::features::files::page(store).key("files")
-                }));
-            }
-            if store.page() == crate::store::Page::Terminal {
-                // A new view each time one is opened; none as the daemon
-                // names a new one.
-                let opening = store.terminal_view();
-                return Some(untracked(move || {
+            let now = shown.get();
+            Some(untracked(move || match now {
+                Shown::Where => crate::features::setup::where_page(store).key("where"),
+                Shown::Setup => crate::features::setup::page(store).key("setup"),
+                Shown::Pairing => crate::features::pairing::pairing(store).key("pairing"),
+                Shown::Memory => crate::features::memory::page(store).key("memory"),
+                Shown::Settings => crate::features::settings::page(store).key("settings"),
+                Shown::Automations => crate::features::automations::page(store).key("automations"),
+                Shown::Files => crate::features::files::page(store).key("files"),
+                Shown::Terminal(opening) => {
                     crate::features::terminals::page(store).key(format!("terminal-{opening}"))
-                }));
-            }
-            if store.page() == crate::store::Page::System {
-                return Some(untracked(|| {
-                    crate::features::system::page(store).key("system")
-                }));
-            }
-            // A new page per conversation: its list and draft are its own.
-            let selected = store.selected();
-            Some(untracked(move || {
-                conversation::page(store, selected.clone())
-                    .key(format!("conversation-{}", selected.unwrap_or_default()))
+                }
+                Shown::System => crate::features::system::page(store).key("system"),
+                Shown::Conversation(selected) => conversation::page(store, selected.clone())
+                    .key(format!("conversation-{}", selected.unwrap_or_default())),
             }))
         }))
 }
