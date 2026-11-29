@@ -7470,7 +7470,7 @@
               "type": "integer"
             },
             "may_connect_model": {
-              "description": "Whether this device may connect a model (`model_setup`, protocol\n1.68): only one that may use a shell here may. As the device\nstood when the socket opened; a lowered standing closes the\nsocket, so the next welcome says it. `None`: an older daemon, or\nnot known; the client learns it from a refused step.",
+              "description": "Whether this device may connect a model (`model_setup`, protocol\n1.68): only one that may use a shell here may. As the device\nstood when the socket opened; a changed standing closes the\nsocket (a raise with no error, so the client resumes), and the\nnext welcome says it. `None`: an older daemon, or\nnot known; the client learns it from a refused step.",
               "type": [
                 "boolean",
                 "null"

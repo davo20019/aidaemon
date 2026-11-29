@@ -130,8 +130,9 @@ pub enum ServerFrame {
         model_connected: Option<bool>,
         /// Whether this device may connect a model (`model_setup`, protocol
         /// 1.68): only one that may use a shell here may. As the device
-        /// stood when the socket opened; a lowered standing closes the
-        /// socket, so the next welcome says it. `None`: an older daemon, or
+        /// stood when the socket opened; a changed standing closes the
+        /// socket (a raise with no error, so the client resumes), and the
+        /// next welcome says it. `None`: an older daemon, or
         /// not known; the client learns it from a refused step.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         may_connect_model: Option<bool>,

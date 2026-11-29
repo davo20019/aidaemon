@@ -273,6 +273,24 @@ pub struct Pairing {
     /// logged and how many came since: an old app retries every few
     /// seconds, and the log says so once an hour.
     unbound_logged: Mutex<HashMap<String, (u64, u64)>>,
+    /// A device given more than it had: its open event sockets close (its
+    /// tokens stay good), so it signs in again and hears its new standing.
+    raised: tokio::sync::broadcast::Sender<String>,
+    /// Devices whose next event socket gets a snapshot, not a resume: what
+    /// was held back from it before the raise (shells, surfaces) is sent.
+    refresh_owed: Mutex<HashSet<String>>,
+}
+
+/// Whether `new` gives a device anything `old` did not: a scope, or a
+/// higher risk ceiling (none is the highest).
+fn widens(old: (&[Scope], Option<Risk>), new: (&[Scope], Option<Risk>)) -> bool {
+    let more_scopes = new.0.iter().any(|scope| !old.0.contains(scope));
+    let higher_ceiling = match (old.1, new.1) {
+        (Some(_), None) => true,
+        (Some(was), Some(now)) => now > was,
+        (None, _) => false,
+    };
+    more_scopes || higher_ceiling
 }
 
 /// The refusal of a remote sign-in not bound to this daemon (an old app).
@@ -449,6 +467,8 @@ impl Pairing {
             watch_ceiling,
             admission: Mutex::default(),
             unbound_logged: Mutex::default(),
+            raised: tokio::sync::broadcast::channel(64).0,
+            refresh_owed: Mutex::default(),
         }
     }
 
@@ -628,6 +648,59 @@ impl Pairing {
     /// device is still paired.
     pub fn revocations_seen(&self) -> tokio::sync::watch::Receiver<u64> {
         self.revoked_epoch.subscribe()
+    }
+
+    /// Device ids given more than they had, as each is raised.
+    pub fn raises(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.raised.subscribe()
+    }
+
+    /// Whether `device_id`'s next event socket owes it a snapshot (it was
+    /// raised since its last one opened); taking it clears it.
+    pub fn take_refresh(&self, device_id: &str) -> bool {
+        self.refresh_owed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(device_id)
+    }
+
+    /// Whether `device_id` was raised and has not reconnected since.
+    pub fn refresh_owed(&self, device_id: &str) -> bool {
+        self.refresh_owed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(device_id)
+    }
+
+    /// `device_id` may do more now: its open event sockets close without
+    /// a refusal, and the one it opens next starts from a snapshot.
+    fn note_raised(&self, device_id: &str) {
+        self.refresh_owed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(device_id.to_string());
+        let _ = self.raised.send(device_id.to_string());
+        info!(device_id, "A device may do more: its sockets reopen");
+    }
+
+    /// The live record of `device_id`'s standing: its scopes and ceiling.
+    async fn standing(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<(Vec<Scope>, Option<Risk>)>, ProtocolError> {
+        Ok(self
+            .log
+            .devices()
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .find(|d| d.device_id == device_id && d.revoked_at_ms.is_none())
+            .map(|d| {
+                (
+                    scopes_of(&d.scopes),
+                    d.risk_ceiling.as_deref().and_then(risk_of),
+                )
+            }))
     }
 
     /// Whether e-ink access is on: a bridge connector is registered.
@@ -1384,6 +1457,7 @@ impl Pairing {
         if self.eink_access(device_id).await?.is_none() {
             return Ok(false);
         }
+        let before = self.standing(device_id).await?;
         let ceiling = crate::eink::ceiling_for(level);
         let changed = self
             .log
@@ -1406,6 +1480,11 @@ impl Pairing {
                 access.principal.ceiling = Some(ceiling);
             }
             info!(device_id, ?level, "Set an e-ink device's access");
+            if before.as_ref().is_some_and(|(scopes_was, ceiling_was)| {
+                widens((scopes_was, *ceiling_was), (&scopes, Some(ceiling)))
+            }) {
+                self.note_raised(device_id);
+            }
         }
         Ok(changed)
     }
@@ -1429,6 +1508,7 @@ impl Pairing {
             // `terminal` is an e-ink reader's grant alone.
             .filter(|scope| !matches!(scope, Scope::Unknown | Scope::Terminal))
             .collect();
+        let before = self.standing(device_id).await?;
         let changed = self
             .log
             .set_device_scopes(device_id, &scopes_text(&scopes))
@@ -1463,6 +1543,11 @@ impl Pairing {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .retain(|_, a| a.principal.device_id.as_deref() != Some(device_id));
+            } else if before.as_ref().is_some_and(|(scopes_was, ceiling)| {
+                widens((scopes_was, *ceiling), (&scopes, *ceiling))
+            }) {
+                // Given more and nothing taken: its tokens stay good.
+                self.note_raised(device_id);
             }
         }
         Ok(changed)
@@ -1557,6 +1642,7 @@ impl Pairing {
         else {
             return Ok(false);
         };
+        let had_terminal = scopes_of(&record.scopes).contains(&Scope::Terminal);
         let mut scopes: Vec<Scope> = scopes_of(&record.scopes)
             .into_iter()
             .filter(|s| *s != Scope::Terminal)
@@ -1581,6 +1667,9 @@ impl Pairing {
             device_id,
             allowed, "Set whether an e-ink device may use terminals"
         );
+        if allowed && !had_terminal {
+            self.note_raised(device_id);
+        }
         Ok(true)
     }
 
@@ -1629,6 +1718,22 @@ impl Pairing {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_raise_is_a_new_scope_or_a_higher_ceiling() {
+        let chat = [Scope::Observe, Scope::Chat];
+        let full = [Scope::Observe, Scope::Chat, Scope::Control, Scope::Approve];
+        assert!(super::widens((&chat, None), (&full, None)));
+        assert!(!super::widens((&full, None), (&chat, None)));
+        assert!(!super::widens((&full, None), (&full, None)));
+        assert!(super::widens(
+            (&full, Some(Risk::Medium)),
+            (&full, Some(Risk::High))
+        ));
+        assert!(super::widens((&full, Some(Risk::High)), (&full, None)));
+        assert!(!super::widens((&full, None), (&full, Some(Risk::High))));
+    }
+
     use super::*;
 
     /// An old app retrying an unbound remote sign-in is logged once an

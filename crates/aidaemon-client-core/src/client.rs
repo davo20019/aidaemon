@@ -6027,6 +6027,34 @@ mod tests {
         assert!(!client.model_setup_forbidden(), "an older daemon: unknown");
     }
 
+    /// A device raised while connected is closed without a refusal: it
+    /// reads as connected through the short drop, is never offered to pair
+    /// again, and the next welcome lets it connect a model.
+    #[test]
+    fn a_raised_device_resumes_and_may_then_connect_a_model() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.update(welcome_may_connect(Some(false)), &cx(None));
+        assert!(client.model_setup_forbidden());
+        let mut machine = crate::machine::LinkMachine::new(
+            crate::machine::ClientIdentity {
+                kind: aidaemon_client_protocol::ClientKind::Desktop,
+                name: "test".into(),
+                version: None,
+            },
+            None,
+            Vec::new(),
+        );
+        machine.opened(0);
+        let dropped = machine.closed("the socket closed");
+        client.update(Update::Disconnected(dropped), &cx(None));
+        assert_eq!(client.connection.felt(1_000), Felt::Online);
+        assert!(!client.connection.may_pair_again(1_000));
+        client.update(Update::Connected, &cx(None));
+        client.update(welcome_may_connect(Some(true)), &cx(None));
+        assert!(!client.model_setup_forbidden());
+    }
+
     /// A welcome that let the device try still gives way to a refused step.
     #[test]
     fn a_refused_step_still_forbids_after_a_welcome_that_allowed() {

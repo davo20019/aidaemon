@@ -1166,6 +1166,15 @@ async fn run_socket(
         .await;
     }
     let revoked = principal.revoked.clone();
+    // A device given more since its last socket: this one starts from a
+    // snapshot (what it was not sent before), and a later raise closes it.
+    let raised_device = principal.device_id.clone();
+    let mut raises = gateway.pairing.raises();
+    let resume_from = resume_from.filter(|_| {
+        !raised_device
+            .as_deref()
+            .is_some_and(|id| gateway.pairing.take_refresh(id))
+    });
     let mut caller = caller_of(
         Some(client.kind),
         client.device.clone(),
@@ -1369,6 +1378,23 @@ async fn run_socket(
             _ = idle => {
                 let _ = socket.send(Message::Close(None)).await;
                 return Ok("nothing heard for a minute");
+            }
+            raise = raises.recv() => {
+                let mine = match raise {
+                    Ok(id) => raised_device.as_deref() == Some(id.as_str()),
+                    // Missed some: close only if this device is among them.
+                    Err(broadcast::error::RecvError::Lagged(_)) => raised_device
+                        .as_deref()
+                        .is_some_and(|id| gateway.pairing.refresh_owed(id)),
+                    Err(broadcast::error::RecvError::Closed) => false,
+                };
+                if mine {
+                    // A plain close, as an idle one: the client resumes
+                    // quietly with the token it has and hears the new
+                    // standing in its next welcome.
+                    let _ = socket.send(Message::Close(None)).await;
+                    return Ok("the device may do more");
+                }
             }
             _ = revoked.cancelled() => {
                 send(&mut socket, &ServerFrame::Error {

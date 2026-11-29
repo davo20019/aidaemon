@@ -583,6 +583,32 @@ mod tests {
         );
     }
 
+    /// The gateway closes a raised device's socket with no error frame:
+    /// a drop that resumes at once from the last seq and resends what is
+    /// unanswered, never a refusal.
+    #[test]
+    fn a_close_with_no_refusal_resumes_quietly() {
+        let mut m = machine();
+        m.opened(0);
+        let event = r#"{"type":"event","seq":7,"at_ms":1,"event":{"type":"assistant_message","session_id":"s1","text":"hi"}}"#;
+        m.received(event, 1);
+        assert!(m.command("r1".into(), stop("s1")).is_some());
+        let d = m.closed("the socket closed");
+        assert_eq!(d.kind, DropKind::Dropped);
+        assert_eq!(d.retry_in, RETRY_MIN);
+        let frames = m.opened(2);
+        assert!(matches!(
+            frames[0],
+            ClientFrame::Hello {
+                resume_from: Some(7),
+                ..
+            }
+        ));
+        assert!(
+            matches!(&frames[1], ClientFrame::Command { request_id, .. } if request_id == "r1")
+        );
+    }
+
     #[test]
     fn a_seen_app_retries_within_two_seconds() {
         let mut m = machine();

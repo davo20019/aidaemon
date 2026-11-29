@@ -4944,6 +4944,98 @@ async fn the_welcome_says_whether_a_device_may_connect_a_model() {
     assert_eq!(may_connect_model(&welcome), Some(false), "after lowering");
 }
 
+/// A connected device given more is disconnected without a refusal; it
+/// opens again with the token it has, starts from a snapshot (what was held
+/// back from it before) and hears it may now connect a model.
+#[tokio::test]
+async fn a_raised_device_reconnects_with_its_token_and_hears_its_standing() {
+    let (f, _host) = no_model_fixture().await;
+    let phone = f.pair(vec![Scope::Observe, Scope::Chat]).await;
+    let grant: AccessGrant = f.sign_in(&phone).await.json().await.unwrap();
+    let open = |resume_from: Option<u64>| {
+        let token = grant.access_token.clone();
+        let url = f.url.clone();
+        async move {
+            let (mut socket, _) =
+                tokio_tungstenite::connect_async(format!("ws://{url}/client/v1/ws"))
+                    .await
+                    .unwrap();
+            let hello = ClientFrame::Hello {
+                version: ProtocolVersion::CURRENT,
+                client: ClientInfo {
+                    kind: ClientKind::Mobile,
+                    name: "phone".into(),
+                    version: None,
+                    device: None,
+                },
+                capabilities: Vec::new(),
+                resume_from,
+                token: Some(token),
+            };
+            socket
+                .send(Message::text(serde_json::to_string(&hello).unwrap()))
+                .await
+                .unwrap();
+            socket
+        }
+    };
+    let mut socket = open(None).await;
+    assert_eq!(may_connect_model(&next(&mut socket).await), Some(false));
+    assert!(matches!(
+        next(&mut socket).await,
+        ServerFrame::Snapshot { .. }
+    ));
+
+    assert!(
+        f.gateway
+            .pairing()
+            .set_scopes(
+                &phone.device_id,
+                &[Scope::Observe, Scope::Chat, Scope::Control, Scope::Approve],
+            )
+            .await
+            .unwrap()
+    );
+    // Closed with no error frame: an ordinary close the client resumes from.
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("closed in time");
+        match message {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+            Some(Ok(Message::Text(text))) => {
+                let frame: ServerFrame = serde_json::from_str(&text).unwrap();
+                assert!(
+                    !matches!(frame, ServerFrame::Error { .. }),
+                    "a raise is not a refusal: {frame:?}"
+                );
+            }
+            Some(Ok(_)) => {}
+        }
+    }
+
+    // The same token, resuming: a fresh welcome and a snapshot.
+    let mut socket = open(Some(0)).await;
+    assert_eq!(may_connect_model(&next(&mut socket).await), Some(true));
+    assert!(matches!(
+        next(&mut socket).await,
+        ServerFrame::Snapshot { .. }
+    ));
+    // Owed once: the next socket resumes as usual.
+    drop(socket);
+    let mut socket = open(Some(0)).await;
+    assert_eq!(may_connect_model(&next(&mut socket).await), Some(true));
+    if let Ok(Some(Ok(Message::Text(text)))) =
+        tokio::time::timeout(Duration::from_millis(300), socket.next()).await
+    {
+        let frame: ServerFrame = serde_json::from_str(&text).unwrap();
+        assert!(
+            !matches!(frame, ServerFrame::Snapshot { .. }),
+            "resumed: {frame:?}"
+        );
+    }
+}
+
 /// First-run codes as a test runs them: fast, with each shown code kept.
 fn first_run_codes(
     setup_done: Arc<std::sync::atomic::AtomicBool>,
