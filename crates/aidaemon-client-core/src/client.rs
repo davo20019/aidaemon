@@ -1788,6 +1788,26 @@ impl Client {
         }
     }
 
+    /// With no model connected, a new code conversation that is still on
+    /// automatic starts on the first coding agent ready (in the order the
+    /// daemon lists them), so it needs no model. `true` when it moved.
+    /// With a model, or no agent ready, nothing changes.
+    pub fn default_new_code_to_agent(&mut self) -> bool {
+        if self.model_connected() || self.new_model.0 != ModelChoice::Auto {
+            return false;
+        }
+        let Some(first) = self
+            .models
+            .ready()
+            .and_then(|options| options.agents.first())
+            .map(|agent| agent.id.clone())
+        else {
+            return false;
+        };
+        self.new_model.0 = ModelChoice::Agent { agent: first };
+        true
+    }
+
     /// A message refused because no model is connected, once: the composer
     /// puts its text back (its files are back on the draft already).
     pub fn take_refused_draft(&mut self) -> Option<RefusedDraft> {
@@ -6057,6 +6077,42 @@ mod tests {
             Effort::Auto,
         );
         assert!(!client.needs_model(None));
+    }
+
+    #[test]
+    fn a_new_code_conversation_starts_on_the_first_ready_agent_with_no_model() {
+        let options = |agents: &[(&str, &str)]| aidaemon_client_protocol::ModelOptions {
+            providers: Vec::new(),
+            agents: agents
+                .iter()
+                .map(|(id, name)| {
+                    serde_json::from_value(serde_json::json!({"id": id, "name": name})).unwrap()
+                })
+                .collect(),
+        };
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.models = Read::Ready(options(&[("codex", "Codex"), ("claude", "Claude Code")]));
+        // A model connected (an older daemon): automatic stays.
+        assert!(!client.default_new_code_to_agent());
+        assert_eq!(client.new_model.0, ModelChoice::Auto);
+        client.update(no_model_welcome(), &cx(None));
+        assert!(client.default_new_code_to_agent());
+        assert_eq!(
+            client.new_model.0,
+            ModelChoice::Agent {
+                agent: "codex".into()
+            }
+        );
+        assert!(!client.needs_model(None));
+        // A choice the owner made is kept.
+        assert!(!client.default_new_code_to_agent());
+        // No agent ready: automatic stays.
+        let mut none = Client::new();
+        none.update(Update::Connected, &cx(None));
+        none.update(no_model_welcome(), &cx(None));
+        none.models = Read::Ready(options(&[]));
+        assert!(!none.default_new_code_to_agent());
     }
 
     /// Review Focus 4: a model connected from another device clears this

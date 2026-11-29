@@ -3259,3 +3259,28 @@ fn connect_step_opens_as_the_page_with_room() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// With no model, a new Code conversation starts on the first ready coding
+/// agent, so the Code screen asks for no model.
+#[test]
+fn a_new_code_conversation_with_no_model_starts_on_the_first_agent() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before = sent("list_models");
+    feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
+    app.wait_for("AIDaemon needs a model to answer here.")?;
+    let id = wait_sent_new("list_models", before)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"codex","name":"Codex"}}]}}}}}}"#
+    ))]);
+    settle(&mut app)?;
+    app.press("Code")?;
+    app.wait_for("Which project is this for?")?;
+    app.wait_for_gone(
+        "AIDaemon needs a model to answer here.",
+        std::time::Duration::from_secs(5),
+    )?;
+    feed([frame(MODEL_CONNECTED)]);
+    Ok(())
+}

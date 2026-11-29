@@ -1963,6 +1963,15 @@ fn new_project_form(store: Store) {
 /// project in the list's place.
 fn code_start(store: Store) -> View {
     let any = computed(move || !store.projects().is_empty());
+    // With no model, a new code conversation starts on the first ready
+    // agent, as soon as the daemon has said which are.
+    effect(move || {
+        let _ = store.model_options();
+        let _ = store.model_connected();
+        untracked(|| {
+            store.apply_code_default();
+        });
+    });
     view().w_full().items_center().child(dynamic(move || {
         let any = any.get();
         Some(untracked(move || {

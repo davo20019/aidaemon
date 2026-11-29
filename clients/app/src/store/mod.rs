@@ -1363,6 +1363,23 @@ impl Store {
         self.client.with(|c| c.needs_model(session))
     }
 
+    /// With no model connected, a new code conversation on automatic
+    /// starts on the first ready coding agent (the daemon's order).
+    /// Reads which agents are ready when it does not know yet; the code
+    /// screen applies it again as they arrive ([`Self::apply_code_default`]).
+    pub fn default_new_code_to_agent(&self) {
+        let moved = self.apply_code_default();
+        if !moved && !untracked(|| self.model_connected()) {
+            self.refresh_models();
+        }
+    }
+
+    /// [`Self::default_new_code_to_agent`] with what is known now: `true`
+    /// when the new conversation moved to an agent.
+    pub fn apply_code_default(&self) -> bool {
+        self.act(Client::default_new_code_to_agent)
+    }
+
     /// Whether the connect-a-model step is open as the page's content
     /// (only while a model is needed: one connected closes it).
     pub fn connect_open(&self) -> bool {
@@ -2302,6 +2319,9 @@ impl Store {
     /// while it still exists; otherwise in none until one is chosen.
     pub fn place_new(&self, code: bool) {
         self.new_code.set(code);
+        if code {
+            self.default_new_code_to_agent();
+        }
         if !code {
             self.new_project.set(None);
             // A coding agent works only in a project's folder: a chat
