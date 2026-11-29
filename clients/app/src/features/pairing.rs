@@ -359,11 +359,18 @@ enum Eink {
 /// daemon pairs it over the bridge with a fixed, small authority.
 pub fn pair_eink(store: Store) -> View {
     use aidaemon_client_core::eink::{Check, EinkPairing, grouped};
+    use nsh_base::{AlertDialogInput, alert_dialog};
 
     let phase = signal(Eink::Closed);
     let code = signal(String::new());
     let check = signal(String::new());
     let note = signal(None::<(String, Tone)>);
+    // The panel, brought into view when a link was answered (its progress
+    // or why it did not pair shows there).
+    let here = element_ref();
+    // A link just opened: its check code is asked in a dialog first.
+    let ask = signal(false);
+    let show_here = move || here.reveal(RevealOptions::default().vertical(ScrollAlignment::Center));
     // A reader's QR link opened in this app: offered once, right then.
     effect(move || {
         if !store.eink_link_waiting() {
@@ -375,6 +382,7 @@ pub fn pair_eink(store: Store) -> View {
                 check.set(String::new());
                 note.set(None);
                 phase.set(Eink::Link(link));
+                ask.set(true);
             }
         });
     });
@@ -442,7 +450,50 @@ pub fn pair_eink(store: Store) -> View {
         };
         Some(message)
     };
-    view().gap_2().child(dynamic(move || {
+    // The link's check code, asked where the owner is: a dialog with its
+    // field focused (the keyboard up on a phone), not a panel somewhere on
+    // the Settings page. Where the platform's alert has no text field, the
+    // panel asks instead.
+    effect(move || {
+        if !ask.get() {
+            return;
+        }
+        untracked(|| {
+            ask.set(false);
+            let answer = alert_dialog()
+                .title("Pair this Kindle?")
+                .description(format!(
+                    "Type the 4-character check code your Kindle shows beside the QR \
+                     code. {EINK_AUTHORITY}"
+                ))
+                .input(
+                    AlertDialogInput::new()
+                        .placeholder("Check code")
+                        .required(true),
+                )
+                .cancel("cancel", "Cancel")
+                .action("pair", "Pair")
+                .show();
+            spawn(async move {
+                let Ok(answer) = answer.await else {
+                    show_here();
+                    return;
+                };
+                match (answer.action.as_deref(), answer.value) {
+                    (Some("pair"), Some(typed)) => {
+                        // A wrong code ends it (the check effect says so).
+                        check.set(typed.to_string());
+                        pair_link();
+                        show_here();
+                    }
+                    // No text field here: the panel asks.
+                    (Some("pair"), None) => show_here(),
+                    _ => close(),
+                }
+            });
+        });
+    });
+    view().element_ref(&here).gap_2().child(dynamic(move || {
         let now = phase.get();
         Some(untracked(move || match now {
             Eink::Closed => view()
