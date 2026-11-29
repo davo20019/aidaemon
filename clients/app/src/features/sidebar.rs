@@ -645,6 +645,19 @@ fn top_line(store: Store, query: Signal<String>) -> View {
                         move || !store.is_compact(),
                         || ui::kbd(key_label("mod+k")),
                     ))
+                    // A wide window's pane folds away (as Mod+B does); the
+                    // page's bar then has the button that brings it back.
+                    .child(when(
+                        move || !store.is_compact(),
+                        move || {
+                            ui::icon_btn(
+                                Glyph::Sidebar,
+                                "Hide sidebar",
+                                header_action_size,
+                                move || store.toggle_sidebar(),
+                            )
+                        },
+                    ))
             }),
         )
 }
