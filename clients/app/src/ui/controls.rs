@@ -1083,6 +1083,69 @@ pub fn row(
     }
 }
 
+/// One of a short stack of ways to start (the first screen): an icon, a
+/// title and a line under it saying what it is or what it needs, in a
+/// bordered card as wide as its stack. All cards in a stack are the same
+/// width and height, so they line up whatever their words.
+pub fn start_card(
+    glyph: Glyph,
+    title: &'static str,
+    detail: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let base = button()
+        .w_full()
+        .min_h(px(if touch() { 60.0 } else { 52.0 }))
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .px_3()
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(colors::EDGE)
+        .bg(colors::SURFACE)
+        .transition_colors()
+        .duration(motion::FAST)
+        .active(|s| s.bg(colors::SELECTED))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(colors::ACCENT))
+        .accessibility_label(title)
+        .on_press(on_press)
+        .child(
+            icon(glyph)
+                .text_color(colors::MUTED)
+                .accessibility_elements_hidden(true),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_start()
+                .child(
+                    text(title)
+                        .number_of_lines(1)
+                        .text_size(px(fit::body()))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors::TEXT),
+                )
+                .child(
+                    text(detail)
+                        .number_of_lines(1)
+                        .text_size(px(type_scale::XS))
+                        .text_color(colors::FAINT),
+                ),
+        );
+    if touch() {
+        base
+    } else {
+        base.hover(|s| s.bg(colors::HOVER))
+    }
+}
+
+/// The column a stack of [`start_card`]s sits in: centred, one width.
+pub fn start_stack() -> View {
+    view().w_full().max_w(px(420.0)).gap_2()
+}
+
 /// A selectable row in the sidebar: uses the shared sidebar horizontal rail
 /// ([`fit::sidebar_row_inset`]) without altering `row()` callers elsewhere.
 pub fn sidebar_row(

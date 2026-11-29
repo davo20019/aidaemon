@@ -139,44 +139,31 @@ pub fn first_screen(store: Store) -> View {
             })
             .unwrap_or_default()
     });
-    view()
-        .w_full()
-        .items_center()
-        .gap_2()
+    ui::start_stack()
         .test_id("no-model-start")
-        .child(view().flex_row().items_center().gap_3().child(btn(
+        .child(ui::start_card(
+            ui::Glyph::Command,
             "Open a terminal",
-            Variant::Outline,
-            Size::Md,
+            "A shell on the daemon's computer",
             move || store.place_terminal(),
-        )))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(btn(
-                    "Work with a coding agent",
-                    Variant::Outline,
-                    Size::Md,
-                    move || store.place_new(true),
-                ))
-                .child(dynamic(move || {
-                    let names = agents.get();
-                    (!names.is_empty()).then(|| untracked(move || text(names.join(", "))))
-                })),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(btn(
-                    "Chat with AIDaemon",
-                    Variant::Ghost,
-                    Size::Md,
-                    move || store.place_new(false),
-                ))
-                .child(ui::section_label("needs a model")),
-        )
+        ))
+        .child(ui::start_card(
+            ui::Glyph::Work,
+            "Work with a coding agent",
+            move || {
+                let names = agents.get();
+                if names.is_empty() {
+                    "In a project's folder".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            },
+            move || store.place_new(true),
+        ))
+        .child(ui::start_card(
+            ui::Glyph::Chat,
+            "Chat with AIDaemon",
+            "Needs a model",
+            move || store.place_new(false),
+        ))
 }

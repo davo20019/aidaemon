@@ -3164,7 +3164,7 @@ fn empty_screen_offers_terminal_agent_and_chat() -> Result<(), String> {
     app.wait_for("Open a terminal")?;
     app.wait_for("Work with a coding agent")?;
     app.wait_for("Chat with AIDaemon")?;
-    app.wait_for("needs a model")?;
+    app.wait_for("Needs a model")?;
     let id = wait_sent_new("list_models", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"codex","name":"Codex"}}]}}}}}}"#
