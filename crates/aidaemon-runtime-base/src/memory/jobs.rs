@@ -74,6 +74,10 @@ impl JobsHost for DaemonJobsHost {
         (self.side_calls.provider(side_call), model)
     }
 
+    fn has_model(&self) -> bool {
+        self.side_calls.has_model()
+    }
+
     async fn learn_session(&self, session_id: &str) -> anyhow::Result<()> {
         if let Some(consolidator) = &self.consolidator {
             consolidator.consolidate_session(session_id).await?;

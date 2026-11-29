@@ -613,6 +613,7 @@ pub async fn run(
             agent: agent.clone(),
             interrupted_jobs,
             tools: aidaemon_runtime::host::TurnHost::tools(&*agent).to_vec(),
+            model_connected: llm_runtime.has_model(),
         };
         let runner = aidaemon_channels::turns::TurnRunner::new(channel_deps.turn_deps());
         let registry = task_registry.clone();
@@ -633,7 +634,7 @@ pub async fn run(
             .await;
         });
     }
-    {
+    if config.has_model() {
         // Failover into a dead key is only discovered during an outage.
         let provider = config.provider.clone();
         tokio::spawn(async move {

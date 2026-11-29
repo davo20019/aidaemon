@@ -694,6 +694,10 @@ impl ModelUpgrader {
 
     async fn check(&self) -> anyhow::Result<()> {
         let config = AppConfig::load(&self.config_path)?;
+        if !config.has_model() {
+            tracing::debug!("Model upgrades skipped: no model is connected");
+            return Ok(());
+        }
         if !config.provider.auto_upgrade {
             info!("Model upgrades are off (provider.auto_upgrade = false)");
             return Ok(());

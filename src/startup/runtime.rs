@@ -356,6 +356,7 @@ pub(crate) async fn init_heartbeat_coordinator(
 
         // Skill promotion (every 12 hours)
         if let Some(sd) = skills_dir {
+            let promotion_calls = side_calls.clone();
             let promoter = Arc::new(crate::skills::promotion::SkillPromoter::new(
                 state.clone(),
                 Arc::new(side_calls.clone()),
@@ -367,7 +368,12 @@ pub(crate) async fn init_heartbeat_coordinator(
                 Duration::from_secs(12 * 3600),
                 move || {
                     let p = promoter.clone();
+                    let has_model = promotion_calls.has_model();
                     async move {
+                        if !has_model {
+                            tracing::debug!("Skill promotion skipped: no model is connected");
+                            return Ok(());
+                        }
                         match p.run_promotion_cycle().await {
                             Ok(count) if count > 0 => {
                                 info!(count, "Auto-promoted procedures to skills");

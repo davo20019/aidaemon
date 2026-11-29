@@ -232,7 +232,11 @@ impl Consolidator {
         if let Some(embeddings) = &self.embedding_service {
             learner = learner.with_embedder(embeddings.clone());
         }
-        if let Some(runtime) = &self.llm_runtime {
+        if let Some(runtime) = self
+            .llm_runtime
+            .as_ref()
+            .filter(|_| self.side_calls.has_model())
+        {
             // The side-call gateway picks the model; this value is not sent.
             let model = runtime.snapshot().primary_model();
             let provider = self.side_calls.provider(SideCall::ProcedureEnhancement);

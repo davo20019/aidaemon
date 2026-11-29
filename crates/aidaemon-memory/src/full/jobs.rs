@@ -35,6 +35,12 @@ pub trait JobsHost: Send + Sync {
     /// The provider and model for `call`, asked on every pass.
     fn model(&self, call: JobCall) -> (Arc<dyn Provider>, String);
 
+    /// Whether a model is connected. With none, the jobs that call a model
+    /// (consolidation, episodes) skip their pass quietly. Default: true.
+    fn has_model(&self) -> bool {
+        true
+    }
+
     /// Learn from the work recorded in `session_id` (procedures, error
     /// solutions, expertise) after its facts were consolidated. The host
     /// owns its work trace. Default: nothing.
@@ -262,6 +268,10 @@ impl MemoryJobs {
     /// `now` ([`FactConsolidator`](crate::consolidation::FactConsolidator)),
     /// then let the host learn from the same sessions' work.
     pub async fn consolidate(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
+        if !self.host.has_model() {
+            tracing::debug!("Memory consolidation skipped: no model is connected");
+            return Ok(());
+        }
         let (provider, model) = self.host.model(JobCall::FactConsolidation);
         let report = crate::consolidation::FactConsolidator::new(provider, model)
             .with_project_notes(self.project_notes.clone())
@@ -299,6 +309,10 @@ impl MemoryJobs {
     /// Episodes for sessions idle 30 minutes with 5+ uncaptured turns, then
     /// mid-session ones for sessions with 20+.
     pub async fn episodes(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
+        if !self.host.has_model() {
+            tracing::debug!("Episode creation skipped: no model is connected");
+            return Ok(());
+        }
         if let Err(e) = self.episodes_for_idle_sessions(now).await {
             warn!(error = %e, "Failed to create episodes for idle sessions");
         }

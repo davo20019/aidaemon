@@ -42,6 +42,10 @@ pub async fn extract_task_knowledge(
         info!(task_id = %task.id, "Skipping task knowledge extraction: the run read untrusted content");
         return Ok(());
     }
+    if !side_calls.has_model() {
+        tracing::debug!(task_id = %task.id, "Skipping task knowledge extraction: no model is connected");
+        return Ok(());
+    }
 
     // Fetch activity log for this task
     let activities = state.get_task_activities(&task.id).await?;

@@ -42,6 +42,10 @@ pub fn spawn_progressive_extraction(
         if !aidaemon_memory::progressive::may_extract(user_role, visibility) {
             return;
         }
+        if !side_calls.has_model() {
+            tracing::debug!("Progressive extraction skipped: no model is connected");
+            return;
+        }
         let provider = side_calls.provider(SideCall::ProgressiveExtraction);
         // The side-call gateway picks the model; `fast_model` is not sent.
         aidaemon_memory::full::writer::extract_progressive(

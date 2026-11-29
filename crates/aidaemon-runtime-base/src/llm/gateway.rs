@@ -41,6 +41,8 @@ pub enum SideCallError {
     Deadline(Duration),
     Provider(String),
     Empty,
+    /// No model is connected: nothing was asked and nothing recorded.
+    NoModel,
 }
 
 impl std::fmt::Display for SideCallError {
@@ -49,6 +51,7 @@ impl std::fmt::Display for SideCallError {
             Self::Deadline(deadline) => write!(f, "side call exceeded its {deadline:?} deadline"),
             Self::Provider(error) => write!(f, "every model failed: {error}"),
             Self::Empty => write!(f, "the model returned no text"),
+            Self::NoModel => write!(f, "no model is connected"),
         }
     }
 }
@@ -177,6 +180,12 @@ impl SideCallGateway {
         }
     }
 
+    /// Whether a model is connected. With none, every side call returns
+    /// [`SideCallError::NoModel`] before a request is built.
+    pub fn has_model(&self) -> bool {
+        self.runtime.has_model()
+    }
+
     pub(super) fn runtime_handle(&self) -> &SharedLlmRuntime {
         &self.runtime
     }
@@ -199,6 +208,13 @@ impl SideCallGateway {
         model: Option<&str>,
     ) -> Result<SideCallAnswer, SideCallError> {
         let spec = call.spec();
+        if !self.has_model() {
+            tracing::debug!(
+                purpose = spec.purpose,
+                "Side call skipped: no model is connected"
+            );
+            return Err(SideCallError::NoModel);
+        }
         let model = self.model_for(&spec, model).ok_or_else(|| {
             SideCallError::Provider(format!("no model supplied for {}", spec.purpose))
         })?;
@@ -243,6 +259,13 @@ impl SideCallGateway {
         spec: SideCallSpec,
         mut request: sdk::ModelRequest,
     ) -> Result<sdk::ModelResponse, SideCallError> {
+        if !self.has_model() {
+            tracing::debug!(
+                purpose = spec.purpose,
+                "Side call skipped: no model is connected"
+            );
+            return Err(SideCallError::NoModel);
+        }
         // No side call runs tools, whichever door the request came through.
         // A forced call to one named tool stays: it is how a caller asks for
         // structured output, and the call only comes back to the caller.
@@ -293,6 +316,7 @@ impl SideCallGateway {
                 Err(SideCallError::Deadline(_)) => "deadline",
                 Err(SideCallError::Provider(_)) => "failed",
                 Err(SideCallError::Empty) => "empty",
+                Err(SideCallError::NoModel) => "no_model",
             },
             "Side call finished"
         );
@@ -517,7 +541,10 @@ impl sdk::Provider for SideCallProvider {
         self.gateway
             .run(self.spec, request)
             .await
-            .map_err(|error| sdk::ProviderError::Other(error.to_string()))
+            .map_err(|error| match error {
+                SideCallError::NoModel => sdk::ProviderError::NotConfigured,
+                error => sdk::ProviderError::Other(error.to_string()),
+            })
     }
 }
 
@@ -675,6 +702,42 @@ pub mod test_support {
         )
     }
 
+    /// A provider that answers `text` and counts the calls it gets.
+    pub fn counting_provider(text: &str) -> (ModelBackend, Arc<std::sync::atomic::AtomicUsize>) {
+        struct Counting(ModelBackend, Arc<std::sync::atomic::AtomicUsize>);
+        #[async_trait]
+        impl sdk::Provider for Counting {
+            fn name(&self) -> &str {
+                "counting"
+            }
+            async fn complete(
+                &self,
+                request: &sdk::ModelRequest,
+            ) -> Result<sdk::ModelResponse, sdk::ProviderError> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.0.complete(request).await
+            }
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Arc::new(Counting(provider_answering(text), calls.clone())),
+            calls,
+        )
+    }
+
+    /// A gateway with no model connected, whose stand-in is `provider` (so
+    /// a test can see it is never called).
+    pub async fn gateway_with_no_model(
+        provider: ModelBackend,
+    ) -> (SideCallGateway, Arc<EventStore>) {
+        let events = event_store().await;
+        let runtime = SharedLlmRuntime::new(provider, None, ProviderKind::None, String::new());
+        (
+            SideCallGateway::new(runtime, state(), events.clone()),
+            events,
+        )
+    }
+
     /// A gateway over one provider.
     pub async fn gateway_with(provider: ModelBackend) -> (SideCallGateway, Arc<EventStore>) {
         gateway_with_targets(vec![provider]).await
@@ -808,6 +871,31 @@ mod tests {
 
     use super::test_support::*;
     use super::*;
+
+    #[tokio::test]
+    async fn side_call_with_no_model_is_skipped_without_a_provider_call() {
+        let (provider, calls) = counting_provider("{}");
+        let (gateway, events) = gateway_with_no_model(provider).await;
+        assert!(!gateway.has_model());
+        let purpose = SideCall::FactConsolidation.spec().purpose;
+        let asked = gateway
+            .ask(
+                SideCall::FactConsolidation,
+                &user("hi"),
+                &Default::default(),
+                None,
+            )
+            .await;
+        assert!(matches!(asked, Err(SideCallError::NoModel)));
+        let through = gateway
+            .provider(SideCall::SessionAnalysis)
+            .complete(&request_for("m", "hi"))
+            .await;
+        assert_eq!(through.unwrap_err(), sdk::ProviderError::NotConfigured);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(failed_calls(&events, purpose).await, 0);
+        assert_eq!(ok_calls(&events, purpose).await, 0);
+    }
 
     #[tokio::test]
     async fn a_success_is_recorded_under_the_spec_purpose() {

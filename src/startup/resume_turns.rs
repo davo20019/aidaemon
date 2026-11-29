@@ -84,6 +84,9 @@ pub struct ResumeDeps {
     /// The agent's tools, whose declared effects say whether a call the
     /// stop cut off is safe to repeat.
     pub tools: Vec<Arc<dyn aidaemon_tools::OutcomeTool>>,
+    /// Whether a model is connected. With none, a chat whose conversation
+    /// needs AIdaemon's model is told so once instead of being continued.
+    pub model_connected: bool,
 }
 
 /// Reads the previous boot's record and writes this boot's mark. Called
@@ -274,6 +277,46 @@ pub async fn resume_cut_off_turns(
             }
             None => {
                 continuations.push((owed.chat, owed.parent_task_id, owed.followup, owed.capped))
+            }
+        }
+    }
+    if !deps.model_connected {
+        // No model: a continuation that needs one would fail at once. Its
+        // chat is told once and its cut-off run ends with that outcome, so
+        // no later boot finds it again.
+        let mut kept = Vec::with_capacity(continuations.len());
+        for continuation in continuations {
+            let chat = &continuation.0;
+            if aidaemon_runtime::session_model::needs_model(&*deps.state, chat).await {
+                info!(session_id = %chat, "Not continuing a cut-off turn: no model is connected");
+                if let Err(error) = hub
+                    .send_text(chat, aidaemon_runtime::session_model::NO_MODEL_CHAT_LINE)
+                    .await
+                {
+                    warn!(session_id = %chat, %error, "Could not tell the chat no model is connected");
+                }
+            } else {
+                kept.push(continuation);
+            }
+        }
+        continuations = kept;
+        let (kept, dropped): (Vec<_>, Vec<_>) = to_continue.into_iter().partition(|run| {
+            continuations
+                .iter()
+                .any(|(chat, _, _, _)| *chat == run.session_id)
+        });
+        to_continue = kept;
+        for run in dropped {
+            let ended = aidaemon_core::Event::Finished {
+                status: aidaemon_core::RunStatus::ProviderFailed {
+                    error: aidaemon_core::ProviderError::NotConfigured.to_string(),
+                },
+                usage: Default::default(),
+                turns: 0,
+                elapsed_ms: 0,
+            };
+            if let Err(error) = deps.store.append(run.run_id, &ended).await {
+                warn!(run_id = %run.run_id, %error, "Could not end a cut-off run with no model");
             }
         }
     }
@@ -776,6 +819,18 @@ mod tests {
         hub: &Arc<Sent>,
         interrupted_jobs: Vec<crate::traits::BackgroundSpawn>,
     ) {
+        boot_as(store, state, sessions, agent, hub, interrupted_jobs, true).await;
+    }
+
+    async fn boot_as(
+        store: &SqliteStore,
+        state: &Arc<SqliteStateStore>,
+        sessions: &SessionMap,
+        agent: &Arc<Answers>,
+        hub: &Arc<Sent>,
+        interrupted_jobs: Vec<crate::traits::BackgroundSpawn>,
+        model_connected: bool,
+    ) {
         let dyn_state = state.clone() as Arc<dyn crate::traits::StateStore>;
         let previous = mark_boot(store, &*dyn_state).await;
         let router: Arc<dyn OutboundRouter> = hub.clone();
@@ -789,6 +844,7 @@ mod tests {
                 agent: agent.clone(),
                 interrupted_jobs,
                 tools: Vec::new(),
+                model_connected,
             },
             previous,
         )
@@ -867,6 +923,63 @@ mod tests {
         let sent = hub.0.lock().unwrap();
         assert_eq!(sent.len(), 1);
         assert!(sent[0].1.contains("stopped retrying"), "{}", sent[0].1);
+    }
+
+    /// A turn cut off while a model existed, resumed at a boot with none:
+    /// the chat is told once, the turn is not run, and the next boot finds
+    /// nothing to resume. A coding-agent conversation is still continued.
+    #[tokio::test]
+    async fn resumed_turn_with_no_model_ends_once() {
+        let store = SqliteStore::open_in_memory().await.unwrap();
+        let state = settings().await;
+        let chat = "app:synthetic-no-model";
+        let coding = "app:synthetic-coding";
+        let sessions: SessionMap = Arc::new(tokio::sync::RwLock::new(HashMap::from([
+            (chat.to_string(), "app".to_string()),
+            (coding.to_string(), "app".to_string()),
+        ])));
+        aidaemon_runtime::session_model::set(
+            &*state,
+            coding,
+            &aidaemon_runtime::session_model::SessionModelSetting {
+                agent: Some("claude".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let agent = Arc::new(Answers::default());
+        let hub = Arc::new(Sent::default());
+        boot_as(&store, &state, &sessions, &agent, &hub, Vec::new(), false).await;
+        for session in [chat, coding] {
+            store
+                .upsert_state(&aidaemon_core::RunState::new(
+                    "aidaemon",
+                    session,
+                    "Draw a logo.",
+                ))
+                .await
+                .unwrap();
+        }
+        boot_as(&store, &state, &sessions, &agent, &hub, Vec::new(), false).await;
+        {
+            let answers = agent.0.lock().unwrap();
+            assert_eq!(answers.len(), 1, "only the coding-agent chat is continued");
+            assert_eq!(answers[0].chat, coding);
+            let sent = hub.0.lock().unwrap();
+            assert_eq!(
+                *sent,
+                vec![(
+                    chat.to_string(),
+                    aidaemon_runtime::session_model::NO_MODEL_CHAT_LINE.to_string()
+                )]
+            );
+        }
+        // The run ended with the no-model outcome: the next boot finds
+        // nothing to resume there and tells nobody again.
+        boot_as(&store, &state, &sessions, &agent, &hub, Vec::new(), false).await;
+        assert!(agent.0.lock().unwrap().iter().all(|a| a.chat == coding));
+        assert_eq!(hub.0.lock().unwrap().len(), 1);
     }
 
     /// Live 2026-11-23: a coding agent finished three seconds before a
