@@ -410,9 +410,11 @@ impl Hosting {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null());
         match start.log.as_ref().and_then(|log| {
+            use std::os::unix::fs::OpenOptionsExt;
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
+                .mode(0o600)
                 .open(log)
                 .ok()
         }) {
