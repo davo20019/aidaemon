@@ -137,7 +137,7 @@ pub fn open_outside(store: Store, url: String, name: String) {
         // iOS opens no local path for another app; its share sheet does
         // (Open in, Save to Files, Books).
         #[cfg(target_os = "ios")]
-        if share(nsh_core::share::ShareRequest::new().file(path))
+        if nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(path))
             .await
             .is_err()
         {
