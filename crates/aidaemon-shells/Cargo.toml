@@ -1,6 +1,6 @@
 [package]
 name = "aidaemon-shells"
-description = "Conversation shells for aidaemon: one pseudo-terminal per conversation, started in its folder, that the owner's apps attach to and the agent can read; implementation crate of the aidaemon SDK, no stability promise"
+description = "Shells for aidaemon: the owner's own terminals and one per conversation, pseudo-terminals the owner's apps attach to from any device and the agent can read; implementation crate of the aidaemon SDK, no stability promise"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

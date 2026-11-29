@@ -360,11 +360,16 @@ health_port = 8080
 # idle_release_secs = 900         # control returns to the agent after this long with no input
 
 # [shells]
-# A terminal per conversation in the app (the details' Terminal tab): a shell started
-# in the conversation's project folder that you and the agent share. The agent reads it
-# with `shared_terminal` and types into it only once you allow each line. Only a device
-# that may answer every approval can open one. A shell ends when you close it, when it
-# exits or when its conversation is archived.
+# Shells on this computer that the app opens from any device. Your own terminals
+# (the new screen's Terminal, the drawer's Terminals): a shell, or a coding agent
+# typed into one, in a folder you choose; open one again from another device and it is
+# the same session. And a terminal per conversation (the details' Terminal tab): a
+# shell in the conversation's project folder that you and the agent share; the agent
+# reads it with `shared_terminal` and types into it only once you allow each line.
+# Only a device that may control the daemon and answer every approval can use one; an
+# e-ink reader at Full only once you allow it. A shell ends when you close it, when it
+# exits, when the daemon restarts or (a conversation's) when it is archived.
+# `enabled = false` turns these off for the app; the Telegram terminal bridge keeps its own.
 # enabled = true
 # max_shells = 16                 # shells running at once, across conversations
 
