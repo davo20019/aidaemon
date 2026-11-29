@@ -146,9 +146,13 @@ background tasks`.
 - Channels: bots in `crates/aidaemon-channel-{telegram,slack,discord}`, hub,
   turns and prompts in `crates/aidaemon-channels`; `src/channels/` is the
   daemon's side (config, commands).
-- `src/setup/`: first run. No config runs setup mode (the gateway crate's
-  `setup` router, no agent) until a model passes its test; the running
-  daemon's client host then serves the chat step and the greeting.
+- `src/setup/`: first run and connecting a model. No config writes the
+  starter config (no `[provider]`: no model, `ProviderKind::None`) and the
+  daemon starts; a model is optional. The running daemon's client host
+  serves the chat step, the greeting (once a model exists) and
+  `model_setup`, which connects a model live (`LiveModelSetup`). With no
+  model the provider is the `NoModel` stand-in and `has_model()` gates
+  side calls, background work, automations and sends.
 - Clients: `clients/app/` is the one nsh (Native Shell) Rust app for desktop, web and terminal (its own Cargo workspace; read `clients/app/AGENTS.md`). Shared client logic is `crates/aidaemon-client-core` (`machine::LinkMachine`, reducer, sign-in). The gateway serves its web build (installed to `~/.aidaemon/app-web`) at `/client/v1/next/`; releases ship `aidaemon-app` and `aidaemon-app-web.tar.gz`.
 - `deploy/`: setup for the project's public servers, `relay.aidaemon.ai`
   (iroh-relay, the remote-access default) and `dns.aidaemon.ai` (address

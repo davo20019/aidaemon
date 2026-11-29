@@ -24,6 +24,8 @@ backend = "local"
 # workspace_root = "/absolute/path/to/workspace"
 # allow_outside_workspace = true
 
+# Optional: leave this table out to run with no model (terminals and coding
+# agents still work) and connect one later from the app or `aidaemon setup`.
 [provider]
 api_key = "keychain"
 base_url = "https://openrouter.ai/api/v1"

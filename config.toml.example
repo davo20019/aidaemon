@@ -70,6 +70,11 @@ max_file_bytes = 10485760    # files above 10 MiB are excluded
 max_paths = 50000
 snapshot_timeout_secs = 10
 
+# The model AIdaemon itself thinks with. Optional: with no [provider] table
+# no model is connected, and terminals and coding agents still work; connect
+# one later from the app (a conversation's Connect a model, or Settings →
+# Models) or with `aidaemon setup`. A [provider] table with no `kind` is
+# OpenAI-compatible, as before.
 [provider]
 # Provider type: openai_compatible, xai_native, google_genai, or anthropic
 api_key = "keychain"
