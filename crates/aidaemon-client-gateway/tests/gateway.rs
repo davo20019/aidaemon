@@ -4509,5 +4509,18 @@ async fn the_screen_typed_on_holds_a_shared_terminals_size() {
         .unwrap();
     settle().await;
     assert_eq!(size(), (120, 40));
-    drop((phone, desk));
+
+    // The phone types again, then leaves: the computer's screen has its
+    // size back without typing there.
+    phone
+        .send(say(ShellClientMessage::Input { data: "z".into() }))
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(size(), (50, 30));
+    phone.close(None).await.unwrap();
+    drop(phone);
+    settle().await;
+    assert_eq!(size(), (120, 40));
+    drop(desk);
 }
