@@ -79,6 +79,9 @@ struct Ticket {
     size: (u16, u16),
 }
 
+/// A socket showing a shell, and its screen's size in cells.
+type Screen = (u64, (u16, u16));
+
 /// The gateway's side of conversation shells.
 pub struct ShellDesk {
     registry: ShellRegistry,
@@ -90,6 +93,13 @@ pub struct ShellDesk {
     /// attached or typed. A shell has one size; screens that show it at
     /// another (a phone and a computer on one shell) only watch.
     sized_by: Mutex<HashMap<String, u64>>,
+    /// The screens on each shell, by shell id: each socket and its screen's
+    /// size, the one that held the shell's size most recently last. When the
+    /// holder leaves, the size goes back to the screen before it.
+    screens: Mutex<HashMap<String, Vec<Screen>>>,
+    /// Tells a socket it holds its shell's size again (shell id, socket),
+    /// so its screen is drawn again at that size.
+    handed: broadcast::Sender<(String, u64)>,
     /// Numbers the sockets, for [`Self::sized_by`].
     sockets: std::sync::atomic::AtomicU64,
 }
@@ -130,6 +140,8 @@ impl ShellDesk {
             registry,
             tickets: Mutex::new(Vec::new()),
             sized_by: Mutex::new(HashMap::new()),
+            screens: Mutex::new(HashMap::new()),
+            handed: broadcast::channel(16).0,
             sockets: std::sync::atomic::AtomicU64::new(0),
             readers: Mutex::new(HashMap::new()),
         })
@@ -406,10 +418,61 @@ impl ShellDesk {
     /// size changed (its screen is then drawn again).
     fn hold_size(&self, id: &ShellId, socket: u64, size: (u16, u16)) -> bool {
         lock(&self.sized_by).insert(id.to_string(), socket);
+        self.seen(id, socket, size, true);
         let now = |d: &Self| d.registry.get(id).map(|i| (i.cols, i.rows));
         let before = now(self);
         let _ = self.registry.resize(id, size.0, size.1);
         now(self) != before
+    }
+
+    /// Note socket `socket`'s screen size on shell `id`; `held` moves it
+    /// to the end, as the screen that held the size most recently.
+    fn seen(&self, id: &ShellId, socket: u64, size: (u16, u16), held: bool) {
+        let mut screens = lock(&self.screens);
+        let list = screens.entry(id.to_string()).or_default();
+        let at = list.iter().position(|(s, _)| *s == socket);
+        match at {
+            Some(i) if held => {
+                list.remove(i);
+                list.push((socket, size));
+            }
+            Some(i) => list[i].1 = size,
+            None if held => list.push((socket, size)),
+            None => list.insert(0, (socket, size)),
+        }
+    }
+
+    /// Socket `socket` left shell `id`. When it held the size, the screen
+    /// that held it before takes it back (a phone that typed leaves, and
+    /// the computer's terminal is as wide as its window again).
+    fn leave(&self, id: &ShellId, socket: u64) {
+        let next = {
+            let mut screens = lock(&self.screens);
+            let Some(list) = screens.get_mut(id.as_str()) else {
+                return;
+            };
+            list.retain(|(s, _)| *s != socket);
+            let next = list.last().copied();
+            if list.is_empty() {
+                screens.remove(id.as_str());
+            }
+            next
+        };
+        let mut sized_by = lock(&self.sized_by);
+        if sized_by.get(id.as_str()) != Some(&socket) {
+            return;
+        }
+        match next {
+            Some((other, size)) => {
+                sized_by.insert(id.to_string(), other);
+                drop(sized_by);
+                let _ = self.registry.resize(id, size.0, size.1);
+                let _ = self.handed.send((id.to_string(), other));
+            }
+            None => {
+                sized_by.remove(id.as_str());
+            }
+        }
     }
 
     /// Whether socket `socket` holds shell `id`'s size.
@@ -525,8 +588,13 @@ async fn run_shell(
         },
     )
     .await?;
-    let reason = pump(&desk, &mut socket, &id, revoked, size).await?;
-    close_with(&mut socket, reason).await
+    let me = desk
+        .sockets
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pumped = pump(&desk, &mut socket, &id, revoked, me, size).await;
+    // However the socket ended, its screen no longer shows the shell.
+    desk.leave(&id, me);
+    close_with(&mut socket, pumped?).await
 }
 
 /// The shell's output to the socket and the owner's typing to the shell,
@@ -536,16 +604,17 @@ async fn pump(
     socket: &mut WebSocket,
     id: &ShellId,
     revoked: CancellationToken,
+    me: u64,
     size: (u16, u16),
 ) -> anyhow::Result<&'static str> {
     // This screen's size, and whether it holds the shell's: attaching sized
     // the shell to it. Another screen that attaches or types takes the size
-    // over; this one then watches until its owner types here again.
-    let me = desk
-        .sockets
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // over; this one then watches until its owner types here again, or the
+    // screen that took it leaves.
     let mut mine = size;
     lock(&desk.sized_by).insert(id.to_string(), me);
+    desk.seen(id, me, mine, true);
+    let mut handed = desk.handed.subscribe();
     let mut changes = desk.registry.subscribe();
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = Instant::now();
@@ -604,6 +673,15 @@ async fn pump(
                         return Ok("The shell was closed");
                     }
                 },
+                back = handed.recv() => match back {
+                    // The size came back to this screen: draw it again.
+                    Ok((shell, socket)) if socket == me && shell == id.as_str() => {
+                        resized = true;
+                        continue 'attach;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return Ok("The daemon stopped"),
+                },
                 change = changes.recv() => match change {
                     Ok(ShellChange::Updated(info)) if info.id == *id && !info.running() => {
                         if !ended_sent {
@@ -653,6 +731,7 @@ async fn pump(
                             // A screen that only watches keeps its new size
                             // for when it types.
                             mine = (cols, rows);
+                            desk.seen(id, me, mine, false);
                             if desk.holds_size(id, me) && desk.hold_size(id, me, mine) {
                                 resized = true;
                                 continue 'attach;

@@ -14,10 +14,10 @@
 //! agent's screen) works as it did, and after a restart the new daemon
 //! picks every shell up where it was.
 //!
-//! The wire is JSON, one message a line. The socket's name carries
-//! [`PROTOCOL`]: a daemon that speaks another starts a host of its own, and
-//! the old one ends once its shells have. The host ends when it has no
-//! shell and no daemon.
+//! The wire is JSON, one message a line. The socket's name carries the
+//! wire's version, [`PROTOCOL`](crate::host::PROTOCOL); a daemon that
+//! speaks another starts a host of its own, and the old one ends once its
+//! shells have. The host ends when it has no shell and no daemon.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
