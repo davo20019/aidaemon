@@ -300,6 +300,15 @@ async fn fixture(risk: RiskLevel) -> Fixture {
 
 /// The fixture over a log that a previous process left `earlier` events in.
 async fn fixture_after(risk: RiskLevel, earlier: &[(&str, Event)]) -> Fixture {
+    fixture_on(risk, earlier, Arc::new(Host)).await
+}
+
+/// The fixture over `host`.
+async fn fixture_on(
+    risk: RiskLevel,
+    earlier: &[(&str, Event)],
+    host: Arc<dyn ClientHost>,
+) -> Fixture {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .min_connections(1)
@@ -361,7 +370,7 @@ async fn fixture_after(risk: RiskLevel, earlier: &[(&str, Event)]) -> Fixture {
         files: Some(files),
         turns: deps.clone(),
         hub: hub.clone(),
-        host: Arc::new(Host),
+        host,
         log,
         config: ClientGatewayConfig {
             enabled: true,
@@ -4510,4 +4519,259 @@ async fn the_screen_typed_on_holds_a_shared_terminals_size() {
     settle().await;
     assert_eq!(size(), (120, 40));
     drop((phone, desk));
+}
+
+/// A daemon with no model connected: conversations keep their model
+/// setting, so one set to a coding agent can still be answered.
+#[derive(Default)]
+struct NoModelHost {
+    models: std::sync::Mutex<std::collections::HashMap<String, ModelChoice>>,
+}
+
+#[async_trait]
+impl ClientHost for NoModelHost {
+    async fn sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+        Ok(Vec::new())
+    }
+    async fn history(&self, _: &str, _: usize) -> anyhow::Result<Vec<HistoryMessage>> {
+        Ok(Vec::new())
+    }
+    async fn slash(&self, _: &str, _: &str, _: &str) -> Option<String> {
+        None
+    }
+    fn model_connected(&self) -> bool {
+        false
+    }
+    async fn session_model(&self, session_id: &str) -> anyhow::Result<SessionModel> {
+        Ok(SessionModel {
+            session_id: session_id.into(),
+            model: self
+                .models
+                .lock()
+                .unwrap()
+                .get(session_id)
+                .cloned()
+                .unwrap_or_default(),
+            effort: Effort::Auto,
+        })
+    }
+    async fn set_session_model(
+        &self,
+        session_id: &str,
+        model: Option<ModelChoice>,
+        _: Option<Effort>,
+    ) -> Result<SessionModel, String> {
+        if let Some(model) = model {
+            self.models
+                .lock()
+                .unwrap()
+                .insert(session_id.to_string(), model);
+        }
+        self.session_model(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+    async fn set_session_project(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+async fn no_model_fixture() -> (Fixture, Arc<NoModelHost>) {
+    let host = Arc::new(NoModelHost::default());
+    (fixture_on(RiskLevel::Medium, &[], host.clone()).await, host)
+}
+
+/// `send(text)` to `session_id`, with the send's own model choice.
+fn send_to(
+    text: &str,
+    session_id: Option<&str>,
+    project: Option<&str>,
+    model: Option<ModelChoice>,
+) -> Command {
+    Command::SendMessage {
+        session_id: session_id.map(str::to_string),
+        text: text.into(),
+        attachments: Vec::new(),
+        mid_run: None,
+        project_id: project.map(str::to_string),
+        model,
+        effort: None,
+        in_run: None,
+        fresh_agent_session: false,
+    }
+}
+
+/// No model: a send AIdaemon's model would answer is refused before
+/// anything starts, in a sentence an older app (which shows only the text)
+/// can act on (Review Focus 5); no conversation is made and no turn runs.
+#[tokio::test]
+async fn send_with_no_model_is_refused_and_nothing_is_stored() {
+    let (f, _host) = no_model_fixture().await;
+    let reply = f
+        .post(&[], &command("r-no-model", send("Draw a logo")))
+        .await;
+    match reply {
+        ServerFrame::Error { error, .. } => {
+            assert_eq!(error.code, ErrorCode::NoModel);
+            assert_eq!(
+                error.message,
+                "AIdaemon needs a model to answer here. Connect one in Settings, or set this \
+                 conversation to a coding agent."
+            );
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    // A pinned model of AIdaemon's is no way around it.
+    let pinned = f
+        .post(
+            &[],
+            &command(
+                "r-no-model-2",
+                send_to(
+                    "Draw a logo",
+                    Some("app:synthetic-auto"),
+                    None,
+                    Some(ModelChoice::Pinned {
+                        provider: "main".into(),
+                        model: "synthetic-model".into(),
+                    }),
+                ),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&pinned, ServerFrame::Error { error, .. } if error.code == ErrorCode::NoModel),
+        "{pinned:?}"
+    );
+    let page = f.events(&[], Some(0)).await;
+    assert!(
+        !page.frames.iter().any(|frame| matches!(
+            frame,
+            ServerFrame::Event {
+                event: Event::SessionCreated { .. }
+                    | Event::UserMessage { .. }
+                    | Event::TurnStarted { .. }
+                    | Event::AssistantMessage { .. }
+                    | Event::TurnCompleted { .. },
+                ..
+            }
+        )),
+        "{page:?}"
+    );
+    assert_eq!(f.agent.turns.load(Ordering::SeqCst), 0);
+}
+
+/// Review Focus 1: a new conversation whose first send itself sets a coding
+/// agent runs with no model: the choice is applied, then the check passes.
+#[tokio::test]
+async fn send_that_sets_an_agent_runs_with_no_model() {
+    let (f, host) = no_model_fixture().await;
+    let reply = f
+        .post(
+            &[],
+            &command(
+                "r-agent",
+                send_to(
+                    "Fix the synthetic build",
+                    None,
+                    Some("project-acme"),
+                    Some(ModelChoice::Agent {
+                        agent: "claude".into(),
+                    }),
+                ),
+            ),
+        )
+        .await;
+    let ServerFrame::Ack {
+        result: CommandResult::MessageAccepted { session_id, .. },
+        ..
+    } = reply
+    else {
+        panic!("refused: {reply:?}");
+    };
+    assert!(matches!(
+        host.models.lock().unwrap().get(&session_id),
+        Some(ModelChoice::Agent { .. })
+    ));
+    let mut since = 0;
+    f.poll_until(&[], &mut since, |e| {
+        matches!(e, Event::TurnCompleted { .. })
+    })
+    .await;
+    assert_eq!(f.agent.turns.load(Ordering::SeqCst), 1);
+}
+
+/// A conversation already set to a coding agent is answered with no model.
+#[tokio::test]
+async fn send_to_agent_conversation_runs_with_no_model() {
+    let (f, host) = no_model_fixture().await;
+    host.models.lock().unwrap().insert(
+        "app:synthetic-agent".into(),
+        ModelChoice::Agent {
+            agent: "codex".into(),
+        },
+    );
+    let reply = f
+        .post(
+            &[],
+            &command(
+                "r-agent-2",
+                send_to("Run the tests", Some("app:synthetic-agent"), None, None),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(
+            reply,
+            ServerFrame::Ack {
+                result: CommandResult::MessageAccepted { .. },
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+}
+
+/// The welcome says no model is connected, and every client hears when one
+/// is connected (or the last removed).
+#[tokio::test]
+async fn a_model_connection_change_reaches_clients() {
+    let (f, _host) = no_model_fixture().await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{}/client/v1/ws", f.url))
+        .await
+        .unwrap();
+    let hello = ClientFrame::Hello {
+        version: ProtocolVersion::CURRENT,
+        client: ClientInfo {
+            kind: ClientKind::Tui,
+            name: "test".into(),
+            version: None,
+            device: None,
+        },
+        capabilities: Vec::new(),
+        resume_from: Some(0),
+        token: Some(f.token.clone()),
+    };
+    socket
+        .send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let ServerFrame::Welcome {
+        model_connected, ..
+    } = next(&mut socket).await
+    else {
+        panic!("welcome first");
+    };
+    assert_eq!(model_connected, Some(false));
+    f.gateway.model_connection_changed(true);
+    loop {
+        if let ServerFrame::Event {
+            event: Event::ModelConnectionChanged { connected },
+            ..
+        } = next(&mut socket).await
+        {
+            assert!(connected);
+            break;
+        }
+    }
 }

@@ -357,6 +357,12 @@ impl AgentIngress for Agent {
 
 #[async_trait]
 impl ChannelAgentRuntime for Agent {
+    async fn needs_missing_model(&self, session_id: &str) -> bool {
+        use crate::host::TurnHost as _;
+        !self.llm_runtime().has_model()
+            && crate::session_model::needs_model(self.settings(), session_id).await
+    }
+
     async fn record_control_exchange(
         &self,
         session_id: &str,

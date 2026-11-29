@@ -528,6 +528,11 @@ impl Publisher {
     }
 }
 
+/// What a send that needs AIdaemon's model, with none connected, is refused
+/// with: a full sentence, since an older app shows only the text.
+pub const NO_MODEL_MESSAGE: &str = "AIdaemon needs a model to answer here. Connect one in \
+                                    Settings, or set this conversation to a coding agent.";
+
 /// The scope a device needs for `command`; `None`: none beyond pairing, or
 /// a check of its own. `Observe` commands only read.
 fn needed_scope(command: &Command) -> Option<Scope> {
@@ -995,6 +1000,20 @@ impl ClientGateway {
     /// Whether a model of AIdaemon's own is connected.
     pub fn model_connected(&self) -> bool {
         self.host.model_connected()
+    }
+
+    /// Tell every client a model was connected, or the last one removed
+    /// (however it happened: an app, a chat, a reload).
+    pub fn model_connection_changed(&self, connected: bool) {
+        self.publisher
+            .publish(None, Event::ModelConnectionChanged { connected });
+    }
+
+    /// Tell every client how connecting a model stands (a sign-in that
+    /// finished in the browser).
+    pub fn model_setup_updated(&self, setup: SetupState) {
+        self.publisher
+            .publish(None, Event::ModelSetupUpdated { setup });
     }
 
     pub fn pairing(&self) -> &Arc<Pairing> {
@@ -1727,6 +1746,15 @@ impl ClientGateway {
                 automation_id,
                 change,
             } => {
+                // A run started now would need the model.
+                if change == aidaemon_client_protocol::AutomationChange::RunNow
+                    && !self.host.model_connected()
+                {
+                    return Err(ProtocolError::new(
+                        ErrorCode::NoModel,
+                        "This automation needs a model to run. Connect one in Settings.",
+                    ));
+                }
                 let (changed, note) = self
                     .host
                     .change_automation(&automation_id, change)
@@ -1866,18 +1894,14 @@ impl ClientGateway {
                 );
                 Ok(CommandResult::Setup { setup })
             }
+            // A model it connects is announced by the host's own watch of
+            // the runtime ([`ClientGateway::model_connection_changed`]).
             Command::ModelSetup { action } => {
-                let was_connected = self.host.model_connected();
                 let setup = self
                     .host
                     .model_setup_step(action)
                     .await
                     .map_err(|message| ProtocolError::new(ErrorCode::Invalid, message))?;
-                let connected = self.host.model_connected();
-                if connected != was_connected {
-                    self.publisher
-                        .publish(None, Event::ModelConnectionChanged { connected });
-                }
                 Ok(CommandResult::ModelSetup { setup })
             }
             Command::PointAt {
@@ -2719,6 +2743,29 @@ impl ClientGateway {
                 ErrorCode::Invalid,
                 "The message is empty",
             ));
+        }
+        // With no model connected, a send that AIdaemon's model would answer
+        // is refused before anything is stored or started; one its own
+        // `model` sets to a coding agent, or to a conversation set to one,
+        // still runs.
+        if !self.host.model_connected() {
+            let answered_by_agent = match (&model, &session_id) {
+                (Some(aidaemon_client_protocol::ModelChoice::Agent { .. }), _) => true,
+                (Some(_), _) | (None, None) => false,
+                (None, Some(id)) if id.starts_with(APP_SESSION_PREFIX) => {
+                    self.host.session_model(id).await.is_ok_and(|current| {
+                        matches!(
+                            current.model,
+                            aidaemon_client_protocol::ModelChoice::Agent { .. }
+                        )
+                    })
+                }
+                // A chat bot's conversation is always the model's.
+                (None, Some(_)) => false,
+            };
+            if !answered_by_agent {
+                return Err(ProtocolError::new(ErrorCode::NoModel, NO_MODEL_MESSAGE));
+            }
         }
         let (session_id, new_session) = match session_id {
             None => (

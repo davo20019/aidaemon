@@ -61,7 +61,7 @@ impl SessionModelSetting {
 
 /// The one line a chat channel (Telegram and the like) answers with when its
 /// conversation needs AIdaemon's model and none is connected.
-pub const NO_MODEL_CHAT_LINE: &str = "No model is connected. Connect one in the AIdaemon app.";
+pub const NO_MODEL_CHAT_LINE: &str = aidaemon_channels::ports::NO_MODEL_LINE;
 
 /// Whether `session_id` answers with AIdaemon's own model: true unless the
 /// conversation is set to a coding agent, which makes no model call.

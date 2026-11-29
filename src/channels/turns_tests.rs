@@ -185,3 +185,63 @@ async fn status_sent_before_the_reply_is_shown_before_the_reply() {
         "every status sent during the turn must show before the reply: {log:#?}"
     );
 }
+
+/// A chat message with no model connected gets one fixed line and no turn
+/// or model call; a conversation set to a coding agent is not refused.
+#[tokio::test]
+async fn chat_channel_message_with_no_model_gets_the_fixed_line() {
+    use aidaemon_channels::ports::ChannelAgentRuntime as _;
+    use aidaemon_runtime::host::TurnHost as _;
+    let harness = setup_test_agent(MockProvider::new()).await.unwrap();
+    let provider = harness.provider.clone();
+    harness.agent.llm_runtime().swap(
+        Arc::new(aidaemon_providers::NoModel),
+        None,
+        aidaemon_providers::routing::ProviderKind::None,
+        String::new(),
+        Vec::new(),
+        (
+            aidaemon_runtime::chat_bridge::sdk_backed::ModelList::Fixed(Vec::new()),
+            Vec::new(),
+        ),
+    );
+    let inbox = tempfile::tempdir().unwrap().keep();
+    let state = harness.state.clone();
+    aidaemon_runtime::session_model::set(
+        &*state,
+        "test:coding",
+        &aidaemon_runtime::session_model::SessionModelSetting {
+            agent: Some("claude".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let agent = Arc::new(harness.agent);
+    assert!(!agent.needs_missing_model("test:coding").await);
+    assert!(agent.needs_missing_model("test:wall-clock").await);
+    let runner = TurnRunner::new(
+        ChannelRuntimeDeps {
+            agent,
+            config_path: inbox.join("config.toml"),
+            session_map: Arc::default(),
+            task_registry: Arc::new(crate::tasks::TaskRegistry::new(50)),
+            files_enabled: false,
+            inbox_dir: inbox,
+            max_file_size_mb: 10,
+            state,
+            watchdog_stale_threshold_secs: 0,
+            watch: Default::default(),
+        }
+        .turn_deps(),
+    );
+    let surface = Arc::new(Recording::default());
+    runner
+        .submit(surface.clone(), turn("Draw a logo", "nm1"))
+        .await;
+    assert_eq!(
+        *surface.0.lock().unwrap(),
+        vec!["No model is connected. Connect one in the AIdaemon app.".to_string()]
+    );
+    assert_eq!(provider.call_count().await, 0);
+}

@@ -294,9 +294,20 @@ pub struct ChatWorkView {
     pub items: Vec<ChatWork>,
 }
 
+/// What a chat channel answers, with no turn, when its conversation needs
+/// AIdaemon's model and none is connected.
+pub const NO_MODEL_LINE: &str = "No model is connected. Connect one in the AIdaemon app.";
+
 /// Agent administration surface used by shared channel commands.
 #[async_trait]
 pub trait ChannelAgentRuntime: AgentIngress {
+    /// Whether a message in `session_id` would need a model and none is
+    /// connected: the channel then answers [`NO_MODEL_LINE`] itself and
+    /// starts no turn. Default: false.
+    async fn needs_missing_model(&self, _session_id: &str) -> bool {
+        false
+    }
+
     /// Read a message the owner sent while `work` runs in `session_id`.
     /// `None` (the default, or when the reading failed) hands it to the
     /// running work, as a steering message.

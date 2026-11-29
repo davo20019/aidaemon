@@ -584,6 +584,16 @@ impl TurnRunner {
         let registry = &self.deps.task_registry;
         let session_id = turn.session_id.clone();
         let dedup_key = turn.dedup_key.as_deref();
+        // No model connected and the conversation needs one: one fixed line,
+        // no turn and no model call.
+        if self.deps.agent.needs_missing_model(&session_id).await {
+            if registry.mark_seen(&session_id, &turn.text, dedup_key).await {
+                let _ = surface.say(crate::ports::NO_MODEL_LINE).await;
+                self.record_exchange(&turn, crate::ports::NO_MODEL_LINE)
+                    .await;
+            }
+            return;
+        }
         if !registry.has_running_task(&session_id).await
             && turn.channel_ctx.in_run.is_none()
             && !turn.channel_ctx.fresh_agent_session

@@ -596,6 +596,10 @@ fn is_hidden_history_message(m: &crate::traits::Message) -> bool {
 
 #[async_trait]
 impl ClientHost for DaemonClientHost {
+    fn model_connected(&self) -> bool {
+        self.llm.has_model()
+    }
+
     async fn sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
         let SessionEnds {
             last,
@@ -1465,6 +1469,7 @@ pub async fn start(
             .ok()
         })
         .map(Arc::new);
+    let mut model_connected = system.llm.watch_model_connected();
     let gateway = ClientGateway::start(GatewayDeps {
         files: files.clone(),
         turns: aidaemon_channels::turns::TurnDeps {
@@ -1509,6 +1514,17 @@ pub async fn start(
         gateway.attach_shells(crate::startup::shells::registry(config));
     }
     let _ = GATEWAY.set(gateway.clone());
+    {
+        // Every client hears when a model is connected or the last one
+        // removed, however it happened (an app, a chat, a reload).
+        let gateway = gateway.clone();
+        tokio::spawn(async move {
+            while model_connected.changed().await.is_ok() {
+                let connected = *model_connected.borrow_and_update();
+                gateway.model_connection_changed(connected);
+            }
+        });
+    }
     if config.exposure.client_gateway.is_some() {
         start_exposed(gateway.clone()).await;
     }

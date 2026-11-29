@@ -399,6 +399,8 @@ struct LlmRuntimeState {
     /// credit, a rejected key, a used-up quota), by backend, until when the
     /// refusal is trusted without a newer trial; a swap forgets them.
     account_refused: std::collections::HashMap<usize, std::time::Instant>,
+    /// Whether a model is connected, for whoever watches it change.
+    model_connected: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 /// A backend's identity while the runtime holds it.
@@ -435,7 +437,11 @@ impl SharedLlmRuntime {
         primary_model: String,
         failover_targets: Vec<ProviderRuntimeTarget>,
     ) -> Self {
+        let model_connected = Arc::new(tokio::sync::watch::Sender::new(
+            provider_kind != ProviderKind::None,
+        ));
         Self(Arc::new(RwLock::new(LlmRuntimeState {
+            model_connected,
             models: ModelList::Fixed(vec![primary_model.clone()]),
             provider,
             router,
@@ -640,6 +646,16 @@ impl SharedLlmRuntime {
             != ProviderKind::None
     }
 
+    /// [`Self::has_model`] as it changes: a receiver that sees each swap
+    /// that connects a model or removes the last one.
+    pub fn watch_model_connected(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0
+            .read()
+            .expect("llm runtime lock poisoned")
+            .model_connected
+            .subscribe()
+    }
+
     pub fn snapshot(&self) -> LlmRuntimeSnapshot {
         let guard = self.0.read().expect("llm runtime lock poisoned");
         LlmRuntimeSnapshot {
@@ -682,6 +698,12 @@ impl SharedLlmRuntime {
         guard.provider_kind = provider_kind;
         guard.primary_model = primary_model;
         guard.failover_targets = failover_targets;
+        let connected = provider_kind != ProviderKind::None;
+        guard.model_connected.send_if_modified(|was| {
+            let changed = *was != connected;
+            *was = connected;
+            changed
+        });
         guard.offered_listed_at.clear();
         guard.tried.clear();
         guard.account_refused.clear();
@@ -768,6 +790,8 @@ mod tests {
             lists(),
         );
         assert!(runtime.has_model());
+        let mut watch = runtime.watch_model_connected();
+        assert!(*watch.borrow_and_update());
         runtime.swap(
             none,
             None,
@@ -777,6 +801,8 @@ mod tests {
             lists(),
         );
         assert!(!runtime.has_model());
+        assert!(watch.has_changed().unwrap());
+        assert!(!*watch.borrow_and_update());
     }
 
     /// One call on the background chain, starting at `model`.
