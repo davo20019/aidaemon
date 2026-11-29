@@ -619,6 +619,23 @@ mod tests {
             .map_or(true, |assessment| assessment.requires_approval)
     }
 
+    /// No model connected: no assessment is asked for, and the command
+    /// needs the owner's approval, as with any assessor that cannot answer.
+    #[tokio::test]
+    async fn command_risk_with_no_model_asks_the_owner() {
+        let (provider, calls) = counting_provider(
+            r#"{"risk_level":"safe","requires_approval":false,"effects":["observation_only"],"reason":"ok"}"#,
+        );
+        let (gateway, events) = gateway_with_no_model(provider).await;
+        let assessed = assess(&gateway, "ls").await;
+        assert!(requires_approval(&assessed));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            failed_calls(&events, SideCall::CommandRisk.spec().purpose).await,
+            0
+        );
+    }
+
     #[tokio::test]
     async fn an_assessor_that_fails_does_not_lower_the_risk() {
         let (gateway, events) = gateway_with(provider_failing("503")).await;

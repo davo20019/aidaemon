@@ -87,6 +87,12 @@ impl TaskLeadHost for AgentTaskLeads {
         self.agent.strong_count() > 0
     }
 
+    fn has_model(&self) -> bool {
+        self.agent
+            .upgrade()
+            .is_none_or(|agent| agent.llm_runtime().has_model())
+    }
+
     fn spawn_task_lead(
         &self,
         goal: Goal,

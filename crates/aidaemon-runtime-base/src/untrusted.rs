@@ -1461,6 +1461,26 @@ mod tests {
         .await
     }
 
+    /// No model connected: the verifier makes no call and is undecided,
+    /// the same verdict as a verifier that got no answer, which the
+    /// kernel's `UntrustedHook` turns into an owner card where the owner
+    /// may be asked and a refusal elsewhere. Never a pass.
+    #[tokio::test]
+    async fn untrusted_verifier_with_no_model_asks_the_owner() {
+        use crate::llm::gateway::test_support::*;
+        let (provider, calls) = counting_provider(r#"{"consistent": true, "reason": "ok"}"#);
+        let (gateway, events) = gateway_with_no_model(provider).await;
+        let verdict = verify(&gateway, "send the report to Alice Rivera").await;
+        assert!(!verdict.consistent);
+        assert!(!verdict.decided);
+        assert_eq!(verdict, could_not_verify());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            failed_calls(&events, SideCall::UntrustedVerifier.spec().purpose).await,
+            0
+        );
+    }
+
     #[tokio::test]
     async fn a_verifier_that_fails_refuses_the_call() {
         use crate::llm::gateway::test_support::*;

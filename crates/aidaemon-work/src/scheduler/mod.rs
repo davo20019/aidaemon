@@ -62,6 +62,13 @@ pub trait TaskLeadHost: Send + Sync {
     /// Whether the runtime is still there to take work.
     fn available(&self) -> bool;
 
+    /// Whether a model is connected. With none, a scheduled task or mandate
+    /// that comes due is skipped for that firing and its owner told once.
+    /// Default: true.
+    fn has_model(&self) -> bool {
+        true
+    }
+
     /// Start a background task lead for `goal` on its root task `task_id`,
     /// already claimed for it, as the owner on an internal channel.
     /// `running_surface_id` is a message the lead may edit with progress.
@@ -500,6 +507,14 @@ pub struct GoalCycle {
     /// Seconds of no task activity before `detect_stuck_tasks` interrupts a
     /// running/claimed task. Defaults to 300.
     pub task_inactivity_timeout_secs: i64,
+    /// Goals told they need a model, so each is told once; cleared when a
+    /// model is connected.
+    no_model_noticed: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+/// The notice an automation that came due with no model gets, once.
+pub fn needs_model_notice(name: &str) -> String {
+    format!("{name} needs a model to run. Connect one in Settings.")
 }
 
 impl GoalCycle {
@@ -526,6 +541,42 @@ impl GoalCycle {
             deferred_retry_running: Arc::new(AtomicBool::new(false)),
             last_stale_goal_cleanup: None,
             task_inactivity_timeout_secs: 300,
+            no_model_noticed: Default::default(),
+        }
+    }
+
+    /// Whether the runtime has no model connected now (an absent runtime is
+    /// not known to lack one). A connected model forgets the goals told.
+    pub(crate) fn without_model(&self) -> bool {
+        let without = self.agent.as_ref().is_some_and(|agent| !agent.has_model());
+        if !without {
+            self.no_model_noticed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+        without
+    }
+
+    /// Tell `goal`'s owner once that it needs a model; later firings with no
+    /// model say nothing.
+    pub(crate) async fn notice_needs_model(&self, goal: &crate::traits::Goal) {
+        let first = self
+            .no_model_noticed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(goal.id.clone());
+        if !first {
+            return;
+        }
+        let entry = crate::traits::NotificationEntry::new(
+            &goal.id,
+            &goal.session_id,
+            "evergreen_alert",
+            &needs_model_notice(&self.presenter.goal_label(&goal.description)),
+        );
+        if let Err(error) = self.state.enqueue_notification(&entry).await {
+            warn!(goal_id = %goal.id, %error, "Failed to enqueue the needs-a-model notice");
         }
     }
 
@@ -685,6 +736,9 @@ impl GoalCycle {
     /// the host's.
     pub async fn tick(&mut self) -> anyhow::Result<()> {
         let now = Instant::now();
+        // With no model connected no task lead can run: pending work waits
+        // (it is not failed) until one is, and due automations are skipped.
+        let without_model = self.without_model();
 
         // Phase 1d: Pending tasks whose dependencies reached terminal failure
         // can never dispatch. Mark them blocked before schedule coalescing so
@@ -705,7 +759,9 @@ impl GoalCycle {
         // Phase 2b': Escalated scheduled objectives get a bounded, cooled-down
         // automatic recovery run. Escalation pauses the cron so it cannot
         // keep failing; without this phase nothing would ever run again.
-        self.launch_escalated_recoveries().await;
+        if !without_model {
+            self.launch_escalated_recoveries().await;
+        }
 
         // Phase 2c: Fire due schedules (recurring + one-shot)
         self.check_due_goal_schedules().await;
@@ -747,10 +803,14 @@ impl GoalCycle {
         }
 
         // Phase 3d: Auto-retry failed idempotent tasks
-        self.auto_retry_failed_tasks().await;
+        if !without_model {
+            self.auto_retry_failed_tasks().await;
+        }
 
         // Phase 4: Dispatch orphaned pending tasks
-        self.dispatch_pending_tasks().await;
+        if !without_model {
+            self.dispatch_pending_tasks().await;
+        }
 
         // Phase 5: Deliver notifications for completed/failed goals
         self.deliver_notifications().await;
@@ -759,7 +819,7 @@ impl GoalCycle {
         // provider was unavailable before any tool work committed.
         // Each is a whole agent turn, so they run beside the cycle: schedules,
         // mandates and stuck-task checks must not wait for them.
-        if let Some(agent) = self.live_agent()
+        if let Some(agent) = self.live_agent().filter(|_| !without_model)
             && !self.deferred_retry_running.swap(true, Ordering::AcqRel)
         {
             let running = self.deferred_retry_running.clone();

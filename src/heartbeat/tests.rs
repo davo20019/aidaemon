@@ -3293,3 +3293,74 @@ async fn test_a_named_zone_schedule_fires_and_an_unknown_zone_is_reported() {
         .count();
     assert_eq!(again, 1);
 }
+
+/// An automation that comes due with no model connected is skipped for that
+/// firing (no task, the schedule moves on) and its owner is told once, not
+/// at every firing; a mandate due then is skipped the same way.
+#[tokio::test]
+async fn automation_firing_with_no_model_notifies_once() {
+    use crate::testing::{MockProvider, setup_test_agent};
+    use aidaemon_runtime::host::TurnHost as _;
+
+    let harness = setup_test_agent(MockProvider::new()).await.unwrap();
+    let state: Arc<dyn StateStore> = harness.state.clone();
+    let agent = Arc::new(harness.agent);
+    agent.llm_runtime().swap(
+        Arc::new(aidaemon_providers::NoModel),
+        None,
+        aidaemon_providers::routing::ProviderKind::None,
+        String::new(),
+        Vec::new(),
+        (
+            aidaemon_runtime::chat_bridge::sdk_backed::ModelList::Fixed(Vec::new()),
+            Vec::new(),
+        ),
+    );
+    let (_wake_tx, wake_rx) = mpsc::channel::<()>(1);
+    let mut coordinator =
+        HeartbeatCoordinator::new(state.clone(), 60, 3, wake_rx, None, None, None);
+    coordinator.set_agent({
+        let weak: Weak<_> = Arc::downgrade(&agent);
+        weak
+    });
+
+    let mut goal = Goal::new_deferred_finite("Check the synthetic deploy", "test_session");
+    goal.status = "active".to_string();
+    state.create_goal(&goal).await.unwrap();
+    let schedule = due_schedule(&goal.id, "0 9 * * *", false);
+    state.create_goal_schedule(&schedule).await.unwrap();
+
+    for _ in 0..2 {
+        let due = state
+            .get_goal_schedule(&schedule.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut due = due;
+        due.next_run_at = chrono::Utc::now().to_rfc3339();
+        coordinator.fire_due_schedule(due).await.unwrap();
+    }
+
+    assert!(state.get_tasks_for_goal(&goal.id).await.unwrap().is_empty());
+    let after = state
+        .get_goal_schedule(&schedule.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after.next_run_at > chrono::Utc::now().to_rfc3339());
+    let notices: Vec<_> = state
+        .get_pending_notifications(50)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.goal_id == goal.id)
+        .collect();
+    assert_eq!(notices.len(), 1, "one notice per automation");
+    assert!(
+        notices[0]
+            .message
+            .ends_with("needs a model to run. Connect one in Settings."),
+        "{}",
+        notices[0].message
+    );
+}

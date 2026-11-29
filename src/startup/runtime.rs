@@ -845,6 +845,9 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
     } = dependencies;
     tokio::spawn(async move {
         let mut fair_session_budget: SessionFairnessBudget = HashMap::new();
+        // Trigger sources told they need a model, once each until one is
+        // connected.
+        let mut needs_model_noticed: std::collections::HashSet<String> = Default::default();
         loop {
             match event_rx.recv().await {
                 Ok(event) => {
@@ -902,6 +905,21 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
                         }
                     }
 
+                    use aidaemon_runtime::host::TurnHost as _;
+                    if !agent.llm_runtime().has_model() {
+                        // No model: this firing is skipped; the owner hears once.
+                        queue_telemetry.mark_trigger_completed();
+                        tracing::debug!(source = %event.source, "Skipped a trigger: no model is connected");
+                        if needs_model_noticed.insert(event.source.clone()) {
+                            hub.broadcast_text(
+                                &notify_session_ids,
+                                &aidaemon_work::scheduler::needs_model_notice(&event.source),
+                            )
+                            .await;
+                        }
+                        continue;
+                    }
+                    needs_model_noticed.clear();
                     info!(source = %event.source, "Received trigger event");
                     // A trigger's turn always runs in a trigger session, so it
                     // starts tainted and never counts as the owner's request,

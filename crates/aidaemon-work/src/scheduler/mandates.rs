@@ -32,6 +32,25 @@ impl GoalCycle {
         }
 
         info!(count = due.len(), "Found due mandate reviews");
+        // No model connected: each review is skipped for this firing (moved
+        // to its next review time) and its owner told once.
+        if self.without_model() {
+            for mandate in due {
+                let retry_at = mandate_retry_at(&mandate, None);
+                if let Some(token) = mandate.review_lease_token.as_deref()
+                    && let Err(error) = self
+                        .state
+                        .release_mandate_review_lease(&mandate.id, token, &retry_at)
+                        .await
+                {
+                    warn!(mandate_id = %mandate.id, %error, "Failed to skip a mandate review");
+                }
+                if let Ok(Some(goal)) = self.state.get_goal(&mandate.goal_id).await {
+                    self.notice_needs_model(&goal).await;
+                }
+            }
+            return;
+        }
         // A review no model can answer would only fail. When every
         // configured model is in a known cooldown (a used-up quota, a
         // rejected credential), move the reviews to when one ends.

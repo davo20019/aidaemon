@@ -402,6 +402,32 @@ impl GoalCycle {
             }
         }
 
+        // No model connected: this firing is skipped (a recurring schedule
+        // moves to its next run; a one-shot waits a little and tries again)
+        // and the owner is told once. A typed reminder needs no model: it
+        // still goes out by its fast path below.
+        if crate::reminders::fire_text_for_goal(goal.context.as_deref()).is_none()
+            && self.without_model()
+        {
+            if schedule.is_one_shot {
+                schedule.next_run_at =
+                    (now + chrono::Duration::seconds(ONE_SHOT_RETRY_SECS)).to_rfc3339();
+            } else {
+                schedule.next_run_at =
+                    crate::schedule::compute_next_run_in(&schedule.cron_expr, &schedule.tz)?
+                        .to_rfc3339();
+            }
+            schedule.updated_at = now_ts.clone();
+            self.state.update_goal_schedule(&schedule).await?;
+            tracing::debug!(
+                goal_id = %goal.id,
+                schedule_id = %schedule.id,
+                "Skipped a scheduled run: no model is connected"
+            );
+            self.notice_needs_model(&goal).await;
+            return Ok(());
+        }
+
         // A continuous goal idle >30 days has likely stopped doing useful
         // work. We KEEP firing it (so it can recover on its own once it starts
         // succeeding again), but surface a one-time alert so a silently-dead
