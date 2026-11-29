@@ -66,6 +66,7 @@ mod errors;
 mod google;
 pub mod key_check;
 pub mod model_upgrade;
+mod no_model;
 mod openai;
 mod responses;
 pub mod routing;
@@ -88,6 +89,7 @@ pub use google::{
     GOOGLE_DEFAULT_BASE_URL, GOOGLE_PART_FIELDS, GoogleGenai, GoogleGenaiBuilder,
     TEXT_ONLY_RESPONSE_MARKER,
 };
+pub use no_model::NoModel;
 pub use openai::{OPENAI_DEFAULT_BASE_URL, OpenAiCompatible, OpenAiCompatibleBuilder};
 pub use transport::{ConfigError, TransportFailure, base_url_refusal};
 pub use xai::{XAI_DEFAULT_BASE_URL, Xai, XaiBuilder};

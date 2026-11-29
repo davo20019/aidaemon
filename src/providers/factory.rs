@@ -163,7 +163,11 @@ pub(crate) fn build_provider(
         known: configured_models(config),
     };
     let backend: Arc<dyn aidaemon_core::Provider> = match config.kind {
-        ProviderKind::None => anyhow::bail!("no model is connected"),
+        // No model connected: a stand-in that answers every call with
+        // `NotConfigured` and opens no connection. Nothing to guard.
+        ProviderKind::None => {
+            return Ok((Arc::new(backends::NoModel), ModelList::Fixed(Vec::new())));
+        }
         ProviderKind::OpenaiCompatible => {
             if config.llama_cpp_thinking
                 || config.slot_routing.enabled
@@ -343,6 +347,31 @@ pub(crate) fn build_provider_router(config: &AppConfig) -> anyhow::Result<Provid
 #[cfg(test)]
 mod keyless_fallback_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn starter_config_builds_a_router_that_answers_not_configured() {
+        let config: AppConfig = toml::from_str(crate::setup::model::STARTER).unwrap();
+        let bundle = build_provider_router(&config).unwrap();
+        assert_eq!(bundle.provider_kind, ProviderKind::None);
+        assert!(bundle.failover_targets.is_empty());
+        let request = aidaemon_core::ModelRequest {
+            model: bundle.primary_model.clone(),
+            ..Default::default()
+        };
+        let error = bundle.provider.complete(&request).await.unwrap_err();
+        assert_eq!(error, aidaemon_core::ProviderError::NotConfigured);
+        let daemon = aidaemon_runtime::chat_bridge::sdk_backed::to_daemon_error(error);
+        assert_eq!(
+            daemon.kind,
+            crate::providers::ProviderErrorKind::NotConfigured
+        );
+        assert_eq!(
+            daemon.user_message(),
+            "No model is connected. Connect one in the app's Settings."
+        );
+        assert!(!daemon.is_retryable());
+        assert!(!daemon.kind.is_infrastructure_failure());
+    }
 
     fn config(text: &str) -> AppConfig {
         let mut config: AppConfig = toml::from_str(text).unwrap();

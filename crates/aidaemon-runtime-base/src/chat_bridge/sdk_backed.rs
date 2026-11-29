@@ -667,6 +667,7 @@ pub fn to_sdk_error(error: &ProviderError) -> sdk::ProviderError {
             parse: error.malformed_reason == Some(MalformedResponseReason::Parse),
         },
         ProviderErrorKind::Unknown => sdk::ProviderError::Other(detail),
+        ProviderErrorKind::NotConfigured => sdk::ProviderError::NotConfigured,
     }
 }
 
@@ -736,6 +737,7 @@ pub fn to_daemon_error(error: sdk::ProviderError) -> ProviderError {
             }
         }
         sdk::ProviderError::Other(_) => ProviderErrorKind::Unknown,
+        sdk::ProviderError::NotConfigured => ProviderErrorKind::NotConfigured,
     };
     out
 }

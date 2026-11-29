@@ -209,6 +209,10 @@ pub enum ProviderError {
     Malformed { message: String, parse: bool },
     #[error("provider error: {0}")]
     Other(String),
+    /// No model is connected: the daemon holds a stand-in provider that
+    /// answers every call with this, without any network call.
+    #[error("no model is connected")]
+    NotConfigured,
 }
 
 impl ProviderError {
@@ -219,7 +223,7 @@ impl ProviderError {
     /// an answer already started) may have been paid for.
     pub fn proves_nothing_spent(&self) -> bool {
         match self {
-            Self::Auth(_) | Self::NotFound(_) | Self::Billing { .. } => true,
+            Self::Auth(_) | Self::NotFound(_) | Self::Billing { .. } | Self::NotConfigured => true,
             Self::QuotaExhausted { in_stream, .. } => !in_stream,
             _ => false,
         }

@@ -52,6 +52,7 @@ impl ModelFailure {
             ProviderErrorKind::Timeout => "timed out",
             ProviderErrorKind::Network => "could not be reached",
             ProviderErrorKind::ServerError => "provider error",
+            ProviderErrorKind::NotConfigured => "no model connected",
             _ => "request failed",
         };
         match self.status {
@@ -90,7 +91,8 @@ impl ProviderError {
             return Fail;
         }
         match self.kind {
-            ProviderErrorKind::Unknown => Fail,
+            // No model is connected: no other model or wait can answer.
+            ProviderErrorKind::Unknown | ProviderErrorKind::NotConfigured => Fail,
             // The account's other models are skipped without a request
             // (each backend sits behind a `QuotaGuard`); another provider
             // may still answer.
@@ -262,6 +264,9 @@ impl ProviderError {
                 format!("LLM request was malformed (400). This may be a bug — please report it. Details: {}", self.message)
             }
             ProviderErrorKind::Unknown => format!("LLM error: {}", self.message),
+            ProviderErrorKind::NotConfigured => {
+                "No model is connected. Connect one in the app's Settings.".to_string()
+            }
         }
     }
 

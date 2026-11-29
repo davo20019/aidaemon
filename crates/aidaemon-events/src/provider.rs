@@ -29,6 +29,9 @@ pub enum ProviderErrorKind {
     MalformedResponse,
     /// Anything else.
     Unknown,
+    /// No model is connected. Not an infrastructure failure: waiting does
+    /// not help, so it is never retried or deferred.
+    NotConfigured,
 }
 
 impl ProviderErrorKind {

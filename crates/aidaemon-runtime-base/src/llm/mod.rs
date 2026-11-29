@@ -630,6 +630,16 @@ impl SharedLlmRuntime {
         self
     }
 
+    /// Whether a model is connected: false while the runtime holds the
+    /// no-model stand-in. Follows [`Self::swap`].
+    pub fn has_model(&self) -> bool {
+        self.0
+            .read()
+            .expect("llm runtime lock poisoned")
+            .provider_kind
+            != ProviderKind::None
+    }
+
     pub fn snapshot(&self) -> LlmRuntimeSnapshot {
         let guard = self.0.read().expect("llm runtime lock poisoned");
         LlmRuntimeSnapshot {
@@ -741,6 +751,33 @@ mod tests {
     use super::*;
     use crate::chat_bridge::ChatJson;
     use aidaemon_core::testing::{ScriptedProvider, text};
+
+    #[test]
+    fn has_model_follows_the_swap() {
+        let none: ModelBackend = Arc::new(aidaemon_providers::NoModel);
+        let runtime = SharedLlmRuntime::new(none.clone(), None, ProviderKind::None, String::new());
+        assert!(!runtime.has_model());
+        let model: ModelBackend = Arc::new(ScriptedProvider::new([]).then_repeat(text("hi")));
+        let lists = || (ModelList::Fixed(Vec::new()), Vec::new());
+        runtime.swap(
+            model,
+            None,
+            ProviderKind::Anthropic,
+            "synthetic-model".into(),
+            Vec::new(),
+            lists(),
+        );
+        assert!(runtime.has_model());
+        runtime.swap(
+            none,
+            None,
+            ProviderKind::None,
+            String::new(),
+            Vec::new(),
+            lists(),
+        );
+        assert!(!runtime.has_model());
+    }
 
     /// One call on the background chain, starting at `model`.
     async fn background_chat(

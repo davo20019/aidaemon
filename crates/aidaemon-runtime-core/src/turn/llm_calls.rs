@@ -563,8 +563,10 @@ pub async fn call_llm_with_recovery(
                 if telemetry.fell_back {
                     provider_err.fallback_failures = recovery.failures();
                 }
-                let terminal = provider_err.kind == ProviderErrorKind::Auth
-                    || options.single_attempt_fail_closed
+                let terminal = matches!(
+                    provider_err.kind,
+                    ProviderErrorKind::Auth | ProviderErrorKind::NotConfigured
+                ) || options.single_attempt_fail_closed
                     || provider_err.context_overflow.is_some();
                 if terminal && !telemetry.fell_back {
                     return Err(provider_err.into());
