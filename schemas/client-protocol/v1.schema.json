@@ -4912,6 +4912,13 @@
             }
           ]
         },
+        "model_connected": {
+          "description": "Whether a model of AIdaemon's own is connected (protocol 1.68), for\na client that never gets a welcome (an e-ink reader polls this).\n`None`: an older daemon, which always has one.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "pending_approvals": {
           "items": {
             "$ref": "#/$defs/Approval"

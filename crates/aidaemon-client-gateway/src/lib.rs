@@ -3308,6 +3308,7 @@ impl ClientGateway {
                 pending
             },
             last_reply,
+            model_connected: Some(self.host.model_connected()),
         }
     }
 }

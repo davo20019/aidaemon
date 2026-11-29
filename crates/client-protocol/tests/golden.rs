@@ -1186,6 +1186,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     text: "Posted the report.".into(),
                     at_ms: 1_767_225_600_000,
                 }),
+                model_connected: Some(false),
             },
         }),
         ack(CommandResult::Snapshot {

@@ -196,6 +196,7 @@
   // makeLink) in plain words; the daemon's messages, already plain, as
   // they are, after `what` ("Could not refresh") when given.
   function plainError(e, what) {
+    if (e && e.code === 'no_model') return NO_MODEL;
     var m = String((e && e.message) || e || '');
     if (/^closed \(\d+\)$/.test(m) || m === 'unexpected message from the bridge') {
       return 'Lost the connection to your computer. Tap Refresh.';
@@ -206,6 +207,19 @@
     if (/^Refused \(\d+\)$/.test(m)) return 'Your computer turned that down. Try again.';
     if (m === 'Could not load a file') return 'Could not load that file.';
     return what ? what + ': ' + m : m;
+  }
+
+  // What a reader is told when AIDaemon has no model to answer with (the
+  // notice in the conversation says the same; index.html).
+  var NO_MODEL = 'No AI model is connected, so AIDaemon cannot answer here yet.';
+
+  // The notice above the composer: a conversation AIDaemon itself answers
+  // (not one set to a coding agent), on a daemon that said it has no model.
+  function renderModelNotice() {
+    var needs = overview.model_connected === false && hasScope('chat') &&
+      !(current.session && current.session.agent);
+    var cls = needs ? 'notice' : 'notice hidden';
+    if ($('convo-model').className !== cls) $('convo-model').className = cls;
   }
 
   var TAB_OF = { pair: null, reader: null, chat: 'chat', convo: 'chat', code: 'code', newcode: 'code', run: 'code',
@@ -458,7 +472,9 @@
           var frame = reply.json || {};
           if (frame.type === 'error' || reply.status !== 200) {
             var error = frame.error || {};
-            throw new Error(error.message || 'Refused (' + reply.status + ')');
+            var failed = new Error(error.message || 'Refused (' + reply.status + ')');
+            failed.code = error.code;
+            throw failed;
           }
           return frame.result;
         });
@@ -685,6 +701,7 @@
     current.from = from || 'chat';
     $('convo-title').textContent = (s && s.title) || (s && s.id ? 'Conversation' : 'New chat');
     $('convo-note').textContent = '';
+    renderModelNotice();
     show('convo', started);
     inlineSig = null;
     renderInlineApprovals();
@@ -702,6 +719,7 @@
     var session = current.session;
     var scroll = current.convoScroll;
     current.toEnd = false;
+    renderModelNotice();
     show('convo');
     renderInlineApprovals();
     window.scrollTo(0, scroll);
@@ -2026,7 +2044,9 @@
       watchConversation(current.session.id, false, false, true);
       await loadHistory();
     } catch (e) {
-      $('convo-note').textContent = plainError(e);
+      // The draft stays (cleared only once sent); a stale "connected" ends.
+      if (e.code === 'no_model') { overview.model_connected = false; renderModelNotice(); }
+      $('convo-note').textContent = e.code === 'no_model' ? '' : plainError(e);
     } finally {
       ready();
     }
@@ -2056,7 +2076,8 @@
     overview = {
       folder_projects: folderProjects,
       sessions: page.sessions || [], cursor: page.next_cursor || null, done: !page.next_cursor,
-      running_tasks: glance.running_tasks || [], pending_approvals: glance.pending_approvals || []
+      running_tasks: glance.running_tasks || [], pending_approvals: glance.pending_approvals || [],
+      model_connected: glance.model_connected
     };
     shown = { chat: PAGE, code: PAGE };
     // Fill the open tab's first screen if the first page was mostly the other kind.
@@ -2412,7 +2433,8 @@
         a.appendChild(o);
       });
       if (prevAgent) a.value = prevAgent;
-      if (!p.options.length) $('newcode-note').textContent = 'No project with a folder yet.';
+      if (!a.options.length) $('newcode-note').textContent = 'No coding agent is ready on your computer. Set one up in the AIDaemon app there.';
+      else if (!p.options.length) $('newcode-note').textContent = 'No project with a folder yet.';
     } catch (e) { $('newcode-note').textContent = plainError(e); }
   }
 
@@ -2443,7 +2465,7 @@
       if (current.view !== 'newcode') return;
       if (handwriting) clearAllLines();
       else $('newcode-text').value = '';
-      await openChat({ id: result.session_id, title: text.slice(0, 40) || 'Handwritten session' }, 'code', true);
+      await openChat({ id: result.session_id, title: text.slice(0, 40) || 'Handwritten session', agent: agent }, 'code', true);
     } catch (e) {
       $(current.view === 'convo' ? 'convo-note' : 'newcode-note').textContent = plainError(e);
     } finally {
@@ -2669,8 +2691,10 @@
   function applyGlance(glance) {
     overview.pending_approvals = glance.pending_approvals || [];
     overview.running_tasks = glance.running_tasks || [];
+    overview.model_connected = glance.model_connected;
     renderApprovals(overview);
     renderCode();
+    renderModelNotice();
   }
 
   function startApprovalPolling() {
@@ -2841,7 +2865,11 @@
   async function refreshAll() {
     note('');
     try {
-      if (current.view === 'convo') await loadHistory();
+      if (current.view === 'convo') {
+        // Only while it says no model: has one been connected since?
+        if (overview.model_connected === false) applyGlance((await (await ensureLink()).command({ type: 'get_glance' })).glance || {});
+        await loadHistory();
+      }
       else if (current.view === 'run') await loadRun();
       else if (current.view === 'newcode') await loadNewCodeOptions();
       else if (current.view === 'terminal') await loadTerminals();

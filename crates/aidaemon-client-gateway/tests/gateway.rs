@@ -4799,6 +4799,22 @@ async fn a_model_connection_change_reaches_clients() {
     }
 }
 
+/// A client that never gets a welcome (an e-ink reader) learns from its
+/// glance whether a model is connected.
+#[tokio::test]
+async fn the_glance_says_whether_a_model_is_connected() {
+    let (f, _host) = no_model_fixture().await;
+    let reply = f.post(&[], &command("r-g-1", Command::GetGlance)).await;
+    let ServerFrame::Ack {
+        result: CommandResult::Glance { glance },
+        ..
+    } = reply
+    else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(glance.model_connected, Some(false));
+}
+
 /// Connecting a model takes a shell's standing: a device that may only chat
 /// is refused; one that may control and answer every approval is served.
 #[tokio::test]

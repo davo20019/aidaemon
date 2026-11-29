@@ -8,6 +8,7 @@
         "text": "Posted the report.",
         "turn_id": "b9e1-3"
       },
+      "model_connected": false,
       "pending_approvals": [
         {
           "channel": "telegram",

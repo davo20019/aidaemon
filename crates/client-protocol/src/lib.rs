@@ -4020,6 +4020,11 @@ pub struct Glance {
     pub pending_approvals: Vec<Approval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<LastReply>,
+    /// Whether a model of AIdaemon's own is connected (protocol 1.68), for
+    /// a client that never gets a welcome (an e-ink reader polls this).
+    /// `None`: an older daemon, which always has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_connected: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
