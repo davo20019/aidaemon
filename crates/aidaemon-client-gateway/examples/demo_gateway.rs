@@ -176,10 +176,47 @@ fn marks() -> &'static Marks {
 /// First-run setup, tried with `AIDAEMON_DEMO_SETUP=1` (a model is found
 /// here) or `=none` (none is): `None` once it is done.
 fn demo_setup() -> &'static std::sync::Mutex<Option<aidaemon_client_protocol::SetupState>> {
-    use aidaemon_client_protocol::{Billing, FoundModel, ProviderOption, SetupState, SetupStep};
+    use aidaemon_client_protocol::SetupState;
     static SETUP: OnceLock<std::sync::Mutex<Option<SetupState>>> = OnceLock::new();
     SETUP.get_or_init(|| {
         let mode = std::env::var("AIDAEMON_DEMO_SETUP").unwrap_or_default();
+        std::sync::Mutex::new((!mode.is_empty()).then(|| demo_model_step(mode != "none")))
+    })
+}
+
+/// No model connected, tried with `AIDAEMON_DEMO_NO_MODEL=1` (protocol
+/// 1.68): the daemon starts with none, a send that needs one is refused,
+/// coding agents still answer, and the connect panel's steps connect one.
+fn no_model_mode() -> bool {
+    std::env::var("AIDAEMON_DEMO_NO_MODEL").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Whether the demo has a model now.
+fn model_connected() -> &'static std::sync::atomic::AtomicBool {
+    static CONNECTED: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
+    CONNECTED.get_or_init(|| std::sync::atomic::AtomicBool::new(!no_model_mode()))
+}
+
+/// The connect panel's model step (no-model mode).
+fn demo_model_setup() -> &'static std::sync::Mutex<aidaemon_client_protocol::SetupState> {
+    static STEP: OnceLock<std::sync::Mutex<aidaemon_client_protocol::SetupState>> = OnceLock::new();
+    STEP.get_or_init(|| std::sync::Mutex::new(demo_model_step(true)))
+}
+
+/// Each conversation's model setting, as the daemon keeps it.
+fn demo_session_models() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, aidaemon_client_protocol::SessionModel>,
+> {
+    static MODELS: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, aidaemon_client_protocol::SessionModel>>,
+    > = OnceLock::new();
+    MODELS.get_or_init(Default::default)
+}
+
+/// The model step: every provider and, with `found`, a model found here.
+fn demo_model_step(found: bool) -> aidaemon_client_protocol::SetupState {
+    use aidaemon_client_protocol::{Billing, FoundModel, ProviderOption, SetupState, SetupStep};
+    {
         let provider = |preset: &str, name: &str, billing, needs_key| ProviderOption {
             preset: preset.into(),
             name: name.into(),
@@ -189,9 +226,9 @@ fn demo_setup() -> &'static std::sync::Mutex<Option<aidaemon_client_protocol::Se
             needs_base_url: false,
             model: String::new(),
         };
-        std::sync::Mutex::new((!mode.is_empty()).then(|| SetupState {
+        SetupState {
             step: SetupStep::Model,
-            found: if mode == "none" {
+            found: if !found {
                 Vec::new()
             } else {
                 vec![FoundModel {
@@ -228,8 +265,8 @@ fn demo_setup() -> &'static std::sync::Mutex<Option<aidaemon_client_protocol::Se
                 provider("llamacpp", "llama.cpp (local)", Billing::Local, false),
             ],
             ..SetupState::default()
-        }))
-    })
+        }
+    }
 }
 
 fn demo_channel_step() -> aidaemon_client_protocol::SetupState {
@@ -254,6 +291,121 @@ fn demo_channel_step() -> aidaemon_client_protocol::SetupState {
 
 #[async_trait]
 impl ClientHost for Host {
+    fn model_connected(&self) -> bool {
+        model_connected().load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn model_setup_step(
+        &self,
+        action: aidaemon_client_protocol::SetupAction,
+    ) -> Result<aidaemon_client_protocol::SetupState, String> {
+        use aidaemon_client_protocol::{SetupAction, SetupState, SetupStep};
+        let model = "OpenAI (ChatGPT subscription) · gpt-synthetic";
+        match action {
+            SetupAction::Detect => Ok(demo_model_setup().lock().unwrap().clone()),
+            // A key or a local server "checks out": its models to pick from.
+            SetupAction::CheckKey { provider, .. } => {
+                let mut state = demo_model_setup().lock().unwrap();
+                state.checked = Some(aidaemon_client_protocol::CheckedKey {
+                    preset: provider.preset,
+                    models: vec!["synthetic-small:4b".into(), "synthetic-large:70b".into()],
+                    suggested: Some("synthetic-large:70b".into()),
+                });
+                Ok(state.clone())
+            }
+            // It passes its test and applies at once, as the daemon's does.
+            SetupAction::UseFound { .. } | SetupAction::ConnectModel { .. } => {
+                model_connected().store(true, std::sync::atomic::Ordering::SeqCst);
+                if let Some(gateway) = GATEWAY.get() {
+                    gateway.model_connection_changed(true);
+                }
+                *demo_model_setup().lock().unwrap() = demo_model_step(true);
+                Ok(SetupState {
+                    step: SetupStep::Done,
+                    model: Some(model.into()),
+                    ..SetupState::default()
+                })
+            }
+            SetupAction::ConnectChannel { .. } | SetupAction::SkipChannel | SetupAction::Finish => {
+                Err("Connecting a chat is part of setup, not of connecting a model".into())
+            }
+            _ => Err("The demo signs in nowhere: use the model found, or a key".into()),
+        }
+    }
+
+    async fn model_options(&self) -> anyhow::Result<aidaemon_client_protocol::ModelOptions> {
+        use aidaemon_client_protocol::{AgentOption, Billing, ModelOption, ModelProvider};
+        if !no_model_mode() {
+            return Ok(Default::default());
+        }
+        let agent = |id: &str, name: &str, mark: &str| AgentOption {
+            id: id.into(),
+            name: name.into(),
+            mark: Some(mark.into()),
+        };
+        let providers = if self.model_connected() {
+            vec![ModelProvider {
+                id: "main".into(),
+                name: "ChatGPT".into(),
+                billing: Billing::Plan,
+                models: vec![ModelOption {
+                    id: "gpt-synthetic".into(),
+                    efforts: Vec::new(),
+                }],
+            }]
+        } else {
+            Vec::new()
+        };
+        Ok(aidaemon_client_protocol::ModelOptions {
+            providers,
+            agents: vec![
+                agent("claude", "Claude Code", "anthropic"),
+                agent("codex", "Codex", "openai"),
+            ],
+        })
+    }
+
+    async fn session_model(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<aidaemon_client_protocol::SessionModel> {
+        Ok(demo_session_models()
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| aidaemon_client_protocol::SessionModel {
+                session_id: session_id.into(),
+                ..Default::default()
+            }))
+    }
+
+    async fn set_session_model(
+        &self,
+        session_id: &str,
+        model: Option<aidaemon_client_protocol::ModelChoice>,
+        effort: Option<aidaemon_client_protocol::Effort>,
+    ) -> Result<aidaemon_client_protocol::SessionModel, String> {
+        let mut models = demo_session_models().lock().unwrap();
+        let entry = models.entry(session_id.to_string()).or_insert_with(|| {
+            aidaemon_client_protocol::SessionModel {
+                session_id: session_id.into(),
+                ..Default::default()
+            }
+        });
+        if let Some(model) = model {
+            entry.model = model;
+        }
+        if let Some(effort) = effort {
+            entry.effort = effort;
+        }
+        Ok(entry.clone())
+    }
+
+    async fn set_session_project(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn setup(&self) -> Option<aidaemon_client_protocol::SetupState> {
         demo_setup().lock().unwrap().clone()
     }
