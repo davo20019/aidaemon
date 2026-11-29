@@ -24,6 +24,7 @@ ALWAYS = [
     ".github/workflows/ci.yml",
     ".github/actions",
     "scripts/ci-app-inputs.py",
+    "scripts/ci-nsh-pin.py",
 ]
 
 

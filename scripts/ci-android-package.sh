@@ -24,6 +24,8 @@ version="${APP_VERSION%%-*}"
 export AIDAEMON_APP_VERSION="$version" AIDAEMON_APP_BUILD="$build"
 
 nsh component add android
+# Cargo.toml's nsh pin, for the workspace nsh package generates.
+python3 "$root/scripts/ci-nsh-pin.py"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
 keystore="$RUNNER_TEMP/release.jks"
 trap 'rm -f "$keystore" "$RUNNER_TEMP/play.json"' EXIT

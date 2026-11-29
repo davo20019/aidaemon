@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Terminal latency:** keystrokes and their echo go at once (Nagle off on the gateway and the app's local bridge).
 - **Attaching to a terminal redraws its screen and scrollback** as the daemon holds them, instead of replaying recent output.
 - **Terminals use JetBrains Mono NL** with box drawing and symbols, on Android too.
+- **The app builds on upstream nsh at a pinned commit** (0.7.2 plus merged fixes incl. #3631, #3633, #3635, #3637, #3640, #3643) until nsh 0.7.3.
 
 ### Security
 

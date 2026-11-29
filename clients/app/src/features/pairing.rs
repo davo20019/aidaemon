@@ -333,12 +333,12 @@ fn in_terminal() -> bool {
 /// The system's share sheet with the pairing link, to send it to the
 /// owner's phone (Messages, mail, AirDrop, a chat app).
 fn send_to_phone(link: String) {
-    let request = nsh_core::share::ShareRequest::new()
+    let request = nsh_extra::share::ShareRequest::new()
         .title("Pair your phone with AIDaemon")
         .text("Open this on your phone to pair it with AIDaemon:")
         .url(link);
     spawn(async move {
-        if let Err(why) = share(request).await {
+        if let Err(why) = nsh_extra::share::show(request).await {
             log::warn!("could not share the pairing link: {why:?}");
         }
     });

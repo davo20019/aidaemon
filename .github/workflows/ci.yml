@@ -842,6 +842,7 @@ jobs:
           CC_wasm32_unknown_unknown: clang-18
           AR_wasm32_unknown_unknown: llvm-ar-18
         run: |
+          python3 ../../scripts/ci-nsh-pin.py  # the nsh pin, for .nsh/rust
           nsh package --target web
           test -f .nsh/out/AIdaemon/index.html
 
@@ -897,6 +898,7 @@ jobs:
           set -euo pipefail
           # The runner's SDK carries several NDKs; take its newest.
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          python3 ../../scripts/ci-nsh-pin.py  # the nsh pin, for .nsh/rust
           nsh package --target android --abi arm64-v8a
           ls -l .nsh/out/*.apk
 
@@ -935,6 +937,7 @@ jobs:
         working-directory: clients/app
         run: |
           set -euo pipefail
+          python3 ../../scripts/ci-nsh-pin.py  # the nsh pin, for .nsh/rust
           nsh package --target ios-simulator
           ls -d .nsh/out/*.app
 

@@ -14,7 +14,7 @@ name = "aidaemon-app"
 path = "src/main.rs"
 
 [dependencies]
-nsh-extra = { version = "0.7.2", features = ["speech"] }
+nsh-extra = { version = "0.7.2", features = ["share", "speech"] }
 nsh-core = "0.7.2"
 nsh-base = "0.7.2"
 env_logger = "0.11"
@@ -68,3 +68,31 @@ nsh-platform-windows = { version = "0.7.2", default-features = false, features =
 
 [build-dependencies]
 serde_json = "1"
+
+# nsh 0.7.2 plus the merged upstream fixes the app needs (#3631, #3633,
+# #3635, #3637, #3640, #3643; the Terminal's `send_composing`), until nsh
+# 0.7.3 is on crates.io: then this table goes. Keep it the manifest's last
+# table: `nsh package` builds through a workspace of its own (`.nsh/rust`)
+# that ignores it, so CI copies it into `.cargo/config.toml` first
+# (`scripts/ci-nsh-pin.py`). A local `.cargo/config.toml` `[patch.crates-io]`
+# (a checkout by path) takes precedence over this one.
+[patch.crates-io]
+nsh-base             = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-core             = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-dev              = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-engine           = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-extra            = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-i18n             = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-js               = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-macros           = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-package          = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-platform-android = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-platform-apple   = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-platform-ios     = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-platform-linux   = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-platform-macos   = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-platform-tui     = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-testing          = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-tui-host         = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }
+nsh-updater          = { git = "https://github.com/longbridge/nsh", rev = "59ff16721bfaf1addce648f81072b7eee21833d8" }

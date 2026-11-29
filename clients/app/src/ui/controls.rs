@@ -1979,8 +1979,14 @@ fn image_host(src: &str) -> String {
 
 /// An image in a reply's Markdown (`render_image`). One from another site
 /// shows as a placeholder naming that site until the owner loads it; a
-/// terminal shows its words.
-pub fn markdown_image(shown: &nsh_base::text_view::Image) -> View {
+/// terminal shows its words. The link around it (the context) is the
+/// TextView's to report.
+pub fn markdown_image(
+    InContext(shown, _): &InContext<
+        nsh_base::text_view::Image,
+        nsh_base::text_view::TextViewImageContext,
+    >,
+) -> View {
     let src = shown.src.clone();
     let alt = if shown.alt.trim().is_empty() {
         "Image".to_owned()

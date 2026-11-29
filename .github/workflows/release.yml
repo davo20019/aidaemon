@@ -417,6 +417,7 @@ jobs:
           AR_wasm32_unknown_unknown: llvm-ar-18
         run: |
           nsh --version
+          python3 ../../scripts/ci-nsh-pin.py  # the nsh pin, for .nsh/rust
           nsh package --target web
 
       - name: Package
@@ -605,6 +606,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           version="${version%%-*}"
           export AIDAEMON_APP_VERSION="$version" AIDAEMON_APP_BUILD="$GITHUB_RUN_NUMBER"
+          python3 ../../scripts/ci-nsh-pin.py  # the nsh pin, for .nsh/rust
           nsh package --target ios --sign "$IOS_SIGN_IDENTITY" --profile "$IOS_PROFILE" \
             --app-version "$version" --build "$GITHUB_RUN_NUMBER"
 
