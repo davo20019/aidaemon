@@ -995,6 +995,7 @@ mod tests {
             latest_seq: 0,
             setup: None,
             model_connected,
+            may_connect_model: None,
         }
     }
 

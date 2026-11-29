@@ -128,6 +128,13 @@ pub enum ServerFrame {
         /// `None`: an older daemon, which always has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_connected: Option<bool>,
+        /// Whether this device may connect a model (`model_setup`, protocol
+        /// 1.68): only one that may use a shell here may. As the device
+        /// stood when the socket opened; a lowered standing closes the
+        /// socket, so the next welcome says it. `None`: an older daemon, or
+        /// not known; the client learns it from a refused step.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_connect_model: Option<bool>,
     },
     /// Everything a client needs when it cannot resume: drop the cache and
     /// start from this state. Events after `seq` follow.

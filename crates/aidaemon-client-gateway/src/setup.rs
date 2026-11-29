@@ -396,6 +396,7 @@ async fn run_socket(
             latest_seq: 0,
             setup: Some(gateway.host.state(local).await),
             model_connected: None,
+            may_connect_model: None,
         },
     )
     .await?;

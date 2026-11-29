@@ -7469,6 +7469,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "may_connect_model": {
+              "description": "Whether this device may connect a model (`model_setup`, protocol\n1.68): only one that may use a shell here may. As the device\nstood when the socket opened; a lowered standing closes the\nsocket, so the next welcome says it. `None`: an older daemon, or\nnot known; the client learns it from a refused step.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "model_connected": {
               "description": "Whether a model of AIdaemon's own is connected (protocol 1.68).\n`None`: an older daemon, which always has one.",
               "type": [

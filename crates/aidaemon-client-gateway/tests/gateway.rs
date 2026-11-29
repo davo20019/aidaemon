@@ -4853,6 +4853,97 @@ async fn model_setup_needs_a_shell_s_standing() {
     );
 }
 
+/// The welcome on a socket opened with `token`, and the socket.
+async fn welcome_with(f: &Fixture, token: &str) -> (Socket, ServerFrame) {
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{}/client/v1/ws", f.url))
+        .await
+        .unwrap();
+    let hello = ClientFrame::Hello {
+        version: ProtocolVersion::CURRENT,
+        client: ClientInfo {
+            kind: ClientKind::Web,
+            name: "web".into(),
+            version: None,
+            device: None,
+        },
+        capabilities: Vec::new(),
+        resume_from: None,
+        token: Some(token.to_string()),
+    };
+    socket
+        .send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let welcome = next(&mut socket).await;
+    (socket, welcome)
+}
+
+fn may_connect_model(welcome: &ServerFrame) -> Option<bool> {
+    let ServerFrame::Welcome {
+        may_connect_model, ..
+    } = welcome
+    else {
+        panic!("welcome first: {welcome:?}");
+    };
+    *may_connect_model
+}
+
+/// The welcome tells each device whether it may connect a model, by the
+/// standing `model_setup` asks; a standing lowered closes the socket and
+/// the next welcome says so.
+#[tokio::test]
+async fn the_welcome_says_whether_a_device_may_connect_a_model() {
+    let (f, _host) = no_model_fixture().await;
+    let (_own, welcome) = welcome_with(&f, &f.token).await;
+    assert_eq!(
+        may_connect_model(&welcome),
+        Some(true),
+        "the owner's computer"
+    );
+
+    let phone = f.pair(vec![Scope::Observe, Scope::Chat]).await;
+    let grant: AccessGrant = f.sign_in(&phone).await.json().await.unwrap();
+    let (_phone, welcome) = welcome_with(&f, &grant.access_token).await;
+    assert_eq!(
+        may_connect_model(&welcome),
+        Some(false),
+        "a chat-only phone"
+    );
+
+    let laptop = f
+        .pair(vec![
+            Scope::Observe,
+            Scope::Chat,
+            Scope::Control,
+            Scope::Approve,
+        ])
+        .await;
+    let grant: AccessGrant = f.sign_in(&laptop).await.json().await.unwrap();
+    let (mut socket, welcome) = welcome_with(&f, &grant.access_token).await;
+    assert_eq!(
+        may_connect_model(&welcome),
+        Some(true),
+        "a shell's standing"
+    );
+
+    assert!(
+        f.gateway
+            .pairing()
+            .set_scopes(&laptop.device_id, &[Scope::Observe, Scope::Chat])
+            .await
+            .unwrap()
+    );
+    loop {
+        if let ServerFrame::Error { error, .. } = next(&mut socket).await {
+            assert_eq!(error.code, ErrorCode::Unauthorized);
+            break;
+        }
+    }
+    let grant: AccessGrant = f.sign_in(&laptop).await.json().await.unwrap();
+    let (_socket, welcome) = welcome_with(&f, &grant.access_token).await;
+    assert_eq!(may_connect_model(&welcome), Some(false), "after lowering");
+}
+
 /// First-run codes as a test runs them: fast, with each shown code kept.
 fn first_run_codes(
     setup_done: Arc<std::sync::atomic::AtomicBool>,

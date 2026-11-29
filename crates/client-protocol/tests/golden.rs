@@ -920,6 +920,7 @@ fn server_samples() -> Vec<ServerFrame> {
             latest_seq: 42,
             setup: Some(setup_state()),
             model_connected: Some(false),
+            may_connect_model: Some(false),
         },
         ServerFrame::Snapshot {
             seq: 42,

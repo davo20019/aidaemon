@@ -1181,9 +1181,10 @@ async fn run_socket(
     let wants_surfaces = capabilities.contains(&Capability::Surfaces)
         && gateway.surface_desk().is_some()
         && gateway.pairing.may_now(&caller.principal, Scope::Control);
-    let wants_shells = capabilities.contains(&Capability::Shells)
-        && gateway.shell_desk().is_some()
-        && gateway.pairing.may_shell_now(&caller.principal);
+    // The same standing serves a shell and connecting a model.
+    let may_shell = gateway.pairing.may_shell_now(&caller.principal);
+    let wants_shells =
+        capabilities.contains(&Capability::Shells) && gateway.shell_desk().is_some() && may_shell;
     // The owner's own terminals only to an app that knows them: an older
     // one would take one for a conversation's.
     let wants_terminals = wants_shells && capabilities.contains(&Capability::Terminals);
@@ -1200,6 +1201,10 @@ async fn run_socket(
             latest_seq: latest,
             setup: gateway.setup().await,
             model_connected: Some(gateway.model_connected()),
+            // `model_setup` asks Chat, then a shell's standing.
+            may_connect_model: Some(
+                may_shell && gateway.pairing.may_now(&caller.principal, Scope::Chat),
+            ),
         },
     )
     .await?;

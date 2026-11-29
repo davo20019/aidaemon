@@ -1,5 +1,6 @@
 {
   "latest_seq": 42,
+  "may_connect_model": false,
   "model_connected": false,
   "owner": {
     "name": "Alice Rivera"

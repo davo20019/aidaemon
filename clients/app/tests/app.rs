@@ -3116,6 +3116,39 @@ fn composer_shows_connect_panel_when_model_is_needed() -> Result<(), String> {
     Ok(())
 }
 
+/// A device the daemon says may not connect a model sees who may, and no
+/// button to press, before pressing anything.
+#[test]
+fn a_device_that_may_not_connect_a_model_is_told_up_front() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before = sent("model_setup");
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"welcome","version":{"major":1,"minor":68},"owner":{},"latest_seq":0,"model_connected":false,"may_connect_model":false}"#,
+        ),
+    ]);
+    app.wait_for("AIDaemon needs a model to answer here.")?;
+    app.wait_for(
+        "The owner connects a model from their computer, or from a phone that may answer every \
+         approval.",
+    )?;
+    settle(&mut app)?;
+    if app.shows("Connect a model") {
+        return Err("a device that may not connect a model is offered the button".into());
+    }
+    if sent("model_setup") != before {
+        return Err("a model step went to the daemon".into());
+    }
+    // The next welcome (a device let connect one) resets it.
+    feed([frame(NO_MODEL_WELCOME)]);
+    app.wait_for("Connect a model")?;
+    feed([frame(MODEL_CONNECTED)]);
+    Ok(())
+}
+
 #[test]
 fn panel_goes_away_when_model_connects() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());

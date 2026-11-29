@@ -562,8 +562,9 @@ pub struct Client {
     model_setup_request: Option<String>,
     /// Why the last model step was refused.
     pub model_setup_error: Option<String>,
-    /// The daemon refused this device a model step for its standing (only a
-    /// device that may answer every approval connects a model).
+    /// This device may not connect a model for its standing (only a device
+    /// that may answer every approval does): from the welcome, or from a
+    /// refused model step.
     model_setup_forbidden: bool,
     /// A message the daemon refused because no model is connected: the
     /// composer takes it back ([`Client::take_refused_draft`]).
@@ -785,8 +786,16 @@ impl Client {
         {
             self.refreshing.remove(request_id);
         }
-        if let ServerFrame::Welcome { version, .. } = &frame {
+        if let ServerFrame::Welcome {
+            version,
+            may_connect_model,
+            ..
+        } = &frame
+        {
             self.daemon_version = Some(*version);
+            // The daemon says up front whether this device may connect a
+            // model; an older one does not, and a refused step tells.
+            self.model_setup_forbidden = *may_connect_model == Some(false);
         }
         if self.live_answer(&frame, &mut effects) {
             return effects;
@@ -5984,7 +5993,60 @@ mod tests {
             latest_seq: 0,
             setup: None,
             model_connected: Some(false),
+            may_connect_model: None,
         })
+    }
+
+    fn welcome_may_connect(may_connect_model: Option<bool>) -> Update {
+        Update::Frame(ServerFrame::Welcome {
+            version: aidaemon_client_protocol::ProtocolVersion::CURRENT,
+            server_capabilities: Vec::new(),
+            owner: Default::default(),
+            latest_seq: 0,
+            setup: None,
+            model_connected: Some(false),
+            may_connect_model,
+        })
+    }
+
+    /// The welcome says whether this device may connect a model, before any
+    /// press; an older daemon's says nothing and the device is let try.
+    #[test]
+    fn the_welcome_says_whether_this_device_may_connect_a_model() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.update(welcome_may_connect(Some(false)), &cx(None));
+        assert!(client.model_setup_forbidden());
+
+        // Its standing raised: the next socket's welcome says so.
+        client.update(welcome_may_connect(Some(true)), &cx(None));
+        assert!(!client.model_setup_forbidden());
+
+        client.update(welcome_may_connect(Some(false)), &cx(None));
+        client.update(welcome_may_connect(None), &cx(None));
+        assert!(!client.model_setup_forbidden(), "an older daemon: unknown");
+    }
+
+    /// A welcome that let the device try still gives way to a refused step.
+    #[test]
+    fn a_refused_step_still_forbids_after_a_welcome_that_allowed() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.update(welcome_may_connect(Some(true)), &cx(None));
+        client.take_outgoing();
+        client.model_setup_step(SetupAction::Detect);
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        client.update(
+            Update::Frame(ServerFrame::Error {
+                request_id: Some(id),
+                error: aidaemon_client_protocol::ProtocolError::new(
+                    ErrorCode::Forbidden,
+                    "Only a device that may answer every approval may connect a model",
+                ),
+            }),
+            &cx(None),
+        );
+        assert!(client.model_setup_forbidden());
     }
 
     fn refused(id: &str) -> Update {

@@ -63,7 +63,8 @@ its pairing link approves itself (use `/client/v1/next/#offer=…`). With
 `AIDAEMON_DEMO_SETUP=1` it starts in first-run setup with a model found
 (`=none`: with none), so the setup screens can be tried with no real key.
 With `AIDAEMON_DEMO_NO_MODEL=1` it runs as a new daemon with no model
-(protocol 1.68): the welcome says `model_connected: false`, setup is done,
+(protocol 1.68): the welcome says `model_connected: false` (and
+`may_connect_model: true`: its paired device may), setup is done,
 `list_models` offers no providers and two ready coding agents (Claude Code,
 Codex), a send that needs the model is refused with `no_model`, one to a
 conversation set to a coding agent gets the usual reply, and the connect
