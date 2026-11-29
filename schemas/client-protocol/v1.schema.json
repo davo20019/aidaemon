@@ -8882,6 +8882,33 @@
             "reason"
           ],
           "type": "object"
+        },
+        {
+          "description": "The shell's size in cells (protocol 1.68): sent once it is ready and\nwhenever it changes. A shell has one size, the screen typed on last;\na screen of another size draws the shell's cells scaled to fit, so\nthe program's lines keep their layout on every screen.",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "size",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
         }
       ]
     },

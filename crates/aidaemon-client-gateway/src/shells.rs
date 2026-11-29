@@ -100,6 +100,9 @@ pub struct ShellDesk {
     /// Tells a socket it holds its shell's size again (shell id, socket),
     /// so its screen is drawn again at that size.
     handed: broadcast::Sender<(String, u64)>,
+    /// A shell's size changed (its id): every screen on it is told, so one
+    /// of another size draws its cells scaled to fit.
+    resized: broadcast::Sender<String>,
     /// Numbers the sockets, for [`Self::sized_by`].
     sockets: std::sync::atomic::AtomicU64,
 }
@@ -142,6 +145,7 @@ impl ShellDesk {
             sized_by: Mutex::new(HashMap::new()),
             screens: Mutex::new(HashMap::new()),
             handed: broadcast::channel(16).0,
+            resized: broadcast::channel(64).0,
             sockets: std::sync::atomic::AtomicU64::new(0),
             readers: Mutex::new(HashMap::new()),
         })
@@ -270,8 +274,13 @@ impl ShellDesk {
             .registry
             .get(&id)
             .ok_or_else(|| refusal(ShellError::NotFound))?;
+        let before = (shell.cols, shell.rows);
         let _ = self.registry.resize(&id, cols, rows);
         let shell = self.registry.get(&id).unwrap_or(shell);
+        // The screens already on it draw it at its new size.
+        if (shell.cols, shell.rows) != before {
+            let _ = self.resized.send(id.to_string());
+        }
         Ok(self.opened(principal, shell, "Shell attached from an app"))
     }
 
@@ -422,7 +431,11 @@ impl ShellDesk {
         let now = |d: &Self| d.registry.get(id).map(|i| (i.cols, i.rows));
         let before = now(self);
         let _ = self.registry.resize(id, size.0, size.1);
-        now(self) != before
+        let changed = now(self) != before;
+        if changed {
+            let _ = self.resized.send(id.to_string());
+        }
+        changed
     }
 
     /// Note socket `socket`'s screen size on shell `id`; `held` moves it
@@ -467,6 +480,7 @@ impl ShellDesk {
                 sized_by.insert(id.to_string(), other);
                 drop(sized_by);
                 let _ = self.registry.resize(id, size.0, size.1);
+                let _ = self.resized.send(id.to_string());
                 let _ = self.handed.send((id.to_string(), other));
             }
             None => {
@@ -597,6 +611,30 @@ async fn run_shell(
     close_with(&mut socket, pumped?).await
 }
 
+/// Tell the socket shell `id`'s size when it is not the one it was told.
+async fn tell_size(
+    desk: &ShellDesk,
+    socket: &mut WebSocket,
+    id: &ShellId,
+    told: &mut Option<(u16, u16)>,
+) -> anyhow::Result<()> {
+    let Some(size) = desk.registry.get(id).map(|i| (i.cols, i.rows)) else {
+        return Ok(());
+    };
+    if *told != Some(size) {
+        *told = Some(size);
+        send(
+            socket,
+            &ShellServerMessage::Size {
+                cols: size.0,
+                rows: size.1,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// The shell's output to the socket and the owner's typing to the shell,
 /// until one side goes. Returns why it ended.
 async fn pump(
@@ -615,6 +653,9 @@ async fn pump(
     lock(&desk.sized_by).insert(id.to_string(), me);
     desk.seen(id, me, mine, true);
     let mut handed = desk.handed.subscribe();
+    let mut resized_rx = desk.resized.subscribe();
+    // The shell's size as this screen was last told it.
+    let mut told: Option<(u16, u16)> = None;
     let mut changes = desk.registry.subscribe();
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = Instant::now();
@@ -639,6 +680,7 @@ async fn pump(
             )
             .await?;
         }
+        tell_size(desk, socket, id, &mut told).await?;
         if !ended_sent && let Some(info) = desk.registry.get(id).filter(|i| !i.running()) {
             ended_sent = true;
             send(
@@ -672,6 +714,15 @@ async fn pump(
                     Err(broadcast::error::RecvError::Closed) => {
                         return Ok("The shell was closed");
                     }
+                },
+                shell = resized_rx.recv() => match shell {
+                    Ok(shell) if shell == id.as_str() => {
+                        tell_size(desk, socket, id, &mut told).await?;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        tell_size(desk, socket, id, &mut told).await?;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok("The daemon stopped"),
                 },
                 back = handed.recv() => match back {
                     // The size came back to this screen: draw it again.

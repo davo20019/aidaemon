@@ -26,6 +26,9 @@ pub enum ShellEvent {
     Ended(Option<u32>),
     /// The socket closed, and why.
     Closed(String),
+    /// The shell's size in cells, columns then rows (protocol 1.68): a
+    /// terminal of another size draws the shell's cells scaled to fit.
+    Size(u16, u16),
 }
 
 fn text(message: &ShellClientMessage) -> String {
@@ -60,6 +63,7 @@ pub fn read(message: &str) -> Option<ShellEvent> {
             ShellServerMessage::Reset => ShellEvent::Reset,
             ShellServerMessage::Ended { exit_code } => ShellEvent::Ended(exit_code),
             ShellServerMessage::Closed { reason } => ShellEvent::Closed(reason),
+            ShellServerMessage::Size { cols, rows } => ShellEvent::Size(cols, rows),
             ShellServerMessage::Unknown => return None,
         },
     )
@@ -116,6 +120,10 @@ mod tests {
             Some(ShellEvent::Output("$ ".into()))
         );
         assert_eq!(read(r#"{"type":"ended"}"#), Some(ShellEvent::Ended(None)));
+        assert_eq!(
+            read(r#"{"type":"size","cols":50,"rows":30}"#),
+            Some(ShellEvent::Size(50, 30))
+        );
         assert_eq!(read(r#"{"type":"later_kind"}"#), None);
         assert!(input("ls\r").contains(r#""data":"ls\r""#));
         assert_eq!(resize(80, 24), r#"{"type":"resize","cols":80,"rows":24}"#);

@@ -419,6 +419,7 @@ pub fn page(store: Store) -> View {
         wrote,
         ended,
         dropped,
+        shell,
         reattach,
         on_event,
     } = live;
@@ -551,6 +552,7 @@ pub fn page(store: Store) -> View {
         .child(ui::interactive_terminal(
             term,
             wrote,
+            shell,
             move |event: &TerminalEvent| on_event(event),
             "Terminal",
         ))
