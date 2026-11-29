@@ -704,6 +704,8 @@ pub struct ClientGateway {
     pub(crate) views: Arc<ViewTargets>,
     /// Requests being handled now, so a retry waits for the first answer.
     in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// `client_log` lines each device wrote this minute.
+    client_logs: ClientLogBudget,
     pub(crate) files: Option<Arc<files::FileStore>>,
     /// Live surfaces, once the daemon attaches its registry.
     pub(crate) surfaces: std::sync::OnceLock<Arc<surfaces::SurfaceDesk>>,
@@ -856,6 +858,7 @@ impl ClientGateway {
             token_file: deps.token_file,
             views: Arc::default(),
             in_flight: Mutex::default(),
+            client_logs: ClientLogBudget::default(),
             files: deps.files,
             surfaces: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
@@ -934,6 +937,25 @@ impl ClientGateway {
         let desk = shells::ShellDesk::new(registry);
         if self.shells.set(desk.clone()).is_ok() {
             desk.spawn_pump(self.publisher.clone());
+            // An unpaired reader's terminals close with it, however it was
+            // unpaired (an app, the CLI).
+            let pairing = self.pairing.clone();
+            let weak = Arc::downgrade(&desk);
+            let mut seen = pairing.revocations_seen();
+            tokio::spawn(async move {
+                while seen.changed().await.is_ok() {
+                    let Some(desk) = weak.upgrade() else { return };
+                    desk.close_lost(|p| pairing.may_use_terminals_now(p));
+                }
+            });
+        }
+    }
+
+    /// Close the terminals readers opened that they may no longer use,
+    /// after a change to a device's access.
+    fn close_lost_terminals(&self) {
+        if let Some(desk) = self.shells.get() {
+            desk.close_lost(|p| self.pairing.may_use_terminals_now(p));
         }
     }
 
@@ -1484,7 +1506,9 @@ impl ClientGateway {
                 marked_from,
             } => self.upload(name, mime, data, marked_from),
             Command::ClientLog { lines } => {
-                client_log(caller.principal.device_id.as_deref(), &lines)
+                let device = caller.principal.device_id.as_deref();
+                self.client_logs.take(device, lines.len())?;
+                client_log(device, &lines)
             }
             Command::ForgetMemory { memory_id } => match self.host.forget(&memory_id).await {
                 Ok(true) => Ok(CommandResult::Forgotten { memory_id }),
@@ -1875,6 +1899,7 @@ impl ClientGateway {
                 if !self.pairing.set_scopes(&device_id, &scopes).await? {
                     return Err(ProtocolError::new(ErrorCode::NotFound, "No such device"));
                 }
+                self.close_lost_terminals();
                 self.devices_for(caller).await
             }
             Command::PairEinkDevice { code } => {
@@ -1884,7 +1909,9 @@ impl ClientGateway {
             }
             Command::SetEinkAccess { device_id, level } => {
                 eink::may_pair(&caller.principal)?;
-                self.set_eink_access(device_id, level).await
+                let changed = self.set_eink_access(device_id, level).await;
+                self.close_lost_terminals();
+                changed
             }
             Command::RevokeDevice { device_id } => {
                 eink::may_revoke(&caller.principal, &device_id)?;
@@ -1892,6 +1919,7 @@ impl ClientGateway {
                 if !self.pairing.revoke(&device_id).await? {
                     return Err(ProtocolError::new(ErrorCode::NotFound, "No such device"));
                 }
+                self.close_lost_terminals();
                 self.devices_for(caller).await
             }
             Command::ListSurfaces => Ok(CommandResult::Surfaces {
@@ -1989,12 +2017,21 @@ impl ClientGateway {
             }
             Command::SetEinkTerminal { device_id, allowed } => {
                 eink::may_pair(&caller.principal)?;
+                // Letting a reader type into the owner's shells is for a
+                // device that may use a shell itself; stopping it is not.
+                if allowed && !self.pairing.may_shell_now(&caller.principal) {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Forbidden,
+                        "Allow terminals from a device that may use a shell itself",
+                    ));
+                }
                 if !self.pairing.set_eink_terminal(&device_id, allowed).await? {
                     return Err(ProtocolError::new(
                         ErrorCode::NotFound,
                         "No such e-ink device",
                     ));
                 }
+                self.close_lost_terminals();
                 self.devices_for(caller).await
             }
             Command::GetTerminalOptions => {
@@ -3290,9 +3327,42 @@ fn terminal_folder(asked: Option<&str>) -> Result<PathBuf, ProtocolError> {
     Ok(folder)
 }
 
+/// Lines one device may write with `client_log` in a minute: plenty for a
+/// page's debug log, too few for a device to roll the daemon's log over and
+/// push out what it did (the log rotates by size).
+const CLIENT_LOG_LINES_PER_MINUTE: usize = 600;
+
+/// How many `client_log` lines each device wrote in the current minute.
+#[derive(Default)]
+struct ClientLogBudget {
+    used: Mutex<HashMap<String, (std::time::Instant, usize)>>,
+}
+
+impl ClientLogBudget {
+    /// Count `lines` against `device`'s minute, or refuse them all.
+    fn take(&self, device: Option<&str>, lines: usize) -> Result<(), ProtocolError> {
+        let now = std::time::Instant::now();
+        let mut used = self.used.lock().unwrap_or_else(|p| p.into_inner());
+        used.retain(|_, (since, _)| now.duration_since(*since) < Duration::from_secs(60));
+        let (_, count) = used
+            .entry(device.unwrap_or("owner").to_string())
+            .or_insert((now, 0));
+        if count.saturating_add(lines) > CLIENT_LOG_LINES_PER_MINUTE {
+            return Err(ProtocolError::new(
+                ErrorCode::RateLimited,
+                format!("At most {CLIENT_LOG_LINES_PER_MINUTE} log lines a minute"),
+            ));
+        }
+        *count += lines;
+        Ok(())
+    }
+}
+
 /// `client_log`: a client's lines about itself, written to the daemon's log
 /// under its device (and nowhere else: no agent reads them, nothing runs).
-/// Control characters are dropped so a line cannot forge another.
+/// Control characters are dropped and each line is written quoted and
+/// escaped (`{:?}`: line separators, bidi overrides), so a line cannot
+/// forge another or a field such as `device=`.
 fn client_log(device: Option<&str>, lines: &[String]) -> Result<CommandResult, ProtocolError> {
     use aidaemon_client_protocol::{CLIENT_LOG_MAX_LINE, CLIENT_LOG_MAX_LINES};
     if lines.len() > CLIENT_LOG_MAX_LINES {
@@ -3310,7 +3380,7 @@ fn client_log(device: Option<&str>, lines: &[String]) -> Result<CommandResult, P
     let device = device.unwrap_or("owner");
     for line in lines {
         let clean: String = line.chars().filter(|c| !c.is_control()).collect();
-        info!(target: "aidaemon_client_gateway::client_log", device, "{clean}");
+        info!(target: "aidaemon_client_gateway::client_log", device, "{clean:?}");
     }
     Ok(CommandResult::Logged {
         lines: u32::try_from(lines.len()).unwrap_or(u32::MAX),
@@ -3321,6 +3391,19 @@ fn client_log(device: Option<&str>, lines: &[String]) -> Result<CommandResult, P
 mod client_log_tests {
     use super::*;
     use aidaemon_client_protocol::{CLIENT_LOG_MAX_LINE, CLIENT_LOG_MAX_LINES};
+
+    #[test]
+    fn a_device_writes_a_minutes_lines_at_most() {
+        let budget = ClientLogBudget::default();
+        let reader = Some("dv-synthetic-reader");
+        for _ in 0..CLIENT_LOG_LINES_PER_MINUTE / CLIENT_LOG_MAX_LINES {
+            budget.take(reader, CLIENT_LOG_MAX_LINES).unwrap();
+        }
+        let refused = budget.take(reader, 1).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::RateLimited);
+        // Another device has its own minute.
+        budget.take(Some("dv-synthetic-phone"), 1).unwrap();
+    }
 
     #[test]
     fn writes_lines_within_limits_and_refuses_more() {

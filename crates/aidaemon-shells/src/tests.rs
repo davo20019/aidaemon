@@ -332,6 +332,71 @@ fn shells_turned_off_open_nothing() {
     );
 }
 
+/// `[shells] enabled = false` keeps apps from shells, not the terminal
+/// bridge from its own terminals; both stay within `max_shells`.
+#[cfg(unix)]
+#[test]
+fn the_bridge_opens_terminals_with_app_shells_off() {
+    let folder = tempfile::tempdir().unwrap();
+    let shells = ShellRegistry::new(ShellsConfig {
+        enabled: false,
+        max_shells: 1,
+        ..ShellsConfig::default()
+    });
+    let spec = || TerminalSpec {
+        folder: folder.path().to_path_buf(),
+        shell: None,
+        launch: None,
+        cols: 80,
+        rows: 24,
+    };
+    assert_eq!(
+        shells.open_terminal(spec()).err(),
+        Some(ShellError::Disabled)
+    );
+    let bridged = shells.open_bridge_terminal(spec()).unwrap();
+    assert!(bridged.running());
+    assert_eq!(
+        shells.open_bridge_terminal(spec()).err(),
+        Some(ShellError::TooMany)
+    );
+    shells.close(&bridged.id).unwrap();
+}
+
+/// Opens at once never pass `max_shells` together.
+#[cfg(unix)]
+#[test]
+fn opens_at_once_stay_within_the_cap() {
+    let folder = tempfile::tempdir().unwrap();
+    let shells = ShellRegistry::new(ShellsConfig {
+        max_shells: 2,
+        ..ShellsConfig::default()
+    });
+    let opened: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let shells = shells.clone();
+                let folder = folder.path().to_path_buf();
+                scope.spawn(move || {
+                    shells.open_terminal(TerminalSpec {
+                        folder,
+                        shell: None,
+                        launch: None,
+                        cols: 80,
+                        rows: 24,
+                    })
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let ok: Vec<_> = opened.into_iter().filter_map(Result::ok).collect();
+    assert_eq!(ok.len(), 2);
+    for info in ok {
+        shells.close(&info.id).unwrap();
+    }
+}
+
 #[test]
 fn a_missing_folder_is_refused() {
     let shells = ShellRegistry::new(ShellsConfig::default());

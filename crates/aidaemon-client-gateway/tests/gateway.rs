@@ -4228,3 +4228,100 @@ async fn a_trusted_device_removes_another_but_not_itself() {
         "{missing:?}"
     );
 }
+
+/// Letting a reader use terminals is for a device that may use a shell
+/// itself: one that may answer every approval but not control is refused;
+/// stopping it is not; a trusted phone may.
+#[tokio::test]
+async fn only_a_device_that_may_use_a_shell_lets_a_reader_use_terminals() {
+    let f = fixture(RiskLevel::Medium).await;
+    let reader = f
+        .gateway
+        .pairing()
+        .add_bridge_device("Synthetic Kindle", &[4u8; 65])
+        .await
+        .unwrap();
+    let set = |id: &str, allowed| {
+        command(
+            id,
+            Command::SetEinkTerminal {
+                device_id: reader.clone(),
+                allowed,
+            },
+        )
+    };
+    let approver = f
+        .pair(vec![Scope::Observe, Scope::Chat, Scope::Approve])
+        .await;
+    let approver: AccessGrant = f.sign_in(&approver).await.json().await.unwrap();
+    let refused = f.post_as(&approver.access_token, &set("g-1", true)).await;
+    assert!(
+        matches!(&refused, ServerFrame::Error { error, .. } if error.code == ErrorCode::Forbidden),
+        "{refused:?}"
+    );
+    let stopped = f.post_as(&approver.access_token, &set("g-2", false)).await;
+    assert!(
+        matches!(
+            &stopped,
+            ServerFrame::Ack {
+                result: CommandResult::Devices { .. },
+                ..
+            }
+        ),
+        "{stopped:?}"
+    );
+    let phone = f.pair(Vec::new()).await;
+    let phone: AccessGrant = f.sign_in(&phone).await.json().await.unwrap();
+    let allowed = f.post_as(&phone.access_token, &set("g-3", true)).await;
+    assert!(
+        matches!(
+            &allowed,
+            ServerFrame::Ack {
+                result: CommandResult::Devices { .. },
+                ..
+            }
+        ),
+        "{allowed:?}"
+    );
+}
+
+/// The terminal commands are refused to a device that may not use a
+/// shell (no control here), before anything is read, typed or opened.
+#[tokio::test]
+async fn a_device_that_may_not_use_a_shell_gets_no_terminal_commands() {
+    let f = fixture(RiskLevel::Medium).await;
+    f.gateway.attach_shells(aidaemon_shells::ShellRegistry::new(
+        aidaemon_shells::ShellsConfig::default(),
+    ));
+    let device = f
+        .pair(vec![Scope::Observe, Scope::Chat, Scope::Approve])
+        .await;
+    let grant: AccessGrant = f.sign_in(&device).await.json().await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let commands = [
+        Command::ListTerminals,
+        Command::GetTerminalOptions,
+        Command::ReadTerminal {
+            shell_id: "sh_synthetic".into(),
+        },
+        Command::TypeInTerminal {
+            shell_id: "sh_synthetic".into(),
+            input: TerminalInput::Line { text: "id".into() },
+        },
+        Command::OpenTerminal {
+            program: None,
+            folder: Some(folder.path().display().to_string()),
+            cols: 80,
+            rows: 24,
+        },
+    ];
+    for (n, cmd) in commands.into_iter().enumerate() {
+        let frame = f
+            .post_as(&grant.access_token, &command(&format!("tc-{n}"), cmd))
+            .await;
+        assert!(
+            matches!(&frame, ServerFrame::Error { error, .. } if error.code == ErrorCode::Forbidden),
+            "{frame:?}"
+        );
+    }
+}

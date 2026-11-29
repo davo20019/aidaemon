@@ -57,7 +57,7 @@ impl ShellProcess {
         events_tx: tokio::sync::mpsc::UnboundedSender<ShellEvent>,
     ) -> anyhow::Result<Self> {
         let info = shells
-            .open_terminal(TerminalSpec {
+            .open_bridge_terminal(TerminalSpec {
                 folder: cwd.to_path_buf(),
                 shell: Some(shell.to_string()),
                 // The bridge types the agent's command itself, once the

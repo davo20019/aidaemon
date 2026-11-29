@@ -403,6 +403,9 @@ struct Inner {
     config: ShellsConfig,
     shells: Mutex<HashMap<ShellId, Arc<Shell>>>,
     changes: broadcast::Sender<ShellChange>,
+    /// Held from counting the running shells to adding the new one, so
+    /// two opens at once never pass `max_shells` together.
+    opening: Mutex<()>,
 }
 
 /// Every conversation's shell.
@@ -419,6 +422,7 @@ impl ShellRegistry {
                 config,
                 shells: Mutex::new(HashMap::new()),
                 changes,
+                opening: Mutex::new(()),
             }),
         }
     }
@@ -490,6 +494,18 @@ impl ShellRegistry {
         if !self.enabled() {
             return Err(ShellError::Disabled);
         }
+        self.open_terminal_anyway(spec)
+    }
+
+    /// [`Self::open_terminal`] for the terminal bridge, which has its own
+    /// switch (`[terminal]`) and opened its terminals before apps had
+    /// shells: `[shells] enabled = false` keeps apps away from shells, not
+    /// the bridge from its own. Still within `max_shells`.
+    pub fn open_bridge_terminal(&self, spec: TerminalSpec) -> Result<ShellInfo, ShellError> {
+        self.open_terminal_anyway(spec)
+    }
+
+    fn open_terminal_anyway(&self, spec: TerminalSpec) -> Result<ShellInfo, ShellError> {
         let TerminalSpec {
             folder,
             shell,
@@ -523,6 +539,7 @@ impl ShellRegistry {
         if !folder.is_dir() {
             return Err(ShellError::NoFolder);
         }
+        let opening = lock(&self.inner.opening);
         // Only running shells count: ended ones hold no process.
         let running = lock(&self.inner.shells)
             .values()
@@ -536,6 +553,7 @@ impl ShellRegistry {
         let shell = self.spawn(session_id, program, launch.as_ref(), folder, cols, rows)?;
         let info = lock(&shell.info).clone();
         lock(&self.inner.shells).insert(info.id.clone(), shell.clone());
+        drop(opening);
         if let Some(launch) = launch.as_ref().filter(|l| !l.line.is_empty()) {
             // Typed as the owner would: the shell reads it once it is up.
             let mut writer = lock(&shell.writer);

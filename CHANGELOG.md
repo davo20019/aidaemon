@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **An e-ink reader runs 4 terminals at most and loses them with its access:** the terminals a reader opened close when it is unpaired, lowered, has its scopes changed or its terminal grant withdrawn. The owner's terminals stay. Before, a reader could fill the daemon's shared limit of 16 and leave them running after it was unpaired.
+- **Only a device that may use a shell itself can let a reader use terminals.** Before, a device that could answer every approval but not control the daemon could grant it.
+- **`client_log` is limited to 600 lines a minute per device and writes each line quoted and escaped,** so a device cannot roll the daemon's log over to push out what it did, or forge a `device=` field or hide text with bidi characters.
+- **Two terminals opened at once no longer pass the shell limit together.**
+
+### Fixed
+
+- **The Telegram and relay terminal bridge works with `[shells] enabled = false` again.** Turning app shells off had also stopped the bridge's own terminals ("Failed to spawn shell").
+
 ## [0.26.1] - 2026-11-28
 
 ### Security

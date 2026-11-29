@@ -15,7 +15,12 @@
 //! A shell runs anything on this computer, so only a device that may also
 //! answer every approval (scope `control` and `approve`, no risk ceiling)
 //! may open one. Nothing here logs what is typed or what a shell writes.
+//!
+//! An e-ink reader the owner let use terminals opens them too, over the
+//! bridge: the desk keeps which reader opened which, so a reader runs a few
+//! at most and loses them when it loses the grant or is unpaired.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -59,6 +64,9 @@ const SETTLE: Duration = Duration::from_millis(400);
 const TICKETS_PER_SHELL: usize = 8;
 /// The device id the owner's local token acts as.
 const LOCAL_DEVICE: &str = "local";
+/// Terminals one e-ink reader may have running at once, so a reader never
+/// takes the shells the owner's conversations and apps share.
+pub(crate) const READER_TERMINALS: usize = 4;
 
 struct Ticket {
     /// The ticket's hash; the ticket itself is never kept.
@@ -72,6 +80,9 @@ struct Ticket {
 pub struct ShellDesk {
     registry: ShellRegistry,
     tickets: Mutex<Vec<Ticket>>,
+    /// The terminals e-ink readers opened, by shell id: who opened each,
+    /// as they were then (their live access is asked of the pairing).
+    readers: Mutex<HashMap<String, Principal>>,
 }
 
 use crate::util::sha;
@@ -109,6 +120,7 @@ impl ShellDesk {
         Arc::new(Self {
             registry,
             tickets: Mutex::new(Vec::new()),
+            readers: Mutex::new(HashMap::new()),
         })
     }
 
@@ -151,6 +163,28 @@ impl ShellDesk {
         cols: u16,
         rows: u16,
     ) -> Result<CommandResult, ProtocolError> {
+        // A reader's count and its new terminal are one step: two opens at
+        // once never pass the cap together.
+        let mut readers = lock(&self.readers);
+        if principal.eink {
+            readers.retain(|id, _| {
+                self.registry
+                    .get(&ShellId::from_string(id.as_str()))
+                    .is_some_and(|info| info.running())
+            });
+            let mine = readers
+                .values()
+                .filter(|p| p.device_id == principal.device_id)
+                .count();
+            if mine >= READER_TERMINALS {
+                return Err(ProtocolError::new(
+                    ErrorCode::RateLimited,
+                    format!(
+                        "This device has {READER_TERMINALS} terminals running: end one (type exit) first"
+                    ),
+                ));
+            }
+        }
         let shell = self
             .registry
             .open_terminal(TerminalSpec {
@@ -161,7 +195,42 @@ impl ShellDesk {
                 rows,
             })
             .map_err(refusal)?;
+        if principal.eink {
+            readers.insert(shell.id.to_string(), principal.clone());
+        }
+        drop(readers);
         Ok(self.opened(principal, shell, "Terminal opened from an app"))
+    }
+
+    /// Close the terminals e-ink readers opened that their reader may no
+    /// longer use (`may_use` asks its live record: unpaired, lowered, or
+    /// its terminal grant withdrawn). The owner's terminals stay.
+    pub(crate) fn close_lost(&self, may_use: impl Fn(&Principal) -> bool) {
+        let lost: Vec<(String, Option<String>)> = {
+            let mut readers = lock(&self.readers);
+            let mut lost = Vec::new();
+            readers.retain(|id, opener| {
+                let keep = may_use(opener);
+                if !keep {
+                    lost.push((id.clone(), opener.device_id.clone()));
+                }
+                keep
+            });
+            lost
+        };
+        for (id, device) in lost {
+            if self
+                .registry
+                .close(&ShellId::from_string(id.as_str()))
+                .is_ok()
+            {
+                info!(
+                    shell = %id,
+                    device = device.as_deref().unwrap_or(LOCAL_DEVICE),
+                    "Closed a terminal its e-ink device may no longer use"
+                );
+            }
+        }
     }
 
     /// `attach_shell`: a running shell, resized to this terminal, and a
@@ -554,6 +623,62 @@ async fn pump(
                     socket.send(Message::Ping(Vec::new().into())).await?;
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod reader_terminal_tests {
+    use super::*;
+    use aidaemon_client_protocol::Scope;
+
+    fn reader(device: &str) -> Principal {
+        Principal {
+            device_id: Some(device.into()),
+            device_name: Some("Synthetic Kindle".into()),
+            scopes: vec![Scope::Observe, Scope::Chat, Scope::Approve, Scope::Terminal],
+            ceiling: Some(aidaemon_client_protocol::Risk::High),
+            eink: true,
+            revoked: CancellationToken::new(),
+        }
+    }
+
+    fn open(desk: &ShellDesk, who: &Principal, folder: &Path) -> Result<String, ProtocolError> {
+        match desk.open_terminal(who, folder, None, 80, 24)? {
+            CommandResult::ShellOpened { shell, .. } => Ok(shell.id),
+            other => panic!("expected shell_opened, got {other:?}"),
+        }
+    }
+
+    /// A reader runs a few terminals at most, the owner is not counted
+    /// with it, and a reader that loses terminals loses the ones it
+    /// opened, not the owner's or another reader's.
+    #[test]
+    fn a_reader_runs_a_few_terminals_and_loses_them_with_its_access() {
+        let folder = tempfile::tempdir().unwrap();
+        let desk = ShellDesk::new(ShellRegistry::new(aidaemon_shells::ShellsConfig::default()));
+        let kindle = reader("dv-synthetic-kindle");
+        let other = reader("dv-synthetic-other");
+        let mine: Vec<String> = (0..READER_TERMINALS)
+            .map(|_| open(&desk, &kindle, folder.path()).unwrap())
+            .collect();
+        let refused = open(&desk, &kindle, folder.path()).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::RateLimited);
+        let owners = open(&desk, &Principal::owner(), folder.path()).unwrap();
+        let others = open(&desk, &other, folder.path()).unwrap();
+
+        kindle.revoked.cancel();
+        desk.close_lost(|p| !p.revoked.is_cancelled());
+        let running = |id: &str| {
+            desk.registry()
+                .get(&ShellId::from_string(id))
+                .is_some_and(|i| i.running())
+        };
+        assert!(mine.iter().all(|id| !running(id)), "the reader's closed");
+        assert!(running(&owners), "the owner's stays");
+        assert!(running(&others), "another reader's stays");
+        for id in [owners, others] {
+            let _ = desk.close(&id);
         }
     }
 }
