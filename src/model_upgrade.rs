@@ -489,6 +489,7 @@ fn maker(kind: ProviderKind) -> &'static str {
         ProviderKind::Anthropic => "Anthropic",
         ProviderKind::GoogleGenai => "Google",
         ProviderKind::XaiNative => "xAI",
+        ProviderKind::None => "no provider",
     }
 }
 

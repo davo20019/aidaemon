@@ -233,6 +233,8 @@ pub struct AppConfig {
     pub execution: ExecutionConfig,
     #[serde(default)]
     pub checkpoints: CheckpointConfig,
+    /// Absent means no model is connected (`ProviderKind::None`).
+    #[serde(default)]
     pub provider: ProviderConfig,
     /// Legacy single Telegram bot config (for backward compatibility).
     #[serde(default)]
@@ -334,6 +336,12 @@ pub struct AppConfig {
 pub use aidaemon_runtime::settings::{DecisionMode, DecisionsConfig};
 
 impl AppConfig {
+    /// Whether a model of AIdaemon's own is configured: false for a config
+    /// with no `[provider]` table.
+    pub fn has_model(&self) -> bool {
+        self.provider.kind != ProviderKind::None
+    }
+
     /// The API key of the first Gemini (`google_genai`) provider in the
     /// provider chain (primary, then fallbacks in order), so one Gemini key
     /// serves both model calls and the decision backend.
@@ -603,6 +611,30 @@ pub struct ProviderConfig {
     /// `src/model_upgrade.rs`. On by default.
     #[serde(default = "default_true")]
     pub auto_upgrade: bool,
+}
+
+/// No model connected: what an absent `[provider]` table means. The kind's
+/// own default (used when a `[provider]` table names no `kind`) stays the
+/// OpenAI-compatible one.
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            kind: ProviderKind::None,
+            api_key: String::new(),
+            gateway_token: None,
+            base_url: String::new(),
+            extra_headers: None,
+            max_tokens: None,
+            reasoning_effort: None,
+            llama_cpp_thinking: false,
+            streaming: false,
+            structured_answer_models: Vec::new(),
+            models: ModelsConfig::default(),
+            fallbacks: Vec::new(),
+            slot_routing: SlotRoutingConfig::default(),
+            auto_upgrade: false,
+        }
+    }
 }
 
 impl fmt::Debug for ProviderConfig {
@@ -3303,6 +3335,30 @@ primary = "gemma-4-26b"
 "#;
         let cfg: AppConfig = toml::from_str(toml).expect("parse app config");
         assert!(cfg.provider.structured_answer_models.is_empty());
+    }
+
+    #[test]
+    fn config_without_provider_table_has_no_model() {
+        let config: AppConfig = toml::from_str(crate::setup::model::STARTER).unwrap();
+        assert_eq!(config.provider.kind, ProviderKind::None);
+        assert!(!config.has_model());
+    }
+
+    #[test]
+    fn provider_table_without_kind_is_still_openai_compatible() {
+        let config: AppConfig = toml::from_str("[provider]\napi_key = \"\"\n").unwrap();
+        assert_eq!(config.provider.kind, ProviderKind::OpenaiCompatible);
+        assert!(config.has_model());
+    }
+
+    #[test]
+    fn load_without_provider_table_keeps_no_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, crate::setup::model::STARTER).unwrap();
+        let config = AppConfig::load(&path).unwrap();
+        assert!(!config.has_model());
+        assert!(config.provider.models.primary.is_empty());
     }
 
     #[test]

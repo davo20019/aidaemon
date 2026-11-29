@@ -163,6 +163,7 @@ pub(crate) fn build_provider(
         known: configured_models(config),
     };
     let backend: Arc<dyn aidaemon_core::Provider> = match config.kind {
+        ProviderKind::None => anyhow::bail!("no model is connected"),
         ProviderKind::OpenaiCompatible => {
             if config.llama_cpp_thinking
                 || config.slot_routing.enabled

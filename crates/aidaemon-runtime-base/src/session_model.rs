@@ -98,7 +98,7 @@ pub fn efforts_for(kind: ProviderKind) -> &'static [&'static str] {
         ProviderKind::OpenaiCompatible | ProviderKind::Anthropic | ProviderKind::OpenaiChatgpt => {
             &EFFORTS
         }
-        ProviderKind::GoogleGenai | ProviderKind::XaiNative => &[],
+        ProviderKind::GoogleGenai | ProviderKind::XaiNative | ProviderKind::None => &[],
     }
 }
 
@@ -110,6 +110,7 @@ pub fn provider_name(kind: ProviderKind) -> &'static str {
         ProviderKind::GoogleGenai => "Google Gemini",
         ProviderKind::Anthropic => "Anthropic",
         ProviderKind::OpenaiChatgpt => "ChatGPT",
+        ProviderKind::None => "No model",
     }
 }
 

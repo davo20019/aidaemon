@@ -16,6 +16,10 @@ pub enum ProviderKind {
     /// ChatGPT Plus/Pro/Business subscription via Codex OAuth. Uses stored
     /// OAuth credentials rather than `api_key`.
     OpenaiChatgpt,
+    /// No model is connected: the value of a config with no `[provider]`
+    /// table. The daemon builds a stand-in that answers every call with a
+    /// typed "not configured" error and makes no network call.
+    None,
 }
 
 impl ProviderKind {
@@ -27,6 +31,7 @@ impl ProviderKind {
             Self::GoogleGenai => "Google Gemini",
             Self::Anthropic => "Anthropic",
             Self::OpenaiChatgpt => "your ChatGPT subscription",
+            Self::None => "no model",
         }
     }
 }
@@ -151,6 +156,8 @@ impl ModelsConfig {
             (None, ProviderKind::XaiNative) => "grok-4".to_string(),
             (None, ProviderKind::OpenaiCompatible) => "openai/gpt-4o".to_string(),
             (None, ProviderKind::OpenaiChatgpt) => "gpt-6-sol".to_string(),
+            // No model is connected: nothing to default to.
+            (None, ProviderKind::None) => String::new(),
         };
 
         let default_model = if !self.default_model.trim().is_empty() {

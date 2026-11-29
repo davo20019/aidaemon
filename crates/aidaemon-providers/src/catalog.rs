@@ -122,6 +122,7 @@ impl CatalogEntry {
             ProviderKind::GoogleGenai => "google_genai",
             ProviderKind::Anthropic => "anthropic",
             ProviderKind::OpenaiChatgpt => "openai_chatgpt",
+            ProviderKind::None => "none",
         }
     }
 
@@ -166,6 +167,7 @@ impl CatalogEntry {
                 // It signs in; build it with `ChatGpt::builder` and its auth.
                 return Err(ConfigError::Missing("a ChatGPT sign-in (it takes no key)"));
             }
+            ProviderKind::None => return Err(ConfigError::Missing("a model provider")),
         })
     }
 }
@@ -529,6 +531,10 @@ pub async fn list_models(
     base_url: &str,
     key: &str,
 ) -> Result<Vec<String>, String> {
+    if kind == ProviderKind::None {
+        // No model is connected: nothing to list, and no network call.
+        return Ok(Vec::new());
+    }
     if kind == ProviderKind::OpenaiChatgpt {
         return Ok(crate::CHATGPT_KNOWN_MODELS
             .iter()
@@ -570,7 +576,7 @@ pub async fn list_models(
             };
             client.get(format!("{base}/models")).bearer_auth(key)
         }
-        ProviderKind::OpenaiCompatible | ProviderKind::OpenaiChatgpt => {
+        ProviderKind::OpenaiCompatible | ProviderKind::OpenaiChatgpt | ProviderKind::None => {
             let base = if base.is_empty() {
                 crate::OPENAI_DEFAULT_BASE_URL
             } else {

@@ -107,6 +107,7 @@ pub fn provider_kind_metric_label(kind: aidaemon_providers::routing::ProviderKin
         aidaemon_providers::routing::ProviderKind::GoogleGenai => "google_genai",
         aidaemon_providers::routing::ProviderKind::Anthropic => "anthropic",
         aidaemon_providers::routing::ProviderKind::OpenaiChatgpt => "openai_chatgpt",
+        aidaemon_providers::routing::ProviderKind::None => "none",
     }
 }
 
