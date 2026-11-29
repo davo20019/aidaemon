@@ -983,3 +983,123 @@ fn a_new_peer_is_told_what_its_lead_was_asked() {
     assert!(peer_mod::lead_context_header(&long, "brief").len() < 2_200);
     assert_eq!(peer_mod::lead_context_header("  ", "brief"), "brief");
 }
+
+/// A coding-agent conversation runs with no model, and its peers never put
+/// a contested write to the coordinator: two peers of a direct-agent lead
+/// that change the same file are recorded in the tree's ledger, and nothing
+/// escalates (each escalation, answered or not, is logged) or is refused.
+#[tokio::test]
+async fn peers_of_a_direct_agent_lead_writing_one_file_never_escalate() {
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits(
+        "echo",
+        vec![],
+        PeerLimits {
+            max_depth: 2,
+            max_peers: 4,
+            max_messages: 16,
+            max_board_wait_secs: 5,
+        },
+    )
+    .await
+    .unwrap();
+    let session_id = "app:synthetic-no-model-lead";
+    crate::session_model::set(
+        tool.state.as_ref(),
+        session_id,
+        &crate::session_model::SessionModelSetting {
+            pinned: None,
+            effort: None,
+            agent: Some("bash-agent".into()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir_str = dir.path().to_string_lossy().into_owned();
+    let shared = dir.path().join("shared.txt").to_string_lossy().into_owned();
+    std::fs::write(&shared, "initial\n").unwrap();
+    let family = crate::authority::SpawnFamily::new(Default::default());
+    // The lead's turn is the tree's root, as a turn with no inherited
+    // authority binds it.
+    family
+        .coordination()
+        .bind_root(session_id, "Change the synthetic file", "turn-1");
+    let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    let session = coord.start_root_tree(
+        "bash-agent",
+        "Lead task",
+        peer_mod::PeerRootContext {
+            lead_mode: Some(aidaemon_coding_agents::PermissionMode::FullAccess),
+            session_id: session_id.into(),
+            grant_session: session_id.into(),
+            working_dir: Some(dir_str.clone()),
+            read_paths: vec![dir_str.clone()],
+            write_paths: vec![dir_str.clone()],
+            enforce_native_access: false,
+            project: None,
+            detached_judge: None,
+            spawn_family: Some(family.clone()),
+            status_tx: None,
+            may_send_files: false,
+            lead_task: None,
+            owner_watches: false,
+        },
+        &["bash-agent".into()],
+        None,
+    );
+
+    use aidaemon_coding_agents::peer::{PeerLaunchRequest, PeerLauncher};
+    for line in ["peer-one", "peer-two"] {
+        let (peer_id, depth, cancel) = session
+            .tree
+            .reserve_child("peer-root", "bash-agent", line, PeerWorkspaceMode::Subpath)
+            .unwrap();
+        let launched = session
+            .launcher
+            .launch(PeerLaunchRequest {
+                tree_id: session.tree.id().to_string(),
+                peer_id,
+                parent_peer_id: "peer-root".into(),
+                requested_by: "peer-root".into(),
+                depth,
+                agent: "bash-agent".into(),
+                title: line.into(),
+                prompt: format!("printf '{line}\\n' > '{shared}'; echo wrote"),
+                workspace: PeerWorkspaceMode::Subpath,
+                write_paths: vec![shared.clone()],
+                files: Vec::new(),
+                continue_run: None,
+                wait: true,
+                mcp_endpoint: None,
+                mcp_keep_alive: None,
+                cancel,
+            })
+            .await
+            .unwrap();
+        assert_eq!(launched.success, Some(true), "{:?}", launched.output);
+    }
+
+    let ledger = family
+        .active_coordination()
+        .expect("a writing peer joins the tree's coordination");
+    let tracked = ledger.tracked_paths();
+    assert!(
+        tracked
+            .iter()
+            .any(|path| std::path::Path::new(path).file_name() == Some("shared.txt".as_ref())),
+        "{tracked:?}"
+    );
+    let entries = ledger.log_entries();
+    assert!(
+        !entries.iter().any(|entry| matches!(
+            entry,
+            crate::coordination::LogEntry::Escalated { .. }
+                | crate::coordination::LogEntry::StaleWriteRefused { .. }
+                | crate::coordination::LogEntry::ContestSettled { .. }
+        )),
+        "{entries:?}"
+    );
+}

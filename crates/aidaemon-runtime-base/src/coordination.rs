@@ -2208,6 +2208,10 @@ impl Escalator {
             .await
         {
             Ok(answer) => parse_parent_answer(&answer.text, &escalation.options),
+            // Nothing was asked: say why, rather than that it failed.
+            Err(crate::llm::gateway::SideCallError::NoModel) => {
+                ParentAnswer::no_answer("no model is connected to judge it")
+            }
             Err(error) => {
                 tracing::warn!(%error, "The coordinator side call got no answer");
                 ParentAnswer::no_answer("the coordinator could not be reached")
@@ -2577,6 +2581,68 @@ impl sdk::Hook for CoordinationHook {
 
 #[cfg(test)]
 mod tests {
+
+    /// With no model connected the coordinator is not asked: the answer says
+    /// so (from the typed error), and the escalation is still logged.
+    #[tokio::test]
+    async fn an_escalation_with_no_model_says_no_model_is_connected() {
+        use crate::llm::gateway::test_support::{counting_provider, gateway_with_no_model};
+
+        struct NoSettings;
+        #[async_trait]
+        impl SettingsStore for NoSettings {}
+        struct NoMessages;
+        #[async_trait]
+        impl MessageStore for NoMessages {
+            async fn append_message(&self, _msg: &Message) -> anyhow::Result<()> {
+                Ok(())
+            }
+            async fn get_history(
+                &self,
+                _session_id: &str,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<Message>> {
+                Ok(Vec::new())
+            }
+            async fn clear_session(&self, _session_id: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (provider, calls) = counting_provider("{}");
+        let (gateway, _events) = gateway_with_no_model(provider).await;
+        let escalator = Escalator::new(gateway, Arc::new(NoSettings), Arc::new(NoMessages));
+        let tree = Coordination::new(3, 12);
+        tree.bind_root("app:synthetic-lead", "Change the synthetic file", "turn-1");
+        let answer = escalator
+            .ask(
+                &tree,
+                Escalation {
+                    member: "specialist:executor:synthetic",
+                    subject: "a question".to_string(),
+                    recent_actions: String::new(),
+                    proposed_call: String::new(),
+                    facts: String::new(),
+                    question: "Which layout stands?".to_string(),
+                    options: QUESTION_OPTIONS.to_vec(),
+                    untrusted: false,
+                    voluntary: true,
+                },
+            )
+            .await;
+        assert_eq!(
+            answer,
+            ParentAnswer::no_answer("no model is connected to judge it")
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(tree.log_entries().iter().any(|entry| matches!(
+            entry,
+            LogEntry::Escalated {
+                decision: ParentDecision::NoAnswer,
+                ..
+            }
+        )));
+    }
 
     /// Live 2026-11-13: a WordPress helper declared its homepage before the
     /// theme was on, then sent the styled capture, and the owner got both.
