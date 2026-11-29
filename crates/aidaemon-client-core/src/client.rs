@@ -274,6 +274,15 @@ pub struct DraftFile {
     pub marked_from: Option<String>,
 }
 
+/// A message refused because no model is connected, to put back in the
+/// composer it was sent from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedDraft {
+    /// Where it was sent; `None`: a new conversation.
+    pub session: Option<String>,
+    pub text: String,
+}
+
 /// A message the owner sent that the daemon has not shown back yet (its
 /// turn's `UserMessage`): the conversation shows it at once, as sending,
 /// so a send that takes seconds to start a turn never looks lost.
@@ -549,6 +558,13 @@ pub struct Client {
     pub project_missing_folder: Option<String>,
     setup_request: Option<String>,
     pub setup_error: Option<String>,
+    /// The model step in flight on the running daemon (`model_setup`).
+    model_setup_request: Option<String>,
+    /// Why the last model step was refused.
+    pub model_setup_error: Option<String>,
+    /// A message the daemon refused because no model is connected: the
+    /// composer takes it back ([`Client::take_refused_draft`]).
+    refused_draft: Option<RefusedDraft>,
     /// Open the next conversation the daemon starts (the greeting).
     open_greeting: bool,
     /// Files attached to the message being written.
@@ -928,7 +944,30 @@ impl Client {
     /// to learn from it.
     fn answer(&mut self, frame: &ServerFrame, cx: &Context, out: &mut Vec<Effect>) -> bool {
         let mine = |slot: &Option<String>, id: &str| slot.as_deref() == Some(id);
+        if let ServerFrame::Error {
+            request_id: Some(request_id),
+            error,
+        } = frame
+            && error.code == ErrorCode::NoModel
+        {
+            self.refused_for_no_model(request_id);
+        }
         match frame {
+            ServerFrame::Ack {
+                request_id,
+                result: CommandResult::ModelSetup { .. },
+            } if mine(&self.model_setup_request, request_id) => {
+                self.model_setup_request = None;
+                self.model_setup_error = None;
+            }
+            ServerFrame::Error {
+                request_id: Some(request_id),
+                error,
+            } if mine(&self.model_setup_request, request_id) => {
+                self.model_setup_request = None;
+                self.model_setup_error = Some(error.message.clone());
+                return true;
+            }
             // A stop's report belongs to the conversation stopped: a note
             // there, not the app-wide notice that followed the owner onto
             // every other page until dismissed (live 2026-11-18).
@@ -1680,6 +1719,99 @@ impl Client {
 
     pub fn setup_busy(&self) -> bool {
         self.setup_request.is_some()
+    }
+
+    // ----- Connecting a model on the running daemon (protocol 1.68) -------
+
+    /// Whether a model of AIdaemon's own is connected (an older daemon
+    /// always has one).
+    pub fn model_connected(&self) -> bool {
+        self.state.model_connected()
+    }
+
+    /// The connect panel's state, as the daemon last answered.
+    pub fn model_setup(&self) -> Option<&aidaemon_client_protocol::SetupState> {
+        self.state.model_setup.as_ref()
+    }
+
+    /// Take a model step on the running daemon (never the first-run setup
+    /// page's).
+    pub fn model_setup_step(&mut self, action: SetupAction) {
+        self.model_setup_error = None;
+        let id = self.send(Command::ModelSetup { action });
+        self.model_setup_request = Some(id);
+    }
+
+    pub fn model_setup_busy(&self) -> bool {
+        self.model_setup_request.is_some()
+    }
+
+    pub fn model_setup_error(&self) -> Option<&str> {
+        self.model_setup_error.as_deref()
+    }
+
+    /// Whether a message written in `session` (`None`: a new conversation)
+    /// needs AIdaemon's model and none is connected: it is not set to a
+    /// coding agent, and the composer does not address one.
+    pub fn needs_model(&self, session: Option<&str>) -> bool {
+        if self.model_connected() {
+            return false;
+        }
+        if matches!(self.model_of(session).0, ModelChoice::Agent { .. }) {
+            return false;
+        }
+        match session {
+            None => true,
+            Some(id) => {
+                let summary_agent = self
+                    .state
+                    .sessions
+                    .get(id)
+                    .and_then(|view| view.summary.as_ref())
+                    .is_some_and(|summary| summary.agent.is_some());
+                !summary_agent && self.composer_target(id) == ComposerTarget::Aidaemon
+            }
+        }
+    }
+
+    /// A message refused because no model is connected, once: the composer
+    /// puts its text back (its files are back on the draft already).
+    pub fn take_refused_draft(&mut self) -> Option<RefusedDraft> {
+        self.refused_draft.take()
+    }
+
+    /// The send `request_id` was refused for want of a model: the daemon
+    /// has none (whatever it said before), and the message goes back to its
+    /// composer with its files and, for a new conversation, the model
+    /// picked for it.
+    fn refused_for_no_model(&mut self, request_id: &str) {
+        self.state.model_missing = true;
+        let (session, text, attachments) = if self.starting.as_deref() == Some(request_id) {
+            self.starting = None;
+            if let Some(pick) = self.starting_model.take() {
+                self.new_model = pick;
+            }
+            let (text, attachments) = self.starting_echo.take().unwrap_or_default();
+            (None, text, attachments)
+        } else if let Some((session, sent)) = self.sending.iter().find_map(|(session, list)| {
+            list.iter()
+                .find(|s| s.request_id == request_id)
+                .map(|sent| (session.clone(), sent.clone()))
+        }) {
+            (Some(session), sent.text, sent.attachments)
+        } else {
+            return;
+        };
+        for attachment in attachments {
+            self.next_upload += 1;
+            self.draft_files.push(DraftFile {
+                number: self.next_upload,
+                name: attachment.name.clone(),
+                state: DraftFileState::Ready(attachment),
+                marked_from: None,
+            });
+        }
+        self.refused_draft = Some(RefusedDraft { session, text });
     }
 
     // ----- Reads the pages ask for -----------------------------------------
@@ -5808,6 +5940,168 @@ mod tests {
         assert_eq!(channel_name("", "app:x"), "App");
         assert_eq!(platform_of("", "aidaemon:slack:T1"), Source::Slack);
         assert_eq!(platform_name("synthetic_bot:7"), "Telegram");
+    }
+
+    fn no_model_welcome() -> Update {
+        Update::Frame(ServerFrame::Welcome {
+            version: aidaemon_client_protocol::ProtocolVersion::CURRENT,
+            server_capabilities: Vec::new(),
+            owner: Default::default(),
+            latest_seq: 0,
+            setup: None,
+            model_connected: Some(false),
+        })
+    }
+
+    fn refused(id: &str) -> Update {
+        Update::Frame(ServerFrame::Error {
+            request_id: Some(id.into()),
+            error: aidaemon_client_protocol::ProtocolError::new(
+                ErrorCode::NoModel,
+                "AIdaemon needs a model to answer here.",
+            ),
+        })
+    }
+
+    /// A send refused because no model is connected goes back to its
+    /// composer: the text, its files and (for a new conversation) the model
+    /// picked for it.
+    #[test]
+    fn refused_send_keeps_the_draft() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.update(no_model_welcome(), &cx(None));
+        client.take_outgoing();
+        client.draft_files.push(DraftFile {
+            number: 1,
+            name: "plan.txt".into(),
+            state: DraftFileState::Ready(
+                serde_json::from_value(serde_json::json!({"id": "f1", "name": "plan.txt"}))
+                    .unwrap(),
+            ),
+            marked_from: None,
+        });
+        client.new_model = (ModelChoice::Auto, Effort::High);
+        assert_eq!(
+            client.submit(None, "Draw a synthetic logo", None, None),
+            Ok(false)
+        );
+        assert!(client.draft_files.is_empty());
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        client.update(refused(&id), &cx(None));
+        assert_eq!(
+            client.take_refused_draft(),
+            Some(RefusedDraft {
+                session: None,
+                text: "Draw a synthetic logo".into()
+            })
+        );
+        assert_eq!(client.take_refused_draft(), None);
+        assert_eq!(client.draft_files.len(), 1);
+        assert_eq!(client.draft_files[0].name, "plan.txt");
+        assert_eq!(client.new_model, (ModelChoice::Auto, Effort::High));
+        assert!(!client.model_connected());
+
+        // In an open conversation: back to its composer, not left sending.
+        assert_eq!(
+            client.submit(Some("app:s1"), "And a banner", None, None),
+            Ok(true)
+        );
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        client.update(refused(&id), &cx(None));
+        assert!(client.sending("app:s1").is_empty());
+        assert_eq!(
+            client.take_refused_draft().and_then(|d| d.session),
+            Some("app:s1".to_string())
+        );
+    }
+
+    #[test]
+    fn needs_model_is_false_for_agent_sessions() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        assert!(!client.needs_model(None), "connected (older daemon)");
+        client.update(no_model_welcome(), &cx(None));
+        assert!(client.needs_model(None));
+        assert!(client.needs_model(Some("app:auto")));
+        client.session_models.insert(
+            "app:coding".into(),
+            Read::Ready(SessionModel {
+                session_id: "app:coding".into(),
+                model: ModelChoice::Agent {
+                    agent: "claude".into(),
+                },
+                effort: Effort::Auto,
+            }),
+        );
+        assert!(!client.needs_model(Some("app:coding")));
+        // A new conversation set to a coding agent.
+        client.new_model = (
+            ModelChoice::Agent {
+                agent: "codex".into(),
+            },
+            Effort::Auto,
+        );
+        assert!(!client.needs_model(None));
+    }
+
+    /// Review Focus 4: a model connected from another device clears this
+    /// one's connect panel and its need for a model, without a reload.
+    #[test]
+    fn panel_state_clears_when_another_device_connects() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.update(no_model_welcome(), &cx(None));
+        client.model_setup_step(SetupAction::Detect);
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        assert!(client.model_setup_busy());
+        client.update(
+            Update::Frame(ServerFrame::Ack {
+                request_id: id,
+                result: CommandResult::ModelSetup {
+                    setup: aidaemon_client_protocol::SetupState::default(),
+                },
+            }),
+            &cx(None),
+        );
+        assert!(!client.model_setup_busy());
+        assert!(client.model_setup().is_some());
+        assert!(client.needs_model(Some("app:auto")));
+        client.update(
+            Update::Frame(ServerFrame::Event {
+                seq: None,
+                at_ms: 2,
+                session_id: None,
+                event: Event::ModelConnectionChanged { connected: true },
+            }),
+            &cx(None),
+        );
+        assert!(client.model_setup().is_none());
+        assert!(!client.needs_model(Some("app:auto")));
+        assert!(!client.needs_model(None));
+    }
+
+    #[test]
+    fn a_refused_model_step_says_why() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.model_setup_step(SetupAction::Detect);
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        client.update(
+            Update::Frame(ServerFrame::Error {
+                request_id: Some(id),
+                error: aidaemon_client_protocol::ProtocolError::new(
+                    ErrorCode::Invalid,
+                    "The provider did not accept that key",
+                ),
+            }),
+            &cx(None),
+        );
+        assert_eq!(
+            client.model_setup_error(),
+            Some("The provider did not accept that key")
+        );
+        assert!(!client.model_setup_busy());
     }
 
     #[test]
