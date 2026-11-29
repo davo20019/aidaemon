@@ -149,6 +149,22 @@ pub fn output(
         )
 }
 
+/// On a phone each letter goes to the program as it is typed, though the
+/// keyboard is still composing the word (autocorrect rewrites go as
+/// backspaces and the new text): another screen on the session shows the
+/// typing as it happens, not a word at a time. Needs an nsh with the
+/// terminal's `send_composing` (`build.rs`); without one the words go as
+/// the keyboard commits them.
+fn live_typing(terminal: nsh_base::TerminalElement, on: bool) -> nsh_base::TerminalElement {
+    #[cfg(nsh_send_composing)]
+    return terminal.send_composing(on);
+    #[cfg(not(nsh_send_composing))]
+    {
+        let _ = on;
+        terminal
+    }
+}
+
 /// How long a blinking terminal cursor stays on, and then off.
 const CURSOR_BLINK_MS: u64 = 530;
 
@@ -255,7 +271,7 @@ pub fn interactive_terminal(
             }
         })
         .child(
-            terminal()
+            live_typing(terminal(), held)
                 .font_family(super::face::mono)
                 .font_size(px(type_scale::SM))
                 .line_height(px(TERMINAL_LINE))
