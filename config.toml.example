@@ -456,7 +456,8 @@ health_port = 8080
 # Fallback only: runs when native input_audio is skipped (e.g. gemma-4-26b + voice notes).
 
 # [cli_agents]
-# Delegate to external CLI coding agents (claude, codex, gemini, …). Off by default.
+# Delegate to external CLI coding agents (claude, codex, gemini, …). Off by default;
+# the starter config a first run writes turns them on.
 # enabled = true
 # timeout_secs = 600           # default timeout per invocation
 # max_output_chars = 16000     # max output before truncation

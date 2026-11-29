@@ -12,9 +12,23 @@ stability promise.
 
 ## [Unreleased]
 
-## [0.26.2] - 2026-11-28
+## [0.27.0] - 2026-11-29
+
+### Changed (breaking)
+- `aidaemon-core`: `ProviderError::NotConfigured`, a new variant (no model connected); the enum is not `#[non_exhaustive]`, so an exhaustive `match` needs an arm.
+- `aidaemon-events`: `ProviderErrorKind::NotConfigured` (terminal: never retried, failed over or deferred).
+- `aidaemon-runtime-base`: `SideCallError::NoModel`, a new variant; the side-call gateway returns it before building a request.
+- `aidaemon-work`: `GoalCycle::without_model` is now async.
+- `aidaemon-client-protocol` 1.68: new optional fields on public structs, `Welcome.model_connected`, `Welcome.may_connect_model` and `Glance.model_connected` (struct literals need them); new variants `ErrorCode::NoModel`, `Command::ModelSetup`, `CommandResult::ModelSetup`, `Event::ModelConnectionChanged`, `Event::ModelSetupUpdated`.
+- `aidaemon-client-core`: state field `model_missing`.
 
 ### Added
+- `aidaemon-providers`: a `NoModel` provider.
+- `aidaemon-runtime-base`: `SharedLlmRuntime::has_model` and `watch_model_connected`.
+- `aidaemon-memory`: `JobsHost::has_model` (defaults to true).
+- `aidaemon-work`: `scheduler::needs_model` (`NeedsModelNotices`, `clear_on_connect`).
+- `aidaemon-client-gateway`: `ClientHost::model_connected` and `model_setup_step` (with defaults); `ClientGateway::{model_connected, model_connection_changed, model_setup_updated, first_run_codes, local_token_used}`; `Pairing::{raises, take_refresh, refresh_owed}`; `NO_MODEL_MESSAGE`. The `setup` router stays but the daemon no longer uses it.
+- `aidaemon-client-core`: `Client::{model_connected, model_setup, model_setup_step, model_setup_busy, model_setup_error, model_setup_forbidden, needs_model, take_refused_draft, default_new_code_to_agent}`.
 - `aidaemon-client-protocol`: `pairing_grants_shell` and `Enrollment::grants_shell`, whether approving a pairing lets the device open a shell.
 - `aidaemon-client-protocol` 1.64: the owner's own terminals, tied to no conversation: `Command::OpenTerminal`, `Command::AttachShell`, `Command::GetTerminalOptions` and `CommandResult::TerminalOptions`, `ShellInfo::program`, `Capability::Terminals`.
 - `aidaemon-shells`: `ShellRegistry::open_terminal` and `Launch` (a program typed into the terminal's login shell); `ShellInfo::program` and `ShellInfo::standalone`.

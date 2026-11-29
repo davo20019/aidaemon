@@ -4151,7 +4151,7 @@ pub struct OfferRequest {
     /// The chat where the owner confirms the device; `None` for a code
     /// shown on the owner's own screen, where the owner confirms the device
     /// that redeems it with `POST /client/v1/pairing/offers/{id}/decision`
-    /// (daemons before 0.26.2 paired it at once: a code seen over a
+    /// (daemons before 0.27.0 paired it at once: a code seen over a
     /// shoulder or a shared screen paired a stranger).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_in_session: Option<String>,

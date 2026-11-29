@@ -7,20 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-11-29
+
+### Upgrading
+
+- **SDK:** `aidaemon_core::ProviderError` has a new variant, `NotConfigured` (no model connected), and `aidaemon_events::ProviderErrorKind` likewise; an exhaustive `match` needs an arm for it. `aidaemon-client-protocol` 1.68 adds optional fields to `Welcome` and `Glance`, so struct literals need them (see crates/CHANGELOG.md).
+- **A model is optional:** an existing config keeps its `[provider]`; a config without one now starts the daemon instead of setup mode.
+
 ### Added
 
 - **A model is optional.** A first run starts the daemon with no model (the starter config has no `[provider]` table; coding agents are on) instead of waiting in setup mode for one. Terminals and coding-agent conversations work with none. A conversation that needs AIdaemon's own model shows **Connect a model** above its composer, which runs the familiar model step against the running daemon and applies the model at once, with no restart; Settings → Models has the same panel, and the first screen offers a terminal, a coding agent or a chat. A model that fails its test leaves the daemon with none and the config unchanged A device that may not connect one (only one that may answer every approval does) is told so from the start instead of on its first press (protocol 1.68: `no_model`, `model_connected`, `may_connect_model`, `model_setup`).
 - **With no model nothing calls a provider:** background memory work, skill promotion, model upgrades and the key check skip quietly; scheduled tasks, mandates and triggers skip each firing and tell you once ("… needs a model to run"); a chat bot answers "No model is connected. Connect one in the AIdaemon app."; a command a model would judge needs your approval, and a call after untrusted content goes to you where you can be asked (else it is refused); a turn cut off before a restart with no model ends once instead of retrying.
-
-### Changed
-
-- **`aidaemon setup` works with an existing config,** writing the provider into it.
-- **First-run setup starts at the optional chat step;** the first conversation's greeting waits for a model.
-
-## [0.26.2] - 2026-11-28
-
-### Added
-
 - **Terminals from any device.** Open your own terminals from the app on a computer, phone or the web (Chat · Code · Terminal on a new screen, or New terminal in the drawer): a login shell, or an installed coding agent typed into it, in a folder you choose. Several run at once, tied to no conversation, and two screens can share one (the screen you type on sets its size). On a phone the terminal takes typing directly, with a key bar (Esc, Tab, Shift+Tab, Ctrl, Ctrl+C, arrows, Backspace, Enter) (protocol 1.64).
 - **Shells outlive the daemon** on macOS and Linux: a terminal host process (`aidaemon term-host`) holds them, and a restarted daemon (an update, a crash) picks each one up where it was, with what runs in it. `AIDAEMON_SHELL_HOST=off` keeps shells in the daemon, as on Windows.
 - **E-ink readers can use terminals:** a reader at Full access that the owner allows (Settings, Paired devices) gets a Terminal tab in project folders: list, open, read and type into terminals.
@@ -29,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`aidaemon setup` works with an existing config,** writing the provider into it.
+- **First-run setup starts at the optional chat step;** the first conversation's greeting waits for a model.
 - **Terminal latency:** keystrokes and their echo go at once (Nagle off on the gateway and the app's local bridge).
 - **Attaching to a terminal redraws its screen and scrollback** as the daemon holds them, instead of replaying recent output.
 - **Terminals use JetBrains Mono NL** with box drawing and symbols, on Android too.
