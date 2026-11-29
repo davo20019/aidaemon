@@ -88,6 +88,8 @@ pub(crate) struct DaemonClientHost {
     pub llm: aidaemon_runtime::llm::SharedLlmRuntime,
     /// The agent, for what kind of work each stored tool call was.
     pub agent: Arc<dyn crate::runtime_ports::DaemonAgentRuntime>,
+    /// Connecting a model on this running daemon.
+    pub model_setup: Arc<crate::setup::model::LiveModelSetup>,
 }
 
 impl DaemonClientHost {
@@ -123,7 +125,6 @@ pub(crate) struct SystemSources {
     /// The live providers and models.
     pub llm: aidaemon_runtime::llm::SharedLlmRuntime,
     pub started_at: std::time::Instant,
-    pub models: aidaemon_providers::routing::ModelsConfig,
     pub pool: sqlx::SqlitePool,
     pub events: Arc<crate::events::EventStore>,
     pub health: Option<Arc<crate::health::HealthProbeStore>>,
@@ -315,12 +316,20 @@ impl SystemSources {
             },
         )
         .collect();
-        let model = Some(self.models.default_model.clone()).filter(|m| !m.is_empty());
+        // The models as they are now: a model connected or removed since
+        // the daemon started shows.
+        let snapshot = self.llm.snapshot();
+        let model =
+            Some(snapshot.primary_model()).filter(|m| self.llm.has_model() && !m.is_empty());
+        let fallback_models = snapshot
+            .router()
+            .map(|router| router.fallback_models().to_vec())
+            .unwrap_or_default();
         SystemStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
             uptime_secs: self.started_at.elapsed().as_secs(),
             model,
-            fallback_models: self.models.fallback_models.clone(),
+            fallback_models,
             usage,
             model_calls,
             schedules,
@@ -598,6 +607,13 @@ fn is_hidden_history_message(m: &crate::traits::Message) -> bool {
 impl ClientHost for DaemonClientHost {
     fn model_connected(&self) -> bool {
         self.llm.has_model()
+    }
+
+    async fn model_setup_step(
+        &self,
+        action: aidaemon_client_protocol::SetupAction,
+    ) -> Result<aidaemon_client_protocol::SetupState, String> {
+        self.model_setup.step(action).await
     }
 
     async fn sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
@@ -1477,6 +1493,21 @@ pub async fn start(
         model: system.llm.watch_model_connected(),
     };
     let first_run = crate::setup::progress::load(&commands.config_path).is_some();
+    let model_setup = {
+        let reload = deps.command_context();
+        crate::setup::model::LiveModelSetup::new(
+            commands.config_path.clone(),
+            Arc::new(move || {
+                let reload = reload.clone();
+                Box::pin(async move { reload.reload_config().await })
+            }),
+            Arc::new(|setup| {
+                if let Some(gateway) = running() {
+                    gateway.model_setup_updated(setup);
+                }
+            }),
+        )
+    };
     let gateway = ClientGateway::start(GatewayDeps {
         files: files.clone(),
         turns: aidaemon_channels::turns::TurnDeps {
@@ -1489,6 +1520,7 @@ pub async fn start(
         },
         hub,
         host: Arc::new(DaemonClientHost {
+            model_setup,
             agent: deps.agent.clone(),
             llm: system.llm.clone(),
             state: deps.state.clone(),

@@ -486,7 +486,6 @@ pub async fn run(
         crate::startup::client_gateway::SystemSources {
             llm: llm_runtime.clone(),
             started_at: std::time::Instant::now(),
-            models: config.provider.models.clone(),
             pool: pool.clone(),
             events: event_store.clone(),
             health: health_store.clone(),

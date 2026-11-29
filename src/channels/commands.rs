@@ -21,6 +21,7 @@ use crate::types::UserRole;
 
 /// Shared command dispatcher for commands that behave identically across
 /// Telegram, Slack, and Discord channels.
+#[derive(Clone)]
 pub(crate) struct CommandContext {
     pub agent: Arc<dyn DaemonAgentRuntime>,
     pub state: Arc<dyn StateStore>,
