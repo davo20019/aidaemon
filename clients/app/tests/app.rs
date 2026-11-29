@@ -3198,3 +3198,64 @@ fn old_daemon_model_step_still_shows() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The connect step opened from the composer's notice is the page's
+/// content, laid out with room (a zero-height step once hid it below the
+/// window), on a window and on a phone; connected, it and the notice go and
+/// the draft stays.
+#[test]
+fn connect_step_opens_as_the_page_with_room() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    for (width, height) in [(1280.0, 820.0), (390.0, 844.0)] {
+        let mut app = start_at(width, height);
+        app.wait_for("What can I help you with?")?;
+        feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
+        app.wait_for("AIdaemon needs a model to answer here.")?;
+        app.type_text("label:Message", "Draw a synthetic logo")?;
+        let before = sent("model_setup");
+        app.press("Connect a model")?;
+        let id = wait_sent_new("model_setup", before)?;
+        feed([frame(&format!(
+            r#"{{"type":"ack","request_id":"{id}","result":{{"type":"model_setup","setup":{{"step":"model","found":[{{"preset":"openai_chatgpt","name":"OpenAI (ChatGPT subscription) · gpt-synthetic","source":"ChatGPT sign-in on this computer","billing":"plan","works":true}}],"providers":[{{"preset":"openrouter","name":"OpenRouter","billing":"per_token","needs_key":true}}]}}}}}}"#
+        ))]);
+        app.wait_for("Continue")?;
+        settle(&mut app)?;
+        let screen = app.screen();
+        let step = screen
+            .layout_nodes()
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some("connect-model-step") && !n.hidden)
+            .map(|n| n.bounds)
+            .ok_or("no connect step on screen")?;
+        if step.size.height.0 < 200.0 || step.origin.y.0 > height * 0.5 {
+            return Err(format!(
+                "the step at {width}x{height} is {} pt high at y {}",
+                step.size.height.0, step.origin.y.0
+            ));
+        }
+        // Each scroll view in it has room to show what it holds.
+        for node in screen.layout_nodes().iter().filter(|n| {
+            n.scroll.is_some()
+                && n.bounds.origin.y.0 >= step.origin.y.0
+                && n.bounds.origin.y.0 < step.origin.y.0 + step.size.height.0
+        }) {
+            if node.bounds.size.height.0 < 100.0 {
+                return Err(format!(
+                    "a scroll view in the step is {} pt high",
+                    node.bounds.size.height.0
+                ));
+            }
+        }
+        feed([frame(MODEL_CONNECTED)]);
+        app.wait_for_gone("Continue", std::time::Duration::from_secs(5))?;
+        app.wait_for_gone(
+            "AIdaemon needs a model to answer here.",
+            std::time::Duration::from_secs(5),
+        )?;
+        let draft = app.screen().input_text("label:Message")?.map(str::to_owned);
+        if draft.as_deref().map(str::trim) != Some("Draw a synthetic logo") {
+            return Err(format!("the draft is {draft:?}"));
+        }
+    }
+    Ok(())
+}

@@ -1,6 +1,7 @@
 //! Connecting a model where a conversation needs one: a notice above the
 //! composer with "Connect a model", which opens the model step of first-run
-//! setup against the running daemon (protocol 1.68). Never shown in a
+//! setup as the page's content (in the conversation's place, with Back)
+//! against the running daemon (protocol 1.68). Never shown in a
 //! coding-agent conversation or a terminal; gone as soon as any device
 //! connects a model.
 
@@ -17,52 +18,69 @@ pub const MAY_NOT_CONNECT: &str = "The owner connects a model from their compute
 /// What the notice says.
 pub const NEEDS_MODEL: &str = "AIdaemon needs a model to answer here.";
 
-/// The notice and, once asked for, the model step. `session`: the
-/// conversation (`None`: a new one).
+/// The notice over the composer. `session`: the conversation (`None`: a
+/// new one). Its button opens [`step_page`] in the page's place.
 pub fn panel(store: Store, session: Option<String>) -> View {
     let needed = computed(move || store.needs_model(session.as_deref()));
-    connect(
-        store,
+    view().child(when(
         move || needed.get(),
-        NEEDS_MODEL,
-        "Connect one, or set this conversation to a coding agent.",
-    )
-}
-
-/// Settings' models with none connected: the same panel.
-pub fn settings_panel(store: Store) -> View {
-    connect(
-        store,
-        move || !store.model_connected(),
-        "No model is connected.",
-        "Terminals and coding agents work without one; a chat with AIdaemon needs one.",
-    )
-}
-
-fn connect(
-    store: Store,
-    shown: impl Fn() -> bool + 'static,
-    notice: &'static str,
-    detail: &'static str,
-) -> View {
-    let open = signal(false);
-    view().child(when(shown, move || {
-        view()
-            .w_full()
-            .gap_3()
-            .test_id("connect-model")
-            .child(
-                ui::surface()
-                    .p_3()
-                    .gap_2()
-                    .child(ui::banner(notice, Tone::Info))
-                    .child(text(detail))
-                    // Only a device that may answer every approval connects
-                    // a model.
-                    .child(when(
-                        move || store.model_setup_forbidden(),
-                        || text(MAY_NOT_CONNECT),
+        move || {
+            notice(
+                store,
+                NEEDS_MODEL,
+                "Connect one, or set this conversation to a coding agent.",
+            )
+            .child(when(
+                move || !store.connect_open() && !store.model_setup_forbidden(),
+                move || {
+                    view().flex_row().child(btn(
+                        "Connect a model",
+                        Variant::Primary,
+                        Size::Sm,
+                        move || store.open_connect(true),
                     ))
+                },
+            ))
+        },
+    ))
+}
+
+/// The model step as the page's content, with a way back to the
+/// conversation. It scrolls, as setup's own page does.
+pub fn step_page(store: Store) -> View {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .test_id("connect-model-step")
+        .child(view().flex_row().px_4().pt_3().child(btn(
+            "Back to the conversation",
+            Variant::Ghost,
+            Size::Sm,
+            move || store.open_connect(false),
+        )))
+        .child(crate::features::setup::model_step(
+            store,
+            crate::features::setup::LIVE,
+        ))
+}
+
+/// Settings' models with none connected: the notice, and the model step in
+/// the page (Settings scrolls).
+pub fn settings_panel(store: Store) -> View {
+    let open = signal(false);
+    view().child(when(
+        move || !store.model_connected(),
+        move || {
+            view()
+                .w_full()
+                .gap_3()
+                .child(
+                    notice(
+                        store,
+                        "No model is connected.",
+                        "Terminals and coding agents work without one; a chat with AIdaemon \
+                         needs one.",
+                    )
                     .child(when(
                         move || !open.get() && !store.model_setup_forbidden(),
                         move || {
@@ -72,18 +90,34 @@ fn connect(
                                 Size::Sm,
                                 move || {
                                     open.set(true);
-                                    // What this machine already has.
                                     store.model_setup_step(SetupAction::Detect);
                                 },
                             ))
                         },
                     )),
-            )
-            .child(when(
-                move || open.get() && !store.model_setup_forbidden(),
-                move || crate::features::setup::model_step(store, crate::features::setup::LIVE),
-            ))
-    }))
+                )
+                .child(when(
+                    move || open.get() && !store.model_setup_forbidden(),
+                    move || crate::features::setup::model_step(store, crate::features::setup::LIVE),
+                ))
+        },
+    ))
+}
+
+/// The card: what is missing, and who may connect one when this device
+/// may not.
+fn notice(store: Store, words: &'static str, detail: &'static str) -> View {
+    ui::surface()
+        .w_full()
+        .p_3()
+        .gap_2()
+        .test_id("connect-model")
+        .child(ui::banner(words, Tone::Info))
+        .child(text(detail))
+        .child(when(
+            move || store.model_setup_forbidden(),
+            || text(MAY_NOT_CONNECT),
+        ))
 }
 
 /// The first screen with no model and no conversation yet: what works

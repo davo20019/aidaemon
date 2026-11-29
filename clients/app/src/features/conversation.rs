@@ -327,16 +327,22 @@ fn place_runs(rows: &mut Vec<Row>, runs: &[RunSummary]) -> Vec<String> {
 
 /// The page for `session` (`None`: a new conversation).
 pub fn page(store: Store, session: Option<String>) -> View {
-    let body = match &session {
+    // Connecting a model takes the page's place until it is done or left.
+    let shown = session.clone();
+    let body = when(
+        move || store.connect_open(),
+        move || crate::features::connect_model::step_page(store),
+    )
+    .otherwise(move || match &shown {
         Some(id) => transcript(store, id.clone()).into_element(),
         None => welcome(store).into_element(),
-    };
+    });
     view()
         .test_id("conversation")
         .flex_1()
         .min_w(px(0.0))
         .child(header(store, session.clone()))
-        .child(view().flex_1().child(body))
+        .child(view().flex_1().min_h(px(0.0)).child(body))
         .child(offers(store, session.clone()))
         .child(notices(store))
         .child(running_work(store, session.clone()))

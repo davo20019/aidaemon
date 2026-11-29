@@ -468,6 +468,8 @@ pub struct Store {
     outbox: Stored<Option<Outbox>>,
     selected: Signal<Option<String>>,
     drafts: Signal<BTreeMap<String, String>>,
+    /// The connect-a-model step is open as the page's content.
+    connect_open: Signal<bool>,
     /// The side panes, which the owner and the agent's view moves open.
     sidebar: Signal<bool>,
     inspector: Signal<bool>,
@@ -667,6 +669,7 @@ impl Store {
             spotlight: signal(None),
             toast: signal(None),
             page: signal(Page::Conversation),
+            connect_open: signal(false),
             files_of: signal(None),
             files_from: signal(None),
             files_start: signal(None),
@@ -1358,6 +1361,21 @@ impl Store {
             return false;
         }
         self.client.with(|c| c.needs_model(session))
+    }
+
+    /// Whether the connect-a-model step is open as the page's content
+    /// (only while a model is needed: one connected closes it).
+    pub fn connect_open(&self) -> bool {
+        self.connect_open.get() && !self.model_connected()
+    }
+
+    /// Open (asking what this machine already has) or close the
+    /// connect-a-model step.
+    pub fn open_connect(&self, open: bool) {
+        self.connect_open.set(open);
+        if open {
+            self.model_setup_step(SetupAction::Detect);
+        }
     }
 
     /// The connect panel's state, as the daemon last answered.
