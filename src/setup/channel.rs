@@ -3,7 +3,9 @@
 //! claims the first person who messages it (as `/connect` does); the step
 //! shows connected once that person's message has reached the daemon, and
 //! the bot has answered it in the chat. Finishing or skipping the step posts
-//! the first conversation's greeting.
+//! the first conversation's greeting, once a model is connected to answer
+//! it: with none, it waits for the first model connected
+//! ([`ChannelSetup::model_connected`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,13 +54,24 @@ pub(crate) fn greeting(agent_name: &str, on_server: bool) -> (String, Vec<String
 }
 
 /// The chat step, on the running daemon's client host.
+#[derive(Clone)]
 pub(crate) struct ChannelSetup {
     pub config_path: PathBuf,
     pub state: Arc<dyn StateStore>,
     pub events: Arc<crate::events::EventStore>,
+    /// Whether a model is connected now.
+    pub model: tokio::sync::watch::Receiver<bool>,
 }
 
 impl ChannelSetup {
+    /// A model was connected: a greeting the chat step left waiting for
+    /// one is posted now, once.
+    pub(crate) async fn model_connected(&self) {
+        if let Some(progress) = self.progress().filter(|p| p.channel_done) {
+            self.greet(progress).await;
+        }
+    }
+
     fn progress(&self) -> Option<Progress> {
         progress::load(&self.config_path)
     }
@@ -153,7 +166,9 @@ impl ChannelSetup {
 
     /// Post the first conversation's greeting, once.
     async fn greet(&self, mut progress: Progress) {
-        if progress.greeted {
+        // With no model nothing would answer the owner's reply: the
+        // greeting waits (channel done, not greeted) for one.
+        if progress.greeted || !*self.model.borrow() {
             return;
         }
         let Some(gateway) = crate::startup::client_gateway::running() else {
@@ -313,6 +328,7 @@ mod tests {
             config_path: config_path.clone(),
             state,
             events,
+            model: tokio::sync::watch::channel(true).1,
         };
         // Finished: nothing left, and any other step is refused.
         progress::save(
@@ -337,6 +353,64 @@ mod tests {
         let done = setup.step(SetupAction::SkipChannel, &[]).await.unwrap();
         assert_eq!(done.step, SetupStep::Done);
         assert!(progress::load(&config_path).is_none());
+    }
+
+    async fn channel_setup(model: bool) -> (ChannelSetup, tempfile::TempDir) {
+        use crate::events::EventStoreForTests;
+        use crate::state::SqliteStateStore;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        let db = db.to_str().unwrap();
+        let embeddings = Arc::new(crate::memory::embeddings::EmbeddingService::deterministic());
+        let state = Arc::new(
+            SqliteStateStore::for_tests(db, 100, None, embeddings)
+                .await
+                .unwrap(),
+        );
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite:{db}"))
+            .await
+            .unwrap();
+        let events = Arc::new(crate::events::EventStore::new(pool).await.unwrap());
+        let (tx, model) = tokio::sync::watch::channel(model);
+        std::mem::forget(tx);
+        (
+            ChannelSetup {
+                config_path: dir.path().join("config.toml"),
+                state,
+                events,
+                model,
+            },
+            dir,
+        )
+    }
+
+    /// A fresh install starts at the chat step (no model step), and is set
+    /// up once the owner skips it.
+    #[tokio::test]
+    async fn first_run_setup_state_starts_at_channel() {
+        let (setup, _dir) = channel_setup(false).await;
+        crate::setup::model::write_starter(&setup.config_path).unwrap();
+        let first = setup.state(&[]).await.unwrap();
+        assert_eq!(first.step, SetupStep::Channel);
+        assert_eq!(first.model, None);
+        let done = setup.step(SetupAction::SkipChannel, &[]).await.unwrap();
+        assert_eq!(done.step, SetupStep::Done);
+        assert!(setup.state(&[]).await.is_none());
+    }
+
+    /// Finishing the chat step with no model posts no greeting; the first
+    /// model connected posts it, once.
+    #[tokio::test]
+    async fn greeting_waits_for_a_model() {
+        let (setup, _dir) = channel_setup(false).await;
+        crate::setup::model::write_starter(&setup.config_path).unwrap();
+        setup.step(SetupAction::SkipChannel, &[]).await.unwrap();
+        let waiting = progress::load(&setup.config_path).unwrap();
+        assert!(waiting.channel_done && !waiting.greeted);
+        // No gateway runs in this test, so a greeting cannot be posted:
+        // what matters is that it is still owed after a no-model pass.
+        setup.model_connected().await;
+        assert!(!progress::load(&setup.config_path).unwrap().greeted);
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! `aidaemon setup` with no config: the model step in this terminal, for a
-//! scripted or app-less install. The same steps as the app's, through the
+//! `aidaemon setup`: connect a model in this terminal, for a scripted or
+//! app-less install, with or without a config (the provider is written into
+//! the existing one). The same steps as the app's, through the
 //! same host: found models first, then a ChatGPT sign-in or a provider key,
 //! each tested before anything is saved.
 

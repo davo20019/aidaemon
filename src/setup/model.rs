@@ -1,9 +1,11 @@
-//! The model step of first-run setup, the one step that must pass: find
-//! what this machine already has (a ChatGPT sign-in, a provider key in the
-//! environment), try each, or connect a provider the owner picks. Nothing
-//! is saved until a test call answers; then the config is written through
-//! `manage_config`'s own `switch_provider`, the same path a provider change
-//! takes later, and the daemon starts with it.
+//! Connecting a model: find what this machine already has (a ChatGPT
+//! sign-in, a provider key in the environment), try each, or connect a
+//! provider the owner picks. Nothing is saved until a test call answers;
+//! then the provider is written into the config through `manage_config`'s
+//! own `switch_provider`, the same path a provider change takes later.
+//! The running daemon serves these steps (the app's connect panel), and so
+//! does `aidaemon setup` in a terminal. A model is optional: a first run
+//! starts with [`STARTER`], which has none.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -144,9 +146,10 @@ impl Candidate {
     }
 }
 
-/// The config every setup starts from: the app's gateway on, the rest at
-/// its defaults (which ask before anything is sent, posted, deleted or
-/// spent).
+/// The config a first run starts with: no model (no `[provider]` table),
+/// the app's gateway on, coding agents on (they work without a model), the
+/// rest at its defaults (which ask before anything is sent, posted, deleted
+/// or spent).
 pub(crate) const STARTER: &str = r#"# Written by first-run setup. Change it from the app's Settings page, or here.
 
 [agent]
@@ -155,9 +158,40 @@ name = "aidaemon"
 [client_gateway]
 enabled = true
 
+[cli_agents]
+enabled = true
+
 [state]
 db_path = "aidaemon.db"
 "#;
+
+/// With no config at `config_path`: write [`STARTER`] (through a staged
+/// file renamed into place) and note that first-run setup has its chat
+/// step left. Nothing when the file exists.
+pub(crate) fn write_starter(config_path: &Path) -> anyhow::Result<()> {
+    if config_path.exists() {
+        return Ok(());
+    }
+    if let Some(dir) = config_path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    // A second daemon on one machine (another port) keeps its port.
+    let port = std::env::var("AIDAEMON_GATEWAY_PORT")
+        .ok()
+        .and_then(|p| p.trim().parse::<u16>().ok());
+    let text = match port {
+        Some(port) => STARTER.replace(
+            "[client_gateway]\nenabled = true\n",
+            &format!("[client_gateway]\nenabled = true\nport = {port}\n"),
+        ),
+        None => STARTER.to_string(),
+    };
+    let staged = config_path.with_extension("toml.setup");
+    std::fs::write(&staged, text)?;
+    std::fs::rename(&staged, config_path)?;
+    super::progress::save(config_path, &super::progress::Progress::default())?;
+    Ok(())
+}
 
 fn switch_call(choice: &ProviderChoice) -> serde_json::Value {
     // A custom endpoint's preset, or a local server's, names no models:
@@ -180,14 +214,15 @@ fn switch_call(choice: &ProviderChoice) -> serde_json::Value {
     })
 }
 
-/// `STARTER` with `candidate`'s provider written in by `switch_provider`
-/// at `path`, reading keys from `secrets`.
+/// `base` with `candidate`'s provider written in by `switch_provider` at
+/// `path`, reading keys from `secrets`.
 async fn write_with(
     path: &Path,
+    base: &str,
     candidate: &Candidate,
     secrets: Arc<dyn SecretStore>,
 ) -> Result<String, String> {
-    std::fs::write(path, STARTER).map_err(|e| format!("Could not write the config: {e}"))?;
+    std::fs::write(path, base).map_err(|e| format!("Could not write the config: {e}"))?;
     let tool = ConfigManagerTool::new(crate::config::config_file(path), secrets);
     let reply = tool
         .run_owner_call(&switch_call(&candidate.choice), true)
@@ -236,7 +271,13 @@ async fn provider_of(candidate: &Candidate) -> Result<ProviderConfig, String> {
             )
             .map_err(|e| e.to_string())?;
     }
-    let text = write_with(&dir.0.join("config.toml"), candidate, Arc::new(secrets)).await?;
+    let text = write_with(
+        &dir.0.join("config.toml"),
+        STARTER,
+        candidate,
+        Arc::new(secrets),
+    )
+    .await?;
     let table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
     let mut provider = table
         .get("provider")
@@ -318,8 +359,10 @@ pub(crate) async fn check_key(
     })
 }
 
-/// Write the config for `candidate` (its key into the secret store first),
-/// then the setup progress. Returns notices for the owner.
+/// Write `candidate`'s provider into the config (its key into the secret
+/// store first): into the existing file, or [`STARTER`] when there is none.
+/// The config is replaced only once the provider is written in. Returns
+/// notices for the owner.
 pub(crate) async fn save(
     config_path: &Path,
     candidate: &Candidate,
@@ -334,16 +377,25 @@ pub(crate) async fn save(
             notices.push(note);
         }
     }
+    let existing = std::fs::read_to_string(config_path).ok();
+    let base = existing.as_deref().unwrap_or(STARTER);
     let staged = config_path.with_extension("toml.setup");
-    let written = write_with(&staged, candidate, crate::config::shared_secret_store()).await;
+    let written = write_with(
+        &staged,
+        base,
+        candidate,
+        crate::config::shared_secret_store(),
+    )
+    .await;
     if let Err(reason) = written {
         let _ = std::fs::remove_file(&staged);
         return Err(reason);
     }
     // A setup on another port (a second daemon) keeps it.
-    if let Some(port) = std::env::var("AIDAEMON_GATEWAY_PORT")
-        .ok()
-        .and_then(|p| p.trim().parse::<i64>().ok())
+    if existing.is_none()
+        && let Some(port) = std::env::var("AIDAEMON_GATEWAY_PORT")
+            .ok()
+            .and_then(|p| p.trim().parse::<i64>().ok())
     {
         let text = std::fs::read_to_string(&staged).map_err(|e| e.to_string())?;
         let mut table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
@@ -368,15 +420,25 @@ pub(crate) async fn save(
     ] {
         let _ = std::fs::remove_file(leftover);
     }
-    super::progress::save(
-        config_path,
-        &super::progress::Progress {
+    // First-run setup names the model it connected; a config written here
+    // from none starts it (`aidaemon setup` before the first run).
+    let progress = match (super::progress::load(config_path), &existing) {
+        (Some(progress), _) => Some(super::progress::Progress {
+            model: candidate.name(),
+            on_server: progress.on_server || on_server,
+            ..progress
+        }),
+        (None, None) => Some(super::progress::Progress {
             on_server,
             model: candidate.name(),
             ..Default::default()
-        },
-    )
-    .map_err(|e| format!("Could not note the setup: {e}"))?;
+        }),
+        (None, Some(_)) => None,
+    };
+    if let Some(progress) = progress {
+        super::progress::save(config_path, &progress)
+            .map_err(|e| format!("Could not note the setup: {e}"))?;
+    }
     Ok(notices)
 }
 
@@ -1001,6 +1063,40 @@ mod tests {
         let progress = super::super::progress::load(&config_path).unwrap();
         assert!(!progress.channel_done && !progress.on_server);
         drop(isolation);
+    }
+
+    /// No config: the starter is written and loads with no model, so the
+    /// daemon starts without waiting for one; an existing file is kept.
+    #[test]
+    fn no_config_writes_starter_and_does_not_wait_for_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        write_starter(&config_path).unwrap();
+        let config: crate::config::AppConfig =
+            toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert!(!config.has_model());
+        assert!(config.client_gateway.enabled);
+        let progress = super::super::progress::load(&config_path).unwrap();
+        assert!(!progress.channel_done && !progress.greeted);
+        std::fs::write(&config_path, "[agent]\nname = \"kept\"\n").unwrap();
+        write_starter(&config_path).unwrap();
+        assert!(
+            std::fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("kept")
+        );
+        assert!(!dir.path().join("config.toml.setup").exists());
+    }
+
+    /// The starter turns coding agents on (they work with no model); a
+    /// config without the table keeps them off, as before.
+    #[test]
+    fn starter_config_enables_coding_agents() {
+        let starter: crate::config::AppConfig = toml::from_str(STARTER).unwrap();
+        assert!(starter.cli_agents.enabled);
+        let older: crate::config::AppConfig =
+            toml::from_str("[provider]\napi_key = \"\"\n").unwrap();
+        assert!(!older.cli_agents.enabled);
     }
 
     #[tokio::test]

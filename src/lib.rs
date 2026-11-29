@@ -455,16 +455,11 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
 
-    // No config: setup mode, until the owner connects a model from the app
-    // (here or on another device). The daemon then starts with it.
+    // No config: start with the starter config, which has no model. The
+    // app connects one later, where a conversation needs it; terminals and
+    // coding agents work without one.
     if !config_path.exists() {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()?
-            .block_on(setup::mode::run(&config_path))?;
-        // Setup wrote the database key to the env file this process read
-        // before it existed: read it again, as a fresh start would.
-        load_startup_env_file(&env_file_path);
+        setup::model::write_starter(&config_path)?;
     }
 
     // Load config — if corrupted, try restoring from .lastgood first (proven
@@ -747,15 +742,13 @@ fn handle_setup_command(args: &[String], default_config_path: &Path) -> anyhow::
             }
             wizard::run_low_latency_setup(default_config_path)
         }
-        "" if !default_config_path.exists() => tokio::runtime::Builder::new_multi_thread()
+        "" => tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?
             .block_on(setup::text::run(default_config_path)),
-        "-h" | "--help" | "" => {
+        "-h" | "--help" => {
             println!("Usage:");
-            println!(
-                "  aidaemon setup              connect a model in this terminal (no config yet)"
-            );
+            println!("  aidaemon setup              connect a model in this terminal");
             println!("  aidaemon setup low-latency");
             println!("  aidaemon setup telegram-webhook");
             println!();
