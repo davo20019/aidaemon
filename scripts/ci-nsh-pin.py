@@ -13,8 +13,10 @@ CI runs `nsh package` from clients/app.
 
 An existing clients/app/.cargo/config.toml (a developer's local patch to a
 checkout by path) is left alone. With no pin in Cargo.toml it does nothing.
+`--print` writes nothing and prints the pin as `<git url> <rev>` (nothing
+without one), for scripts/ci-nsh-runtime.sh.
 
-    scripts/ci-nsh-pin.py
+    scripts/ci-nsh-pin.py [--print]
 """
 
 import os
@@ -40,7 +42,9 @@ GENERATED = [
 ]
 
 
-def main():
+def pin():
+    """Cargo.toml's `[patch.crates-io]` and its nsh crates' one (git, rev),
+    or None when it pins none."""
     with open(os.path.join(APP, "Cargo.toml"), "rb") as f:
         manifest = tomllib.load(f)
     patches = manifest.get("patch", {}).get("crates-io", {})
@@ -50,11 +54,22 @@ def main():
         if name.startswith("nsh-") and "git" in spec
     }
     if not pins:
-        print("ci-nsh-pin: clients/app/Cargo.toml pins no nsh revision")
-        return
+        return patches, None
     if len(pins) != 1 or None in next(iter(pins)):
         sys.exit(f"ci-nsh-pin: nsh crates pinned to more than one place or without a rev: {pins}")
-    git, rev = next(iter(pins))
+    return patches, next(iter(pins))
+
+
+def main():
+    patches, found = pin()
+    if sys.argv[1:] == ["--print"]:
+        if found:
+            print(*found)
+        return
+    if not found:
+        print("ci-nsh-pin: clients/app/Cargo.toml pins no nsh revision")
+        return
+    git, rev = found
     config = os.path.join(APP, ".cargo", "config.toml")
     if os.path.exists(config):
         print(f"ci-nsh-pin: {config} exists; leaving it as it is")

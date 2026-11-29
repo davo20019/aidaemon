@@ -23,10 +23,15 @@ version="${APP_VERSION%%-*}"
 # The app shows the same version it is published as.
 export AIDAEMON_APP_VERSION="$version" AIDAEMON_APP_BUILD="$build"
 
-nsh component add android
 # Cargo.toml's nsh pin, for the workspace nsh package generates.
 python3 "$root/scripts/ci-nsh-pin.py"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
+# nsh's Java runtime from the same commit as that Rust (NSH_RUNTIME), for
+# the ABIs `nsh package` takes with no --abi; the CLI's prebuilt one, from
+# its release, crashes a pinned build at launch. Without a pin it prints
+# nothing and the CLI adds its own (component `android`) when packaging.
+runtime="$("$root/scripts/ci-nsh-runtime.sh" arm64-v8a armeabi-v7a)"
+[ -z "$runtime" ] || export "${runtime?}"  # NSH_RUNTIME=<dir>
 keystore="$RUNNER_TEMP/release.jks"
 trap 'rm -f "$keystore" "$RUNNER_TEMP/play.json"' EXIT
 echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"

@@ -1,4 +1,6 @@
 /target
+# nsh at the app's pinned commit, for its Android runtime (scripts/ci-nsh-runtime.sh)
+/.nsh-src
 *.db
 *.db.*
 *.db-*

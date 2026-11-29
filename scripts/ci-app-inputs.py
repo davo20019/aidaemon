@@ -25,6 +25,7 @@ ALWAYS = [
     ".github/actions",
     "scripts/ci-app-inputs.py",
     "scripts/ci-nsh-pin.py",
+    "scripts/ci-nsh-runtime.sh",
 ]
 
 
