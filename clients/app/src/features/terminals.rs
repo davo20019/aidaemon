@@ -573,7 +573,11 @@ pub(crate) fn key_bar(
 ) -> View {
     let key = move |label: &'static str, name: &'static str, send: &'static str| {
         btn(label, Variant::Secondary, Size::Sm, move || {
-            store.shell_input(send)
+            store.shell_input(send);
+            if send == "\r" {
+                // A line sent: the keyboard composes only what comes next.
+                ui::clear_typed(term);
+            }
         })
         .flex_1()
         .accessibility_label(name)

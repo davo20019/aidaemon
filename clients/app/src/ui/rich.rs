@@ -165,6 +165,19 @@ fn live_typing(terminal: nsh_base::TerminalElement, on: bool) -> nsh_base::Termi
     }
 }
 
+/// Forgets what was typed into `term`'s hidden input, as its own Enter
+/// does, after the app sent Enter itself (the key bar): a phone's keyboard
+/// then composes only the next line, not every line typed before run
+/// together. Needs the nsh of [`live_typing`]; without it, nothing.
+pub fn clear_typed(term: nsh_core::element::ComponentRef<nsh_base::Terminal>) {
+    #[cfg(nsh_send_composing)]
+    if let Some(api) = term.api::<nsh_base::TerminalApi>() {
+        api.clear_input();
+    }
+    #[cfg(not(nsh_send_composing))]
+    let _ = term;
+}
+
 /// How long a blinking terminal cursor stays on, and then off.
 const CURSOR_BLINK_MS: u64 = 530;
 
