@@ -34,7 +34,7 @@ impl GoalCycle {
         info!(count = due.len(), "Found due mandate reviews");
         // No model connected: each review is skipped for this firing (moved
         // to its next review time) and its owner told once.
-        if self.without_model() {
+        if self.without_model().await {
             for mandate in due {
                 let retry_at = mandate_retry_at(&mandate, None);
                 if let Some(token) = mandate.review_lease_token.as_deref()

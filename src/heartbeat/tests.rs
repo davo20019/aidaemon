@@ -3364,3 +3364,92 @@ async fn automation_firing_with_no_model_notifies_once() {
         notices[0].message
     );
 }
+
+/// The automations told they need a model are kept in the store: a restart
+/// does not tell them again, and a model connected (then removed) does.
+#[tokio::test]
+async fn needs_model_notice_survives_a_restart_and_returns_after_a_model() {
+    use crate::testing::{MockProvider, setup_test_agent};
+    use aidaemon_runtime::host::TurnHost as _;
+
+    let harness = setup_test_agent(MockProvider::new()).await.unwrap();
+    let state: Arc<dyn StateStore> = harness.state.clone();
+    let agent = Arc::new(harness.agent);
+    let set_model = |connected: bool| {
+        let (provider, kind): (Arc<dyn aidaemon_core::Provider>, _) = if connected {
+            (
+                Arc::new(MockProvider::new()),
+                aidaemon_providers::routing::ProviderKind::OpenaiCompatible,
+            )
+        } else {
+            (
+                Arc::new(aidaemon_providers::NoModel),
+                aidaemon_providers::routing::ProviderKind::None,
+            )
+        };
+        agent.llm_runtime().swap(
+            provider,
+            None,
+            kind,
+            String::new(),
+            Vec::new(),
+            (
+                aidaemon_runtime::chat_bridge::sdk_backed::ModelList::Fixed(Vec::new()),
+                Vec::new(),
+            ),
+        );
+    };
+    let coordinator_over = |state: Arc<dyn StateStore>| {
+        let (_wake_tx, wake_rx) = mpsc::channel::<()>(1);
+        let mut coordinator = HeartbeatCoordinator::new(state, 60, 3, wake_rx, None, None, None);
+        coordinator.set_agent({
+            let weak: Weak<_> = Arc::downgrade(&agent);
+            weak
+        });
+        coordinator
+    };
+    set_model(false);
+
+    let mut goal = Goal::new_deferred_finite("Check the synthetic backups", "test_session");
+    goal.status = "active".to_string();
+    state.create_goal(&goal).await.unwrap();
+    let schedule = due_schedule(&goal.id, "0 9 * * *", false);
+    state.create_goal_schedule(&schedule).await.unwrap();
+    async fn fire(coordinator: &HeartbeatCoordinator, state: &Arc<dyn StateStore>, id: &str) {
+        let mut due = state.get_goal_schedule(id).await.unwrap().unwrap();
+        due.next_run_at = chrono::Utc::now().to_rfc3339();
+        coordinator.fire_due_schedule(due).await.unwrap();
+    }
+    let notices = || {
+        let state = state.clone();
+        let goal_id = goal.id.clone();
+        async move {
+            state
+                .get_pending_notifications(50)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|entry| entry.goal_id == goal_id)
+                .count()
+        }
+    };
+
+    let coordinator = coordinator_over(state.clone());
+    fire(&coordinator, &state, &schedule.id).await;
+    fire(&coordinator, &state, &schedule.id).await;
+    assert_eq!(notices().await, 1, "once per automation");
+
+    // A restart: a new coordinator over the same store.
+    drop(coordinator);
+    let mut coordinator = coordinator_over(state.clone());
+    fire(&coordinator, &state, &schedule.id).await;
+    assert_eq!(notices().await, 1, "not again after a restart");
+
+    // A model is connected (the next pass forgets), then removed.
+    set_model(true);
+    coordinator.tick().await.unwrap();
+    set_model(false);
+    fire(&coordinator, &state, &schedule.id).await;
+    assert_eq!(notices().await, 2, "told again once the model is gone");
+    assert!(state.get_tasks_for_goal(&goal.id).await.unwrap().is_empty());
+}

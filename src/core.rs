@@ -566,6 +566,7 @@ pub async fn run(
         hub: hub.clone(),
         agent: agent.clone(),
         state: state.clone() as Arc<dyn crate::traits::MandateStore>,
+        settings: state.clone() as Arc<dyn crate::traits::SettingsStore>,
         heartbeat_wake_tx: wake_tx,
         notify_session_ids: notify_session_ids.clone(),
         queue_telemetry: queue_telemetry.clone(),

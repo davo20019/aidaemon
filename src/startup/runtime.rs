@@ -826,6 +826,8 @@ pub(crate) struct TriggerListenerDependencies {
     pub(crate) hub: Arc<ChannelHub>,
     pub(crate) agent: Arc<Agent>,
     pub(crate) state: Arc<dyn MandateStore>,
+    /// Where the triggers told they need a model are kept.
+    pub(crate) settings: Arc<dyn SettingsStore>,
     pub(crate) heartbeat_wake_tx: tokio::sync::mpsc::Sender<()>,
     pub(crate) notify_session_ids: Vec<String>,
     pub(crate) queue_telemetry: Arc<QueueTelemetry>,
@@ -838,16 +840,37 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
         hub,
         agent,
         state,
+        settings,
         heartbeat_wake_tx,
         notify_session_ids,
         queue_telemetry,
         queue_policy,
     } = dependencies;
+    // Trigger sources told they need a model, once each (across restarts)
+    // until one is connected.
+    let needs_model_noticed = Arc::new(
+        aidaemon_work::scheduler::needs_model::NeedsModelNotices::new(
+            aidaemon_work::scheduler::needs_model::TRIGGERS_KEY,
+        ),
+    );
+    {
+        use aidaemon_runtime::host::TurnHost as _;
+        let mut connected = agent.llm_runtime().watch_model_connected();
+        let noticed = needs_model_noticed.clone();
+        let settings = settings.clone();
+        tokio::spawn(async move {
+            loop {
+                if *connected.borrow_and_update() {
+                    noticed.clear(settings.as_ref()).await;
+                }
+                if connected.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
     tokio::spawn(async move {
         let mut fair_session_budget: SessionFairnessBudget = HashMap::new();
-        // Trigger sources told they need a model, once each until one is
-        // connected.
-        let mut needs_model_noticed: std::collections::HashSet<String> = Default::default();
         loop {
             match event_rx.recv().await {
                 Ok(event) => {
@@ -910,7 +933,10 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
                         // No model: this firing is skipped; the owner hears once.
                         queue_telemetry.mark_trigger_completed();
                         tracing::debug!(source = %event.source, "Skipped a trigger: no model is connected");
-                        if needs_model_noticed.insert(event.source.clone()) {
+                        if needs_model_noticed
+                            .first(settings.as_ref(), &event.source)
+                            .await
+                        {
                             hub.broadcast_text(
                                 &notify_session_ids,
                                 &aidaemon_work::scheduler::needs_model_notice(&event.source),
@@ -919,7 +945,7 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
                         }
                         continue;
                     }
-                    needs_model_noticed.clear();
+                    needs_model_noticed.clear(settings.as_ref()).await;
                     info!(source = %event.source, "Received trigger event");
                     // A trigger's turn always runs in a trigger session, so it
                     // starts tainted and never counts as the owner's request,

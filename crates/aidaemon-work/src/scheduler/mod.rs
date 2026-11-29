@@ -21,6 +21,7 @@ use crate::goal_tokens::GoalTokenRegistry;
 use crate::traits::{GoalSchedule, Mandate, MandateStatus};
 
 mod mandates;
+pub mod needs_model;
 mod notifications;
 mod schedules;
 mod tasks;
@@ -507,9 +508,9 @@ pub struct GoalCycle {
     /// Seconds of no task activity before `detect_stuck_tasks` interrupts a
     /// running/claimed task. Defaults to 300.
     pub task_inactivity_timeout_secs: i64,
-    /// Goals told they need a model, so each is told once; cleared when a
-    /// model is connected.
-    no_model_noticed: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Goals told they need a model, so each is told once (across
+    /// restarts); cleared when a model is connected.
+    no_model_noticed: needs_model::NeedsModelNotices,
 }
 
 /// The notice an automation that came due with no model gets, once.
@@ -541,19 +542,16 @@ impl GoalCycle {
             deferred_retry_running: Arc::new(AtomicBool::new(false)),
             last_stale_goal_cleanup: None,
             task_inactivity_timeout_secs: 300,
-            no_model_noticed: Default::default(),
+            no_model_noticed: needs_model::NeedsModelNotices::new(needs_model::GOALS_KEY),
         }
     }
 
     /// Whether the runtime has no model connected now (an absent runtime is
     /// not known to lack one). A connected model forgets the goals told.
-    pub(crate) fn without_model(&self) -> bool {
+    pub(crate) async fn without_model(&self) -> bool {
         let without = self.agent.as_ref().is_some_and(|agent| !agent.has_model());
         if !without {
-            self.no_model_noticed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
+            self.no_model_noticed.clear(self.state.as_ref()).await;
         }
         without
     }
@@ -561,12 +559,11 @@ impl GoalCycle {
     /// Tell `goal`'s owner once that it needs a model; later firings with no
     /// model say nothing.
     pub(crate) async fn notice_needs_model(&self, goal: &crate::traits::Goal) {
-        let first = self
+        if !self
             .no_model_noticed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(goal.id.clone());
-        if !first {
+            .first(self.state.as_ref(), &goal.id)
+            .await
+        {
             return;
         }
         let entry = crate::traits::NotificationEntry::new(
@@ -738,7 +735,7 @@ impl GoalCycle {
         let now = Instant::now();
         // With no model connected no task lead can run: pending work waits
         // (it is not failed) until one is, and due automations are skipped.
-        let without_model = self.without_model();
+        let without_model = self.without_model().await;
 
         // Phase 1d: Pending tasks whose dependencies reached terminal failure
         // can never dispatch. Mark them blocked before schedule coalescing so

@@ -407,7 +407,7 @@ impl GoalCycle {
         // and the owner is told once. A typed reminder needs no model: it
         // still goes out by its fast path below.
         if crate::reminders::fire_text_for_goal(goal.context.as_deref()).is_none()
-            && self.without_model()
+            && self.without_model().await
         {
             if schedule.is_one_shot {
                 schedule.next_run_at =
