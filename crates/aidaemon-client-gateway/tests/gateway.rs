@@ -4325,3 +4325,107 @@ async fn a_device_that_may_not_use_a_shell_gets_no_terminal_commands() {
         );
     }
 }
+
+/// One terminal on two screens (a phone and a computer) has one size: the
+/// screen that attached or typed last. A screen that only watches resizing
+/// (its keyboard, its window) leaves it; typing there takes it over.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_screen_typed_on_holds_a_shared_terminals_size() {
+    use aidaemon_client_protocol::shell::ShellClientMessage;
+    let f = fixture(RiskLevel::Medium).await;
+    let shells = aidaemon_shells::ShellRegistry::new(aidaemon_shells::ShellsConfig::default());
+    f.gateway.attach_shells(shells.clone());
+    let folder = tempfile::tempdir().unwrap();
+    let mut main = socket_with(&f, vec![Capability::Shells, Capability::Terminals]).await;
+    let (opened, _) = command_on(
+        &mut main,
+        &command(
+            "s-1",
+            Command::OpenTerminal {
+                program: None,
+                folder: Some(folder.path().display().to_string()),
+                cols: 50,
+                rows: 30,
+            },
+        ),
+    )
+    .await;
+    let CommandResult::ShellOpened {
+        shell,
+        transport: phone_ticket,
+    } = opened
+    else {
+        panic!("expected shell_opened, got {opened:?}");
+    };
+    let id = aidaemon_shells::ShellId::from_string(&shell.id);
+    let size = || shells.get(&id).map(|i| (i.cols, i.rows)).unwrap();
+    let say = |m: ShellClientMessage| Message::text(serde_json::to_string(&m).unwrap());
+    let connect = |transport: ShellTransport| {
+        let url = format!("ws://{}{}", f.url, transport.url);
+        async move {
+            let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            socket
+                .send(say(ShellClientMessage::Auth {
+                    ticket: transport.ticket,
+                }))
+                .await
+                .unwrap();
+            socket
+        }
+    };
+    let settle = || tokio::time::sleep(Duration::from_millis(300));
+    let mut phone = connect(phone_ticket).await;
+    settle().await;
+
+    // The computer opens it: its size.
+    let (attached, _) = command_on(
+        &mut main,
+        &command(
+            "s-2",
+            Command::AttachShell {
+                shell_id: shell.id.clone(),
+                cols: 110,
+                rows: 40,
+            },
+        ),
+    )
+    .await;
+    let CommandResult::ShellOpened {
+        transport: desk_ticket,
+        ..
+    } = attached
+    else {
+        panic!("expected shell_opened, got {attached:?}");
+    };
+    let mut desk = connect(desk_ticket).await;
+    settle().await;
+    assert_eq!(size(), (110, 40));
+
+    // Typing on the phone takes it back.
+    phone
+        .send(say(ShellClientMessage::Input { data: "x".into() }))
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(size(), (50, 30));
+
+    // The computer, watching, resizes its window: the shell keeps the
+    // phone's size.
+    desk.send(say(ShellClientMessage::Resize {
+        cols: 120,
+        rows: 40,
+    }))
+    .await
+    .unwrap();
+    settle().await;
+    assert_eq!(size(), (50, 30));
+
+    // Typing on the computer takes it over at its new size.
+    desk.send(say(ShellClientMessage::Input { data: "y".into() }))
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(size(), (120, 40));
+    drop((phone, desk));
+}

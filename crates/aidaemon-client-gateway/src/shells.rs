@@ -74,6 +74,9 @@ struct Ticket {
     shell_id: String,
     expires: Instant,
     revoked: CancellationToken,
+    /// The size in cells of the screen it was asked for (the shell's
+    /// once that screen attached or opened it).
+    size: (u16, u16),
 }
 
 /// The gateway's side of conversation shells.
@@ -83,6 +86,12 @@ pub struct ShellDesk {
     /// The terminals e-ink readers opened, by shell id: who opened each,
     /// as they were then (their live access is asked of the pairing).
     readers: Mutex<HashMap<String, Principal>>,
+    /// Which socket a shell's size is, by shell id: the one that last
+    /// attached or typed. A shell has one size; screens that show it at
+    /// another (a phone and a computer on one shell) only watch.
+    sized_by: Mutex<HashMap<String, u64>>,
+    /// Numbers the sockets, for [`Self::sized_by`].
+    sockets: std::sync::atomic::AtomicU64,
 }
 
 use crate::util::sha;
@@ -120,6 +129,8 @@ impl ShellDesk {
         Arc::new(Self {
             registry,
             tickets: Mutex::new(Vec::new()),
+            sized_by: Mutex::new(HashMap::new()),
+            sockets: std::sync::atomic::AtomicU64::new(0),
             readers: Mutex::new(HashMap::new()),
         })
     }
@@ -272,6 +283,7 @@ impl ShellDesk {
             shell_id: shell.id.to_string(),
             expires: Instant::now() + TICKET_TTL,
             revoked: principal.revoked.clone(),
+            size: (shell.cols, shell.rows),
         });
         info!(
             shell = %shell.id,
@@ -377,7 +389,7 @@ impl ShellDesk {
         })
     }
 
-    fn redeem(&self, shell_id: &str, ticket: &str) -> Option<CancellationToken> {
+    fn redeem(&self, shell_id: &str, ticket: &str) -> Option<(CancellationToken, (u16, u16))> {
         let hash = sha(ticket);
         let now = Instant::now();
         let mut tickets = lock(&self.tickets);
@@ -386,7 +398,23 @@ impl ShellDesk {
             .iter()
             .position(|t| t.hash == hash && t.shell_id == shell_id)?;
         let ticket = tickets.swap_remove(index);
-        (!ticket.revoked.is_cancelled()).then_some(ticket.revoked)
+        (!ticket.revoked.is_cancelled()).then_some((ticket.revoked, ticket.size))
+    }
+
+    /// Socket `socket`, on a screen of `size` cells, holds shell `id`'s size
+    /// now (it attached, or typed): the shell takes that size. Whether the
+    /// size changed (its screen is then drawn again).
+    fn hold_size(&self, id: &ShellId, socket: u64, size: (u16, u16)) -> bool {
+        lock(&self.sized_by).insert(id.to_string(), socket);
+        let now = |d: &Self| d.registry.get(id).map(|i| (i.cols, i.rows));
+        let before = now(self);
+        let _ = self.registry.resize(id, size.0, size.1);
+        now(self) != before
+    }
+
+    /// Whether socket `socket` holds shell `id`'s size.
+    fn holds_size(&self, id: &ShellId, socket: u64) -> bool {
+        lock(&self.sized_by).get(id.as_str()) == Some(&socket)
     }
 
     /// Publish the registry's changes as events.
@@ -483,7 +511,7 @@ async fn run_shell(
     let Some(ShellClientMessage::Auth { ticket }) = auth else {
         return close_with(&mut socket, "Send the ticket first").await;
     };
-    let Some(revoked) = desk.redeem(&shell_id, &ticket) else {
+    let Some((revoked, size)) = desk.redeem(&shell_id, &ticket) else {
         return close_with(&mut socket, "That ticket is not valid").await;
     };
     let id = ShellId::from_string(shell_id);
@@ -497,7 +525,7 @@ async fn run_shell(
         },
     )
     .await?;
-    let reason = pump(&desk, &mut socket, &id, revoked).await?;
+    let reason = pump(&desk, &mut socket, &id, revoked, size).await?;
     close_with(&mut socket, reason).await
 }
 
@@ -508,7 +536,16 @@ async fn pump(
     socket: &mut WebSocket,
     id: &ShellId,
     revoked: CancellationToken,
+    size: (u16, u16),
 ) -> anyhow::Result<&'static str> {
+    // This screen's size, and whether it holds the shell's: attaching sized
+    // the shell to it. Another screen that attaches or types takes the size
+    // over; this one then watches until its owner types here again.
+    let me = desk
+        .sockets
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut mine = size;
+    lock(&desk.sized_by).insert(id.to_string(), me);
     let mut changes = desk.registry.subscribe();
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = Instant::now();
@@ -592,8 +629,16 @@ async fn pump(
                     };
                     match serde_json::from_str::<ShellClientMessage>(&text) {
                         Ok(ShellClientMessage::Input { data }) => {
+                            // The screen typed on takes the size: what the
+                            // program draws next fits the screen in use.
+                            let taken = !desk.holds_size(id, me)
+                                && desk.hold_size(id, me, mine);
                             if let Err(error) = desk.registry.write(id, &data) {
                                 debug!(%error, "Typing into a shell failed");
+                            }
+                            if taken {
+                                resized = true;
+                                continue 'attach;
                             }
                         }
                         Ok(ShellClientMessage::Resize { cols, rows }) => {
@@ -605,10 +650,10 @@ async fn pump(
                             // places its cursor would draw on the wrong
                             // rows. So the app's screen is drawn again from
                             // the shell's at the new size.
-                            let size = |d: &ShellDesk| d.registry.get(id).map(|i| (i.cols, i.rows));
-                            let before = size(desk);
-                            let _ = desk.registry.resize(id, cols, rows);
-                            if size(desk) != before {
+                            // A screen that only watches keeps its new size
+                            // for when it types.
+                            mine = (cols, rows);
+                            if desk.holds_size(id, me) && desk.hold_size(id, me, mine) {
                                 resized = true;
                                 continue 'attach;
                             }
