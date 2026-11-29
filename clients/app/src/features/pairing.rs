@@ -90,8 +90,9 @@ enum Phone {
     Starting,
     /// The QR code is up; nothing has redeemed it yet.
     Showing(aidaemon_client_protocol::PairingOffer),
-    /// A device redeemed it and waits for the owner.
-    Asking(aidaemon_client_protocol::PairingOffer, String),
+    /// A device redeemed it and waits for the owner: its name, and whether
+    /// approving lets it open a shell here.
+    Asking(aidaemon_client_protocol::PairingOffer, String, bool),
     Ended(String, Tone),
 }
 
@@ -159,7 +160,7 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
                 loop {
                     timer(std::time::Duration::from_secs(1)).await;
                     let current = phase.try_get().is_some_and(|p| match p {
-                        Phone::Showing(o) | Phone::Asking(o, _) => o.offer_id == id,
+                        Phone::Showing(o) | Phone::Asking(o, ..) => o.offer_id == id,
                         _ => false,
                     });
                     if !current {
@@ -174,9 +175,11 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
                             if phase.with_untracked(|p| matches!(p, Phone::Asking(..))) {
                                 continue;
                             }
+                            let shell = enrollment.grants_shell();
                             Phone::Asking(
                                 offer.clone(),
                                 enrollment.device_name.unwrap_or_else(|| "A device".into()),
+                                shell,
                             )
                         }
                         EnrollmentState::Approved => {
@@ -200,7 +203,7 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
     };
     let decide = move |approve: bool| {
         let Some(id) = phase.with_untracked(|p| match p {
-            Phone::Asking(o, _) => Some(o.offer_id.clone()),
+            Phone::Asking(o, ..) => Some(o.offer_id.clone()),
             _ => None,
         }) else {
             return;
@@ -281,12 +284,17 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
                         })),
                 )
             }
-            Phone::Asking(_, name) => ui::inset()
+            Phone::Asking(_, name, shell) => ui::inset()
                 .gap_3()
                 .child(text(format!("Pair “{name}” with this AIDaemon?")))
-                .child(hint(
-                    "It will see your chats and can send messages and answer approvals.",
-                ))
+                .child(hint(if shell {
+                    "It will see your chats, send messages, answer approvals, and open a \
+                     shell on this computer to run any command. Pair it only if you just \
+                     scanned the code yourself."
+                } else {
+                    "It will see your chats and can send messages and answer approvals. \
+                     Pair it only if you just scanned the code yourself."
+                }))
                 .child(
                     view()
                         .flex_row()

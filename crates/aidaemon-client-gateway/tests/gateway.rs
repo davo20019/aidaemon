@@ -1739,7 +1739,7 @@ impl Fixture {
     }
 
     /// Pair a device from a code shown on the owner's screen: redeeming it
-    /// pairs at once.
+    /// waits for the owner, who approves it on that screen.
     async fn pair(&self, scopes: Vec<Scope>) -> Device {
         let offer: PairingOffer = self
             .owner_post("/client/v1/pairing/offers", serde_json::json!({}))
@@ -1748,6 +1748,13 @@ impl Fixture {
         let response = self.redeem(&offer, &key, scopes).await;
         assert_eq!(response.status(), 202);
         let enrollment: Enrollment = response.json().await.unwrap();
+        assert_eq!(enrollment.state, EnrollmentState::Pending);
+        let enrollment: Enrollment = self
+            .owner_post(
+                &format!("/client/v1/pairing/offers/{}/decision", offer.offer_id),
+                serde_json::json!({"approve": true}),
+            )
+            .await;
         assert_eq!(enrollment.state, EnrollmentState::Approved);
         Device {
             key,
@@ -2176,6 +2183,53 @@ async fn over_iroh_redeeming_an_offer_admits_only_the_redeemer() {
 }
 
 #[tokio::test]
+async fn the_loopback_listener_refuses_a_rebound_host() {
+    let f = fixture(RiskLevel::Medium).await;
+    let page = |host: &'static str| {
+        f.http()
+            .get(format!("http://{}/client/v1/pair", f.url))
+            .header("host", host)
+            .send()
+    };
+    // A page on its own domain, pointed at this computer, reads nothing.
+    assert_eq!(page("attacker.example").await.unwrap().status(), 403);
+    assert_eq!(page("localhost").await.unwrap().status(), 200);
+    let own = f
+        .http()
+        .get(format!("http://{}/client/v1/pair", f.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(own.status(), 200);
+}
+
+#[tokio::test]
+async fn a_code_shown_on_the_owners_screen_waits_for_the_owner() {
+    let f = fixture(RiskLevel::Medium).await;
+    let offer: PairingOffer = f
+        .owner_post("/client/v1/pairing/offers", serde_json::json!({}))
+        .await;
+    // Whoever saw the code (over a shoulder, on a shared screen) redeems it
+    // first: it is not paired until the owner says so.
+    let key = SigningKey::generate_from_rng(&mut rand::rng());
+    let response = f.redeem(&offer, &key, Vec::new()).await;
+    assert_eq!(response.status(), 202);
+    let enrollment: Enrollment = response.json().await.unwrap();
+    assert_eq!(enrollment.state, EnrollmentState::Pending);
+    assert_eq!(enrollment.device_id, None);
+    // A phone with the default scopes would get a shell: the prompt says so.
+    assert!(enrollment.grants_shell());
+    let denied: Enrollment = f
+        .owner_post(
+            &format!("/client/v1/pairing/offers/{}/decision", offer.offer_id),
+            serde_json::json!({"approve": false}),
+        )
+        .await;
+    assert_eq!(denied.state, EnrollmentState::Denied);
+    assert_eq!(denied.device_id, None);
+}
+
+#[tokio::test]
 async fn a_device_pairs_signs_in_and_is_held_to_its_scopes() {
     let f = fixture(RiskLevel::Medium).await;
     // A wrong code does not redeem.
@@ -2417,10 +2471,38 @@ async fn the_client_core_pairs_and_signs_in_with_a_device_key() {
         device_kind: ClientKind::Desktop,
         fingerprint: Some(offer.fingerprint.clone()),
     };
-    // A code shown on the owner's screen pairs without asking.
-    let device = signin::pair(&reqwest::Client::new(), &request, Duration::from_millis(20))
-        .await
-        .unwrap();
+    // A code shown on the owner's screen waits for the owner there.
+    let pairing = tokio::spawn({
+        let request = request.clone();
+        async move { signin::pair(&reqwest::Client::new(), &request, Duration::from_millis(20)).await }
+    });
+    let decision = format!("/client/v1/pairing/offers/{}/decision", offer.offer_id);
+    let mut approved = false;
+    for _ in 0..500 {
+        let status: Enrollment = f
+            .http()
+            .get(format!(
+                "http://{}/client/v1/pairing/offers/{}",
+                f.url, offer.offer_id
+            ))
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if status.state == EnrollmentState::Pending {
+            let _: Enrollment = f
+                .owner_post(&decision, serde_json::json!({"approve": true}))
+                .await;
+            approved = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(approved, "the redeemed offer never waited for the owner");
+    let device = pairing.await.unwrap().unwrap();
     assert_eq!(device.gateway, base);
 
     // A direct sign-in gets a grant for this device.

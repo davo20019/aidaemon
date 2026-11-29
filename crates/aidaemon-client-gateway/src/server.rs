@@ -168,10 +168,83 @@ pub async fn serve(gateway: Arc<ClientGateway>) -> anyhow::Result<()> {
 /// The gateway's routes as its loopback listener serves them: the local
 /// token works, except on a request a reverse proxy forwarded.
 pub fn local_router(gateway: Arc<ClientGateway>) -> Router {
-    router(gateway.clone()).layer(axum::middleware::from_fn_with_state(
-        (gateway, false),
-        exposed_guard,
-    ))
+    router(gateway.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            (gateway.clone(), false),
+            exposed_guard,
+        ))
+        .layer(axum::middleware::from_fn_with_state(gateway, host_guard))
+}
+
+/// Whether the loopback listener serves a request naming `host` (the
+/// `Host` header, a machine format): an IP address, `localhost` (or a name
+/// under it), or the host of an origin devices are told to use (config
+/// `public_url`, a live tunnel's). Any other name is a page whose own
+/// domain was pointed at this computer (DNS rebinding): it would read
+/// whatever answers without a token, from the owner's own browser.
+fn host_served(host: &str, origins: &[String]) -> bool {
+    let name = host_name(host);
+    if name.is_empty() {
+        return false;
+    }
+    if name.parse::<std::net::IpAddr>().is_ok()
+        || name == "localhost"
+        || name.ends_with(".localhost")
+    {
+        return true;
+    }
+    origins.iter().any(|origin| {
+        let authority = origin
+            .split_once("://")
+            .map_or(origin.as_str(), |(_, rest)| rest)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        host_name(authority) == name
+    })
+}
+
+/// A `Host` value's name: lowercase, without its port, brackets or
+/// trailing dot.
+fn host_name(host: &str) -> String {
+    let host = host.trim();
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.rsplit_once(':').map_or(host, |(name, port)| {
+            if port.bytes().all(|b| b.is_ascii_digit()) {
+                name
+            } else {
+                host
+            }
+        }),
+    };
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+async fn host_guard(
+    State(gateway): State<Arc<ClientGateway>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    // HTTP/1.1 requires a Host and every browser sends one; a client with
+    // none is not a page.
+    let Some(host) = request.headers().get(axum::http::header::HOST) else {
+        return next.run(request).await;
+    };
+    let mut origins = gateway.endpoints.current();
+    origins.push(gateway.config.public_url());
+    if host.to_str().is_ok_and(|host| host_served(host, &origins)) {
+        return next.run(request).await;
+    }
+    tracing::warn!(
+        host = %String::from_utf8_lossy(host.as_bytes()),
+        "Client Gateway refused a request for a host it is not published at; \
+         a reverse proxy in front of it should set [client_gateway] public_url"
+    );
+    error_response(
+        ErrorCode::Forbidden,
+        "This gateway is not published at that host",
+    )
 }
 
 /// Marks a request that came from off this computer (a tunnel, a reverse
@@ -461,12 +534,9 @@ async fn create_offer(
             Err(refused) => return refused,
         }
     };
-    // Without a chat to confirm in, the offer is the owner's at this
-    // computer (only the local token makes one): it pairs when redeemed.
-    reply(match request.confirm_in_session {
-        Some(session) => gateway.pairing.offer(Some(session)).await,
-        None => gateway.pairing.offer_shown_here().await,
-    })
+    // Without a chat to confirm in, the owner confirms on the screen that
+    // shows the code (`decide_offer`).
+    reply(gateway.pairing.offer(request.confirm_in_session).await)
 }
 
 async fn offer_status(
@@ -666,6 +736,37 @@ async fn pair_page(State(gateway): State<Arc<ClientGateway>>) -> Response {
         page,
     )
         .into_response()
+}
+
+#[cfg(test)]
+#[test]
+fn the_loopback_listener_serves_only_its_own_hosts() {
+    let origins = vec![
+        "https://daemon.example.test".to_string(),
+        "http://127.0.0.1:8788".to_string(),
+    ];
+    for host in [
+        "127.0.0.1:8788",
+        "127.0.0.1",
+        "[::1]:8788",
+        "localhost:8788",
+        "LOCALHOST",
+        "app.localhost:8788",
+        "daemon.example.test",
+        "Daemon.Example.Test.:443",
+    ] {
+        assert!(host_served(host, &origins), "{host}");
+    }
+    // A page's own domain rebound to this computer.
+    for host in [
+        "attacker.example",
+        "attacker.example:8788",
+        "localhost.attacker.example",
+        "daemon.example.test.attacker.example",
+        "",
+    ] {
+        assert!(!host_served(host, &origins), "{host}");
+    }
 }
 
 #[cfg(test)]

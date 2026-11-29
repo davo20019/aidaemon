@@ -20,7 +20,8 @@ use aidaemon_client_protocol::{
     ALL_SCOPES, AccessGrant, Challenge, ClientKind, DeviceInfo, EinkAccess, Enrollment,
     EnrollmentState, ErrorCode, PairingOffer, ProtocolError, RedeemRequest, Risk,
     SOCKET_SIGN_IN_MAX_AGE_MS, SOCKET_SIGN_IN_MAX_AHEAD_MS, Scope, SocketSignIn, challenge_message,
-    challenge_message_v2, is_loopback_url, sign_in_audience, socket_sign_in_message,
+    challenge_message_v2, is_loopback_url, pairing_grants_shell, sign_in_audience,
+    socket_sign_in_message,
 };
 use aidaemon_store_sqlite::{DeviceRow, PairingRow, SqliteClientEventLog};
 use aidaemon_tools::command_risk::{PermissionMode, RiskLevel};
@@ -250,10 +251,6 @@ pub struct Pairing {
     /// Bumped on every revocation: the bridge connector closes a revoked
     /// reader's connection at once ([`Self::revocations_seen`]).
     revoked_epoch: tokio::sync::watch::Sender<u64>,
-    /// Offers shown on the owner's own screen ([`Self::offer_shown_here`]):
-    /// redeeming one pairs at once. Kept in memory only: after a restart
-    /// such an offer asks like any other.
-    shown_here: Mutex<HashSet<String>>,
     fingerprint: String,
     access: Mutex<HashMap<String, Access>>,
     challenges: Mutex<HashMap<String, PendingChallenge>>,
@@ -442,7 +439,6 @@ impl Pairing {
             bridge_id: Mutex::default(),
             bridge_pairer: Mutex::default(),
             revoked_epoch: tokio::sync::watch::Sender::new(0),
-            shown_here: Mutex::default(),
             fingerprint,
             access: Mutex::default(),
             challenges: Mutex::default(),
@@ -752,21 +748,12 @@ impl Pairing {
         })
     }
 
-    /// An offer for the owner's own screen (the desktop app's QR code,
-    /// `aidaemon pair`): whoever redeems it is paired at once, since only
-    /// the owner at this computer can show it and the code never leaves the
-    /// screen. Offers sent through a chat ask there instead.
-    pub async fn offer_shown_here(&self) -> Result<PairingOffer, ProtocolError> {
-        let offer = self.offer(None).await?;
-        self.shown_here
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(offer.offer_id.clone());
-        Ok(offer)
-    }
-
-    /// A device redeems an offer. The owner is then asked (unless the offer
-    /// was shown on their screen); the device polls [`Self::enrollment`].
+    /// A device redeems an offer. The owner is then asked: on the chat the
+    /// offer names, or, for a code shown on their own screen (the desktop
+    /// app's QR code, `aidaemon pair`), on that screen, which settles it
+    /// with [`Self::decide`]. Never paired at once: a code seen over a
+    /// shoulder, on a shared screen or in a screenshot would pair a
+    /// stranger with a shell. The device polls [`Self::enrollment`].
     pub async fn redeem(
         self: &std::sync::Arc<Self>,
         request: RedeemRequest,
@@ -832,15 +819,6 @@ impl Pairing {
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("No such offer"))?;
-        let shown_here = self
-            .shown_here
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&request.offer_id);
-        if shown_here {
-            info!(offer_id = %request.offer_id, "Paired from a code shown on the owner's screen");
-            return self.decide(&request.offer_id, true).await;
-        }
         if let Some(session) = row.origin_session.clone() {
             let pairing = self.clone();
             tokio::spawn(async move { pairing.confirm_in_chat(row, session).await });
@@ -870,10 +848,15 @@ impl Pairing {
         if scopes.contains(&Scope::Control) {
             can.push("watch and use the agent's browser");
         }
+        let shell = if pairing_grants_shell(Some(kind_of(&kind)), &scopes) {
+            " It will also be able to open a shell on this computer and run any command."
+        } else {
+            ""
+        };
         let request = ApprovalRequest {
             command: format!(
-                "Pair a new device: “{name}” ({kind}). It will be able to {}. Only allow it if \
-                 you just started pairing it.",
+                "Pair a new device: “{name}” ({kind}). It will be able to {}.{shell} Only allow \
+                 it if you just started pairing it.",
                 can.join(", ")
             ),
             session_id: session,

@@ -1137,10 +1137,16 @@ fn handle_pair_command(args: &[String], config_path: &Path, open_web: bool) -> a
                     .iter()
                     .map(|s| format!("{s:?}").to_lowercase())
                     .collect();
+                if enrollment.grants_shell() {
+                    println!(
+                        "This device will also be able to open a shell on this computer and \
+                         run any command."
+                    );
+                }
                 let approve = dialoguer::Confirm::new()
                     .with_prompt(format!(
-                        "Pair “{}” ({:?}) with access to: {}?",
-                        enrollment.device_name.unwrap_or_default(),
+                        "Pair “{}” ({:?}) with access to: {}? Only if you just paired it",
+                        enrollment.device_name.clone().unwrap_or_default(),
                         enrollment
                             .device_kind
                             .unwrap_or(aidaemon_client_protocol::ClientKind::Unknown),

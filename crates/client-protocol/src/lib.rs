@@ -4088,14 +4088,25 @@ pub enum Scope {
 /// Every scope: what a phone or computer gets by default.
 pub const ALL_SCOPES: [Scope; 4] = [Scope::Observe, Scope::Chat, Scope::Approve, Scope::Control];
 
+/// Whether a device of `kind` paired with `scopes` may open a shell on the
+/// owner's computer: it may control and approve, and its kind gets no risk
+/// ceiling at pairing (a watch's does; an e-ink reader's always does). What
+/// a pairing prompt must say before the owner allows it.
+pub fn pairing_grants_shell(kind: Option<ClientKind>, scopes: &[Scope]) -> bool {
+    !matches!(kind, Some(ClientKind::Watch | ClientKind::Eink))
+        && scopes.contains(&Scope::Control)
+        && scopes.contains(&Scope::Approve)
+}
+
 /// The owner's offer to pair a device (owner only:
 /// `POST /client/v1/pairing/offers`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct OfferRequest {
     /// The chat where the owner confirms the device; `None` for a code
-    /// shown on the owner's own screen, which pairs the device that redeems
-    /// it at once (older daemons: confirm with
-    /// `POST /client/v1/pairing/offers/{id}/decision`).
+    /// shown on the owner's own screen, where the owner confirms the device
+    /// that redeems it with `POST /client/v1/pairing/offers/{id}/decision`
+    /// (daemons before 0.26.2 paired it at once: a code seen over a
+    /// shoulder or a shared screen paired a stranger).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_in_session: Option<String>,
 }
@@ -4260,6 +4271,14 @@ pub struct Enrollment {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<Scope>,
     pub fingerprint: String,
+}
+
+impl Enrollment {
+    /// Whether approving this pairing lets the device open a shell on the
+    /// owner's computer ([`pairing_grants_shell`]).
+    pub fn grants_shell(&self) -> bool {
+        pairing_grants_shell(self.device_kind, &self.scopes)
+    }
 }
 
 /// The owner's answer to a pending pairing made without a chat.
@@ -4502,6 +4521,23 @@ pub fn schema_file() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pairing_grants_a_shell_with_control_and_approve_and_no_ceiling() {
+        let all = ALL_SCOPES.to_vec();
+        assert!(pairing_grants_shell(Some(ClientKind::Mobile), &all));
+        assert!(pairing_grants_shell(None, &all));
+        assert!(!pairing_grants_shell(Some(ClientKind::Watch), &all));
+        assert!(!pairing_grants_shell(Some(ClientKind::Eink), &all));
+        assert!(!pairing_grants_shell(
+            Some(ClientKind::Desktop),
+            &[Scope::Observe, Scope::Chat, Scope::Approve]
+        ));
+        assert!(!pairing_grants_shell(
+            Some(ClientKind::Desktop),
+            &[Scope::Observe, Scope::Control]
+        ));
+    }
 
     #[test]
     fn a_socket_sign_in_signs_its_own_message_never_a_challenges() {

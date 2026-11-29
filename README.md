@@ -398,6 +398,15 @@ tunnel = "my-tunnel"         # created with `cloudflared tunnel create`
 
 Adapters: `tailscale` (`serve` or `funnel`), `cloudflare` (`named`, or `quick` for a throwaway `trycloudflare.com` address, Client Gateway only), `manual` (`url` of a reverse proxy you run) and `command` (any program that prints `{"url": "https://..."}` on its first line and keeps running; argv only, `{port}`, `{addr}` and `{service}` are filled in). The Node Gateway needs an address that survives restarts, so it refuses `quick` and a `command` without `stable = true`. `cloudflared` or `tailscale` must be on `PATH` (or set `binary`). Changes apply after a restart; `/exposure` shows each tunnel's state, address and last failure. The agent can set this up for you (`manage_config enable_exposure`, with your approval), except `command`, which only you can write.
 
+**Tunnels you run yourself.** The daemon's own tunnels (`tailscale`, `cloudflare`, `command`) publish a listener of their own, where the owner's local token is always refused. Anything else pointed at the Client Gateway's port (8788) reaches the listener that local token works on: a `manual` reverse proxy, `ssh -R`, `ngrok`, a `tailscale serve` you started by hand. There, the daemon tells a request from off this computer apart only by the proxy headers it carries (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`, `CF-Connecting-IP`, `Tailscale-User-Login`). So:
+
+- Prefer an adapter the daemon runs, or no tunnel at all: the apps reach the daemon over iroh without one.
+- A reverse proxy must add one of those headers to every request (nginx does not by default: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`; Caddy does). Without it, whoever holds the local token, `~/.aidaemon/client-token`, can use it from anywhere the proxy reaches.
+- Never forward raw TCP to 8788 (`ssh -R`, `ngrok tcp`, a TCP-mode `tailscale serve`): a byte tunnel adds no headers.
+- Set `[client_gateway] public_url` to the proxy's address. The loopback listener refuses requests for hosts it is not published at (so a web page cannot read it by pointing its own domain at this computer), and logs a warning naming `public_url` when it does.
+
+The Node Gateway counts requests made before sign-in by the visitor address Cloudflare names (`CF-Connecting-IP`) only with `adapter = "cloudflare"` on `[exposure.node_gateway]`. Through any other tunnel that header is written by the client, so all such requests share one budget.
+
 </details>
 
 <details>

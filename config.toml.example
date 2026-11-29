@@ -615,6 +615,11 @@ include_raw_tool_args = false
 # credentials_file = "~/.cloudflared/<id>.json"   # when not in ~/.cloudflared
 #
 # adapter = "manual" takes url = "https://..." (a reverse proxy you run).
+#   It forwards to the gateway's own port (8788), where the local token
+#   works: the proxy must add X-Forwarded-For (nginx does not by default) so
+#   the daemon refuses that token from outside, and public_url must name the
+#   proxy's host. Never forward raw TCP there (ssh -R, ngrok tcp). See
+#   "Tunnels you run yourself" in the README.
 # adapter = "command" takes command = ["prog", "--port", "{port}"] ({port},
 # {addr} and {service} are filled in): a program that prints
 # {"url": "https://..."} on its first line and keeps running. The Node

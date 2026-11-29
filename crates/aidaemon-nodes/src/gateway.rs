@@ -42,6 +42,9 @@ pub struct NodeGatewayState {
 pub struct NodeRateLimiter {
     windows: tokio::sync::Mutex<HashMap<(String, &'static str), RateWindow>>,
     unauthenticated: tokio::sync::Mutex<HashMap<std::net::IpAddr, SourceWindows>>,
+    /// Whether the visitor address Cloudflare's edge names is believed
+    /// ([`Self::trusting_cloudflare`]); off by default.
+    trusts_cloudflare: bool,
 }
 
 /// One source address's windows before signing in.
@@ -61,6 +64,17 @@ struct RateWindow {
 
 impl NodeRateLimiter {
     const MAX_WINDOWS: usize = 4096;
+
+    /// Count requests before sign-in by the visitor address Cloudflare's
+    /// edge names (`cf-connecting-ip`). Only for a Node Gateway published
+    /// through the Cloudflare adapter: through any other tunnel the client
+    /// writes those headers itself, and a new made-up address per request
+    /// would get a fresh budget each time and push real sources' windows
+    /// out.
+    pub fn trusting_cloudflare(mut self) -> Self {
+        self.trusts_cloudflare = true;
+        self
+    }
 
     /// Count `units` against a signed-in Node's (`identity`) budget.
     async fn consume(
@@ -181,17 +195,20 @@ impl NodeRateLimiter {
 }
 
 /// The address a request made before signing in is counted against: the
-/// local-network peer, or the visitor Cloudflare's edge names for a request
-/// through the tunnel (it sets `cf-connecting-ip` itself, an HTTP header
-/// name), or else this computer (a loopback request).
+/// local-network peer, or, when the gateway is published through
+/// Cloudflare (`trust_cloudflare`), the visitor its edge names (it sets
+/// `cf-connecting-ip` itself, an HTTP header name), or else this computer
+/// (a loopback request, or one through any other tunnel).
 fn request_source(
     lan_peer: Option<&axum::Extension<crate::lan::LanPeer>>,
     headers: &HeaderMap,
+    trust_cloudflare: bool,
 ) -> std::net::IpAddr {
     if let Some(peer) = lan_peer {
         return peer.0.0;
     }
-    if headers.contains_key("cf-ray")
+    if trust_cloudflare
+        && headers.contains_key("cf-ray")
         && let Some(ip) = headers
             .get("cf-connecting-ip")
             .and_then(|v| v.to_str().ok())
@@ -350,7 +367,11 @@ async fn redeem(
     state
         .rate_limiter
         .consume_unauthenticated(
-            request_source(lan_peer.as_ref(), &headers),
+            request_source(
+                lan_peer.as_ref(),
+                &headers,
+                state.rate_limiter.trusts_cloudflare,
+            ),
             &request.offer_id,
             "enrollment",
             1,
@@ -374,7 +395,11 @@ async fn challenge(
     state
         .rate_limiter
         .consume_unauthenticated(
-            request_source(lan_peer.as_ref(), &headers),
+            request_source(
+                lan_peer.as_ref(),
+                &headers,
+                state.rate_limiter.trusts_cloudflare,
+            ),
             &request.credential_id,
             "authentication",
             1,
@@ -398,7 +423,11 @@ async fn open_session(
     state
         .rate_limiter
         .consume_unauthenticated(
-            request_source(lan_peer.as_ref(), &headers),
+            request_source(
+                lan_peer.as_ref(),
+                &headers,
+                state.rate_limiter.trusts_cloudflare,
+            ),
             &request.credential_id,
             "authentication",
             1,
@@ -1048,19 +1077,27 @@ mod tests {
     #[test]
     fn requests_before_sign_in_are_counted_by_where_they_came_from() {
         let mut headers = HeaderMap::new();
-        let local = request_source(None, &headers);
+        let local = request_source(None, &headers, true);
         assert!(local.is_loopback());
         // Without Cloudflare's own header the visitor header is not believed.
         headers.insert("cf-connecting-ip", "198.51.100.4".parse().unwrap());
-        assert!(request_source(None, &headers).is_loopback());
+        assert!(request_source(None, &headers, true).is_loopback());
         headers.insert("cf-ray", "abc".parse().unwrap());
         assert_eq!(
-            request_source(None, &headers),
+            request_source(None, &headers, true),
             "198.51.100.4".parse::<std::net::IpAddr>().unwrap()
+        );
+        // Published any other way, a client writes both headers itself.
+        assert!(request_source(None, &headers, false).is_loopback());
+        assert!(!NodeRateLimiter::default().trusts_cloudflare);
+        assert!(
+            NodeRateLimiter::default()
+                .trusting_cloudflare()
+                .trusts_cloudflare
         );
         let peer = axum::Extension(crate::lan::LanPeer("192.168.1.9".parse().unwrap()));
         assert_eq!(
-            request_source(Some(&peer), &headers),
+            request_source(Some(&peer), &headers, true),
             "192.168.1.9".parse::<std::net::IpAddr>().unwrap()
         );
     }

@@ -119,7 +119,19 @@ pub async fn start(
         ingress,
         hub,
         config: config.nodes.clone(),
-        rate_limiter: Arc::new(NodeRateLimiter::default()),
+        rate_limiter: Arc::new({
+            let limiter = NodeRateLimiter::default();
+            // Visitor addresses only from Cloudflare's own edge: through
+            // any other tunnel a client writes `cf-connecting-ip` itself.
+            if matches!(
+                config.exposure.node_gateway,
+                Some(aidaemon_exposure::ServiceExposureConfig::Cloudflare { .. })
+            ) {
+                limiter.trusting_cloudflare()
+            } else {
+                limiter
+            }
+        }),
     };
     // The same routes on the local network, with the daemon's own CA.
     if let Some(authority) = lan_authority {
