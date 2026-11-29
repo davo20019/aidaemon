@@ -16,7 +16,7 @@ pub const MAY_NOT_CONNECT: &str = "The owner connects a model from their compute
                                    phone that may answer every approval.";
 
 /// What the notice says.
-pub const NEEDS_MODEL: &str = "AIdaemon needs a model to answer here.";
+pub const NEEDS_MODEL: &str = "AIDaemon needs a model to answer here.";
 
 /// The notice over the composer. `session`: the conversation (`None`: a
 /// new one). Its button opens [`step_page`] in the page's place.
@@ -78,7 +78,7 @@ pub fn settings_panel(store: Store) -> View {
                     notice(
                         store,
                         "No model is connected.",
-                        "Terminals and coding agents work without one; a chat with AIdaemon \
+                        "Terminals and coding agents work without one; a chat with AIDaemon \
                          needs one.",
                     )
                     .child(when(
@@ -122,7 +122,7 @@ fn notice(store: Store, words: &'static str, detail: &'static str) -> View {
 
 /// The first screen with no model and no conversation yet: what works
 /// without one first (a terminal, a coding agent), then a chat with
-/// AIdaemon, which needs a model.
+/// AIDaemon, which needs a model.
 pub fn first_screen(store: Store) -> View {
     // Which coding agents are ready, read once the screen is up.
     spawn(async move { store.refresh_models() });
@@ -172,7 +172,7 @@ pub fn first_screen(store: Store) -> View {
                 .items_center()
                 .gap_3()
                 .child(btn(
-                    "Chat with AIdaemon",
+                    "Chat with AIDaemon",
                     Variant::Ghost,
                     Size::Md,
                     move || store.place_new(false),

@@ -3095,7 +3095,7 @@ fn composer_shows_connect_panel_when_model_is_needed() -> Result<(), String> {
     let mut app = start();
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
-    app.wait_for("AIdaemon needs a model to answer here.")?;
+    app.wait_for("AIDaemon needs a model to answer here.")?;
     app.wait_for("Connect a model")?;
     app.type_text("label:Message", "Draw a synthetic logo")?;
     // Sending keeps the draft: there is no model to answer it.
@@ -3122,11 +3122,11 @@ fn panel_goes_away_when_model_connects() -> Result<(), String> {
     let mut app = start();
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
-    app.wait_for("AIdaemon needs a model to answer here.")?;
+    app.wait_for("AIDaemon needs a model to answer here.")?;
     // Another device connects one: no reload.
     feed([frame(MODEL_CONNECTED)]);
     app.wait_for_gone(
-        "AIdaemon needs a model to answer here.",
+        "AIDaemon needs a model to answer here.",
         std::time::Duration::from_secs(5),
     )?;
     Ok(())
@@ -3147,7 +3147,7 @@ fn no_connect_panel_in_agent_conversation_or_terminal() -> Result<(), String> {
     app.wait_for("Fix the synthetic build")?;
     app.press("Fix the synthetic build >> nth=0")?;
     settle(&mut app)?;
-    if app.shows("AIdaemon needs a model to answer here.") {
+    if app.shows("AIDaemon needs a model to answer here.") {
         return Err("a coding-agent conversation asks for a model".into());
     }
     feed([frame(MODEL_CONNECTED)]);
@@ -3163,7 +3163,7 @@ fn empty_screen_offers_terminal_agent_and_chat() -> Result<(), String> {
     feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
     app.wait_for("Open a terminal")?;
     app.wait_for("Work with a coding agent")?;
-    app.wait_for("Chat with AIdaemon")?;
+    app.wait_for("Chat with AIDaemon")?;
     app.wait_for("needs a model")?;
     let id = wait_sent_new("list_models", before)?;
     feed([frame(&format!(
@@ -3173,7 +3173,7 @@ fn empty_screen_offers_terminal_agent_and_chat() -> Result<(), String> {
     // The terminal opens with no model, and asks for none.
     app.press("Open a terminal")?;
     app.wait_for("What do you want to run?")?;
-    if app.shows("AIdaemon needs a model to answer here.") {
+    if app.shows("AIDaemon needs a model to answer here.") {
         return Err("the terminal asks for a model".into());
     }
     feed([frame(MODEL_CONNECTED)]);
@@ -3193,7 +3193,7 @@ fn old_daemon_model_step_still_shows() -> Result<(), String> {
     ]);
     app.wait_for("Connect a model")?;
     app.wait_for("Your agent thinks with an AI model. Nothing is saved until it answers a test.")?;
-    if app.shows("AIdaemon needs a model to answer here.") {
+    if app.shows("AIDaemon needs a model to answer here.") {
         return Err("an older daemon shows the new panel".into());
     }
     Ok(())
@@ -3210,7 +3210,7 @@ fn connect_step_opens_as_the_page_with_room() -> Result<(), String> {
         let mut app = start_at(width, height);
         app.wait_for("What can I help you with?")?;
         feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
-        app.wait_for("AIdaemon needs a model to answer here.")?;
+        app.wait_for("AIDaemon needs a model to answer here.")?;
         app.type_text("label:Message", "Draw a synthetic logo")?;
         let before = sent("model_setup");
         app.press("Connect a model")?;
@@ -3249,7 +3249,7 @@ fn connect_step_opens_as_the_page_with_room() -> Result<(), String> {
         feed([frame(MODEL_CONNECTED)]);
         app.wait_for_gone("Continue", std::time::Duration::from_secs(5))?;
         app.wait_for_gone(
-            "AIdaemon needs a model to answer here.",
+            "AIDaemon needs a model to answer here.",
             std::time::Duration::from_secs(5),
         )?;
         let draft = app.screen().input_text("label:Message")?.map(str::to_owned);
