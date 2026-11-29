@@ -191,6 +191,12 @@ fn no_model_mode() -> bool {
     std::env::var("AIDAEMON_DEMO_NO_MODEL").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+/// `AIDAEMON_DEMO_NO_MODEL=empty`: no model, and no conversations or
+/// projects yet, so the first screen's three choices show.
+fn empty_mode() -> bool {
+    std::env::var("AIDAEMON_DEMO_NO_MODEL").is_ok_and(|v| v == "empty")
+}
+
 /// Whether the demo has a model now.
 fn model_connected() -> &'static std::sync::atomic::AtomicBool {
     static CONNECTED: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
@@ -492,6 +498,9 @@ impl ClientHost for Host {
         Ok(())
     }
     async fn sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+        if empty_mode() {
+            return Ok(Vec::new());
+        }
         let marks = marks().lock().unwrap().clone();
         let marked = move |mut s: SessionSummary| {
             if let Some((title, archived)) = marks.get(&s.id) {
@@ -648,6 +657,9 @@ impl ClientHost for Host {
             .collect()
     }
     async fn projects(&self) -> anyhow::Result<Vec<ProjectSummary>> {
+        if empty_mode() {
+            return Ok(Vec::new());
+        }
         Ok(vec![ProjectSummary {
             id: "project-acme".into(),
             name: "Acme site".into(),

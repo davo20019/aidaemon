@@ -69,6 +69,8 @@ Codex), a send that needs the model is refused with `no_model`, one to a
 conversation set to a coding agent gets the usual reply, and the connect
 panel's `model_setup` steps (the model found here, or any key) connect a
 model at once (`model_connection_changed`), after which sends work.
+`AIDAEMON_DEMO_NO_MODEL=empty` is the same with no conversations and no
+projects, so the empty first screen (terminal, coding agent, chat) shows.
 
 ## Invariants
 
