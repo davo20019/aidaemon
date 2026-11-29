@@ -422,17 +422,17 @@ pub fn page(store: Store) -> View {
         reattach,
         on_event,
     } = live;
-    // On a phone the keyboard comes up with the terminal, since typing is
-    // what it was opened for. (On Android a tap on the terminal does not
-    // reach it yet: its selectable rows keep the tap, longbridge/nsh#3632;
-    // the key bar's keyboard key raises it again.)
-    if ui::touch() {
-        set_timeout(std::time::Duration::from_millis(300), move || {
-            if let Some(api) = term.api::<nsh_base::TerminalApi>() {
-                api.focus();
-            }
-        });
-    }
+    // The terminal takes the keys when it opens, since typing is what it
+    // was opened for: on a phone its keyboard comes up, at a computer the
+    // next key goes to it (opened from the list, the focus was left on the
+    // page). (On Android a tap on the terminal does not reach it yet: its
+    // selectable rows keep the tap, longbridge/nsh#3632; the key bar's
+    // keyboard key raises it again.)
+    set_timeout(std::time::Duration::from_millis(300), move || {
+        if let Some(api) = term.api::<nsh_base::TerminalApi>() {
+            api.focus();
+        }
+    });
 
     let info = computed(move || store.terminal_shown().and_then(|id| store.terminal(&id)));
     let starting = match &target {
