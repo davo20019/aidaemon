@@ -395,6 +395,7 @@ async fn run_socket(
             owner: OwnerInfo::default(),
             latest_seq: 0,
             setup: Some(gateway.host.state(local).await),
+            model_connected: None,
         },
     )
     .await?;

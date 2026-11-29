@@ -469,6 +469,19 @@ pub trait ClientHost: Send + Sync {
     async fn setup_step(&self, _action: SetupAction) -> Result<SetupState, String> {
         Err("This daemon is already set up".to_string())
     }
+
+    /// Whether a model of AIdaemon's own is connected. Default: true (a
+    /// host that cannot run without one).
+    fn model_connected(&self) -> bool {
+        true
+    }
+
+    /// Take a step of connecting a model on the running daemon (the model
+    /// steps of [`SetupAction`]). `Err`: it could not be taken, and why, in
+    /// plain words.
+    async fn model_setup_step(&self, _action: SetupAction) -> Result<SetupState, String> {
+        Err("This daemon does not connect models from apps".to_string())
+    }
 }
 
 /// What a settings change needs before it runs.
@@ -565,7 +578,8 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::RestoreMemory { .. }
         | Command::UploadFile { .. }
         | Command::ChangeSettings { .. }
-        | Command::Setup { .. } => Some(Scope::Chat),
+        | Command::Setup { .. }
+        | Command::ModelSetup { .. } => Some(Scope::Chat),
         Command::ListDevices => Some(Scope::Observe),
         // A client's lines about itself, only written to the daemon's log.
         Command::ClientLog { .. } => Some(Scope::Observe),
@@ -978,6 +992,11 @@ impl ClientGateway {
         self.host.setup().await
     }
 
+    /// Whether a model of AIdaemon's own is connected.
+    pub fn model_connected(&self) -> bool {
+        self.host.model_connected()
+    }
+
     pub fn pairing(&self) -> &Arc<Pairing> {
         &self.pairing
     }
@@ -1153,7 +1172,7 @@ impl ClientGateway {
         // of its own) and restarts the daemon: that is for the owner's own
         // computer or a device that may answer any approval, never one with
         // only Chat or a risk ceiling.
-        if matches!(command, Command::Setup { .. })
+        if matches!(command, Command::Setup { .. } | Command::ModelSetup { .. })
             && !caller.principal.is_owner()
             && (!self.pairing.may_now(&caller.principal, Scope::Approve)
                 || caller.principal.ceiling.is_some())
@@ -1846,6 +1865,20 @@ impl ClientGateway {
                     },
                 );
                 Ok(CommandResult::Setup { setup })
+            }
+            Command::ModelSetup { action } => {
+                let was_connected = self.host.model_connected();
+                let setup = self
+                    .host
+                    .model_setup_step(action)
+                    .await
+                    .map_err(|message| ProtocolError::new(ErrorCode::Invalid, message))?;
+                let connected = self.host.model_connected();
+                if connected != was_connected {
+                    self.publisher
+                        .publish(None, Event::ModelConnectionChanged { connected });
+                }
+                Ok(CommandResult::ModelSetup { setup })
             }
             Command::PointAt {
                 surface_id,

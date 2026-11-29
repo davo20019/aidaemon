@@ -268,6 +268,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::ChangeSettings { .. } => "change_settings",
         Command::GetSetup => "get_setup",
         Command::Setup { .. } => "setup",
+        Command::ModelSetup { .. } => "model_setup",
         Command::GetChanges { .. } => "get_changes",
         Command::ListProjects => "list_projects",
         Command::CreateProject { .. } => "create_project",
@@ -350,6 +351,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::Settings { .. } => "settings",
         CommandResult::SettingsChanged { .. } => "settings_changed",
         CommandResult::Setup { .. } => "setup",
+        CommandResult::ModelSetup { .. } => "model_setup",
         CommandResult::Changes { .. } => "changes",
         CommandResult::ProjectDir { .. } => "project_dir",
         CommandResult::ProjectFile { .. } => "project_file",
@@ -527,6 +529,19 @@ fn client_samples() -> Vec<ClientFrame> {
             },
         ),
         command("5d0c2b1e-0013", Command::GetSetup),
+        command(
+            "5d0c2b1e-0013b",
+            Command::ModelSetup {
+                action: SetupAction::CheckKey {
+                    provider: ProviderChoice {
+                        preset: "openrouter".into(),
+                        primary_model: "synthetic/model-1".into(),
+                        ..ProviderChoice::default()
+                    },
+                    key: SecretText("sk-synthetic-not-a-key".into()),
+                },
+            },
+        ),
         command(
             "5d0c2b1e-0014",
             Command::Setup {
@@ -904,6 +919,7 @@ fn server_samples() -> Vec<ServerFrame> {
             },
             latest_seq: 42,
             setup: Some(setup_state()),
+            model_connected: Some(false),
         },
         ServerFrame::Snapshot {
             seq: 42,
@@ -1549,6 +1565,26 @@ fn server_samples() -> Vec<ServerFrame> {
         ack(CommandResult::Setup {
             setup: setup_state(),
         }),
+        ack(CommandResult::ModelSetup {
+            setup: SetupState {
+                step: SetupStep::Model,
+                ..setup_state()
+            },
+        }),
+        event(None, Event::ModelConnectionChanged { connected: true }),
+        event(
+            None,
+            Event::ModelSetupUpdated {
+                setup: SetupState {
+                    step: SetupStep::Model,
+                    sign_in: Some(SignIn {
+                        url: "https://auth.example.test/authorize?state=synthetic".into(),
+                        paste: false,
+                    }),
+                    ..SetupState::default()
+                },
+            },
+        ),
         ack(CommandResult::ProjectDir {
             dir: ProjectDir {
                 project_id: "p-acme".into(),

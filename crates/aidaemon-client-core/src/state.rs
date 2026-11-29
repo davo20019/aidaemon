@@ -136,6 +136,15 @@ pub struct State {
     /// once it is set up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupState>,
+    /// The daemon said no model of its own is connected (protocol 1.68).
+    /// False for an older daemon, which always has one: read it through
+    /// [`State::model_connected`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_missing: bool,
+    /// Connecting a model on the running daemon, as it last answered: the
+    /// connect panel's state. Never the first-run setup page's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_setup: Option<SetupState>,
     /// Features the agent asked for and the owner has not answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feature_requests: Vec<FeatureRequest>,
@@ -222,6 +231,30 @@ pub fn status_text(status: &TurnStatus) -> String {
 impl State {
     fn set_setup(&mut self, setup: SetupState) {
         self.setup = (setup.step != aidaemon_client_protocol::SetupStep::Done).then_some(setup);
+    }
+
+    /// Whether a model of AIdaemon's own is connected; an older daemon,
+    /// which does not say, always has one.
+    pub fn model_connected(&self) -> bool {
+        !self.model_missing
+    }
+
+    fn set_model_connected(&mut self, connected: bool) {
+        self.model_missing = !connected;
+        if connected {
+            // Another device (or this one) connected one: the panel is done.
+            self.model_setup = None;
+        }
+    }
+
+    fn set_model_setup(&mut self, setup: SetupState) {
+        // A step that connected the model ends at `done`; the event that
+        // follows says so too.
+        if setup.step == aidaemon_client_protocol::SetupStep::Done {
+            self.set_model_connected(true);
+        } else {
+            self.model_setup = Some(setup);
+        }
     }
 
     /// The owner answered the request for `feature` (turned it on or not).
@@ -356,8 +389,13 @@ impl State {
                 ErrorCode::Unauthorized | ErrorCode::VersionUnsupported
             ) => {}
             ServerFrame::Error { error, .. } => self.notice = Some(error.message),
-            ServerFrame::Welcome { setup, .. } => {
-                self.setup = setup.filter(|s| s.step != aidaemon_client_protocol::SetupStep::Done)
+            ServerFrame::Welcome {
+                setup,
+                model_connected,
+                ..
+            } => {
+                self.setup = setup.filter(|s| s.step != aidaemon_client_protocol::SetupStep::Done);
+                self.set_model_connected(model_connected.unwrap_or(true));
             }
             ServerFrame::Pong => {}
         }
@@ -395,6 +433,7 @@ impl State {
                 self.notice = Some(report)
             }
             CommandResult::Setup { setup } => self.set_setup(setup),
+            CommandResult::ModelSetup { setup } => self.set_model_setup(setup),
             CommandResult::Projects { projects } => {
                 self.projects = projects.into_iter().map(|p| (p.id.clone(), p)).collect();
             }
@@ -503,6 +542,8 @@ impl State {
                 view.background = false;
             }
             Event::SetupUpdated { setup } => self.set_setup(setup),
+            Event::ModelConnectionChanged { connected } => self.set_model_connected(connected),
+            Event::ModelSetupUpdated { setup } => self.set_model_setup(setup),
             Event::FeatureRequested {
                 session_id,
                 feature,
@@ -944,6 +985,76 @@ mod tests {
             session_id: Some("app:s1".into()),
             event,
         }
+    }
+
+    fn welcome(model_connected: Option<bool>) -> ServerFrame {
+        ServerFrame::Welcome {
+            version: aidaemon_client_protocol::ProtocolVersion::CURRENT,
+            server_capabilities: Vec::new(),
+            owner: Default::default(),
+            latest_seq: 0,
+            setup: None,
+            model_connected,
+        }
+    }
+
+    #[test]
+    fn welcome_without_model_connected_means_connected() {
+        let mut state = State::default();
+        assert!(state.model_connected());
+        state.apply(welcome(Some(false)));
+        assert!(!state.model_connected());
+        // An older daemon does not say: it always has a model.
+        state.apply(welcome(None));
+        assert!(state.model_connected());
+    }
+
+    #[test]
+    fn model_connection_changed_updates_state() {
+        let mut state = State::default();
+        state.apply(welcome(Some(false)));
+        state.apply(ServerFrame::Ack {
+            request_id: "m".into(),
+            result: CommandResult::ModelSetup {
+                setup: SetupState::default(),
+            },
+        });
+        assert!(state.model_setup.is_some());
+        state.apply(event(
+            None,
+            Event::ModelConnectionChanged { connected: true },
+        ));
+        assert!(state.model_connected());
+        assert!(state.model_setup.is_none(), "the panel is done");
+        state.apply(event(
+            None,
+            Event::ModelConnectionChanged { connected: false },
+        ));
+        assert!(!state.model_connected());
+    }
+
+    #[test]
+    fn model_setup_result_does_not_set_setup() {
+        let mut state = State::default();
+        state.apply(welcome(Some(false)));
+        let step = SetupState {
+            step: aidaemon_client_protocol::SetupStep::Model,
+            ..SetupState::default()
+        };
+        state.apply(ServerFrame::Ack {
+            request_id: "m".into(),
+            result: CommandResult::ModelSetup {
+                setup: step.clone(),
+            },
+        });
+        state.apply(event(
+            None,
+            Event::ModelSetupUpdated {
+                setup: step.clone(),
+            },
+        ));
+        assert!(state.setup.is_none(), "never the first-run setup page");
+        assert_eq!(state.model_setup, Some(step));
     }
 
     /// A client away while a conversation was erased, catching up by a

@@ -1860,6 +1860,23 @@
           "type": "object"
         },
         {
+          "description": "A step of connecting a model on a running daemon (protocol 1.68):\nthe model steps of first-run setup (`detect`, `use_found`,\n`sign_in`, `finish_sign_in`, `check_key`, `connect_model`). A model\nthat passes its test is saved and applied at once. Answered with\n`model_setup`; channel actions are `invalid`.",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/SetupAction"
+            },
+            "type": {
+              "const": "model_setup",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "action"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The uncommitted changes in the git repositories a session worked\nin (protocol 1.9), for a client's code view.",
           "properties": {
             "session_id": {
@@ -3271,6 +3288,23 @@
           "type": "object"
         },
         {
+          "description": "`model_setup` (protocol 1.68): where connecting a model stands.\nNever drives first-run setup.",
+          "properties": {
+            "setup": {
+              "$ref": "#/$defs/SetupState"
+            },
+            "type": {
+              "const": "model_setup",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "setup"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`get_changes`.",
           "properties": {
             "changes": {
@@ -4072,6 +4106,11 @@
           "const": "folder_missing",
           "description": "A project's folder does not exist (protocol 1.24). The same command\nwith `create_folder` makes it.",
           "type": "string"
+        },
+        {
+          "const": "no_model",
+          "description": "The send needs a model of AIdaemon's own and none is connected\n(protocol 1.68). Nothing was stored: the draft is the client's. The\nmessage says so in a full sentence, for a client that knows no code.",
+          "type": "string"
         }
       ]
     },
@@ -4568,6 +4607,40 @@
             },
             "type": {
               "const": "setup_updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "setup"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ephemeral (protocol 1.68): a model was connected, or the last one\nremoved.",
+          "properties": {
+            "connected": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "model_connection_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "connected"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ephemeral (protocol 1.68): connecting a model on a running daemon\nmoved on (a sign-in finished).",
+          "properties": {
+            "setup": {
+              "$ref": "#/$defs/SetupState"
+            },
+            "type": {
+              "const": "model_setup_updated",
               "type": "string"
             }
           },
@@ -7395,6 +7468,13 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "model_connected": {
+              "description": "Whether a model of AIdaemon's own is connected (protocol 1.68).\n`None`: an older daemon, which always has one.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "owner": {
               "$ref": "#/$defs/OwnerInfo"

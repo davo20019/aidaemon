@@ -1,0 +1,15 @@
+{
+  "command": {
+    "action": {
+      "key": "sk-synthetic-not-a-key",
+      "kind": "check_key",
+      "provider": {
+        "preset": "openrouter",
+        "primary_model": "synthetic/model-1"
+      }
+    },
+    "type": "model_setup"
+  },
+  "request_id": "5d0c2b1e-0013b",
+  "type": "command"
+}

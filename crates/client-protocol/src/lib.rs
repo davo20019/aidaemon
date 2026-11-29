@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 67;
+pub const PROTOCOL_MINOR: u16 = 68;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -124,6 +124,10 @@ pub enum ServerFrame {
         /// daemon is set up.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setup: Option<SetupState>,
+        /// Whether a model of AIdaemon's own is connected (protocol 1.68).
+        /// `None`: an older daemon, which always has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_connected: Option<bool>,
     },
     /// Everything a client needs when it cannot resume: drop the cache and
     /// start from this state. Events after `seq` follow.
@@ -377,6 +381,12 @@ pub enum Command {
     /// A step of first-run setup (protocol 1.5). A daemon still in setup
     /// answers only this, `get_setup` and pings.
     Setup { action: SetupAction },
+    /// A step of connecting a model on a running daemon (protocol 1.68):
+    /// the model steps of first-run setup (`detect`, `use_found`,
+    /// `sign_in`, `finish_sign_in`, `check_key`, `connect_model`). A model
+    /// that passes its test is saved and applied at once. Answered with
+    /// `model_setup`; channel actions are `invalid`.
+    ModelSetup { action: SetupAction },
     /// The uncommitted changes in the git repositories a session worked
     /// in (protocol 1.9), for a client's code view.
     GetChanges { session_id: String },
@@ -1178,6 +1188,11 @@ pub enum CommandResult {
     },
     /// `get_setup` and `setup`: where setup stands now.
     Setup {
+        setup: SetupState,
+    },
+    /// `model_setup` (protocol 1.68): where connecting a model stands.
+    /// Never drives first-run setup.
+    ModelSetup {
         setup: SetupState,
     },
     /// `get_changes`.
@@ -2707,6 +2722,16 @@ pub enum Event {
     SetupUpdated {
         setup: SetupState,
     },
+    /// Ephemeral (protocol 1.68): a model was connected, or the last one
+    /// removed.
+    ModelConnectionChanged {
+        connected: bool,
+    },
+    /// Ephemeral (protocol 1.68): connecting a model on a running daemon
+    /// moved on (a sign-in finished).
+    ModelSetupUpdated {
+        setup: SetupState,
+    },
     /// The agent needs a feature that is off for what it was asked to do
     /// (protocol 1.5). The client offers to turn it on; nothing changes
     /// until the owner does.
@@ -2750,6 +2775,8 @@ impl Event {
                 | Event::ViewAction { .. }
                 | Event::SettingsUpdated { .. }
                 | Event::SetupUpdated { .. }
+                | Event::ModelConnectionChanged { .. }
+                | Event::ModelSetupUpdated { .. }
                 | Event::SurfaceUpdated { .. }
                 | Event::SurfaceClosed { .. }
                 | Event::ShellUpdated { .. }
@@ -2783,6 +2810,8 @@ impl Event {
             Event::ViewAction { .. } => "view_action",
             Event::SettingsUpdated { .. } => "settings_updated",
             Event::SetupUpdated { .. } => "setup_updated",
+            Event::ModelConnectionChanged { .. } => "model_connection_changed",
+            Event::ModelSetupUpdated { .. } => "model_setup_updated",
             Event::FeatureRequested { .. } => "feature_requested",
             Event::SurfaceUpdated { .. } => "surface_updated",
             Event::SurfaceClosed { .. } => "surface_closed",
@@ -4034,6 +4063,10 @@ pub enum ErrorCode {
     /// A project's folder does not exist (protocol 1.24). The same command
     /// with `create_folder` makes it.
     FolderMissing,
+    /// The send needs a model of AIdaemon's own and none is connected
+    /// (protocol 1.68). Nothing was stored: the draft is the client's. The
+    /// message says so in a full sentence, for a client that knows no code.
+    NoModel,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
