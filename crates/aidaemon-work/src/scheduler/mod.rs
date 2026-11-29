@@ -510,7 +510,7 @@ pub struct GoalCycle {
     pub task_inactivity_timeout_secs: i64,
     /// Goals told they need a model, so each is told once (across
     /// restarts); cleared when a model is connected.
-    no_model_noticed: needs_model::NeedsModelNotices,
+    no_model_noticed: Arc<needs_model::NeedsModelNotices>,
 }
 
 /// The notice an automation that came due with no model gets, once.
@@ -542,7 +542,7 @@ impl GoalCycle {
             deferred_retry_running: Arc::new(AtomicBool::new(false)),
             last_stale_goal_cleanup: None,
             task_inactivity_timeout_secs: 300,
-            no_model_noticed: needs_model::NeedsModelNotices::new(needs_model::GOALS_KEY),
+            no_model_noticed: Arc::new(needs_model::NeedsModelNotices::new(needs_model::GOALS_KEY)),
         }
     }
 
@@ -554,6 +554,13 @@ impl GoalCycle {
             self.no_model_noticed.clear(self.state.as_ref()).await;
         }
         without
+    }
+
+    /// The goals told they need a model, for clearing the moment a model
+    /// is connected ([`needs_model::clear_on_connect`]), not only at the
+    /// next pass.
+    pub fn needs_model_notices(&self) -> Arc<needs_model::NeedsModelNotices> {
+        self.no_model_noticed.clone()
     }
 
     /// Tell `goal`'s owner once that it needs a model; later firings with no

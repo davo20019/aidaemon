@@ -3453,3 +3453,101 @@ async fn needs_model_notice_survives_a_restart_and_returns_after_a_model() {
     assert_eq!(notices().await, 2, "told again once the model is gone");
     assert!(state.get_tasks_for_goal(&goal.id).await.unwrap().is_empty());
 }
+
+/// A model connected and removed between two passes still tells each
+/// automation again: the record clears when the model connects.
+#[tokio::test]
+async fn needs_model_notice_returns_after_a_model_connected_between_ticks() {
+    use crate::testing::{MockProvider, setup_test_agent};
+    use aidaemon_runtime::host::TurnHost as _;
+
+    let harness = setup_test_agent(MockProvider::new()).await.unwrap();
+    let state: Arc<dyn StateStore> = harness.state.clone();
+    let agent = Arc::new(harness.agent);
+    let set_model = |connected: bool| {
+        let (provider, kind): (Arc<dyn aidaemon_core::Provider>, _) = if connected {
+            (
+                Arc::new(MockProvider::new()),
+                aidaemon_providers::routing::ProviderKind::OpenaiCompatible,
+            )
+        } else {
+            (
+                Arc::new(aidaemon_providers::NoModel),
+                aidaemon_providers::routing::ProviderKind::None,
+            )
+        };
+        agent.llm_runtime().swap(
+            provider,
+            None,
+            kind,
+            String::new(),
+            Vec::new(),
+            (
+                aidaemon_runtime::chat_bridge::sdk_backed::ModelList::Fixed(Vec::new()),
+                Vec::new(),
+            ),
+        );
+    };
+    set_model(false);
+    let (_wake_tx, wake_rx) = mpsc::channel::<()>(1);
+    let mut coordinator =
+        HeartbeatCoordinator::new(state.clone(), 60, 3, wake_rx, None, None, None);
+    coordinator.set_agent({
+        let weak: Weak<_> = Arc::downgrade(&agent);
+        weak
+    });
+    let record = coordinator.needs_model_notices();
+    aidaemon_work::scheduler::needs_model::clear_on_connect(
+        agent.llm_runtime().watch_model_connected(),
+        state.clone() as Arc<dyn crate::traits::SettingsStore>,
+        vec![record],
+    );
+
+    let mut goal = Goal::new_deferred_finite("Check the synthetic invoices", "test_session");
+    goal.status = "active".to_string();
+    state.create_goal(&goal).await.unwrap();
+    let schedule = due_schedule(&goal.id, "0 9 * * *", false);
+    state.create_goal_schedule(&schedule).await.unwrap();
+    let fire = || async {
+        let mut due = state
+            .get_goal_schedule(&schedule.id)
+            .await
+            .unwrap()
+            .unwrap();
+        due.next_run_at = chrono::Utc::now().to_rfc3339();
+        coordinator.fire_due_schedule(due).await.unwrap();
+    };
+    let notices = || async {
+        state
+            .get_pending_notifications(50)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.goal_id == goal.id)
+            .count()
+    };
+    let recorded = || async {
+        state
+            .get_setting(aidaemon_work::scheduler::needs_model::GOALS_KEY)
+            .await
+            .unwrap()
+            .unwrap_or_default()
+    };
+
+    fire().await;
+    assert_eq!(notices().await, 1);
+    assert!(recorded().await.contains(&goal.id));
+
+    // Connected, with no pass in between: the record clears at once.
+    set_model(true);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while recorded().await.contains(&goal.id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("cleared when the model connected");
+    set_model(false);
+    fire().await;
+    assert_eq!(notices().await, 2, "told again once the model is gone");
+}

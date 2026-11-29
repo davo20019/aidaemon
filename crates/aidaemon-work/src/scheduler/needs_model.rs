@@ -98,6 +98,27 @@ impl NeedsModelNotices {
     }
 }
 
+/// Clear each of `records` whenever `connected` says a model is connected
+/// (at once if one is now), until the sender is gone.
+pub fn clear_on_connect(
+    mut connected: tokio::sync::watch::Receiver<bool>,
+    settings: std::sync::Arc<dyn SettingsStore>,
+    records: Vec<std::sync::Arc<NeedsModelNotices>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if *connected.borrow_and_update() {
+                for record in &records {
+                    record.clear(settings.as_ref()).await;
+                }
+            }
+            if connected.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -407,6 +407,9 @@ pub async fn run(
         },
     )
     .await;
+    let needs_model_goals = heartbeat_opt
+        .as_ref()
+        .map(|heartbeat| heartbeat.needs_model_notices());
 
     // 10. Session map (shared between hub and channels for routing)
     // Reload persisted session→channel mappings so scheduled goals can
@@ -567,6 +570,7 @@ pub async fn run(
         agent: agent.clone(),
         state: state.clone() as Arc<dyn crate::traits::MandateStore>,
         settings: state.clone() as Arc<dyn crate::traits::SettingsStore>,
+        needs_model_goals,
         heartbeat_wake_tx: wake_tx,
         notify_session_ids: notify_session_ids.clone(),
         queue_telemetry: queue_telemetry.clone(),

@@ -828,6 +828,10 @@ pub(crate) struct TriggerListenerDependencies {
     pub(crate) state: Arc<dyn MandateStore>,
     /// Where the triggers told they need a model are kept.
     pub(crate) settings: Arc<dyn SettingsStore>,
+    /// The goal cycle's record of goals told they need a model, cleared
+    /// with the triggers' when a model is connected (no heartbeat: none).
+    pub(crate) needs_model_goals:
+        Option<Arc<aidaemon_work::scheduler::needs_model::NeedsModelNotices>>,
     pub(crate) heartbeat_wake_tx: tokio::sync::mpsc::Sender<()>,
     pub(crate) notify_session_ids: Vec<String>,
     pub(crate) queue_telemetry: Arc<QueueTelemetry>,
@@ -841,6 +845,7 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
         agent,
         state,
         settings,
+        needs_model_goals,
         heartbeat_wake_tx,
         notify_session_ids,
         queue_telemetry,
@@ -855,19 +860,14 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
     );
     {
         use aidaemon_runtime::host::TurnHost as _;
-        let mut connected = agent.llm_runtime().watch_model_connected();
-        let noticed = needs_model_noticed.clone();
-        let settings = settings.clone();
-        tokio::spawn(async move {
-            loop {
-                if *connected.borrow_and_update() {
-                    noticed.clear(settings.as_ref()).await;
-                }
-                if connected.changed().await.is_err() {
-                    break;
-                }
-            }
-        });
+        let records = std::iter::once(needs_model_noticed.clone())
+            .chain(needs_model_goals)
+            .collect();
+        aidaemon_work::scheduler::needs_model::clear_on_connect(
+            agent.llm_runtime().watch_model_connected(),
+            settings.clone(),
+            records,
+        );
     }
     tokio::spawn(async move {
         let mut fair_session_budget: SessionFairnessBudget = HashMap::new();
