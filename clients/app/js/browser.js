@@ -787,15 +787,23 @@ export function watchEndPull(testId, onPull) {
   }, { capture: true });
 }
 
-// That input is a terminal's keys, not a form field: Chrome on Android
+// That input is a terminal's keys, not a form field. Chrome on Android
 // otherwise offers saved passwords, cards and addresses in a strip over the
-// keyboard. Marked when it first takes the focus, the browser's offer is
-// asked again (blur and focus, in one task, so the keyboard stays).
+// keyboard, and the keyboard offers its suggestions: picking one deletes
+// and rewrites letters the terminal had sent already (and, when the
+// keyboard loses track of where it is, rewrites the wrong ones), so the
+// program got doubled words and letters each followed by a space. As a
+// password field (it is never seen: its text is transparent) the keyboard
+// sends each key as it is typed and offers nothing, as Termux's does.
+// Marked when it first takes the focus, the keyboard is asked again (blur
+// and focus, in one task, so it stays up).
 document.addEventListener("focusin", (e) => {
   const input = e.target;
-  if (!(input instanceof HTMLInputElement) || input.getAttribute("autocomplete") === "off") return;
+  if (!(input instanceof HTMLInputElement) || input.dataset.terminalKeys) return;
   if (getComputedStyle(input).pointerEvents !== "none") return;
+  input.dataset.terminalKeys = "1";
   input.setAttribute("autocomplete", "off");
+  if (/Android/i.test(navigator.userAgent)) input.type = "password";
   input.blur();
   input.focus({ preventScroll: true });
 }, { capture: true });

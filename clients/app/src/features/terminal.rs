@@ -140,6 +140,11 @@ fn shell_view(store: Store, session: String) -> View {
         }))
 }
 
+/// The smallest terminal a view asks its shell for: a layout smaller than
+/// this is a box not really there yet (or any more).
+const MIN_COLS: u32 = 20;
+const MIN_ROWS: u32 = 4;
+
 /// A terminal view attached to a shell on the daemon, shared by the
 /// details' Terminal tab and the Terminal page: its emulator, whether the
 /// shell ended or its socket dropped, attaching again, and what the
@@ -228,6 +233,11 @@ pub(crate) fn live_terminal(
                 }
                 _ => store.shell_input(data),
             },
+            // A box collapsed for a moment (the page in the background, a
+            // layout not done yet) is no screen: the shell keeps its last
+            // real size rather than shrink to a row or two (where a coding
+            // agent cannot even draw its input).
+            TerminalEvent::Resize(cols, rows) if *cols < MIN_COLS || *rows < MIN_ROWS => {}
             TerminalEvent::Resize(cols, rows) => {
                 size.set((*cols, *rows));
                 if attached.get() {
