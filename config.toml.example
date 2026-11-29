@@ -368,7 +368,8 @@ health_port = 8080
 # reads it with `shared_terminal` and types into it only once you allow each line.
 # Only a device that may control the daemon and answer every approval can use one; an
 # e-ink reader at Full only once you allow it. A shell ends when you close it, when it
-# exits, when the daemon restarts or (a conversation's) when it is archived.
+# exits or (a conversation's) when it is archived; on macOS and Linux it survives a
+# daemon restart (AIDAEMON_SHELL_HOST=off keeps shells in the daemon, ended by a restart).
 # `enabled = false` turns these off for the app; the Telegram terminal bridge keeps its own.
 # enabled = true
 # max_shells = 16                 # shells running at once, across conversations

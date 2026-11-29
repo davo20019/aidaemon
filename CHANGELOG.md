@@ -7,8 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-11-28
+
+### Added
+
+- **Terminals from any device.** Open your own terminals from the app on a computer, phone or the web (Chat · Code · Terminal on a new screen, or New terminal in the drawer): a login shell, or an installed coding agent typed into it, in a folder you choose. Several run at once, tied to no conversation, and two screens can share one (the screen you type on sets its size). On a phone the terminal takes typing directly, with a key bar (Esc, Tab, Shift+Tab, Ctrl, Ctrl+C, arrows, Backspace, Enter) (protocol 1.64).
+- **Shells outlive the daemon** on macOS and Linux: a terminal host process (`aidaemon term-host`) holds them, and a restarted daemon (an update, a crash) picks each one up where it was, with what runs in it. `AIDAEMON_SHELL_HOST=off` keeps shells in the daemon, as on Windows.
+- **E-ink readers can use terminals:** a reader at Full access that the owner allows (Settings, Paired devices) gets a Terminal tab in project folders: list, open, read and type into terminals.
+- **E-ink mark up:** circle, underline and write on an agent's answer with the pen, with an eraser; a status line shows what the open conversation's work is doing.
+- **Telegram terminals are terminals of the shared registry,** so they show in the apps' Terminals too.
+
+### Changed
+
+- **Terminal latency:** keystrokes and their echo go at once (Nagle off on the gateway and the app's local bridge).
+- **Attaching to a terminal redraws its screen and scrollback** as the daemon holds them, instead of replaying recent output.
+- **Terminals use JetBrains Mono NL** with box drawing and symbols, on Android too.
+
 ### Security
 
+- **A pairing code shown on the owner's own screen no longer pairs at once:** the owner confirms the device that redeemed it on that screen, and the prompt says when approving lets the device open a shell. Before, a code seen over a shoulder, on a shared screen or in a screenshot paired a stranger.
+- **The loopback listener refuses requests for hosts it is not published at** (DNS rebinding: a web page pointing its own domain at this computer could read what answers without a token), and logs a warning naming `public_url`.
+- **The Node Gateway believes `CF-Connecting-IP` only with the Cloudflare adapter;** through any other tunnel the client writes it, so made-up addresses no longer get a fresh budget each.
+- **Redeeming an offer admits only the redeemer's key;** legacy devices get a 14-day grace.
+- **A dropped bridge closes its shells, and a pairing request cannot ask for the terminal grant.**
 - **An e-ink reader runs 4 terminals at most and loses them with its access:** the terminals a reader opened close when it is unpaired, lowered, has its scopes changed or its terminal grant withdrawn. The owner's terminals stay. Before, a reader could fill the daemon's shared limit of 16 and leave them running after it was unpaired.
 - **Only a device that may use a shell itself can let a reader use terminals.** Before, a device that could answer every approval but not control the daemon could grant it.
 - **`client_log` is limited to 600 lines a minute per device and writes each line quoted and escaped,** so a device cannot roll the daemon's log over to push out what it did, or forge a `device=` field or hide text with bidi characters.

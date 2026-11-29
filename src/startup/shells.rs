@@ -50,7 +50,7 @@ fn make_registry(config: aidaemon_shells::ShellsConfig) -> ShellRegistry {
 }
 
 /// Where the terminal host's socket and log go: `~/.aidaemon/run`.
-#[cfg(unix)]
+#[cfg(all(unix, not(test)))]
 fn run_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".aidaemon").join("run"))
 }

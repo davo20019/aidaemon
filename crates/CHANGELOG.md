@@ -12,7 +12,10 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-11-28
+
 ### Added
+- `aidaemon-client-protocol`: `pairing_grants_shell` and `Enrollment::grants_shell`, whether approving a pairing lets the device open a shell.
 - `aidaemon-client-protocol` 1.64: the owner's own terminals, tied to no conversation: `Command::OpenTerminal`, `Command::AttachShell`, `Command::GetTerminalOptions` and `CommandResult::TerminalOptions`, `ShellInfo::program`, `Capability::Terminals`.
 - `aidaemon-shells`: `ShellRegistry::open_terminal` and `Launch` (a program typed into the terminal's login shell); `ShellInfo::program` and `ShellInfo::standalone`.
 - `aidaemon-client-protocol` 1.65: the owner's terminals as text for an e-ink reader: `Scope::Terminal`, `Command::ListTerminals`, `ReadTerminal`, `TypeInTerminal` and `SetEinkTerminal`, `CommandResult::Terminals` and `TerminalScreen`, `TerminalInput`, `TerminalKey`.
