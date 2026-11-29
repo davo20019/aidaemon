@@ -2473,7 +2473,7 @@
           "type": "object"
         },
         {
-          "description": "A new terminal of the owner's own (protocol 1.64, capability\n`terminals`; the same device check as `open_shell`): their login\nshell in `folder` (`None`: their home folder), with `program` (an id\nfrom `get_terminal_options`) started in it. Answers with\n`shell_opened`.",
+          "description": "A new terminal of the owner's own (protocol 1.64, capability\n`terminals`; a device that may use a shell, or an e-ink reader\ngranted `terminal`, in its home or a folder a project of its could\nbe in): their login\nshell in `folder` (`None`: their home folder), with `program` (an id\nfrom `get_terminal_options`) started in it. Answers with\n`shell_opened`.",
           "properties": {
             "cols": {
               "format": "uint16",
@@ -2543,7 +2543,7 @@
           "type": "object"
         },
         {
-          "description": "What a new terminal can run and where (protocol 1.64). Answers with\n`terminal_options`.",
+          "description": "What a new terminal can run and where (protocol 1.64; whoever may\nstart one). Answers with `terminal_options`.",
           "properties": {
             "type": {
               "const": "get_terminal_options",

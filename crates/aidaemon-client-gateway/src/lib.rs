@@ -583,15 +583,17 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::TakeControl { .. }
         | Command::ReleaseControl { .. } => Some(Scope::Control),
         // A shell runs anything here: checked below, beyond a scope.
-        Command::OpenShell { .. }
-        | Command::CloseShell { .. }
-        | Command::OpenTerminal { .. }
-        | Command::AttachShell { .. }
-        | Command::GetTerminalOptions => Some(Scope::Control),
-        // Text terminals: checked below, beyond a scope.
-        Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. } => {
-            Some(Scope::Observe)
+        Command::OpenShell { .. } | Command::CloseShell { .. } | Command::AttachShell { .. } => {
+            Some(Scope::Control)
         }
+        // The owner's terminals as text, and starting one: checked below,
+        // beyond a scope (typing into one runs anything already, so starting
+        // one asks no more).
+        Command::ListTerminals
+        | Command::ReadTerminal { .. }
+        | Command::TypeInTerminal { .. }
+        | Command::OpenTerminal { .. }
+        | Command::GetTerminalOptions => Some(Scope::Observe),
         Command::SetEinkTerminal { .. } => Some(Scope::Approve),
         Command::Unknown => None,
     }
@@ -1103,11 +1105,7 @@ impl ClientGateway {
         }
         if matches!(
             command,
-            Command::OpenShell { .. }
-                | Command::CloseShell { .. }
-                | Command::OpenTerminal { .. }
-                | Command::AttachShell { .. }
-                | Command::GetTerminalOptions
+            Command::OpenShell { .. } | Command::CloseShell { .. } | Command::AttachShell { .. }
         ) && !self.pairing.may_shell_now(&caller.principal)
         {
             return Err(ProtocolError::new(
@@ -1117,7 +1115,11 @@ impl ClientGateway {
         }
         if matches!(
             command,
-            Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. }
+            Command::ListTerminals
+                | Command::ReadTerminal { .. }
+                | Command::TypeInTerminal { .. }
+                | Command::OpenTerminal { .. }
+                | Command::GetTerminalOptions
         ) && !self.pairing.may_use_terminals_now(&caller.principal)
         {
             return Err(ProtocolError::new(

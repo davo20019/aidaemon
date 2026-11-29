@@ -156,19 +156,32 @@ pub(crate) fn check(
             Some(path) => check_project_folder(path, home),
         },
         Command::UploadFile { data, .. } => check_png(data),
-        // Reading and typing into the owner's terminals: at Full access,
-        // and only once the owner granted it (checked with the device's
-        // record, beside every shell check).
-        Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. }
+        // Reading, typing into and starting the owner's terminals: at Full
+        // access, and only once the owner granted it (checked with the
+        // device's record, beside every shell check). A terminal it starts
+        // runs one of the programs the app offers, in a folder a project
+        // of its could be in.
+        Command::OpenTerminal { folder, .. } if level == EinkAccess::Full => {
+            match folder.as_deref().map(str::trim) {
+                None | Some("" | "~") => Ok(()),
+                Some(path) => check_project_folder(path, home),
+            }
+        }
+        Command::ListTerminals
+        | Command::ReadTerminal { .. }
+        | Command::TypeInTerminal { .. }
+        | Command::GetTerminalOptions
             if level == EinkAccess::Full =>
         {
             Ok(())
         }
-        Command::ListTerminals | Command::ReadTerminal { .. } | Command::TypeInTerminal { .. } => {
-            Err(refused(
-                "Give this e-ink device Full access, then allow it terminals, in the app",
-            ))
-        }
+        Command::ListTerminals
+        | Command::ReadTerminal { .. }
+        | Command::TypeInTerminal { .. }
+        | Command::OpenTerminal { .. }
+        | Command::GetTerminalOptions => Err(refused(
+            "Give this e-ink device Full access, then allow it terminals, in the app",
+        )),
         _ => Err(refused("This e-ink device may not do that")),
     }
 }
@@ -409,6 +422,30 @@ mod tests {
             .is_err()
         );
         assert!(check_full(&Command::GetSystem, None).is_err());
+    }
+
+    /// At Full access a reader may start one of the owner's terminals, in
+    /// home or a folder a project of its could be in; below Full, not.
+    #[test]
+    fn a_reader_starts_terminals_where_its_projects_could_be() {
+        let home = Path::new("/home/alice");
+        let open = |folder: Option<&str>| Command::OpenTerminal {
+            program: Some("claude".into()),
+            folder: folder.map(str::to_owned),
+            cols: 60,
+            rows: 30,
+        };
+        assert!(check_full(&Command::GetTerminalOptions, Some(home)).is_ok());
+        for fine in [None, Some("~"), Some(""), Some("~/projects/garden")] {
+            assert!(check_full(&open(fine), Some(home)).is_ok(), "{fine:?}");
+        }
+        for bad in ["~/.ssh", "/etc", "~/Library/LaunchAgents", "~/../bob"] {
+            assert!(check_full(&open(Some(bad)), Some(home)).is_err(), "{bad}");
+        }
+        for level in [EinkAccess::Limited, EinkAccess::ViewOnly] {
+            assert!(check(&open(None), level, Some(home)).is_err());
+            assert!(check(&Command::GetTerminalOptions, level, Some(home)).is_err());
+        }
     }
 
     #[test]

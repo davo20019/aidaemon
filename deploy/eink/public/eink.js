@@ -209,7 +209,7 @@
   }
 
   var TAB_OF = { pair: null, reader: null, chat: 'chat', convo: 'chat', code: 'code', newcode: 'code', run: 'code',
-    approvals: 'approvals', approval: 'approvals', confirm: 'approvals', terminal: 'terminal', term: 'terminal' };
+    approvals: 'approvals', approval: 'approvals', confirm: 'approvals', terminal: 'terminal', term: 'terminal', newterm: 'terminal' };
   var current = { view: 'chat', session: null, approval: null, run: null, runStack: [], runBack: 'code',
     historyRuns: {}, readerFrom: 'convo' };
   // Bumped by each load of a screen, so an older load that finishes late
@@ -261,6 +261,7 @@
     }
     if (view === 'convo') return '#chat/new';
     if (view === 'newcode') return '#code/new';
+    if (view === 'newterm') return '#terminal/new';
     if (view === 'term' && current.terminal) return '#terminal/' + encodeURIComponent(current.terminal.id);
     if (view === 'terminal') return '#terminal';
     if (view === 'chat' || view === 'code' || view === 'approvals') return '#' + view;
@@ -284,6 +285,7 @@
   function followRoute() {
     var t = /^#terminal(?:\/(.+))?$/.exec(window.location.hash || '');
     if (t) {
+      if (t[1] === 'new') { openNewTerm(); return true; }
       if (t[1]) { openTerm({ id: decodeURIComponent(t[1]) }); return true; }
       show('terminal');
       return false;
@@ -2547,6 +2549,75 @@
     watchTerm();
   }
 
+  // A new terminal: one of the programs the daemon offers (a shell
+  // alone first), in one of its folders, at the width this page shows.
+  async function openNewTerm() {
+    $('newterm-note').textContent = '';
+    show('newterm');
+    await loadNewTermOptions();
+  }
+
+  async function loadNewTermOptions() {
+    try {
+      var l = await ensureLink();
+      var options = (await l.command({ type: 'get_terminal_options' })).options || {};
+      var p = $('newterm-program');
+      var prevProgram = p.value;
+      clear(p);
+      var shell = el('option', null, 'Shell');
+      shell.value = '';
+      p.appendChild(shell);
+      (options.programs || []).forEach(function (x) {
+        var o = el('option', null, x.name);
+        o.value = x.id;
+        p.appendChild(o);
+      });
+      if (prevProgram) p.value = prevProgram;
+      var f = $('newterm-folder');
+      var prevFolder = f.value;
+      clear(f);
+      (options.folders || []).forEach(function (x) {
+        var o = el('option', null, x);
+        o.value = x;
+        f.appendChild(o);
+      });
+      if (prevFolder) f.value = prevFolder;
+    } catch (e) { $('newterm-note').textContent = plainError(e); }
+  }
+
+  // The terminal's size in cells: as wide as the screen box fits here.
+  function termCells() {
+    var probe = el('span', 'term', '0000000000');
+    probe.style.position = 'absolute';
+    probe.style.visibility = 'hidden';
+    probe.style.border = '0';
+    probe.style.padding = '0';
+    document.body.appendChild(probe);
+    var cell = probe.getBoundingClientRect().width / 10 || 9;
+    document.body.removeChild(probe);
+    var width = (document.documentElement.clientWidth || window.innerWidth) - 48;
+    return { cols: Math.max(40, Math.min(120, Math.floor(width / cell))), rows: 30 };
+  }
+
+  async function startTerm() {
+    var ready = busyButton('btn-start-term', 'Starting…');
+    $('newterm-note').textContent = '';
+    try {
+      var l = await ensureLink();
+      var size = termCells();
+      var command = { type: 'open_terminal', cols: size.cols, rows: size.rows };
+      if ($('newterm-program').value) command.program = $('newterm-program').value;
+      if ($('newterm-folder').value) command.folder = $('newterm-folder').value;
+      var opened = await l.command(command);
+      if (current.view !== 'newterm') return;
+      await openTerm(opened.shell);
+    } catch (e) {
+      $('newterm-note').textContent = plainError(e);
+    } finally {
+      ready();
+    }
+  }
+
   async function termSend(input, triggerEl) {
     if (!current.terminal) return;
     var ready = busyButton(triggerEl, 'Sending…');
@@ -2753,6 +2824,7 @@
       else if (current.view === 'run') await loadRun();
       else if (current.view === 'newcode') await loadNewCodeOptions();
       else if (current.view === 'terminal') await loadTerminals();
+      else if (current.view === 'newterm') await loadNewTermOptions();
       else if (current.view === 'term') await readTerm();
       else await loadSnapshot();
     } catch (e) {
@@ -2820,6 +2892,8 @@
     $('btn-start-code').addEventListener('click', startCode);
     $('btn-steer').addEventListener('click', steer);
     $('btn-term-refresh').addEventListener('click', readTerm);
+    $('btn-new-term').addEventListener('click', openNewTerm);
+    $('btn-start-term').addEventListener('click', startTerm);
     $('btn-term-send').addEventListener('click', sendLine);
     $('term-line').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); sendLine(); }

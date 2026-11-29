@@ -564,7 +564,9 @@ pub enum Command {
     /// with `reply`; `shell_closed` follows.
     CloseShell { shell_id: String },
     /// A new terminal of the owner's own (protocol 1.64, capability
-    /// `terminals`; the same device check as `open_shell`): their login
+    /// `terminals`; a device that may use a shell, or an e-ink reader
+    /// granted `terminal`, in its home or a folder a project of its could
+    /// be in): their login
     /// shell in `folder` (`None`: their home folder), with `program` (an id
     /// from `get_terminal_options`) started in it. Answers with
     /// `shell_opened`.
@@ -583,8 +585,8 @@ pub enum Command {
         cols: u16,
         rows: u16,
     },
-    /// What a new terminal can run and where (protocol 1.64). Answers with
-    /// `terminal_options`.
+    /// What a new terminal can run and where (protocol 1.64; whoever may
+    /// start one). Answers with `terminal_options`.
     GetTerminalOptions,
     /// The owner's own terminals, running or ended (protocol 1.65; a device
     /// that may use a shell, or an e-ink reader granted `terminal`).
@@ -1140,7 +1142,9 @@ pub enum CommandResult {
         archived: Vec<MemoryItem>,
     },
     /// `client_log`: how many lines were written (protocol 1.66).
-    Logged { lines: u32 },
+    Logged {
+        lines: u32,
+    },
     /// `forget_memory`: the fact is no longer recalled.
     Forgotten {
         memory_id: String,

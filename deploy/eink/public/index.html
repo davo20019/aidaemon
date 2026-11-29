@@ -113,9 +113,21 @@
         <button type="button" class="btn" data-refresh>Refresh</button>
       </div>
       <h2>Your terminals</h2>
-      <p class="muted">Start one in the app on your phone or computer.</p>
+      <div class="actions"><button type="button" class="btn btn-strong" id="btn-new-term">New terminal</button></div>
       <ul class="list" id="terminal-list"></ul>
       <p id="terminal-note" class="note"></p>
+    </section>
+
+    <!-- NEW TERMINAL -->
+    <section id="view-newterm" class="view">
+      <div class="bar"><button type="button" class="btn" data-back="terminal">&larr; Terminals</button></div>
+      <h2>New terminal</h2>
+      <label class="field-label" for="newterm-program">Run</label>
+      <select id="newterm-program"></select>
+      <label class="field-label" for="newterm-folder">In</label>
+      <select id="newterm-folder"></select>
+      <div class="actions"><button type="button" class="btn btn-strong" id="btn-start-term">Start</button></div>
+      <p id="newterm-note" class="note"></p>
     </section>
 
     <!-- ONE TERMINAL -->
