@@ -53,6 +53,7 @@ pub mod client_view;
 mod config;
 mod eink;
 pub mod files;
+pub mod first_run;
 pub mod git;
 mod observer;
 mod pair_page;
@@ -730,6 +731,9 @@ pub struct ClientGateway {
     pub(crate) surfaces: std::sync::OnceLock<Arc<surfaces::SurfaceDesk>>,
     /// Conversation shells, once the daemon attaches its registry.
     pub(crate) shells: std::sync::OnceLock<Arc<shells::ShellDesk>>,
+    /// A client signed in with the local token since start (the owner at
+    /// this computer): first-run codes stop ([`first_run`]).
+    pub(crate) local_token_used: std::sync::atomic::AtomicBool,
 }
 
 impl ClientGateway {
@@ -881,6 +885,7 @@ impl ClientGateway {
             files: deps.files,
             surfaces: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
+            local_token_used: std::sync::atomic::AtomicBool::new(false),
         });
         let upkeep = Arc::downgrade(&gateway);
         tokio::spawn(async move {
@@ -1046,6 +1051,8 @@ impl ClientGateway {
     /// device's live access token.
     pub fn principal(&self, token: &str) -> Option<Principal> {
         if crate::token::verify(&self.token_file, token) {
+            self.local_token_used
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             return Some(Principal::owner());
         }
         self.pairing.principal(token)

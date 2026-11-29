@@ -1493,6 +1493,7 @@ pub async fn start(
         model: system.llm.watch_model_connected(),
     };
     let first_run = crate::setup::progress::load(&commands.config_path).is_some();
+    let commands_config_path = commands.config_path.clone();
     let model_setup = {
         let reload = deps.command_context();
         crate::setup::model::LiveModelSetup::new(
@@ -1570,7 +1571,22 @@ pub async fn start(
         // The app on this computer signs in with the local token; a device
         // elsewhere pairs with the code printed here.
         let _ = local_token_or_mint(&config.client_gateway);
-        tokio::spawn(print_first_run_codes(gateway.clone()));
+        let config_path = commands_config_path.clone();
+        let codes = aidaemon_client_gateway::first_run::FirstRunCodes::daemon(
+            // Done once the chat step is finished or skipped (or the note
+            // of it is gone).
+            Arc::new(move || {
+                crate::setup::progress::load(&config_path).is_none_or(|p| p.channel_done)
+            }),
+            Arc::new(|offer, link| {
+                eprintln!();
+                eprintln!("  AIDaemon is running. On this computer: open the AIDaemon app.");
+                eprintln!("  From another device: open {link}");
+                eprintln!("  Code: {}  (valid 10 minutes, one device)", offer.code);
+                eprintln!();
+            }),
+        );
+        tokio::spawn(gateway.clone().first_run_codes(codes));
     }
     if config.exposure.client_gateway.is_some() {
         start_exposed(gateway.clone()).await;
@@ -1593,67 +1609,6 @@ pub async fn start(
         }
     });
     Ok(())
-}
-
-/// How often a fresh code is printed while nobody has paired (each lasts
-/// ten minutes).
-const CODE_EVERY: std::time::Duration = std::time::Duration::from_secs(9 * 60);
-
-/// Whether a device that is not revoked is paired.
-async fn any_device(gateway: &ClientGateway) -> bool {
-    gateway
-        .pairing()
-        .devices()
-        .await
-        .map(|devices| devices.iter().any(|d| !d.revoked))
-        .unwrap_or(false)
-}
-
-/// A first run with no device paired: print a one-time code (and its link)
-/// on this console every [`CODE_EVERY`] until one is. The code was shown
-/// only here, so the device that redeems it while no device is paired is
-/// confirmed as the owner's without a chat to confirm in.
-async fn print_first_run_codes(gateway: Arc<ClientGateway>) {
-    while !any_device(&gateway).await {
-        let offer = match gateway.pairing().offer(None).await {
-            Ok(offer) => offer,
-            Err(error) => {
-                tracing::warn!(error = %error.message, "Could not make a first-run pairing code");
-                return;
-            }
-        };
-        let link = offer.web_link(&gateway.public_url(), gateway.web_app_path());
-        eprintln!();
-        eprintln!("  AIDaemon is running. On this computer: open the AIDaemon app.");
-        eprintln!("  From another device: open {link}");
-        eprintln!("  Code: {}  (valid 10 minutes, one device)", offer.code);
-        eprintln!();
-        let until = tokio::time::Instant::now() + CODE_EVERY;
-        while tokio::time::Instant::now() < until {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            let Ok(enrollment) = gateway.pairing().enrollment(&offer.offer_id).await else {
-                break;
-            };
-            match enrollment.state {
-                aidaemon_client_protocol::EnrollmentState::Open => {}
-                aidaemon_client_protocol::EnrollmentState::Pending => {
-                    let approve = !any_device(&gateway).await;
-                    match gateway.pairing().decide(&offer.offer_id, approve).await {
-                        Ok(_) if approve => {
-                            tracing::info!("Paired the owner device with the first-run code");
-                            return;
-                        }
-                        Ok(_) => return,
-                        Err(error) => {
-                            tracing::warn!(error = %error.message, "Could not confirm the first-run pairing");
-                            break;
-                        }
-                    }
-                }
-                _ => break,
-            }
-        }
-    }
 }
 
 /// The loopback listener tunnels publish: the gateway as it is served off

@@ -4845,3 +4845,157 @@ async fn model_setup_needs_a_shell_s_standing() {
         "{own:?}"
     );
 }
+
+/// First-run codes as a test runs them: fast, with each shown code kept.
+fn first_run_codes(
+    setup_done: Arc<std::sync::atomic::AtomicBool>,
+    max_age: Duration,
+) -> (
+    aidaemon_client_gateway::first_run::FirstRunCodes,
+    Arc<std::sync::Mutex<Vec<PairingOffer>>>,
+) {
+    let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = shown.clone();
+    (
+        aidaemon_client_gateway::first_run::FirstRunCodes {
+            every: Duration::from_secs(60),
+            max_age,
+            poll: Duration::from_millis(20),
+            setup_done: Arc::new(move || setup_done.load(Ordering::SeqCst)),
+            show: Arc::new(move |offer, _link| keep.lock().unwrap().push(offer.clone())),
+        },
+        shown,
+    )
+}
+
+async fn first_code(shown: &std::sync::Mutex<Vec<PairingOffer>>) -> PairingOffer {
+    for _ in 0..200 {
+        if let Some(offer) = shown.lock().unwrap().first().cloned() {
+            return offer;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no first-run code was shown");
+}
+
+type FirstRunTask = tokio::task::JoinHandle<aidaemon_client_gateway::first_run::FirstRunEnd>;
+
+async fn ended(task: FirstRunTask) -> aidaemon_client_gateway::first_run::FirstRunEnd {
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the first-run codes stopped")
+        .unwrap()
+}
+
+/// Redeeming a printed code after the codes stopped waits for the owner.
+async fn redeemed_waits_for_the_owner(f: &Fixture, offer: &PairingOffer) {
+    let key = SigningKey::generate_from_rng(&mut rand::rng());
+    let response = f
+        .redeem(offer, &key, vec![Scope::Observe, Scope::Chat])
+        .await;
+    assert_eq!(response.status(), 202);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let enrollment = f
+        .gateway
+        .pairing()
+        .enrollment(&offer.offer_id)
+        .await
+        .unwrap();
+    assert_eq!(enrollment.state, EnrollmentState::Pending);
+}
+
+/// A first run with no device: the printed code pairs the device that
+/// redeems it, confirmed with no owner to ask, and the codes stop.
+#[tokio::test]
+async fn first_run_code_pairs_the_device_that_redeems_it() {
+    use aidaemon_client_gateway::first_run::FirstRunEnd;
+    let f = fixture(RiskLevel::Medium).await;
+    let (codes, shown) = first_run_codes(Arc::default(), Duration::from_secs(60));
+    let task = tokio::spawn(f.gateway.clone().first_run_codes(codes));
+    let offer = first_code(&shown).await;
+    let key = SigningKey::generate_from_rng(&mut rand::rng());
+    let response = f
+        .redeem(&offer, &key, vec![Scope::Observe, Scope::Chat])
+        .await;
+    assert_eq!(response.status(), 202);
+    assert_eq!(ended(task).await, FirstRunEnd::Paired);
+    let enrollment = f
+        .gateway
+        .pairing()
+        .enrollment(&offer.offer_id)
+        .await
+        .unwrap();
+    assert_eq!(enrollment.state, EnrollmentState::Approved);
+}
+
+/// The owner signed in at this computer with the local token: no more
+/// codes, and a printed one is no longer confirmed by itself.
+#[tokio::test]
+async fn first_run_codes_stop_once_the_local_token_is_used() {
+    use aidaemon_client_gateway::first_run::FirstRunEnd;
+    let f = fixture(RiskLevel::Medium).await;
+    let (codes, shown) = first_run_codes(Arc::default(), Duration::from_secs(60));
+    let task = tokio::spawn(f.gateway.clone().first_run_codes(codes));
+    let offer = first_code(&shown).await;
+    f.post(&[], &command("r-first-run", Command::GetGlance))
+        .await;
+    assert!(f.gateway.local_token_used());
+    assert_eq!(ended(task).await, FirstRunEnd::LocalOwner);
+    redeemed_waits_for_the_owner(&f, &offer).await;
+    assert_eq!(shown.lock().unwrap().len(), 1);
+}
+
+/// First-run setup done: the codes stop.
+#[tokio::test]
+async fn first_run_codes_stop_once_setup_is_done() {
+    use aidaemon_client_gateway::first_run::FirstRunEnd;
+    let f = fixture(RiskLevel::Medium).await;
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (codes, shown) = first_run_codes(done.clone(), Duration::from_secs(60));
+    let task = tokio::spawn(f.gateway.clone().first_run_codes(codes));
+    let offer = first_code(&shown).await;
+    done.store(true, Ordering::SeqCst);
+    assert_eq!(ended(task).await, FirstRunEnd::SetupDone);
+    redeemed_waits_for_the_owner(&f, &offer).await;
+}
+
+/// An hour (here a moment) after the first code: the codes stop.
+#[tokio::test]
+async fn first_run_codes_stop_when_they_expire() {
+    use aidaemon_client_gateway::first_run::FirstRunEnd;
+    let f = fixture(RiskLevel::Medium).await;
+    let (codes, shown) = first_run_codes(Arc::default(), Duration::from_millis(200));
+    let task = tokio::spawn(f.gateway.clone().first_run_codes(codes));
+    let offer = first_code(&shown).await;
+    assert_eq!(ended(task).await, FirstRunEnd::Expired);
+    redeemed_waits_for_the_owner(&f, &offer).await;
+}
+
+/// A device paired the usual way: the codes stop.
+#[tokio::test]
+async fn first_run_codes_stop_once_a_device_is_paired() {
+    use aidaemon_client_gateway::first_run::FirstRunEnd;
+    let f = fixture(RiskLevel::Medium).await;
+    let (codes, shown) = first_run_codes(Arc::default(), Duration::from_secs(60));
+    // Paired before the codes start, confirmed by the owner (not with the
+    // local token): no code is shown.
+    let offer = f.gateway.pairing().offer(None).await.unwrap();
+    let key = SigningKey::generate_from_rng(&mut rand::rng());
+    assert_eq!(
+        f.redeem(&offer, &key, vec![Scope::Observe, Scope::Chat])
+            .await
+            .status(),
+        202
+    );
+    f.gateway
+        .pairing()
+        .decide(&offer.offer_id, true)
+        .await
+        .unwrap();
+    assert!(!f.gateway.local_token_used());
+    assert_eq!(
+        f.gateway.clone().first_run_codes(codes).await,
+        FirstRunEnd::DevicePaired
+    );
+    assert!(shown.lock().unwrap().is_empty());
+}
