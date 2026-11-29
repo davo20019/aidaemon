@@ -3081,3 +3081,120 @@ fn paired_devices_show_their_use_and_another_can_be_removed() -> Result<(), Stri
     wait_sent_new("revoke_device", before)?;
     Ok(())
 }
+
+/// A daemon (protocol 1.68) with no model connected.
+const NO_MODEL_WELCOME: &str = r#"{"type":"welcome","version":{"major":1,"minor":68},"owner":{},"latest_seq":0,"model_connected":false}"#;
+
+/// Any device connected a model.
+const MODEL_CONNECTED: &str =
+    r#"{"type":"event","at_ms":9,"event":{"type":"model_connection_changed","connected":true}}"#;
+
+#[test]
+fn composer_shows_connect_panel_when_model_is_needed() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
+    app.wait_for("AIdaemon needs a model to answer here.")?;
+    app.wait_for("Connect a model")?;
+    app.type_text("label:Message", "Draw a synthetic logo")?;
+    // Sending keeps the draft: there is no model to answer it.
+    let before_send = sent("send_message");
+    app.press("Send >> nth=0")?;
+    settle(&mut app)?;
+    if sent("send_message") != before_send {
+        return Err("a send with no model went to the daemon".into());
+    }
+    let draft = app.screen().input_text("label:Message")?.map(str::to_owned);
+    if draft.as_deref().map(str::trim) != Some("Draw a synthetic logo") {
+        return Err(format!("the draft is {draft:?}"));
+    }
+    let before = sent("model_setup");
+    app.press("Connect a model")?;
+    wait_sent_new("model_setup", before)?;
+    feed([frame(MODEL_CONNECTED)]);
+    Ok(())
+}
+
+#[test]
+fn panel_goes_away_when_model_connects() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
+    app.wait_for("AIdaemon needs a model to answer here.")?;
+    // Another device connects one: no reload.
+    feed([frame(MODEL_CONNECTED)]);
+    app.wait_for_gone(
+        "AIdaemon needs a model to answer here.",
+        std::time::Duration::from_secs(5),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn no_connect_panel_in_agent_conversation_or_terminal() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(NO_MODEL_WELCOME),
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-coding","channel":"app","title":"Fix the synthetic build","writable":true,"agent":"claude"}]}}"#,
+        ),
+    ]);
+    app.wait_for("Fix the synthetic build")?;
+    app.press("Fix the synthetic build >> nth=0")?;
+    settle(&mut app)?;
+    if app.shows("AIdaemon needs a model to answer here.") {
+        return Err("a coding-agent conversation asks for a model".into());
+    }
+    feed([frame(MODEL_CONNECTED)]);
+    Ok(())
+}
+
+#[test]
+fn empty_screen_offers_terminal_agent_and_chat() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before = sent("list_models");
+    feed([Update::Connected, frame(NO_MODEL_WELCOME)]);
+    app.wait_for("Open a terminal")?;
+    app.wait_for("Work with a coding agent")?;
+    app.wait_for("Chat with AIdaemon")?;
+    app.wait_for("needs a model")?;
+    let id = wait_sent_new("list_models", before)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"codex","name":"Codex"}}]}}}}}}"#
+    ))]);
+    app.wait_for("Claude Code, Codex")?;
+    // The terminal opens with no model, and asks for none.
+    app.press("Open a terminal")?;
+    app.wait_for("What do you want to run?")?;
+    if app.shows("AIdaemon needs a model to answer here.") {
+        return Err("the terminal asks for a model".into());
+    }
+    feed([frame(MODEL_CONNECTED)]);
+    Ok(())
+}
+
+/// An older daemon still in first-run setup: its model step shows as before.
+#[test]
+fn old_daemon_model_step_still_shows() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"welcome","version":{"major":1,"minor":67},"owner":{},"latest_seq":0,"setup":{"step":"model","providers":[{"preset":"openrouter","name":"OpenRouter","billing":"per_token","needs_key":true,"model":"synthetic/model-1"}]}}"#,
+        ),
+    ]);
+    app.wait_for("Connect a model")?;
+    app.wait_for("Your agent thinks with an AI model. Nothing is saved until it answers a test.")?;
+    if app.shows("AIdaemon needs a model to answer here.") {
+        return Err("an older daemon shows the new panel".into());
+    }
+    Ok(())
+}

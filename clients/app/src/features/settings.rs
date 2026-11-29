@@ -327,7 +327,9 @@ fn ready(
         // Grouped by who works: AIdaemon itself, the coding agents it
         // hands work to, then what runs behind the scenes.
         1 => {
-            let mut page = page.child(providers(store, &settings, form));
+            let mut page = page
+                .child(crate::features::connect_model::settings_panel(store))
+                .child(providers(store, &settings, form));
             if settings.coding_agents.iter().any(|agent| agent.takes_model) {
                 page = page.child(settings_general::agent_models(
                     store,

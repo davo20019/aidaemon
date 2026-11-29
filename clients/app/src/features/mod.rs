@@ -6,6 +6,7 @@ pub mod browser_tab;
 pub mod chatgpt_sign_in;
 pub mod code;
 pub mod config_nav;
+pub mod connect_model;
 pub mod conversation;
 pub mod files;
 pub mod inspector;

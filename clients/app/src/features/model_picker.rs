@@ -353,7 +353,13 @@ fn recipient_choices(
     }
     items.push(
         ui::PickItem::new("aidaemon", "AIDaemon")
-            .detail("Plans and works with its own model")
+            // Shown, not hidden, with no model: picking it opens the
+            // composer's connect panel.
+            .detail(if untracked(|| store.model_connected()) {
+                "Plans and works with its own model"
+            } else {
+                "needs a model"
+            })
             .group("Assistant")
             .checked(target == ComposerTarget::Aidaemon),
     );

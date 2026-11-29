@@ -6,7 +6,9 @@
 //! owner asks for it in Settings, and ends when their first message there
 //! has been answered.
 
-use aidaemon_client_protocol::{Billing, ProviderChoice, SecretText, SetupAction, SetupStep};
+use aidaemon_client_protocol::{
+    Billing, ProviderChoice, SecretText, SetupAction, SetupState, SetupStep,
+};
 use nsh_core::prelude::*;
 
 use crate::link;
@@ -315,20 +317,46 @@ pub fn page(store: Store) -> View {
                 opening(store).key("setup-opening")
             }
             Some(SetupStep::Starting) => starting(store).key("setup-starting"),
-            _ => model_step(store).key("setup-model"),
+            _ => model_step(store, FIRST_RUN).key("setup-model"),
         }))
     }))
 }
 
-fn problem(store: Store) -> View {
+/// Where the model steps go: first-run setup (an older daemon's setup
+/// page) or the running daemon's connect panel.
+#[derive(Clone, Copy)]
+pub(crate) struct Steps {
+    state: fn(&Store) -> Option<SetupState>,
+    step: fn(&Store, SetupAction),
+    busy: fn(&Store) -> bool,
+    error: fn(&Store) -> Option<String>,
+}
+
+/// First-run setup's model step.
+const FIRST_RUN: Steps = Steps {
+    state: Store::setup,
+    step: Store::setup_step,
+    busy: Store::setup_busy,
+    error: Store::setup_error,
+};
+
+/// Connecting a model on the running daemon.
+pub(crate) const LIVE: Steps = Steps {
+    state: Store::model_setup,
+    step: Store::model_setup_step,
+    busy: Store::model_setup_busy,
+    error: Store::model_setup_error,
+};
+
+fn problem(store: Store, steps: Steps) -> View {
     view()
         .gap_2()
         .child(dynamic(move || {
-            let error = store.setup_error()?;
+            let error = (steps.error)(&store)?;
             Some(untracked(move || ui::banner(error, Tone::Danger)))
         }))
         .child(dynamic(move || {
-            let notices = store.setup().map(|s| s.notices).unwrap_or_default();
+            let notices = (steps.state)(&store).map(|s| s.notices).unwrap_or_default();
             (!notices.is_empty()).then(|| {
                 untracked(move || {
                     let mut list = view().gap_1();
@@ -347,7 +375,7 @@ fn opening(store: Store) -> View {
             .gap_4()
             .child(heading("Ready"))
             .child(ui::working("Opening your first conversation"))
-            .child(problem(store)),
+            .child(problem(store, FIRST_RUN)),
     )
 }
 
@@ -366,11 +394,11 @@ fn starting(store: Store) -> View {
                 )
             }))
             .child(ui::working("Starting"))
-            .child(problem(store)),
+            .child(problem(store, FIRST_RUN)),
     )
 }
 
-fn model_step(store: Store) -> View {
+pub(crate) fn model_step(store: Store, steps: Steps) -> View {
     // The provider being connected with a key, by preset.
     let chosen = signal(None::<String>);
     let key = signal(String::new());
@@ -386,15 +414,18 @@ fn model_step(store: Store) -> View {
         let Some(preset) = chosen.get_untracked() else {
             return;
         };
-        store.setup_step(SetupAction::ConnectModel {
-            provider: ProviderChoice {
-                preset,
-                base_url: base_url.get_untracked().trim().to_owned(),
-                primary_model: model.get_untracked().trim().to_owned(),
-                ..ProviderChoice::default()
+        (steps.step)(
+            &store,
+            SetupAction::ConnectModel {
+                provider: ProviderChoice {
+                    preset,
+                    base_url: base_url.get_untracked().trim().to_owned(),
+                    primary_model: model.get_untracked().trim().to_owned(),
+                    ..ProviderChoice::default()
+                },
+                key: Some(SecretText(key.get_untracked())).filter(|k| !k.0.trim().is_empty()),
             },
-            key: Some(SecretText(key.get_untracked())).filter(|k| !k.0.trim().is_empty()),
-        });
+        );
     };
     frame(
         view()
@@ -406,7 +437,7 @@ fn model_step(store: Store) -> View {
             // A tested model found here is one click; the rest wait under
             // "Use something else".
             .child(dynamic(move || {
-                let found = store.setup().map(|s| s.found).unwrap_or_default();
+                let found = (steps.state)(&store).map(|s| s.found).unwrap_or_default();
                 let (index, best) = found.iter().enumerate().find(|(_, m)| m.works)?;
                 let (index, best) = (index, best.clone());
                 Some(untracked(move || {
@@ -430,14 +461,17 @@ fn model_step(store: Store) -> View {
                                 .gap_3()
                                 .child(
                                     btn("Continue", Variant::Primary, Size::Md, move || {
-                                        store.setup_step(SetupAction::UseFound {
-                                            index: index as u32,
-                                        })
+                                        (steps.step)(
+                                            &store,
+                                            SetupAction::UseFound {
+                                                index: index as u32,
+                                            },
+                                        )
                                     })
-                                    .disabled(move || store.setup_busy()),
+                                    .disabled(move || (steps.busy)(&store)),
                                 )
                                 .child(when(
-                                    move || store.setup_busy(),
+                                    move || (steps.busy)(&store),
                                     || ui::working("Connecting"),
                                 )),
                         )
@@ -456,14 +490,14 @@ fn model_step(store: Store) -> View {
             ))
             .child(when(
                 move || more.get() || !has_found.get(),
-                move || choices(store, chosen, key, model, base_url, connect),
+                move || choices(store, chosen, key, model, base_url, connect, steps),
             ))
             .child(lead(
                 "Your conversations and memory stay on the machine AIDaemon runs on. There is no \
                  account and no usage data is sent; it talks to the model you pick and the sites \
                  you ask about.",
             ))
-            .child(problem(store)),
+            .child(problem(store, steps)),
     )
 }
 
@@ -475,18 +509,19 @@ fn choices(
     model: Signal<String>,
     base_url: Signal<String>,
     connect: impl Fn() + Copy + 'static,
+    steps: Steps,
 ) -> View {
     let redirect = signal(String::new());
     // "Sign in" was pressed here: its page (a new sign-in's, or the one
     // under way that it joined) opens once the daemon has answered.
     let open_sign_in = signal(false);
     effect(move || {
-        if !open_sign_in.get() || store.setup_busy() {
+        if !open_sign_in.get() || (steps.busy)(&store) {
             return;
         }
-        if store.setup_error().is_some() {
+        if (steps.error)(&store).is_some() {
             open_sign_in.set(false);
-        } else if let Some(sign_in) = store.setup().and_then(|s| s.sign_in) {
+        } else if let Some(sign_in) = (steps.state)(&store).and_then(|s| s.sign_in) {
             open_sign_in.set(false);
             crate::features::links::open_https(sign_in.url);
         }
@@ -495,7 +530,7 @@ fn choices(
         .gap_4()
         // Found on this machine, tested.
         .child(dynamic(move || {
-            let found = store.setup().map(|s| s.found).unwrap_or_default();
+            let found = (steps.state)(&store).map(|s| s.found).unwrap_or_default();
             // The first that works is the card above.
             let above = found.iter().position(|m| m.works);
             (found.len() > usize::from(above.is_some())).then(|| {
@@ -528,11 +563,14 @@ fn choices(
                                 )
                                 .child(when(model.works, move || {
                                     btn("Use it", Variant::Primary, Size::Sm, move || {
-                                        store.setup_step(SetupAction::UseFound {
-                                            index: index as u32,
-                                        })
+                                        (steps.step)(
+                                            &store,
+                                            SetupAction::UseFound {
+                                                index: index as u32,
+                                            },
+                                        )
                                     })
-                                    .disabled(move || store.setup_busy())
+                                    .disabled(move || (steps.busy)(&store))
                                 })),
                         );
                     }
@@ -542,7 +580,7 @@ fn choices(
         }))
         // A sign-in under way.
         .child(dynamic(move || {
-            let sign_in = store.setup().and_then(|s| s.sign_in)?;
+            let sign_in = (steps.state)(&store).and_then(|s| s.sign_in)?;
             Some(untracked(move || {
                 let url = sign_in.url.clone();
                 let mut card = ui::surface()
@@ -583,23 +621,28 @@ fn choices(
                                                 store,
                                                 redirect,
                                                 move |redirect| {
-                                                    store.setup_step(SetupAction::FinishSignIn {
-                                                        redirect,
-                                                    })
+                                                    (steps.step)(
+                                                        &store,
+                                                        SetupAction::FinishSignIn { redirect },
+                                                    )
                                                 },
                                             );
                                         },
                                     )
-                                    .disabled(move || store.setup_busy()),
+                                    .disabled(move || (steps.busy)(&store)),
                                 )
                                 .child(
                                     btn("Finish sign-in", Variant::Outline, Size::Sm, move || {
-                                        store.setup_step(SetupAction::FinishSignIn {
-                                            redirect: redirect.get_untracked(),
-                                        })
+                                        (steps.step)(
+                                            &store,
+                                            SetupAction::FinishSignIn {
+                                                redirect: redirect.get_untracked(),
+                                            },
+                                        )
                                     })
                                     .disabled(move || {
-                                        store.setup_busy() || redirect.with(|r| r.trim().is_empty())
+                                        (steps.busy)(&store)
+                                            || redirect.with(|r| r.trim().is_empty())
                                     }),
                                 ),
                         );
@@ -621,7 +664,9 @@ fn choices(
             },
         ))
         .child(dynamic(move || {
-            let providers = store.setup().map(|s| s.providers).unwrap_or_default();
+            let providers = (steps.state)(&store)
+                .map(|s| s.providers)
+                .unwrap_or_default();
             Some(untracked(move || {
                 let mut list = view().gap_2();
                 for option in providers {
@@ -633,7 +678,7 @@ fn choices(
                     let action = move || {
                         if sign_in {
                             open_sign_in.set(true);
-                            store.setup_step(SetupAction::SignIn { paste: false });
+                            (steps.step)(&store, SetupAction::SignIn { paste: false });
                         } else {
                             chosen.set(Some(preset.clone()));
                             model.set(String::new());
@@ -684,7 +729,7 @@ fn choices(
                                             Size::Sm,
                                             action,
                                         )
-                                        .disabled(move || store.setup_busy()),
+                                        .disabled(move || (steps.busy)(&store)),
                                     ),
                             )
                             .child(when(open, move || {
@@ -718,17 +763,20 @@ fn choices(
                                     let preset = preset.clone();
                                     move || {
                                         model.set(String::new());
-                                        store.setup_step(SetupAction::CheckKey {
-                                            provider: ProviderChoice {
-                                                preset: preset.clone(),
-                                                base_url: base_url
-                                                    .get_untracked()
-                                                    .trim()
-                                                    .to_owned(),
-                                                ..ProviderChoice::default()
+                                        (steps.step)(
+                                            &store,
+                                            SetupAction::CheckKey {
+                                                provider: ProviderChoice {
+                                                    preset: preset.clone(),
+                                                    base_url: base_url
+                                                        .get_untracked()
+                                                        .trim()
+                                                        .to_owned(),
+                                                    ..ProviderChoice::default()
+                                                },
+                                                key: SecretText(key.get_untracked()),
                                             },
-                                            key: SecretText(key.get_untracked()),
-                                        })
+                                        )
                                     }
                                 };
                                 // The account's own models, once the key checks out.
@@ -777,7 +825,7 @@ fn choices(
                                             )
                                             .disabled(
                                                 move || {
-                                                    store.setup_busy()
+                                                    (steps.busy)(&store)
                                                         || if local {
                                                             false
                                                         } else if needs_base_url {
@@ -790,7 +838,7 @@ fn choices(
                                             ),
                                         )
                                         .child(when(
-                                            move || store.setup_busy(),
+                                            move || (steps.busy)(&store),
                                             || ui::working("Asking the provider"),
                                         )),
                                 )
@@ -853,12 +901,12 @@ fn choices(
                                                     connect,
                                                 )
                                                 .disabled(move || {
-                                                    store.setup_busy()
+                                                    (steps.busy)(&store)
                                                         || model.with(|m| m.trim().is_empty())
                                                 }),
                                             )
                                             .child(when(
-                                                move || store.setup_busy(),
+                                                move || (steps.busy)(&store),
                                                 || ui::working("Testing"),
                                             ))
                                     },
@@ -1045,7 +1093,7 @@ fn channel_step(store: Store) -> View {
                     }
                 }))
             }))
-            .child(problem(store))
+            .child(problem(store, FIRST_RUN))
             .child(
                 btn("Not now", Variant::Ghost, Size::Sm, move || {
                     PHONE_ASKED.store(false, std::sync::atomic::Ordering::Relaxed);

@@ -276,6 +276,10 @@ struct Reads {
     setup: Memo<Option<SetupState>>,
     setup_busy: Memo<bool>,
     setup_error: Memo<Option<String>>,
+    model_connected: Memo<bool>,
+    model_setup: Memo<Option<SetupState>>,
+    model_setup_busy: Memo<bool>,
+    model_setup_error: Memo<Option<String>>,
     system: Memo<SystemRead>,
     automations: Memo<AutomationsRead>,
     run_view: Memo<RunRead>,
@@ -383,6 +387,12 @@ impl Reads {
             setup: computed(move || client.with(|c| c.state.setup.clone())),
             setup_busy: computed(move || client.with(Client::setup_busy)),
             setup_error: computed(move || client.with(|c| c.setup_error.clone())),
+            model_connected: computed(move || client.with(Client::model_connected)),
+            model_setup: computed(move || client.with(|c| c.model_setup().cloned())),
+            model_setup_busy: computed(move || client.with(Client::model_setup_busy)),
+            model_setup_error: computed(move || {
+                client.with(|c| c.model_setup_error().map(str::to_string))
+            }),
             system: computed(move || client.with(|c| c.system.clone())),
             automations: computed(move || client.with(|c| c.automations.clone())),
             run_view: computed(move || client.with(|c| c.run_view.clone())),
@@ -880,6 +890,20 @@ impl Store {
         for effect in effects {
             self.effect(effect);
         }
+        // A message the daemon refused for want of a model goes back to its
+        // composer (unless the owner has already written another there).
+        if let Some(refused) = self.take_refused_draft() {
+            let key = refused.session.unwrap_or_else(|| NEW.to_owned());
+            if self
+                .drafts
+                .with_untracked(|d| d.get(&key).is_none_or(|t| t.trim().is_empty()))
+            {
+                Self::keep_draft(&key, &refused.text);
+                self.drafts.update(|d| {
+                    d.insert(key, refused.text);
+                });
+            }
+        }
         if self.pulled.get_untracked() && !self.reads.refreshing.get_untracked() {
             self.pulled.set(false);
         }
@@ -1314,6 +1338,47 @@ impl Store {
 
     pub fn setup_error(&self) -> Option<String> {
         self.reads.setup_error.get()
+    }
+
+    // ----- Connecting a model (protocol 1.68) --------------------------------
+
+    /// Whether a model of AIdaemon's own is connected (an older daemon
+    /// always has one).
+    pub fn model_connected(&self) -> bool {
+        self.reads.model_connected.get()
+    }
+
+    /// Whether a message written in `session` (`None`: a new conversation)
+    /// needs AIdaemon's model and none is connected.
+    pub fn needs_model(&self, session: Option<&str>) -> bool {
+        // Read through the memo, so a page redraws when it changes.
+        if self.model_connected() {
+            return false;
+        }
+        self.client.with(|c| c.needs_model(session))
+    }
+
+    /// The connect panel's state, as the daemon last answered.
+    pub fn model_setup(&self) -> Option<SetupState> {
+        self.reads.model_setup.get()
+    }
+
+    pub fn model_setup_step(&self, action: SetupAction) {
+        self.act(|c| c.model_setup_step(action));
+    }
+
+    pub fn model_setup_busy(&self) -> bool {
+        self.reads.model_setup_busy.get()
+    }
+
+    pub fn model_setup_error(&self) -> Option<String> {
+        self.reads.model_setup_error.get()
+    }
+
+    /// The text of a message refused for want of a model, once, for its
+    /// composer to take back.
+    fn take_refused_draft(&self) -> Option<aidaemon_client_core::client::RefusedDraft> {
+        self.act_quietly(true, |c| c.take_refused_draft())
     }
 
     /// No daemon to sign in to: show where the agent should run.
@@ -3327,6 +3392,11 @@ impl Store {
             .unwrap_or_default();
         if untracked(|| self.needs_project()) {
             self.say("Choose a project first");
+            return;
+        }
+        // No model to answer: the composer shows how to connect one, and
+        // the draft stays.
+        if untracked(|| self.needs_model(key.as_deref())) {
             return;
         }
         let project = self.new_project.get_untracked();

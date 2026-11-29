@@ -1925,6 +1925,14 @@ fn welcome(store: Store) -> View {
                                     .w_full()
                                     .items_center()
                                     .child(when(move || code.get(), move || code_start(store)))
+                                    .child(when(
+                                        move || {
+                                            !code.get()
+                                                && !store.model_connected()
+                                                && store.session_ids().is_empty()
+                                        },
+                                        move || crate::features::connect_model::first_screen(store),
+                                    ))
                             }),
                         ),
                 ),
@@ -3109,6 +3117,12 @@ fn composer(store: Store, session: Option<String>) -> View {
             Some(id) => queued_list(store, id),
             None => view(),
         })
+        // No model to answer here: how to connect one, above the draft.
+        .child(
+            crate::features::connect_model::panel(store, session.clone())
+                .w_full()
+                .max_w(px(size::COLUMN)),
+        )
         .child(
             ui::surface()
                 .test_id("composer")
