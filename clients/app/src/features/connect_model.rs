@@ -10,6 +10,10 @@ use nsh_core::prelude::*;
 use crate::store::Store;
 use crate::ui::{self, Size, Tone, Variant, btn};
 
+/// What a device that may not connect a model is told.
+pub const MAY_NOT_CONNECT: &str = "The owner connects a model from their computer, or from a \
+                                   phone that may answer every approval.";
+
 /// What the notice says.
 pub const NEEDS_MODEL: &str = "AIdaemon needs a model to answer here.";
 
@@ -53,8 +57,14 @@ fn connect(
                     .gap_2()
                     .child(ui::banner(notice, Tone::Info))
                     .child(text(detail))
+                    // Only a device that may answer every approval connects
+                    // a model.
                     .child(when(
-                        move || !open.get(),
+                        move || store.model_setup_forbidden(),
+                        || text(MAY_NOT_CONNECT),
+                    ))
+                    .child(when(
+                        move || !open.get() && !store.model_setup_forbidden(),
                         move || {
                             view().flex_row().child(btn(
                                 "Connect a model",
@@ -70,7 +80,7 @@ fn connect(
                     )),
             )
             .child(when(
-                move || open.get(),
+                move || open.get() && !store.model_setup_forbidden(),
                 move || crate::features::setup::model_step(store, crate::features::setup::LIVE),
             ))
     }))

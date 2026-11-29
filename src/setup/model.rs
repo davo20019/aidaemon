@@ -474,17 +474,35 @@ pub(crate) struct ModelSetup {
     updates: watch::Sender<SetupState>,
     /// Cancelled once the config is written.
     done: CancellationToken,
-    /// On the running daemon: the model is applied as soon as it is
-    /// written, so the step ends at `Done` with no wait for a restart.
-    live: bool,
+    /// On the running daemon: the model is written and applied under its
+    /// lock, only while none is connected, so the step ends at `Done` with
+    /// no wait for a restart.
+    live: Option<Arc<LiveWrite>>,
 }
+
+/// How the running daemon writes a model: one at a time, only while none
+/// is connected, applied before the next may look.
+pub(crate) struct LiveWrite {
+    /// Held from the check that no model is connected to the model applied.
+    lock: Mutex<()>,
+    /// Whether a model is connected now.
+    connected: watch::Receiver<bool>,
+    apply: ApplyConfig,
+}
+
+/// What a step that would connect a model answers once one is.
+pub(crate) const ALREADY_CONNECTED: &str = "A model is already connected. Change it in Settings.";
 
 impl ModelSetup {
     pub(crate) fn new(config_path: PathBuf, done: CancellationToken) -> Arc<Self> {
-        Self::with(config_path, done, false)
+        Self::with(config_path, done, None)
     }
 
-    fn with(config_path: PathBuf, done: CancellationToken, live: bool) -> Arc<Self> {
+    fn with(
+        config_path: PathBuf,
+        done: CancellationToken,
+        live: Option<Arc<LiveWrite>>,
+    ) -> Arc<Self> {
         let (updates, _) = watch::channel(SetupState::default());
         Arc::new(Self {
             config_path,
@@ -641,10 +659,13 @@ impl ModelSetup {
             test(&candidate).await?;
         }
         let on_server = self.inner.lock().await.on_server;
-        let notices = save(&self.config_path, &candidate, on_server).await?;
+        let notices = match &self.live {
+            Some(live) => self.write_live(live, &candidate, on_server).await?,
+            None => save(&self.config_path, &candidate, on_server).await?,
+        };
         {
             let mut inner = self.inner.lock().await;
-            inner.step = if self.live {
+            inner.step = if self.live.is_some() {
                 SetupStep::Done
             } else {
                 SetupStep::Starting
@@ -653,8 +674,8 @@ impl ModelSetup {
             inner.sign_in = None;
             inner.notices = notices;
         }
-        if self.live {
-            // The running daemon applies it now ([`LiveModelSetup`]).
+        if self.live.is_some() {
+            // Applied: this attempt is over ([`LiveModelSetup`]).
             self.done.cancel();
             self.changed();
             return Ok(());
@@ -667,6 +688,41 @@ impl ModelSetup {
             done.cancel();
         });
         Ok(())
+    }
+
+    /// Write `candidate` into the config and apply it, while no model is
+    /// connected (checked again under the lock, so of two devices racing
+    /// only the first writes). A config that does not apply is put back as
+    /// it was and applied again.
+    async fn write_live(
+        &self,
+        live: &LiveWrite,
+        candidate: &Candidate,
+        on_server: bool,
+    ) -> Result<Vec<String>, String> {
+        let _writing = live.lock.lock().await;
+        if *live.connected.borrow() {
+            return Err(ALREADY_CONNECTED.into());
+        }
+        let before = std::fs::read_to_string(&self.config_path).ok();
+        let notices = save(&self.config_path, candidate, on_server).await?;
+        if let Err(reason) = (live.apply)().await {
+            match &before {
+                Some(text) => {
+                    if let Err(error) = std::fs::write(&self.config_path, text) {
+                        tracing::warn!(%error, "Could not put the config back after a failed connect");
+                    }
+                }
+                None => {
+                    let _ = std::fs::remove_file(&self.config_path);
+                }
+            }
+            if let Err(again) = (live.apply)().await {
+                tracing::warn!(error = %again, "The config put back did not apply either");
+            }
+            return Err(format!("The model could not be applied: {reason}"));
+        }
+        Ok(notices)
     }
 
     fn chatgpt() -> Candidate {
@@ -890,23 +946,16 @@ pub(crate) type ApplyConfig =
     Arc<dyn Fn() -> futures::future::BoxFuture<'static, Result<String, String>> + Send + Sync>;
 
 /// Connecting a model on the running daemon (the app's connect panel): the
-/// model steps of first-run setup, each answered as setup answered it. A
-/// model that passes its test is written into the config and applied in the
-/// same step, which then ends at `Done`. A config that does not apply is put
-/// back as it was (with no provider when there was none) and applied again,
-/// so a failure leaves the daemon as it was.
+/// model steps of first-run setup, each answered as setup answered it, served
+/// only while no model is connected (looking, `detect`, always). A model that
+/// passes its test is written into the config and applied in the same step,
+/// which then ends at `Done`; one that does not apply is put back. A fresh
+/// attempt follows each connect.
 pub(crate) struct LiveModelSetup {
     config_path: PathBuf,
-    apply: ApplyConfig,
-    /// The step machine of this attempt; a fresh one after each connect.
+    write: Arc<LiveWrite>,
+    /// The step machine of this attempt.
     current: std::sync::Mutex<Arc<ModelSetup>>,
-    /// Held while a written config is being applied, so a step and a
-    /// sign-in finishing in the browser apply it once.
-    applying: Mutex<()>,
-    /// The config as it was before this attempt wrote one.
-    before: std::sync::Mutex<Option<String>>,
-    /// The last attempt applied (by its address) and how that went.
-    applied: std::sync::Mutex<Option<(usize, Result<(), String>)>>,
     /// Told how the attempt stands as it changes (a sign-in that finished).
     on_update: Arc<dyn Fn(SetupState) + Send + Sync>,
 }
@@ -914,17 +963,24 @@ pub(crate) struct LiveModelSetup {
 impl LiveModelSetup {
     pub(crate) fn new(
         config_path: PathBuf,
+        connected: watch::Receiver<bool>,
         apply: ApplyConfig,
         on_update: Arc<dyn Fn(SetupState) + Send + Sync>,
     ) -> Arc<Self> {
-        let first = ModelSetup::with(config_path.clone(), CancellationToken::new(), true);
+        let write = Arc::new(LiveWrite {
+            lock: Mutex::new(()),
+            connected,
+            apply,
+        });
+        let first = ModelSetup::with(
+            config_path.clone(),
+            CancellationToken::new(),
+            Some(write.clone()),
+        );
         let live = Arc::new(Self {
             config_path,
-            apply,
+            write,
             current: std::sync::Mutex::new(first.clone()),
-            applying: Mutex::new(()),
-            before: std::sync::Mutex::new(None),
-            applied: std::sync::Mutex::new(None),
             on_update,
         });
         live.watch(first);
@@ -938,9 +994,8 @@ impl LiveModelSetup {
             .clone()
     }
 
-    /// Apply what `setup` wrote once it is written, however it finished
-    /// (a step, or a sign-in finishing in the browser), and pass on how
-    /// it stands.
+    /// Pass on how `setup` stands as it changes; once it connected a model
+    /// (a step, or a sign-in finishing in the browser), a fresh attempt.
     fn watch(self: &Arc<Self>, setup: Arc<ModelSetup>) {
         let this = Arc::downgrade(self);
         let done = setup.done.clone();
@@ -953,18 +1008,12 @@ impl LiveModelSetup {
                             return;
                         }
                         let Some(live) = this.upgrade() else { return };
-                        let state = live.snapshot_of(&setup).await;
+                        let state = snapshot_of(&setup).await;
                         (live.on_update)(state);
                     }
                     _ = done.cancelled() => {
                         let Some(live) = this.upgrade() else { return };
-                        let outcome = live.apply_written(&setup).await;
-                        let mut state = live.snapshot_of(&setup).await;
-                        if let Some(Err(reason)) = outcome {
-                            state.step = SetupStep::Model;
-                            state.notices = vec![reason];
-                        }
-                        (live.on_update)(state);
+                        live.renew(&setup);
                         return;
                     }
                 }
@@ -972,97 +1021,53 @@ impl LiveModelSetup {
         });
     }
 
-    async fn snapshot_of(&self, setup: &ModelSetup) -> SetupState {
-        let inner = setup.inner.lock().await;
-        ModelSetup::snapshot(&inner, !inner.on_server)
-    }
-
-    /// Apply the config `setup` wrote, once: a second call for the same
-    /// attempt answers how the first went. `None`: nothing was written.
-    async fn apply_written(
-        self: &Arc<Self>,
-        setup: &Arc<ModelSetup>,
-    ) -> Option<Result<(), String>> {
-        let _applying = self.applying.lock().await;
-        let key = Arc::as_ptr(setup) as usize;
-        if !Arc::ptr_eq(&self.current(), setup) {
-            return self
-                .applied
+    /// A fresh attempt in place of `done`, once.
+    fn renew(self: &Arc<Self>, done: &Arc<ModelSetup>) {
+        let fresh = {
+            let mut current = self
+                .current
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .filter(|(applied, _)| *applied == key)
-                .map(|(_, outcome)| outcome.clone());
-        }
-        if !setup.done.is_cancelled() {
-            return None;
-        }
-        let before = self
-            .before
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let outcome = match (self.apply)().await {
-            Ok(_) => Ok(()),
-            Err(reason) => {
-                // Put the config back, and the daemon with it.
-                let restored = match &before {
-                    Some(text) => {
-                        std::fs::write(&self.config_path, text).map_err(|e| e.to_string())
-                    }
-                    None => Ok(()),
-                };
-                if let Err(error) = restored {
-                    tracing::warn!(%error, "Could not put the config back after a failed connect");
-                }
-                if let Err(again) = (self.apply)().await {
-                    tracing::warn!(error = %again, "The config put back did not apply either");
-                }
-                Err(format!("The model could not be applied: {reason}"))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&current, done) {
+                return;
             }
+            let fresh = ModelSetup::with(
+                self.config_path.clone(),
+                CancellationToken::new(),
+                Some(self.write.clone()),
+            );
+            *current = fresh.clone();
+            fresh
         };
-        *self
-            .applied
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, outcome.clone()));
-        // A fresh attempt for the next connect (another model, or this one
-        // again after a failure).
-        let fresh = ModelSetup::with(self.config_path.clone(), CancellationToken::new(), true);
-        *self
-            .current
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh.clone();
         self.watch(fresh);
-        Some(outcome)
     }
 
     /// Take a model step. `Err`: it could not be taken, and why.
     pub(crate) async fn step(self: &Arc<Self>, action: SetupAction) -> Result<SetupState, String> {
-        if matches!(
-            action,
-            SetupAction::ConnectChannel { .. } | SetupAction::SkipChannel | SetupAction::Finish
-        ) {
-            return Err("Connecting a chat is part of setup, not of connecting a model".into());
+        match action {
+            SetupAction::ConnectChannel { .. } | SetupAction::SkipChannel | SetupAction::Finish => {
+                return Err("Connecting a chat is part of setup, not of connecting a model".into());
+            }
+            // Looking writes nothing.
+            SetupAction::Detect => {}
+            // Each of the rest writes a model or starts a sign-in: only
+            // while none is connected (and checked again as it is written).
+            _ if *self.write.connected.borrow() => return Err(ALREADY_CONNECTED.into()),
+            _ => {}
         }
         let setup = self.current();
-        *self
-            .before
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            std::fs::read_to_string(&self.config_path).ok();
         setup.act(action, true).await?;
-        let state = self.snapshot_of(&setup).await;
+        let state = snapshot_of(&setup).await;
         if setup.done.is_cancelled() {
-            if let Some(Err(reason)) = self.apply_written(&setup).await {
-                return Err(reason);
-            }
-            return Ok(SetupState {
-                step: SetupStep::Done,
-                ..state
-            });
+            self.renew(&setup);
         }
         Ok(state)
     }
+}
+
+async fn snapshot_of(setup: &ModelSetup) -> SetupState {
+    let inner = setup.inner.lock().await;
+    ModelSetup::snapshot(&inner, !inner.on_server)
 }
 
 #[cfg(test)]
@@ -1311,6 +1316,8 @@ mod tests {
         agent: Arc<crate::agent::Agent>,
         setup: Arc<LiveModelSetup>,
         base_url: String,
+        /// How many times a written config was applied.
+        applied: Arc<std::sync::atomic::AtomicUsize>,
         _harness: crate::testing::HarnessFiles,
     }
 
@@ -1338,15 +1345,20 @@ mod tests {
             task_registry: Arc::new(crate::tasks::TaskRegistry::new(10)),
             config_path: config_path.clone(),
         };
+        let applied = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = applied.clone();
         let setup = LiveModelSetup::new(
             config_path.clone(),
+            llm.watch_model_connected(),
             Arc::new(move || {
                 let reload = reload.clone();
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async move { reload.reload_config().await })
             }),
             Arc::new(|_| {}),
         );
         Live {
+            applied,
             _dir: dir,
             config_path,
             llm,
@@ -1467,6 +1479,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.step, SetupStep::Done);
+        assert!(live.llm.has_model());
+        drop(isolation);
+    }
+
+    /// Once a model is connected, every step that would write one or sign
+    /// in is refused, from any device; looking still answers.
+    #[tokio::test]
+    async fn any_device_is_refused_once_a_model_is_connected() {
+        let isolation = crate::testing::KeychainIsolation::acquire();
+        let live = live().await;
+        live.setup
+            .step(connect_to(&live.base_url, "sk-synthetic-good"))
+            .await
+            .unwrap();
+        let config = std::fs::read_to_string(&live.config_path).unwrap();
+        for action in [
+            connect_to(&live.base_url, "sk-synthetic-good"),
+            SetupAction::UseFound { index: 0 },
+            SetupAction::SignIn { paste: true },
+            SetupAction::FinishSignIn {
+                redirect: "http://127.0.0.1:1455/auth/callback?code=synthetic".into(),
+            },
+            SetupAction::CheckKey {
+                provider: ProviderChoice {
+                    preset: "openrouter".into(),
+                    ..ProviderChoice::default()
+                },
+                key: aidaemon_client_protocol::SecretText("sk-synthetic-good".into()),
+            },
+        ] {
+            assert_eq!(
+                live.setup.step(action).await.unwrap_err(),
+                ALREADY_CONNECTED
+            );
+        }
+        assert!(live.setup.step(SetupAction::Detect).await.is_ok());
+        assert_eq!(std::fs::read_to_string(&live.config_path).unwrap(), config);
+        assert_eq!(live.applied.load(std::sync::atomic::Ordering::SeqCst), 1);
+        drop(isolation);
+    }
+
+    /// Two devices connecting at once: one model is written and applied;
+    /// the other is told one is connected.
+    #[tokio::test]
+    async fn two_racing_connects_apply_once() {
+        let isolation = crate::testing::KeychainIsolation::acquire();
+        let live = live().await;
+        let (first, second) = tokio::join!(
+            live.setup
+                .step(connect_to(&live.base_url, "sk-synthetic-good")),
+            live.setup
+                .step(connect_to(&live.base_url, "sk-synthetic-good")),
+        );
+        let outcomes = [first, second];
+        assert_eq!(
+            outcomes.iter().filter(|o| o.is_ok()).count(),
+            1,
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .any(|o| o.as_ref().err().map(String::as_str) == Some(ALREADY_CONNECTED)),
+            "{outcomes:?}"
+        );
+        assert_eq!(live.applied.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(live.llm.has_model());
         drop(isolation);
     }

@@ -1497,6 +1497,7 @@ pub async fn start(
         let reload = deps.command_context();
         crate::setup::model::LiveModelSetup::new(
             commands.config_path.clone(),
+            system.llm.watch_model_connected(),
             Arc::new(move || {
                 let reload = reload.clone();
                 Box::pin(async move { reload.reload_config().await })

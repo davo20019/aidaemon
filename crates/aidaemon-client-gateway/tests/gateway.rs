@@ -4587,6 +4587,9 @@ impl ClientHost for NoModelHost {
     async fn set_session_project(&self, _: &str, _: Option<&str>) -> Result<(), String> {
         Ok(())
     }
+    async fn model_setup_step(&self, _: SetupAction) -> Result<SetupState, String> {
+        Ok(SetupState::default())
+    }
 }
 
 async fn no_model_fixture() -> (Fixture, Arc<NoModelHost>) {
@@ -4787,4 +4790,58 @@ async fn a_model_connection_change_reaches_clients() {
             break;
         }
     }
+}
+
+/// Connecting a model takes a shell's standing: a device that may only chat
+/// is refused; one that may control and answer every approval is served.
+#[tokio::test]
+async fn model_setup_needs_a_shell_s_standing() {
+    let (f, _host) = no_model_fixture().await;
+    let step = |id: &str| {
+        command(
+            id,
+            Command::ModelSetup {
+                action: SetupAction::Detect,
+            },
+        )
+    };
+    let phone = f.pair(vec![Scope::Observe, Scope::Chat]).await;
+    let grant: AccessGrant = f.sign_in(&phone).await.json().await.unwrap();
+    let refused = f.post_as(&grant.access_token, &step("r-ms-1")).await;
+    assert!(
+        matches!(&refused, ServerFrame::Error { error, .. } if error.code == ErrorCode::Forbidden),
+        "{refused:?}"
+    );
+    let laptop = f
+        .pair(vec![
+            Scope::Observe,
+            Scope::Chat,
+            Scope::Control,
+            Scope::Approve,
+        ])
+        .await;
+    let grant: AccessGrant = f.sign_in(&laptop).await.json().await.unwrap();
+    let served = f.post_as(&grant.access_token, &step("r-ms-2")).await;
+    assert!(
+        matches!(
+            served,
+            ServerFrame::Ack {
+                result: CommandResult::ModelSetup { .. },
+                ..
+            }
+        ),
+        "{served:?}"
+    );
+    // The owner's own computer may too.
+    let own = f.post(&[], &step("r-ms-3")).await;
+    assert!(
+        matches!(
+            own,
+            ServerFrame::Ack {
+                result: CommandResult::ModelSetup { .. },
+                ..
+            }
+        ),
+        "{own:?}"
+    );
 }

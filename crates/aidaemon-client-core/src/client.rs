@@ -562,6 +562,9 @@ pub struct Client {
     model_setup_request: Option<String>,
     /// Why the last model step was refused.
     pub model_setup_error: Option<String>,
+    /// The daemon refused this device a model step for its standing (only a
+    /// device that may answer every approval connects a model).
+    model_setup_forbidden: bool,
     /// A message the daemon refused because no model is connected: the
     /// composer takes it back ([`Client::take_refused_draft`]).
     refused_draft: Option<RefusedDraft>,
@@ -965,7 +968,11 @@ impl Client {
                 error,
             } if mine(&self.model_setup_request, request_id) => {
                 self.model_setup_request = None;
-                self.model_setup_error = Some(error.message.clone());
+                if error.code == ErrorCode::Forbidden {
+                    self.model_setup_forbidden = true;
+                } else {
+                    self.model_setup_error = Some(error.message.clone());
+                }
                 return true;
             }
             // A stop's report belongs to the conversation stopped: a note
@@ -1748,6 +1755,13 @@ impl Client {
 
     pub fn model_setup_error(&self) -> Option<&str> {
         self.model_setup_error.as_deref()
+    }
+
+    /// Whether this device was refused connecting a model for its standing:
+    /// the owner connects one from their computer or a device that may
+    /// answer every approval.
+    pub fn model_setup_forbidden(&self) -> bool {
+        self.model_setup_forbidden
     }
 
     /// Whether a message written in `session` (`None`: a new conversation)
@@ -6079,6 +6093,26 @@ mod tests {
         assert!(client.model_setup().is_none());
         assert!(!client.needs_model(Some("app:auto")));
         assert!(!client.needs_model(None));
+    }
+
+    #[test]
+    fn a_device_refused_connecting_a_model_is_told_who_may() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.model_setup_step(SetupAction::Detect);
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        client.update(
+            Update::Frame(ServerFrame::Error {
+                request_id: Some(id),
+                error: aidaemon_client_protocol::ProtocolError::new(
+                    ErrorCode::Forbidden,
+                    "Only a device that may answer every approval may connect a model",
+                ),
+            }),
+            &cx(None),
+        );
+        assert!(client.model_setup_forbidden());
+        assert_eq!(client.model_setup_error(), None);
     }
 
     #[test]

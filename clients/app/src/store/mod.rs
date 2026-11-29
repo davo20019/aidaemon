@@ -280,6 +280,7 @@ struct Reads {
     model_setup: Memo<Option<SetupState>>,
     model_setup_busy: Memo<bool>,
     model_setup_error: Memo<Option<String>>,
+    model_setup_forbidden: Memo<bool>,
     system: Memo<SystemRead>,
     automations: Memo<AutomationsRead>,
     run_view: Memo<RunRead>,
@@ -393,6 +394,7 @@ impl Reads {
             model_setup_error: computed(move || {
                 client.with(|c| c.model_setup_error().map(str::to_string))
             }),
+            model_setup_forbidden: computed(move || client.with(Client::model_setup_forbidden)),
             system: computed(move || client.with(|c| c.system.clone())),
             automations: computed(move || client.with(|c| c.automations.clone())),
             run_view: computed(move || client.with(|c| c.run_view.clone())),
@@ -1373,6 +1375,11 @@ impl Store {
 
     pub fn model_setup_error(&self) -> Option<String> {
         self.reads.model_setup_error.get()
+    }
+
+    /// This device may not connect a model (the daemon said so).
+    pub fn model_setup_forbidden(&self) -> bool {
+        self.reads.model_setup_forbidden.get()
     }
 
     /// The text of a message refused for want of a model, once, for its

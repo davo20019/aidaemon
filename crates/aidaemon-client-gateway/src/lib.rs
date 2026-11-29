@@ -1191,7 +1191,18 @@ impl ClientGateway {
         // of its own) and restarts the daemon: that is for the owner's own
         // computer or a device that may answer any approval, never one with
         // only Chat or a risk ceiling.
-        if matches!(command, Command::Setup { .. } | Command::ModelSetup { .. })
+        // Connecting a model replaces what every conversation thinks with,
+        // and may name any address: the standing a shell asks for, since a
+        // shell could rewrite the config too.
+        if matches!(command, Command::ModelSetup { .. })
+            && !self.pairing.may_shell_now(&caller.principal)
+        {
+            return Err(ProtocolError::new(
+                ErrorCode::Forbidden,
+                "Only a device that may answer every approval may connect a model",
+            ));
+        }
+        if matches!(command, Command::Setup { .. })
             && !caller.principal.is_owner()
             && (!self.pairing.may_now(&caller.principal, Scope::Approve)
                 || caller.principal.ceiling.is_some())
