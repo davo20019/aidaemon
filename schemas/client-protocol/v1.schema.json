@@ -9609,6 +9609,11 @@
           "const": "interrupt",
           "description": "Interrupt (Ctrl+C).",
           "type": "string"
+        },
+        {
+          "const": "shift_tab",
+          "description": "Shift+Tab, back-tab (protocol 1.67): a coding agent's next mode.",
+          "type": "string"
         }
       ]
     },

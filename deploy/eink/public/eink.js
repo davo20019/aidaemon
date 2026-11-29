@@ -2585,33 +2585,54 @@
     } catch (e) { $('newterm-note').textContent = plainError(e); }
   }
 
-  // The terminal's size in cells: as wide as the screen box fits here.
+  // The terminal's size in cells, measured in its own screen box (shown,
+  // empty): as wide as the box, and as tall as the screen has room for
+  // above the keys and the line to send, so nothing runs off its edge and
+  // a coding agent's input sits right under its output.
   function termCells() {
-    var probe = el('span', 'term', '0000000000');
+    var pre = $('term-screen');
+    var cs = getComputedStyle(pre);
+    var probe = el('span', null, '0000000000');
+    probe.style.font = cs.font;
+    probe.style.whiteSpace = 'pre';
     probe.style.position = 'absolute';
     probe.style.visibility = 'hidden';
-    probe.style.border = '0';
-    probe.style.padding = '0';
     document.body.appendChild(probe);
     var cell = probe.getBoundingClientRect().width / 10 || 9;
     document.body.removeChild(probe);
-    var width = (document.documentElement.clientWidth || window.innerWidth) - 48;
-    return { cols: Math.max(40, Math.min(120, Math.floor(width / cell))), rows: 30 };
+    var px = function (v) { return parseFloat(v) || 0; };
+    var inner = pre.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight);
+    var line = px(cs.lineHeight) || 20;
+    var box = pre.getBoundingClientRect();
+    var below = $('view-term').getBoundingClientRect().bottom - box.bottom;
+    var room = window.innerHeight - box.top - below - px(cs.paddingTop) - px(cs.paddingBottom) -
+      px(cs.borderTopWidth) - px(cs.borderBottomWidth) - 8;
+    var clamp = function (n, lo, hi) { return Math.max(lo, Math.min(hi, n)); };
+    return { cols: clamp(Math.floor(inner / cell), 30, 200), rows: clamp(Math.floor(room / line), 10, 80) };
   }
 
   async function startTerm() {
     var ready = busyButton('btn-start-term', 'Starting…');
     $('newterm-note').textContent = '';
+    var program = $('newterm-program');
     try {
       var l = await ensureLink();
+      // The terminal's screen, empty, to measure it at this page's size.
+      current.terminal = null;
+      setText($('term-title'), program.options[program.selectedIndex] ? program.options[program.selectedIndex].textContent : 'Shell');
+      setText($('term-meta'), 'Starting…');
+      setText($('term-screen'), '');
+      $('term-note').textContent = '';
+      show('term', true);
       var size = termCells();
       var command = { type: 'open_terminal', cols: size.cols, rows: size.rows };
       if ($('newterm-program').value) command.program = $('newterm-program').value;
       if ($('newterm-folder').value) command.folder = $('newterm-folder').value;
       var opened = await l.command(command);
-      if (current.view !== 'newterm') return;
+      if (current.view !== 'term' || current.terminal) return;
       await openTerm(opened.shell);
     } catch (e) {
+      show('newterm', true);
       $('newterm-note').textContent = plainError(e);
     } finally {
       ready();

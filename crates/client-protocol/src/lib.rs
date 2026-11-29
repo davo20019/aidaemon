@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 66;
+pub const PROTOCOL_MINOR: u16 = 67;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -866,6 +866,8 @@ pub enum TerminalKey {
     Interrupt,
     Escape,
     Tab,
+    /// Shift+Tab, back-tab (protocol 1.67): a coding agent's next mode.
+    ShiftTab,
     Backspace,
     Up,
     Down,
@@ -884,6 +886,7 @@ impl TerminalKey {
             TerminalKey::Interrupt => "\u{3}",
             TerminalKey::Escape => "\u{1b}",
             TerminalKey::Tab => "\t",
+            TerminalKey::ShiftTab => "\u{1b}[Z",
             TerminalKey::Backspace => "\u{7f}",
             TerminalKey::Up => "\u{1b}[A",
             TerminalKey::Down => "\u{1b}[B",
