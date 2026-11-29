@@ -407,3 +407,71 @@ fn a_missing_folder_is_refused() {
         Some(ShellError::NoFolder)
     );
 }
+
+/// The terminal host keeps a shell through its daemon's restart: a second
+/// registry (the new daemon) picks it up with what it showed, and typing
+/// into it still works.
+#[cfg(unix)]
+#[test]
+fn a_hosted_shell_outlives_its_daemon() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = host::socket_in(&dir.path().join("run"));
+    let folder = tempfile::tempdir().unwrap();
+    {
+        let socket = socket.clone();
+        std::thread::spawn(move || host::run(&socket, ShellsConfig::default(), false));
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < until, "the host never listened");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let wait_for = |shells: &ShellRegistry, id: &ShellId, want: &str| {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let screen = shells.screen(id, 50).unwrap();
+            let all = [screen.above, screen.screen].concat().join("\n");
+            if all.contains(want) {
+                return;
+            }
+            assert!(Instant::now() < until, "never saw {want:?}: {all}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    let first = ShellRegistry::hosted(ShellsConfig::default(), socket.clone(), None);
+    let info = first
+        .open_terminal(TerminalSpec {
+            folder: folder.path().to_path_buf(),
+            shell: Some("/bin/sh".into()),
+            launch: None,
+            cols: 80,
+            rows: 24,
+        })
+        .unwrap();
+    first.write(&info.id, "echo before:$((40+2))\n").unwrap();
+    wait_for(&first, &info.id, "before:42");
+    // The daemon goes: its shells do not.
+    drop(first);
+    std::thread::sleep(Duration::from_millis(200));
+
+    let second = ShellRegistry::hosted(ShellsConfig::default(), socket, None);
+    let until = Instant::now() + Duration::from_secs(10);
+    while second.get(&info.id).is_none() {
+        assert!(Instant::now() < until, "the new daemon never saw the shell");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(second.get(&info.id).unwrap().running());
+    wait_for(&second, &info.id, "before:42");
+    assert!(
+        second
+            .attach(&info.id)
+            .unwrap()
+            .backlog
+            .contains("before:42")
+    );
+    second.write(&info.id, "echo after:$((40+3))\n").unwrap();
+    wait_for(&second, &info.id, "after:43");
+    second.close(&info.id).unwrap();
+}

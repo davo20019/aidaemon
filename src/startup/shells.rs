@@ -12,11 +12,80 @@ use crate::traits::StateStore;
 
 static REGISTRY: OnceLock<ShellRegistry> = OnceLock::new();
 
-/// The process's shell registry, made on first use.
+/// The process's shell registry, made on first use. On Unix a terminal
+/// host holds the shells (`aidaemon term-host`, started on the first one),
+/// so a restart of the daemon leaves them running and the new daemon picks
+/// them up; `AIDAEMON_SHELL_HOST=off` keeps them in this process (they end
+/// with it), as on Windows.
 pub(crate) fn registry(config: &AppConfig) -> ShellRegistry {
     REGISTRY
-        .get_or_init(|| ShellRegistry::new(config.shells.registry_config()))
+        .get_or_init(|| make_registry(config.shells.registry_config()))
         .clone()
+}
+
+fn make_registry(config: aidaemon_shells::ShellsConfig) -> ShellRegistry {
+    #[cfg(all(unix, not(test)))]
+    if config.enabled
+        && std::env::var("AIDAEMON_SHELL_HOST").as_deref() != Ok("off")
+        && let (Some(dir), Ok(program)) = (run_dir(), std::env::current_exe())
+    {
+        use aidaemon_shells::host;
+        let socket = host::socket_in(&dir);
+        let start = host::HostStart {
+            program,
+            args: vec![
+                "term-host".into(),
+                "--socket".into(),
+                socket.display().to_string(),
+                "--max-shells".into(),
+                config.max_shells.to_string(),
+                "--scrollback".into(),
+                config.scrollback_lines.to_string(),
+            ],
+            log: Some(dir.join("term-host.log")),
+        };
+        return ShellRegistry::hosted(config, socket, Some(start));
+    }
+    ShellRegistry::new(config)
+}
+
+/// Where the terminal host's socket and log go: `~/.aidaemon/run`.
+#[cfg(unix)]
+fn run_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".aidaemon").join("run"))
+}
+
+/// `aidaemon term-host --socket <path> [--max-shells N] [--scrollback N]`:
+/// run the terminal host, which the daemon starts itself. It logs to
+/// stderr (the daemon points that at its log file).
+#[cfg(unix)]
+pub fn run_host(args: &[String]) -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter("info")
+        .init();
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|at| args.get(at + 1))
+            .cloned()
+    };
+    let socket = value("--socket")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("term-host needs --socket <path>"))?;
+    let defaults = aidaemon_shells::ShellsConfig::default();
+    let config = aidaemon_shells::ShellsConfig {
+        enabled: true,
+        max_shells: value("--max-shells")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(defaults.max_shells),
+        scrollback_lines: value("--scrollback")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(defaults.scrollback_lines),
+        ..defaults
+    };
+    aidaemon_shells::host::serve(&socket, config)?;
+    Ok(())
 }
 
 /// The folder a conversation's shell starts in: its project's, when it has

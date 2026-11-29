@@ -1958,7 +1958,10 @@ impl ClientGateway {
                         ));
                     }
                 };
-                desk.open(&caller.principal, &session_id, &folder, cols, rows)
+                // Opening may wait on the terminal host (started on the
+                // first shell): off the async workers.
+                let principal = caller.principal.clone();
+                blocking(move || desk.open(&principal, &session_id, &folder, cols, rows)).await
             }
             Command::CloseShell { shell_id } => self
                 .shell_desk()
@@ -1996,7 +1999,8 @@ impl ClientGateway {
                     }
                 };
                 let folder = terminal_folder(folder.as_deref())?;
-                desk.open_terminal(&caller.principal, &folder, launch, cols, rows)
+                let principal = caller.principal.clone();
+                blocking(move || desk.open_terminal(&principal, &folder, launch, cols, rows)).await
             }
             Command::AttachShell {
                 shell_id,
@@ -3304,6 +3308,17 @@ fn result_line(result: &aidaemon_client_protocol::RunResult) -> String {
 
 /// The folder a new terminal starts in: `asked` (`~` is the home folder),
 /// or the home folder. It must be a whole path to a folder.
+/// `work` (a shell's open, which may wait on the terminal host) on a
+/// thread that may block, not on the async workers.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ProtocolError> + Send + 'static,
+) -> Result<T, ProtocolError> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| {
+        warn!(%error, "Opening a shell failed");
+        ProtocolError::new(ErrorCode::Internal, "Could not open the shell")
+    })?
+}
+
 fn terminal_folder(asked: Option<&str>) -> Result<PathBuf, ProtocolError> {
     let home = || {
         dirs::home_dir().ok_or_else(|| {

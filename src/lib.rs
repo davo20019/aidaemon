@@ -249,6 +249,12 @@ pub fn run() -> anyhow::Result<()> {
     // Handle `aidaemon mcp-bridge` before initializing logging or reading `.env`
     // so stdout carries exclusively MCP JSON-RPC 2.0 frames.
     let early_args: Vec<String> = std::env::args().collect();
+    // The terminal host the daemon starts (`startup::shells`): it holds the
+    // shells so they outlive the daemon; nothing of the daemon's set-up.
+    #[cfg(unix)]
+    if early_args.get(1).map(String::as_str) == Some("term-host") {
+        return startup::shells::run_host(&early_args[2..]);
+    }
     if early_args.get(1).map(String::as_str) == Some("mcp-bridge") {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

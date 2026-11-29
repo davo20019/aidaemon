@@ -56,20 +56,23 @@ impl ShellProcess {
         agent: Option<&str>,
         events_tx: tokio::sync::mpsc::UnboundedSender<ShellEvent>,
     ) -> anyhow::Result<Self> {
-        let info = shells
-            .open_bridge_terminal(TerminalSpec {
-                folder: cwd.to_path_buf(),
-                shell: Some(shell.to_string()),
-                // The bridge types the agent's command itself, once the
-                // browser is ready for it.
-                launch: agent.map(|agent| Launch {
-                    program: agent.to_string(),
-                    line: String::new(),
-                    env: Vec::new(),
-                }),
-                cols: PTY_DEFAULT_COLS,
-                rows: PTY_DEFAULT_ROWS,
-            })
+        let spec = TerminalSpec {
+            folder: cwd.to_path_buf(),
+            shell: Some(shell.to_string()),
+            // The bridge types the agent's command itself, once the
+            // browser is ready for it.
+            launch: agent.map(|agent| Launch {
+                program: agent.to_string(),
+                line: String::new(),
+                env: Vec::new(),
+            }),
+            cols: PTY_DEFAULT_COLS,
+            rows: PTY_DEFAULT_ROWS,
+        };
+        // Opening may wait on the terminal host: off the async workers.
+        let opener = shells.clone();
+        let info = tokio::task::spawn_blocking(move || opener.open_bridge_terminal(spec))
+            .await?
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut attached = shells
             .attach(&info.id)

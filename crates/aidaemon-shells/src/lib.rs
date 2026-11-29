@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
@@ -104,7 +105,7 @@ impl Default for ShellsConfig {
 }
 
 /// A shell's id: random, never derived from its conversation.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ShellId(String);
 
 impl ShellId {
@@ -128,7 +129,7 @@ impl std::fmt::Display for ShellId {
 }
 
 /// A shell as the registry describes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellInfo {
     pub id: ShellId,
     /// Its conversation; empty for a terminal of its own.
@@ -162,7 +163,7 @@ impl ShellInfo {
 }
 
 /// What a new terminal starts in its shell.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     /// What the terminal says it runs (an agent's id).
     pub program: String,
@@ -222,7 +223,7 @@ pub struct ScreenText {
 }
 
 /// Why a shell could not be opened or used.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShellError {
     #[error("shells are turned off")]
     Disabled,
@@ -394,9 +395,93 @@ fn scrollback_rows(screen: &mut vt100::Screen, cols: u16) -> Vec<String> {
 struct Shell {
     info: Mutex<ShellInfo>,
     output: Mutex<Output>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    pty: Pty,
+}
+
+/// Where a shell's pseudo-terminal is.
+enum Pty {
+    /// This process holds it.
+    Local {
+        writer: Mutex<Box<dyn Write + Send>>,
+        master: Mutex<Box<dyn MasterPty + Send>>,
+        killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    },
+    /// The terminal host holds it ([`host`]): what to do with it goes there.
+    #[cfg(unix)]
+    Hosted(Arc<host::Link>),
+}
+
+impl Shell {
+    fn id(&self) -> ShellId {
+        lock(&self.info).id.clone()
+    }
+
+    #[cfg(unix)]
+    fn is_hosted(&self) -> bool {
+        matches!(self.pty, Pty::Hosted(_))
+    }
+
+    /// What the program wrote: parsed, sent to whoever is attached; its
+    /// window's new title, if it set one, told as a change.
+    fn wrote(&self, text: &str, changes: &broadcast::Sender<ShellChange>) {
+        let retitled = {
+            let mut output = lock(&self.output);
+            output.write(text);
+            output.parser.callbacks_mut().title.take()
+        };
+        let mut info = lock(&self.info);
+        info.last_output_ms = now_ms();
+        if let Some(title) = retitled
+            && title != info.title
+        {
+            info.title = title;
+            let _ = changes.send(ShellChange::Updated(info.clone()));
+        }
+    }
+
+    fn type_in(&self, data: &str) -> Result<(), ShellError> {
+        match &self.pty {
+            Pty::Local { writer, .. } => {
+                let mut writer = lock(writer);
+                writer
+                    .write_all(data.as_bytes())
+                    .and_then(|()| writer.flush())
+                    .map_err(|e| ShellError::Failed(format!("Could not type into the shell: {e}")))
+            }
+            #[cfg(unix)]
+            Pty::Hosted(link) => link.send_to_host(&host::ToHostMessage::write(&self.id(), data)),
+        }
+    }
+
+    fn resize_pty(&self, cols: u16, rows: u16) -> Result<(), ShellError> {
+        match &self.pty {
+            Pty::Local { master, .. } => lock(master)
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| ShellError::Failed(format!("Could not resize the shell: {e}"))),
+            #[cfg(unix)]
+            Pty::Hosted(link) => {
+                link.send_to_host(&host::ToHostMessage::resize(&self.id(), cols, rows))
+            }
+        }
+    }
+
+    /// End its program.
+    fn kill(&self) {
+        match &self.pty {
+            Pty::Local { killer, .. } => {
+                let _ = lock(killer).kill();
+            }
+            #[cfg(unix)]
+            Pty::Hosted(link) => {
+                let _ = link.send_to_host(&host::ToHostMessage::close(&self.id()));
+            }
+        }
+    }
 }
 
 struct Inner {
@@ -406,6 +491,10 @@ struct Inner {
     /// Held from counting the running shells to adding the new one, so
     /// two opens at once never pass `max_shells` together.
     opening: Mutex<()>,
+    /// The terminal host that holds the shells, when they outlive this
+    /// process; `None`: this process holds them.
+    #[cfg(unix)]
+    hosting: Option<host::Hosting>,
 }
 
 /// Every conversation's shell.
@@ -423,8 +512,30 @@ impl ShellRegistry {
                 shells: Mutex::new(HashMap::new()),
                 changes,
                 opening: Mutex::new(()),
+                #[cfg(unix)]
+                hosting: None,
             }),
         }
+    }
+
+    /// A registry whose shells a terminal host holds ([`host`]), so they
+    /// outlive this process: the host listening on `socket` (picked up at
+    /// once, with its shells, when one runs), started with `start` on the
+    /// first shell when none does.
+    #[cfg(unix)]
+    pub fn hosted(config: ShellsConfig, socket: PathBuf, start: Option<host::HostStart>) -> Self {
+        let (changes, _) = broadcast::channel(256);
+        let inner = Arc::new(Inner {
+            config,
+            shells: Mutex::new(HashMap::new()),
+            changes,
+            opening: Mutex::new(()),
+            hosting: Some(host::Hosting::new(socket, start)),
+        });
+        if let Some(hosting) = &inner.hosting {
+            hosting.adopt(&inner);
+        }
+        Self { inner }
     }
 
     pub fn enabled(&self) -> bool {
@@ -550,17 +661,32 @@ impl ShellRegistry {
         }
         self.forget_ended_terminals();
         let (cols, rows) = (cols.clamp(2, 1000), rows.clamp(1, 500));
+        #[cfg(unix)]
+        if let Some(hosting) = &self.inner.hosting {
+            drop(opening);
+            let bridge = session_id.is_empty() && !self.enabled();
+            let info = hosting.open(
+                &self.inner,
+                host::HostedOpen {
+                    session_id,
+                    shell: program,
+                    launch,
+                    folder,
+                    cols,
+                    rows,
+                    bridge,
+                },
+            )?;
+            info!(shell = %info.id, "Shell started in the terminal host");
+            return Ok(info);
+        }
         let shell = self.spawn(session_id, program, launch.as_ref(), folder, cols, rows)?;
         let info = lock(&shell.info).clone();
         lock(&self.inner.shells).insert(info.id.clone(), shell.clone());
         drop(opening);
         if let Some(launch) = launch.as_ref().filter(|l| !l.line.is_empty()) {
             // Typed as the owner would: the shell reads it once it is up.
-            let mut writer = lock(&shell.writer);
-            let typed = writer
-                .write_all(format!("{}\r", launch.line).as_bytes())
-                .and_then(|()| writer.flush());
-            if let Err(error) = typed {
+            if let Err(error) = shell.type_in(&format!("{}\r", launch.line)) {
                 warn!(%error, "Terminal: typing its program failed");
             }
         }
@@ -661,9 +787,11 @@ impl ShellRegistry {
                 ),
                 tx,
             }),
-            writer: Mutex::new(writer),
-            master: Mutex::new(pair.master),
-            killer: Mutex::new(killer),
+            pty: Pty::Local {
+                writer: Mutex::new(writer),
+                master: Mutex::new(pair.master),
+                killer: Mutex::new(killer),
+            },
         });
 
         // Its output, on a thread of its own: the terminal's reads block.
@@ -686,19 +814,7 @@ impl ShellRegistry {
                     if text.is_empty() {
                         continue;
                     }
-                    let retitled = {
-                        let mut output = lock(&shell.output);
-                        output.write(&text);
-                        output.parser.callbacks_mut().title.take()
-                    };
-                    let mut info = lock(&shell.info);
-                    info.last_output_ms = now_ms();
-                    if let Some(title) = retitled
-                        && title != info.title
-                    {
-                        info.title = title;
-                        let _ = changes.send(ShellChange::Updated(info.clone()));
-                    }
+                    shell.wrote(&text, &changes);
                 }
             })
             .map_err(|e| failed("reading the terminal", &e))?;
@@ -753,11 +869,7 @@ impl ShellRegistry {
         if !lock(&shell.info).running() {
             return Err(ShellError::Ended);
         }
-        let mut writer = lock(&shell.writer);
-        writer
-            .write_all(data.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|e| ShellError::Failed(format!("Could not type into the shell: {e}")))
+        shell.type_in(data)
     }
 
     /// The terminal's size changed (in cells).
@@ -775,14 +887,7 @@ impl ShellRegistry {
         lock(&shell.output)
             .parser
             .set_size(nonzero(rows), nonzero(cols));
-        lock(&shell.master)
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| ShellError::Failed(format!("Could not resize the shell: {e}")))
+        shell.resize_pty(cols, rows)
     }
 
     /// The shell's screen as text, with up to `above` lines over it.
@@ -846,7 +951,7 @@ impl ShellRegistry {
             let info = lock(&shell.info);
             info.session_id.clone()
         };
-        let _ = lock(&shell.killer).kill();
+        shell.kill();
         info!(shell = %id, "Conversation shell closed");
         let _ = self.inner.changes.send(ShellChange::Closed {
             id: id.clone(),
@@ -890,11 +995,19 @@ impl ShellRegistry {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // This process's own shells end with it; a terminal host's go on
+        // (that is what it is for).
         for shell in lock(&self.shells).values() {
-            let _ = lock(&shell.killer).kill();
+            if let Pty::Local { killer, .. } = &shell.pty {
+                let _ = lock(killer).kill();
+            }
         }
     }
 }
+
+/// The terminal host: shells that outlive the daemon.
+#[cfg(unix)]
+pub mod host;
 
 /// `shared_terminal`, the agent's side of a conversation's shell.
 #[cfg(feature = "tool")]
