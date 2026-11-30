@@ -80,6 +80,16 @@ pub struct TurnEngine<'h> {
     host: &'h dyn crate::engine::engine_host::EngineHost,
 }
 
+/// Whether this message is the owner's follow-up to a run in its thread,
+/// which [`follow_up_script`] hands to that run's agent with no model.
+fn owner_follows_up_run(
+    channel_ctx: &ChannelContext,
+    user_role: UserRole,
+    user_text: &str,
+) -> bool {
+    channel_ctx.in_run.is_some() && user_role == UserRole::Owner && !user_text.trim().is_empty()
+}
+
 /// The owner's follow-up to a run, written in its thread (the typed
 /// `in_run`, with the folder its record names): its first step is known
 /// without a model, the `cli_agent` call that continues that run's agent in
@@ -94,10 +104,10 @@ fn follow_up_script(
     session_id: &str,
     runs: Arc<crate::run_state::RunStates>,
 ) -> Option<Arc<crate::engine::provider::ScriptedSteps>> {
-    let thread = channel_ctx.in_run.as_ref()?;
-    if user_role != UserRole::Owner || user_text.trim().is_empty() {
+    if !owner_follows_up_run(channel_ctx, user_role, user_text) {
         return None;
     }
+    let thread = channel_ctx.in_run.as_ref()?;
     let id = format!("follow-up-{}", uuid::Uuid::new_v4().simple());
     // The daemon writes this call from the owner's typed follow-up: the run
     // it starts is the owner's, its end shown in its thread, not reviewed.
@@ -756,10 +766,13 @@ impl TurnEngine<'_> {
             user_text: user_text.to_string(),
             user_role,
             channel_ctx: channel_ctx.clone(),
-            // A coding agent's turn has no model to read recalled memory:
-            // the agent gets the owner's message as written. What the turn
-            // may persist is unchanged.
-            memory_pipeline_allowed: memory_recall_allowed && direct_agent.is_none(),
+            // A coding agent's turn, or the owner's follow-up in a run's
+            // thread, has no model to read recalled memory: the agent gets
+            // the owner's message as written. What the turn may persist is
+            // unchanged.
+            memory_pipeline_allowed: memory_recall_allowed
+                && direct_agent.is_none()
+                && !owner_follows_up_run(&channel_ctx, user_role, user_text),
             memory_persistence_allowed,
             mandate: self.mandate_execution().is_some(),
             depth: self.depth(),

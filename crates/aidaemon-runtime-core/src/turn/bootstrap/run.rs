@@ -606,7 +606,16 @@ pub async fn run_bootstrap(
     // Recall starts now, beside the rest of bootstrap; the turn adopts it
     // at its first model call only if its memory policy allows reading and
     // its inputs match. It writes nothing until then.
-    if !is_mandate_execution {
+    // A message that goes to a coding agent as written (the conversation's
+    // agent, or the owner's follow-up in a run's thread) reaches no model
+    // that would read recalled memory: none is started.
+    let goes_to_coding_agent = agent.depth() == 0
+        && ((user_role == UserRole::Owner && channel_ctx.in_run.is_some())
+            || crate::session_model::get(agent.settings(), session_id)
+                .await
+                .agent
+                .is_some());
+    if !is_mandate_execution && !goes_to_coding_agent {
         // The project as the turn will most often resolve it (a placed
         // conversation); a turn that resolves another one renders its own
         // block instead of adopting this.
