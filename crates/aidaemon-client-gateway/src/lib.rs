@@ -64,6 +64,8 @@ pub mod remote_screens;
 mod server;
 pub mod setup;
 pub mod shells;
+#[cfg(feature = "ssh")]
+pub mod ssh;
 pub mod surfaces;
 pub mod token;
 mod util;
@@ -92,7 +94,7 @@ use tracing::{info, warn};
 
 pub use approvals::Approvals;
 pub use bus::{EventBus, OWNER};
-pub use config::ClientGatewayConfig;
+pub use config::{ClientGatewayConfig, SshAccessConfig};
 pub use observer::{AppChannel, AppSurface, GatewayObserver, Ids};
 pub use pairing::{BridgePairer, Pairing, Principal};
 pub use remote::bridge_router;

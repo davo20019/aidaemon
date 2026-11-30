@@ -191,10 +191,16 @@ libc = "0.2"
 [features]
 default = ["discord", "slack", "encryption", "browser", "terminal-bridge", "otel", "execution-docker", "remote"]
 browser = ["aidaemon-tool-browser/chromium"]
-# Remote access over iroh (`[client_gateway.remote]`). Without it the
+# Remote access over iroh (`[client_gateway.remote]`), with SSH over it
+# (`[client_gateway.remote.ssh]`, `aidaemon ssh-proxy`). Without it the
 # gateway is reached on loopback and through tunnels (`[exposure]`) only;
 # any other transport plugs in through `aidaemon_client_gateway::remote_router`.
-remote = ["dep:aidaemon-remote", "aidaemon-client-core?/remote"]
+remote = [
+    "dep:aidaemon-remote",
+    "dep:aidaemon-client-core",
+    "aidaemon-client-core/remote",
+    "aidaemon-client-gateway/ssh",
+]
 discord = ["dep:aidaemon-channel-discord"]
 slack = ["dep:aidaemon-channel-slack"]
 # The Docker execution backend: code only (it drives the `docker` CLI, no
@@ -262,6 +268,7 @@ p256 = { version = "0.14", features = ["ecdsa"] }
 aidaemon-exposure = { path = "crates/aidaemon-exposure", default-features = false, features = ["testing"] }
 aidaemon-mcp = { path = "crates/aidaemon-mcp", default-features = false, features = ["registry", "test-server"] }
 aidaemon-sdk = { path = "crates/aidaemon-sdk", features = ["agents", "channels", "macros", "memory", "policies", "providers", "runtime", "secrets", "sqlite", "testing", "tools"] }
+aidaemon-client-core = { path = "crates/aidaemon-client-core", features = ["dial", "native", "remote"] }
 [package.metadata.cargo-machete]
 ignored = ["libsqlite3-sys"]
 

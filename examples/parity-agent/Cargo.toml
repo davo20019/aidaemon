@@ -32,3 +32,4 @@ aidaemon-runtime = { path = "../../crates/aidaemon-runtime", default-features = 
 aidaemon-shells = { path = "../../crates/aidaemon-shells", default-features = false, features = ["tool"] }
 aidaemon-surfaces = { path = "../../crates/aidaemon-surfaces", default-features = false, features = ["testing", "tool"] }
 aidaemon-work = { path = "../../crates/aidaemon-work", default-features = false, features = ["email-trigger", "testing"] }
+aidaemon-client-gateway = { path = "../../crates/aidaemon-client-gateway", default-features = false, features = ["ssh"] }

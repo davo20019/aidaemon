@@ -1284,8 +1284,9 @@ impl Pairing {
         Ok(self.grant(&device).await)
     }
 
-    /// A new access token for `device`, with its scopes and ceiling.
-    async fn grant(&self, device: &DeviceRow) -> AccessGrant {
+    /// `device` as a principal: its scopes and ceiling as recorded, and
+    /// the token its revocation cancels.
+    fn principal_of(&self, device: &DeviceRow) -> Principal {
         let scopes = scopes_of(&device.scopes);
         let eink = device.kind == crate::eink::EINK_KIND;
         let mut ceiling = device.risk_ceiling.as_deref().and_then(risk_of);
@@ -1301,16 +1302,40 @@ impl Pairing {
             .entry(device.device_id.clone())
             .or_default()
             .clone();
-        let token = format!("{ACCESS_PREFIX}{}", random_hex());
-        let expires_at_ms = now_ms() + ms(ACCESS_TTL);
-        let principal = Principal {
+        Principal {
             device_id: Some(device.device_id.clone()),
             device_name: Some(device.name.clone()),
-            scopes: scopes.clone(),
+            scopes,
             ceiling,
             eink,
             revoked,
-        };
+        }
+    }
+
+    /// The device that dials with endpoint key `endpoint` (hex) over the
+    /// peer-to-peer transport, as recorded now: `None` unless an active
+    /// device has that key on record (an open pairing admits any key to the
+    /// gateway's sign-in, never here). For a protocol with no sign-in of
+    /// its own (SSH over remote access): the handshake proved the key, and
+    /// the key is derived from the device's own.
+    pub async fn principal_for_endpoint(&self, endpoint: &str) -> Option<Principal> {
+        let endpoint = endpoint_of(endpoint)?;
+        match self.log.active_device_by_endpoint(&endpoint).await {
+            Ok(device) => device.map(|device| self.principal_of(&device)),
+            Err(error) => {
+                warn!(%error, "Could not look a device up by its endpoint key");
+                None
+            }
+        }
+    }
+
+    /// A new access token for `device`, with its scopes and ceiling.
+    async fn grant(&self, device: &DeviceRow) -> AccessGrant {
+        let principal = self.principal_of(device);
+        let scopes = principal.scopes.clone();
+        let ceiling = principal.ceiling;
+        let token = format!("{ACCESS_PREFIX}{}", random_hex());
+        let expires_at_ms = now_ms() + ms(ACCESS_TTL);
         {
             let mut access = self.access.lock().unwrap_or_else(|p| p.into_inner());
             let now = now_ms();

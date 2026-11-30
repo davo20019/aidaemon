@@ -98,6 +98,17 @@ Your own terminals on the daemon's computer, tied to no conversation. On the app
 
 A terminal keeps running when you close the app, until it exits or you close it. On macOS and Linux it also survives a daemon restart (an update, a crash): a terminal host process holds the shells and the new daemon picks each one up, with what runs in it. Only a device that may control the daemon and answer every approval can use one. Each conversation also has its own shell, its details' **Terminal** tab, which the agent can read and types into only once you allow. Turn them all off with `[shells] enabled = false`; `max_shells` (16) caps how many run at once.
 
+#### SSH over remote access
+From another computer whose app is paired with your daemon, plain `ssh` reaches the daemon's computer over remote access: no open port, account or VPN. Turn it on on the daemon's computer and restart:
+
+```toml
+[client_gateway.remote.ssh]
+system = true      # through to that computer's own SSH server (Remote Login on macOS)
+terminals = true   # into its terminals, with no sshd needed
+```
+
+Then on the other computer run `aidaemon ssh-config home >> ~/.ssh/config`. After that, `ssh home` (and `scp`, `rsync`, `git`, editors' remote modes) goes through to the daemon's computer's `sshd`, which signs you in as usual. `ssh home-terminals` opens the terminals the app shows: pick a running one or open a new one (`ssh home-terminals new`, `ssh home-terminals attach 2`, `ssh home-terminals list`). It's the same session the app shows, it keeps running when you disconnect (`~.`) and after daemon restarts, and `exit` ends it. The daemon's built-in server serves terminals only, with no command execution, file transfer or forwarding. Your paired device's key is the sign-in, so you set up no SSH keys for it. Both are open only to paired devices that may use a terminal, and revoking a device ends its SSH sessions. `sshd` (127.0.0.1:22) is the default and must be a loopback address; the terminals' host key is `~/.aidaemon/ssh-host-key`.
+
 ### E-ink readers
 A Kindle (or another e-ink reader whose browser cannot run the app) can reach your daemon too. Turn on **Settings → Connections → E-ink access**, open [eink.aidaemon.ai](https://eink.aidaemon.ai) on the reader, and pair it from Settings with the code it shows, or scan its QR code and type its 4-character check code. The reader then chats, follows and steers coding sessions (typed, or handwritten on its screen) and answers agent approvals. At Full access, and once you allow it from your phone or computer, it can also use your terminals: open one in a project folder, read its screen and type into it.
 

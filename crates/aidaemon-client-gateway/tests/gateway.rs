@@ -5225,3 +5225,249 @@ where
     }
     last
 }
+
+/// SSH over remote access, end to end over iroh (no relay): a paired
+/// device that may use a shell reaches this computer's SSH server through
+/// the pipe (an echo server stands in for `sshd`) and the daemon's own SSH
+/// server's terminals with a real SSH client: it opens a terminal, types
+/// into it, leaves it running and finds it again. A stranger's key, and the
+/// device once revoked, get neither.
+#[cfg(feature = "ssh")]
+#[tokio::test]
+async fn over_iroh_ssh_reaches_sshd_and_the_terminals_for_a_device_that_may_use_a_shell() {
+    use aidaemon_client_gateway::ssh::{SshServer, tunnel};
+    use aidaemon_remote::{
+        Access, Relays, RemoteClient, RemoteListener, RemotePeer, SSH_ALPN, SSH_TERMINALS_ALPN,
+        SecretKey, StreamService, endpoint_hex,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let f = fixture(RiskLevel::Medium).await;
+    let shells = aidaemon_shells::ShellRegistry::new(aidaemon_shells::ShellsConfig::default());
+    f.gateway.attach_shells(shells.clone());
+
+    // An echo server where `sshd` would be.
+    let sshd = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sshd_addr = sshd.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = sshd.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = conn.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(SshServer::load_or_create(&dir.path().join("ssh-host-key")).unwrap());
+    let host_key = server.host_key();
+    let (gw_tunnel, gw_terms) = (f.gateway.clone(), f.gateway.clone());
+    let services = vec![
+        StreamService::new(SSH_ALPN, move |peer, stream| {
+            tunnel(gw_tunnel.clone(), endpoint_hex(&peer), stream, sshd_addr)
+        }),
+        StreamService::new(SSH_TERMINALS_ALPN, move |peer, stream| {
+            let (server, gateway) = (server.clone(), gw_terms.clone());
+            async move { server.serve(gateway, endpoint_hex(&peer), stream).await }
+        }),
+    ];
+    let listener = RemoteListener::bind_with(
+        SecretKey::generate(),
+        &Relays::Disabled,
+        Access::Any,
+        aidaemon_client_gateway::remote_router::<RemotePeer>(f.gateway.clone()),
+        services,
+    )
+    .await
+    .unwrap();
+    f.gateway
+        .pairing()
+        .set_remote_url(Some(listener.url().to_string()));
+
+    // Pair, let the device use a shell, and sign in once from the key it
+    // dials with, which records that key as the device's.
+    let device = pair_over_iroh(&f, &listener).await;
+    assert!(
+        f.gateway
+            .pairing()
+            .set_scopes(
+                &device.device_id,
+                &[Scope::Observe, Scope::Chat, Scope::Control, Scope::Approve],
+            )
+            .await
+            .unwrap()
+    );
+    let seed = URL_SAFE_NO_PAD.decode(device.secret_key.trim()).unwrap();
+    let key = aidaemon_remote::derive_key(&seed);
+    let laptop = RemoteClient::bind(key.clone(), &Relays::Disabled)
+        .await
+        .unwrap();
+    let conn = laptop.connect(listener.addr()).await.unwrap();
+    aidaemon_client_core::signin::sign_in_with(&IrohHttp(conn), &device)
+        .await
+        .unwrap();
+    assert!(
+        f.gateway
+            .pairing()
+            .principal_for_endpoint(&endpoint_hex(&key.public()))
+            .await
+            .is_some()
+    );
+
+    // Through to sshd.
+    let ssh = laptop
+        .connect_with(listener.addr(), SSH_ALPN)
+        .await
+        .unwrap();
+    let mut pipe = ssh.open_stream().await.unwrap();
+    pipe.write_all(b"SSH-2.0-synthetic\r\n").await.unwrap();
+    let mut echoed = [0u8; 19];
+    pipe.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"SSH-2.0-synthetic\r\n");
+
+    // The terminals, with a real SSH client.
+    struct Client(String);
+    impl russh::client::Handler for Client {
+        type Error = russh::Error;
+        async fn check_server_key(
+            &mut self,
+            key: &russh::keys::PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            Ok(matches!(
+                key,
+                russh::keys::PublicKeyOrCertificate::PublicKey { key, .. }
+                    if key.to_openssh().unwrap() == self.0
+            ))
+        }
+    }
+    let ssh_session = |client: RemoteClient, host_key: String, listener_addr| async move {
+        let conn = client
+            .connect_with(listener_addr, SSH_TERMINALS_ALPN)
+            .await
+            .unwrap();
+        let stream = conn.open_stream().await.unwrap();
+        let mut session = russh::client::connect_stream(
+            Arc::new(russh::client::Config::default()),
+            stream,
+            Client(host_key),
+        )
+        .await?;
+        let auth = session.authenticate_none("owner").await?;
+        assert!(auth.success(), "{auth:?}");
+        // The endpoint and connection live as long as the session.
+        Ok::<_, russh::Error>((session, (conn, client)))
+    };
+    let (session, _keep) = ssh_session(laptop, host_key.clone(), listener.addr())
+        .await
+        .unwrap();
+    let mut channel = session.channel_open_session().await.unwrap();
+    channel
+        .request_pty(true, "xterm-256color", 100, 30, 0, 0, &[])
+        .await
+        .unwrap();
+    channel.exec(true, "new").await.unwrap();
+    channel
+        .data_bytes(&b"printf 'sum:%s\\n' $((40+2))\n"[..])
+        .await
+        .unwrap();
+    let mut seen = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(30), async {
+        while !seen.contains("sum:42") {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Data { data }) => {
+                    seen.push_str(&String::from_utf8_lossy(&data));
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+    })
+    .await;
+    assert!(read.is_ok() && seen.contains("sum:42"), "saw: {seen:?}");
+    let terminals: Vec<_> = shells
+        .list()
+        .into_iter()
+        .filter(|s| s.standalone() && s.running())
+        .collect();
+    assert_eq!(terminals.len(), 1);
+    assert_eq!((terminals[0].cols, terminals[0].rows), (100, 30));
+
+    // Leaving keeps the terminal running; `list` on a new connection (one
+    // terminal per connection) finds it again.
+    channel.eof().await.unwrap();
+    drop(channel);
+    drop(session);
+    let again = RemoteClient::bind(key.clone(), &Relays::Disabled)
+        .await
+        .unwrap();
+    let (session, _keep) = ssh_session(again, host_key.clone(), listener.addr())
+        .await
+        .unwrap();
+    let mut listing = session.channel_open_session().await.unwrap();
+    listing.exec(true, "list").await.unwrap();
+    let mut listed = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(msg) = listing.wait().await {
+            if let russh::ChannelMsg::Data { data } = msg {
+                listed.push_str(&String::from_utf8_lossy(&data));
+            }
+        }
+    })
+    .await;
+    assert!(
+        listed.contains(terminals[0].id.as_str()),
+        "listed: {listed:?}"
+    );
+    assert!(
+        shells
+            .get(&terminals[0].id)
+            .is_some_and(|info| info.running())
+    );
+
+    // A stranger's key gets neither.
+    let stranger = RemoteClient::bind(SecretKey::generate(), &Relays::Disabled)
+        .await
+        .unwrap();
+    let refused = stranger
+        .connect_with(listener.addr(), SSH_ALPN)
+        .await
+        .unwrap();
+    let mut pipe = refused.open_stream().await.unwrap();
+    let _ = pipe.write_all(b"hello").await;
+    let mut buf = [0u8; 5];
+    let got = tokio::time::timeout(Duration::from_secs(10), pipe.read(&mut buf)).await;
+    assert!(
+        !matches!(got, Ok(Ok(n)) if n > 0),
+        "a stranger reached sshd"
+    );
+    assert!(
+        ssh_session(stranger, host_key.clone(), listener.addr())
+            .await
+            .is_err(),
+        "a stranger reached the terminals"
+    );
+
+    // Revoked, the device's open session ends and it gets no new one.
+    let live = RemoteClient::bind(key.clone(), &Relays::Disabled)
+        .await
+        .unwrap();
+    let (live, _keep_live) = ssh_session(live, host_key.clone(), listener.addr())
+        .await
+        .unwrap();
+    f.gateway.pairing().revoke(&device.device_id).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while !live.is_closed() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the revoked device's session stayed open");
+    let revoked = RemoteClient::bind(key, &Relays::Disabled).await.unwrap();
+    assert!(
+        ssh_session(revoked, host_key, listener.addr())
+            .await
+            .is_err(),
+        "a revoked device reached the terminals"
+    );
+    listener.close().await;
+}

@@ -1699,7 +1699,8 @@ async fn start_remote(config: &ClientGatewayConfig, gateway: Arc<ClientGateway>)
         let access = aidaemon_remote::Access::Only(Arc::new(move |peer| {
             pairing.admits(&aidaemon_remote::endpoint_hex(peer))
         }));
-        aidaemon_remote::RemoteListener::bind(key, &relays, access, router).await
+        let services = ssh_services(config, &gateway, &key_path)?;
+        aidaemon_remote::RemoteListener::bind_with(key, &relays, access, router, services).await
     };
     let listener = match started.await {
         Ok(listener) => Arc::new(listener),
@@ -1725,6 +1726,48 @@ async fn start_remote(config: &ClientGatewayConfig, gateway: Arc<ClientGateway>)
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
+}
+
+/// `[client_gateway.remote.ssh]`: SSH over remote access, each on its own
+/// protocol beside the gateway's. Off unless turned on; each service lets
+/// in only a paired device that may use a shell
+/// ([`aidaemon_client_gateway::ssh`]).
+#[cfg(feature = "remote")]
+fn ssh_services(
+    config: &ClientGatewayConfig,
+    gateway: &Arc<ClientGateway>,
+    key_path: &std::path::Path,
+) -> anyhow::Result<Vec<aidaemon_remote::StreamService>> {
+    use aidaemon_client_gateway::ssh::{SshServer, tunnel};
+    use aidaemon_remote::{SSH_ALPN, SSH_TERMINALS_ALPN, StreamService, endpoint_hex};
+    let ssh = &config.remote.ssh;
+    let mut services = Vec::new();
+    if ssh.system {
+        let sshd = ssh.sshd_addr()?;
+        let gateway = gateway.clone();
+        services.push(StreamService::new(SSH_ALPN, move |peer, stream| {
+            tunnel(gateway.clone(), endpoint_hex(&peer), stream, sshd)
+        }));
+        tracing::info!(%sshd, "SSH over remote access: through to this computer's sshd");
+    }
+    if ssh.terminals {
+        let server = Arc::new(SshServer::load_or_create(
+            &key_path.with_file_name("ssh-host-key"),
+        )?);
+        tracing::info!(
+            host_key = %server.host_key(),
+            "SSH over remote access: the terminals"
+        );
+        let gateway = gateway.clone();
+        services.push(StreamService::new(
+            SSH_TERMINALS_ALPN,
+            move |peer, stream| {
+                let (server, gateway) = (server.clone(), gateway.clone());
+                async move { server.serve(gateway, endpoint_hex(&peer), stream).await }
+            },
+        ));
+    }
+    Ok(services)
 }
 
 /// `/pair_device`, `/devices` and `/revoke_device <id>`: the owner's devices

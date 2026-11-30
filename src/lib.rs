@@ -56,6 +56,8 @@ mod runtime_ports;
 mod setup;
 mod single_instance;
 mod skills;
+#[cfg(feature = "remote")]
+mod ssh_proxy;
 mod startup;
 mod state;
 use aidaemon_channels::tasks;
@@ -255,6 +257,14 @@ pub fn run() -> anyhow::Result<()> {
     if early_args.get(1).map(String::as_str) == Some("term-host") {
         return startup::shells::run_host(&early_args[2..]);
     }
+    // `ProxyCommand` for SSH over remote access: stdout carries the SSH
+    // connection, so nothing of the daemon's set-up (logging, `.env`).
+    #[cfg(feature = "remote")]
+    match early_args.get(1).map(String::as_str) {
+        Some("ssh-proxy") => return ssh_proxy::run_proxy(&early_args[2..]),
+        Some("ssh-config") => return ssh_proxy::run_config(&early_args[2..]),
+        _ => {}
+    }
     if early_args.get(1).map(String::as_str) == Some("mcp-bridge") {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -339,6 +349,13 @@ pub fn run() -> anyhow::Result<()> {
                     "  client-token          Mint the local Client Gateway token (revokes the old)"
                 );
                 println!("  pair                  Pair a phone or browser with the Client Gateway");
+                #[cfg(feature = "remote")]
+                {
+                    println!(
+                        "  ssh-config [NAME]     Print ~/.ssh/config hosts for the paired daemon"
+                    );
+                    println!("  ssh-proxy [--terminals] ProxyCommand for SSH over remote access");
+                }
                 println!("  app                   Open the AIDaemon app in a window");
                 println!("  tui                   Run the AIDaemon app in this terminal");
                 println!("  keychain set <key>    Store a secret in the OS keychain");

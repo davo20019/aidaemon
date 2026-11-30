@@ -105,6 +105,7 @@ aidaemon-runtime = { path = "../aidaemon-runtime", default-features = false, fea
 aidaemon-shells = { path = "../aidaemon-shells", default-features = false, features = ["tool"] }
 aidaemon-surfaces = { path = "../aidaemon-surfaces", default-features = false, features = ["testing", "tool"] }
 aidaemon-work = { path = "../aidaemon-work", default-features = false, features = ["email-trigger", "testing"] }
+aidaemon-client-gateway = { path = "../aidaemon-client-gateway", default-features = false, features = ["ssh"] }
 
 [[test]]
 name = "store_secrets_redacted"

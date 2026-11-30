@@ -19,20 +19,28 @@ unused_dependencies = "allow"
 
 ### BEGIN HAKARI SECTION
 [dependencies]
+aead = { version = "0.6", default-features = false, features = ["alloc", "getrandom"] }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 aho-corasick = { version = "1" }
+aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys", "prebuilt-nasm"] }
 axum = { version = "0.8", features = ["ws"] }
 axum-core = { version = "0.5", default-features = false, features = ["tracing"] }
 base64-2b5c6dc72f624058 = { package = "base64", version = "0.23" }
 base64-3c51e837cfc5589a = { package = "base64", version = "0.22" }
 bstr = { version = "1" }
+chacha20 = { version = "0.10", default-features = false, features = ["legacy", "rng", "zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
+cipher = { version = "0.5", default-features = false, features = ["block-padding", "rand_core", "stream-wrapper"] }
 console = { version = "0.16" }
 crossbeam-utils = { version = "0.8" }
+crypto-bigint = { version = "0.7", features = ["alloc", "getrandom", "hybrid-array", "subtle", "zeroize"] }
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2", default-features = false, features = ["getrandom"] }
 ctutils = { version = "0.4", default-features = false, features = ["subtle"] }
-digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
+digest = { version = "0.11", features = ["alloc", "mac", "oid", "rand_core"] }
+ecdsa = { version = "0.17", features = ["algorithm", "getrandom", "pem", "std"] }
 either = { version = "1", features = ["serde", "use_std"] }
-elliptic-curve = { version = "0.14", default-features = false, features = ["ecdh", "getrandom", "pem", "std"] }
+elliptic-curve = { version = "0.14", features = ["ecdh", "getrandom", "pem", "std"] }
 fastrand = { version = "2" }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", features = ["sink"] }
@@ -41,16 +49,20 @@ futures-executor = { version = "0.3" }
 futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng", "wasm_js"] }
+ghash = { version = "0.6", default-features = false, features = ["zeroize"] }
 granit-parser = { version = "2", default-features = false, features = ["comments", "error_messages", "std"] }
 hashbrown-986da7b5efc2b80e = { package = "hashbrown", version = "0.16", features = ["serde"] }
 http = { version = "1" }
 httparse = { version = "1" }
-hybrid-array = { version = "0.4", default-features = false, features = ["alloc", "subtle", "zeroize"] }
+hybrid-array = { version = "0.4", default-features = false, features = ["alloc", "ctutils", "extra-sizes", "subtle", "zeroize"] }
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
+inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
+num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 opentelemetry = { version = "0.33", default-features = false, features = ["logs", "metrics", "testing"] }
@@ -58,6 +70,8 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 p256 = { version = "0.14", features = ["ecdh"] }
 percent-encoding = { version = "2" }
 phf_shared = { version = "0.11", default-features = false, features = ["std"] }
+pkcs8 = { version = "0.11", default-features = false, features = ["encryption", "pem", "std"] }
+polyval = { version = "0.7", default-features = false, features = ["hazmat", "zeroize"] }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rand = { version = "0.9" }
@@ -97,20 +111,28 @@ winnow = { version = "1" }
 zeroize = { version = "1" }
 
 [build-dependencies]
+aead = { version = "0.6", default-features = false, features = ["alloc", "getrandom"] }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 aho-corasick = { version = "1" }
+aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys", "prebuilt-nasm"] }
 axum = { version = "0.8", features = ["ws"] }
 axum-core = { version = "0.5", default-features = false, features = ["tracing"] }
 base64-2b5c6dc72f624058 = { package = "base64", version = "0.23" }
 base64-3c51e837cfc5589a = { package = "base64", version = "0.22" }
 bstr = { version = "1" }
+chacha20 = { version = "0.10", default-features = false, features = ["legacy", "rng", "zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
+cipher = { version = "0.5", default-features = false, features = ["block-padding", "rand_core", "stream-wrapper"] }
 console = { version = "0.16" }
 crossbeam-utils = { version = "0.8" }
+crypto-bigint = { version = "0.7", features = ["alloc", "getrandom", "hybrid-array", "subtle", "zeroize"] }
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2", default-features = false, features = ["getrandom"] }
 ctutils = { version = "0.4", default-features = false, features = ["subtle"] }
-digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
+digest = { version = "0.11", features = ["alloc", "mac", "oid", "rand_core"] }
+ecdsa = { version = "0.17", features = ["algorithm", "getrandom", "pem", "std"] }
 either = { version = "1", features = ["serde", "use_std"] }
-elliptic-curve = { version = "0.14", default-features = false, features = ["ecdh", "getrandom", "pem", "std"] }
+elliptic-curve = { version = "0.14", features = ["ecdh", "getrandom", "pem", "std"] }
 fastrand = { version = "2" }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", features = ["sink"] }
@@ -119,16 +141,20 @@ futures-executor = { version = "0.3" }
 futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng", "wasm_js"] }
+ghash = { version = "0.6", default-features = false, features = ["zeroize"] }
 granit-parser = { version = "2", default-features = false, features = ["comments", "error_messages", "std"] }
 hashbrown-986da7b5efc2b80e = { package = "hashbrown", version = "0.16", features = ["serde"] }
 http = { version = "1" }
 httparse = { version = "1" }
-hybrid-array = { version = "0.4", default-features = false, features = ["alloc", "subtle", "zeroize"] }
+hybrid-array = { version = "0.4", default-features = false, features = ["alloc", "ctutils", "extra-sizes", "subtle", "zeroize"] }
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
+inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
+num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 opentelemetry = { version = "0.33", default-features = false, features = ["logs", "metrics", "testing"] }
@@ -136,6 +162,8 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 p256 = { version = "0.14", features = ["ecdh"] }
 percent-encoding = { version = "2" }
 phf_shared = { version = "0.11", default-features = false, features = ["std"] }
+pkcs8 = { version = "0.11", default-features = false, features = ["encryption", "pem", "std"] }
+polyval = { version = "0.7", default-features = false, features = ["hazmat", "zeroize"] }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rand = { version = "0.9" }
@@ -181,14 +209,14 @@ base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crc32fast = { version = "1" }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
 dispatch2 = { version = "0.3" }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 errno = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
@@ -196,7 +224,6 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 objc2 = { version = "0.6", features = ["relax-void-encoding"] }
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 security-framework-sys = { version = "2" }
@@ -220,14 +247,14 @@ base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crc32fast = { version = "1" }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
 dispatch2 = { version = "0.3" }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 errno = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
@@ -235,7 +262,6 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 objc2 = { version = "0.6", features = ["relax-void-encoding"] }
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 security-framework-sys = { version = "2" }
@@ -261,14 +287,14 @@ base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crc32fast = { version = "1" }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
 dispatch2 = { version = "0.3" }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 errno = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
@@ -276,7 +302,6 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 objc2 = { version = "0.6", features = ["relax-void-encoding"] }
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 security-framework-sys = { version = "2" }
@@ -300,14 +325,14 @@ base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crc32fast = { version = "1" }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
 dispatch2 = { version = "0.3" }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 errno = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
@@ -315,7 +340,6 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 objc2 = { version = "0.6", features = ["relax-void-encoding"] }
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 security-framework-sys = { version = "2" }
@@ -339,24 +363,22 @@ zeroize = { version = "1", default-features = false, features = ["derive"] }
 [target.x86_64-unknown-linux-gnu.dependencies]
 base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
+cbc = { version = "0.2", features = ["alloc"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 event-listener-strategy = { version = "0.5" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http2"] }
-inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
-num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "time"] }
@@ -378,24 +400,22 @@ zeroize = { version = "1", default-features = false, features = ["derive"] }
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
+cbc = { version = "0.2", features = ["alloc"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 event-listener-strategy = { version = "0.5" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http2"] }
-inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
-num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "time"] }
@@ -417,24 +437,22 @@ zeroize = { version = "1", default-features = false, features = ["derive"] }
 [target.aarch64-unknown-linux-gnu.dependencies]
 base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
+cbc = { version = "0.2", features = ["alloc"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 event-listener-strategy = { version = "0.5" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http2"] }
-inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
-num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "time"] }
@@ -456,24 +474,22 @@ zeroize = { version = "1", default-features = false, features = ["derive"] }
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 base16ct = { version = "1", default-features = false, features = ["alloc"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
+cbc = { version = "0.2", features = ["alloc"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 event-listener-strategy = { version = "0.5" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http2"] }
-inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
-num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "time"] }
@@ -495,17 +511,16 @@ zeroize = { version = "1", default-features = false, features = ["derive"] }
 [target.x86_64-pc-windows-msvc.dependencies]
 base16ct = { version = "1", default-features = false, features = ["alloc"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http2"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 signature = { version = "3", default-features = false, features = ["alloc", "digest", "rand_core"] }
@@ -520,26 +535,26 @@ tower = { version = "0.5", default-features = false, features = ["retry", "timeo
 tower-http = { version = "0.6", default-features = false, features = ["decompression-br", "decompression-deflate", "decompression-gzip", "follow-redirect"] }
 url = { version = "2", features = ["serde"] }
 winapi = { version = "0.3", default-features = false, features = ["cfg", "consoleapi", "evntrace", "fileapi", "handleapi", "impl-debug", "impl-default", "in6addr", "inaddr", "minwinbase", "minwindef", "namedpipeapi", "ntsecapi", "processenv", "processthreadsapi", "synchapi", "timezoneapi", "windef", "winerror", "winioctl", "winnt", "winreg", "winsock2", "winuser"] }
-windows = { version = "0.62", features = ["Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_Shell"] }
+windows = { version = "0.62", features = ["Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_System_Wmi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = { version = "0.62" }
 windows-result = { version = "0.4" }
+windows-strings = { version = "0.5" }
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Devices_Communication", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
 zeroize = { version = "1", default-features = false, features = ["derive"] }
 
 [target.x86_64-pc-windows-msvc.build-dependencies]
 base16ct = { version = "1", default-features = false, features = ["alloc"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["std"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "serde"] }
 data-encoding = { version = "2" }
 der = { version = "0.8", default-features = false, features = ["oid", "pem", "std"] }
-digest = { version = "0.11", default-features = false, features = ["rand_core"] }
+ed25519 = { version = "3", default-features = false, features = ["pem", "serde"] }
+ed25519-dalek = { version = "3", features = ["pem", "rand_core", "serde"] }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 hyper = { version = "1", default-features = false, features = ["http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http2"] }
-pkcs8 = { version = "0.11", default-features = false, features = ["pem", "std"] }
 portable-atomic = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 signature = { version = "3", default-features = false, features = ["alloc", "digest", "rand_core"] }
@@ -555,9 +570,10 @@ tower = { version = "0.5", default-features = false, features = ["retry", "timeo
 tower-http = { version = "0.6", default-features = false, features = ["decompression-br", "decompression-deflate", "decompression-gzip", "follow-redirect"] }
 url = { version = "2", features = ["serde"] }
 winapi = { version = "0.3", default-features = false, features = ["cfg", "consoleapi", "evntrace", "fileapi", "handleapi", "impl-debug", "impl-default", "in6addr", "inaddr", "minwinbase", "minwindef", "namedpipeapi", "ntsecapi", "processenv", "processthreadsapi", "synchapi", "timezoneapi", "windef", "winerror", "winioctl", "winnt", "winreg", "winsock2", "winuser"] }
-windows = { version = "0.62", features = ["Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_Shell"] }
+windows = { version = "0.62", features = ["Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_System_Wmi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = { version = "0.62" }
 windows-result = { version = "0.4" }
+windows-strings = { version = "0.5" }
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Devices_Communication", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
 zeroize = { version = "1", default-features = false, features = ["derive"] }
 

@@ -184,6 +184,38 @@ pub(crate) async fn connection(
     }
 }
 
+/// A stream to `url`'s daemon for a protocol other than the gateway's
+/// (`aidaemon_remote::SSH_ALPN`, `SSH_TERMINALS_ALPN`), on an endpoint of
+/// its own (a one-shot `ssh-proxy`, say). Keep the client as long as the
+/// stream: closing it ends the stream.
+pub async fn open_protocol(
+    url: &str,
+    dialer: &Dialer,
+    alpn: &[u8],
+) -> Result<(RemoteStream, RemoteClient), SignInError> {
+    let daemon = parse(url)?;
+    let relays = daemon.dial_relays();
+    let client = RemoteClient::bind(dialer.key(), &relays)
+        .await
+        .map_err(|e| SignInError::Failed(format!("{e:#}")))?;
+    let conn = match n0_future::time::timeout(DIAL_TIMEOUT, client.connect_url_with(&daemon, alpn))
+        .await
+    {
+        Ok(Ok(conn)) => conn,
+        Ok(Err(e)) => return Err(SignInError::Unreachable(format!("{e:#}"))),
+        Err(_) => {
+            return Err(SignInError::Unreachable(
+                "reaching the daemon over iroh timed out".into(),
+            ));
+        }
+    };
+    let stream = conn
+        .open_stream()
+        .await
+        .map_err(|e| SignInError::Failed(format!("{e:#}")))?;
+    Ok((stream, client))
+}
+
 /// Close the endpoint `key` dials with on `relays`, if one is bound: its
 /// connections end and a dial in flight on it fails at once; the next call
 /// binds a fresh endpoint.

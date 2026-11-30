@@ -638,6 +638,24 @@ impl SqliteClientEventLog {
         Ok(row.is_some())
     }
 
+    /// The active (unrevoked) device that dials with endpoint key
+    /// `endpoint` (hex), if one does.
+    pub async fn active_device_by_endpoint(
+        &self,
+        endpoint: &str,
+    ) -> Result<Option<DeviceRow>, Error> {
+        let found = sqlx::query(
+            "SELECT d.* FROM client_devices d
+             JOIN client_device_endpoints e ON e.device_id = d.device_id
+             WHERE e.endpoint = ?1 AND d.revoked_at_ms IS NULL
+             ORDER BY e.at_ms DESC LIMIT 1",
+        )
+        .bind(endpoint)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.as_ref().map(device_row))
+    }
+
     /// The endpoint keys of active (unrevoked) devices.
     pub async fn active_device_endpoints(&self) -> Result<Vec<String>, Error> {
         let rows = sqlx::query(

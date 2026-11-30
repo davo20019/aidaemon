@@ -43,3 +43,4 @@ aidaemon-secrets = { path = "../aidaemon-secrets", features = ["keychain"] }
 aidaemon-shells = { path = "../aidaemon-shells", default-features = false, features = ["tool"] }
 aidaemon-surfaces = { path = "../aidaemon-surfaces", default-features = false, features = ["testing", "tool"] }
 aidaemon-tools = { path = "../aidaemon-tools", default-features = false, features = ["checkpoints", "docker", "oauth", "sqlite", "testing"] }
+aidaemon-client-gateway = { path = "../aidaemon-client-gateway", default-features = false, features = ["ssh"] }

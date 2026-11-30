@@ -35,11 +35,20 @@ pub use tokio_tungstenite;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
-pub use server::{Access, RemoteListener, RemotePeer, load_or_create_key};
+pub use server::{Access, RemoteListener, RemotePeer, StreamService, load_or_create_key};
 
 /// The protocol both ends name in the handshake: the client gateway's
 /// HTTP, one HTTP/1.1 connection per stream.
 pub const ALPN: &[u8] = b"aidaemon/client/1";
+
+/// SSH to the daemon's computer: each stream is one SSH connection to the
+/// computer's own SSH server (`sshd`), which still signs the user in.
+pub const SSH_ALPN: &[u8] = b"aidaemon/ssh/1";
+
+/// SSH to the daemon's terminals: each stream is one SSH connection to the
+/// daemon's own SSH server, which serves the owner's terminals only (the
+/// ones the apps show, kept across daemon restarts).
+pub const SSH_TERMINALS_ALPN: &[u8] = b"aidaemon/ssh-terminals/1";
 
 /// The URL scheme of a [`RemoteUrl`].
 pub const SCHEME: &str = "iroh";
@@ -218,13 +227,18 @@ enum Side {
     App,
 }
 
-async fn bind(secret: SecretKey, relays: &Relays, side: Side) -> anyhow::Result<Endpoint> {
+async fn bind(
+    secret: SecretKey,
+    relays: &Relays,
+    side: Side,
+    alpns: Vec<Vec<u8>>,
+) -> anyhow::Result<Endpoint> {
     // Minimal: no n0 services. Peers dial the address they were given
     // (key, relays, direct addresses), plus the address lookup that goes
     // with the relay set, if any.
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(secret)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(alpns)
         .relay_mode(relays.mode());
     if let Some(lookup) = relays.lookup() {
         builder = match side {
@@ -247,7 +261,7 @@ pub struct RemoteClient {
 impl RemoteClient {
     pub async fn bind(secret: SecretKey, relays: &Relays) -> anyhow::Result<Self> {
         Ok(Self {
-            endpoint: bind(secret, relays, Side::App).await?,
+            endpoint: bind(secret, relays, Side::App, vec![ALPN.to_vec()]).await?,
             relays: relays.clone(),
         })
     }
@@ -263,9 +277,20 @@ impl RemoteClient {
         &self,
         daemon: impl Into<EndpointAddr>,
     ) -> anyhow::Result<RemoteConnection> {
+        self.connect_with(daemon, ALPN).await
+    }
+
+    /// Connect to a daemon for another protocol than the gateway's
+    /// ([`SSH_ALPN`], [`SSH_TERMINALS_ALPN`]). The daemon refuses one it
+    /// does not serve.
+    pub async fn connect_with(
+        &self,
+        daemon: impl Into<EndpointAddr>,
+        alpn: &[u8],
+    ) -> anyhow::Result<RemoteConnection> {
         let conn = self
             .endpoint
-            .connect(daemon, ALPN)
+            .connect(daemon, alpn)
             .await
             .context("could not connect to the daemon")?;
         Ok(RemoteConnection { conn })
@@ -274,6 +299,15 @@ impl RemoteClient {
     /// Connect to the daemon at `url`, trying this client's relays too.
     pub async fn connect_url(&self, url: &RemoteUrl) -> anyhow::Result<RemoteConnection> {
         self.connect(url.addr(&self.relays)).await
+    }
+
+    /// [`Self::connect_with`] the daemon at `url`.
+    pub async fn connect_url_with(
+        &self,
+        url: &RemoteUrl,
+        alpn: &[u8],
+    ) -> anyhow::Result<RemoteConnection> {
+        self.connect_with(url.addr(&self.relays), alpn).await
     }
 
     pub async fn close(&self) {

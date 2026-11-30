@@ -51,6 +51,7 @@ aidaemon-shells = { path = "../aidaemon-shells", default-features = false, featu
 aidaemon-surfaces = { path = "../aidaemon-surfaces", default-features = false, features = ["testing", "tool"] }
 aidaemon-tools = { path = "../aidaemon-tools", default-features = false, features = ["checkpoints", "docker", "oauth", "testing"] }
 aidaemon-work = { path = "../aidaemon-work", default-features = false, features = ["email-trigger", "testing"] }
+aidaemon-client-gateway = { path = "../aidaemon-client-gateway", default-features = false, features = ["ssh"] }
 [[example]]
 name = "live_policies"
 required-features = ["examples"]

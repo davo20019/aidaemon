@@ -81,6 +81,61 @@ pub struct RemoteAccessConfig {
     /// Empty: pairing links open the app only.
     #[serde(default = "default_web_app")]
     pub web_app: String,
+    /// SSH over remote access (`[client_gateway.remote.ssh]`): off unless
+    /// turned on.
+    #[serde(default)]
+    pub ssh: SshAccessConfig,
+}
+
+/// `[client_gateway.remote.ssh]`: SSH to this computer over remote access,
+/// for paired devices that may use a shell (as the app's terminals ask).
+/// `ssh-proxy` on the device is the `ProxyCommand`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshAccessConfig {
+    /// Through to this computer's own SSH server (`sshd`), which signs the
+    /// user in as it always does: every SSH tool works (scp, rsync, port
+    /// forwarding, editors' remote modes). Needs `sshd` running.
+    #[serde(default)]
+    pub system: bool,
+    /// Where that server listens: a loopback address.
+    #[serde(default = "default_sshd")]
+    pub sshd: String,
+    /// Into the owner's terminals: the daemon's own SSH server, which
+    /// serves only those (the ones the apps show, kept across restarts).
+    /// No `sshd` needed; the paired device is the sign-in.
+    #[serde(default)]
+    pub terminals: bool,
+}
+
+fn default_sshd() -> String {
+    "127.0.0.1:22".to_string()
+}
+
+impl Default for SshAccessConfig {
+    fn default() -> Self {
+        Self {
+            system: false,
+            sshd: default_sshd(),
+            terminals: false,
+        }
+    }
+}
+
+impl SshAccessConfig {
+    /// `sshd`, refused unless it is a loopback address: the pipe reaches
+    /// this computer's own server, never another machine on its network.
+    pub fn sshd_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
+        let addr: std::net::SocketAddr = self.sshd.trim().parse().map_err(|_| {
+            anyhow::anyhow!("client_gateway.remote.ssh.sshd must be an address like 127.0.0.1:22")
+        })?;
+        anyhow::ensure!(
+            addr.ip().is_loopback(),
+            "client_gateway.remote.ssh.sshd must be a loopback address: SSH over remote access \
+             reaches this computer's own server"
+        );
+        Ok(addr)
+    }
 }
 
 /// The project's hosted web app.
@@ -100,6 +155,7 @@ impl Default for RemoteAccessConfig {
             enabled: default_remote_enabled(),
             relays: Vec::new(),
             web_app: default_web_app(),
+            ssh: SshAccessConfig::default(),
         }
     }
 }
@@ -189,6 +245,24 @@ mod tests {
         let off: ClientGatewayConfig =
             serde_json::from_str(r#"{"enabled": true, "remote": {"enabled": false}}"#).unwrap();
         assert!(!off.remote.enabled);
+    }
+
+    #[test]
+    fn ssh_is_off_by_default_and_reaches_only_loopback() {
+        let config: ClientGatewayConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.remote.ssh.system && !config.remote.ssh.terminals);
+        assert!(config.remote.ssh.sshd_addr().unwrap().ip().is_loopback());
+        let on: ClientGatewayConfig = serde_json::from_str(
+            r#"{"remote": {"ssh": {"system": true, "terminals": true, "sshd": "[::1]:2222"}}}"#,
+        )
+        .unwrap();
+        assert!(on.remote.ssh.system && on.remote.ssh.terminals);
+        assert_eq!(on.remote.ssh.sshd_addr().unwrap().port(), 2222);
+        let lan = SshAccessConfig {
+            sshd: "192.168.1.20:22".into(),
+            ..SshAccessConfig::default()
+        };
+        assert!(lan.sshd_addr().is_err());
     }
 
     #[test]

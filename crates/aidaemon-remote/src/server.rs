@@ -1,7 +1,10 @@
 //! The daemon's side: serve a router to the peers [`Access`] lets in, each
-//! request carrying the peer's key as a [`RemotePeer`] extension.
+//! request carrying the peer's key as a [`RemotePeer`] extension, and any
+//! other protocol a [`StreamService`] serves (SSH), stream by stream.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -11,7 +14,9 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use tracing::{debug, warn};
 
-use crate::{EndpointAddr, EndpointId, Relays, RemoteUrl, SecretKey, Side, bind};
+use crate::{
+    ALPN, EndpointAddr, EndpointId, Relays, RemoteStream, RemoteUrl, SecretKey, Side, bind,
+};
 
 /// Which peers may open a connection.
 #[derive(Clone, Default)]
@@ -51,6 +56,41 @@ impl AsRef<[u8]> for RemotePeer {
     }
 }
 
+/// What serves one stream of a [`StreamService`]'s protocol.
+pub type ServeStream =
+    dyn Fn(EndpointId, RemoteStream) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync;
+
+/// A protocol other than the gateway's, served on the same endpoint: each
+/// stream a peer opens on a connection for `alpn` goes to `serve` with the
+/// peer's key. `serve` decides who it serves (the endpoint's [`Access`] has
+/// let the peer in already).
+#[derive(Clone)]
+pub struct StreamService {
+    pub alpn: Vec<u8>,
+    pub serve: Arc<ServeStream>,
+}
+
+impl StreamService {
+    pub fn new<F, Fut>(alpn: &[u8], serve: F) -> Self
+    where
+        F: Fn(EndpointId, RemoteStream) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        Self {
+            alpn: alpn.to_vec(),
+            serve: Arc::new(move |peer, stream| Box::pin(serve(peer, stream))),
+        }
+    }
+}
+
+impl fmt::Debug for StreamService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamService")
+            .field("alpn", &String::from_utf8_lossy(&self.alpn))
+            .finish_non_exhaustive()
+    }
+}
+
 /// Serves a router to the peers [`Access`] lets in.
 pub struct RemoteListener {
     endpoint: Endpoint,
@@ -64,8 +104,27 @@ impl RemoteListener {
         access: Access,
         app: axum::Router,
     ) -> anyhow::Result<Self> {
-        let endpoint = bind(secret, relays, Side::Daemon).await?;
-        let accept = tokio::spawn(accept_loop(endpoint.clone(), access, app));
+        Self::bind_with(secret, relays, access, app, Vec::new()).await
+    }
+
+    /// [`Self::bind`], also serving `services` (each its own protocol).
+    pub async fn bind_with(
+        secret: SecretKey,
+        relays: &Relays,
+        access: Access,
+        app: axum::Router,
+        services: Vec<StreamService>,
+    ) -> anyhow::Result<Self> {
+        let alpns = std::iter::once(ALPN.to_vec())
+            .chain(services.iter().map(|s| s.alpn.clone()))
+            .collect();
+        let endpoint = bind(secret, relays, Side::Daemon, alpns).await?;
+        let accept = tokio::spawn(accept_loop(
+            endpoint.clone(),
+            access,
+            app,
+            Arc::new(services),
+        ));
         Ok(Self { endpoint, accept })
     }
 
@@ -100,10 +159,16 @@ impl RemoteListener {
     }
 }
 
-async fn accept_loop(endpoint: Endpoint, access: Access, app: axum::Router) {
+async fn accept_loop(
+    endpoint: Endpoint,
+    access: Access,
+    app: axum::Router,
+    services: Arc<Vec<StreamService>>,
+) {
     while let Some(incoming) = endpoint.accept().await {
         let access = access.clone();
         let app = app.clone();
+        let services = services.clone();
         tokio::spawn(async move {
             let conn = match incoming.await {
                 Ok(conn) => conn,
@@ -118,8 +183,24 @@ async fn accept_loop(endpoint: Endpoint, access: Access, app: axum::Router) {
                 conn.close(1u32.into(), b"not allowed");
                 return;
             }
-            debug!(peer = %peer.fmt_short(), "Remote connection accepted");
-            serve_connection(conn, peer, app).await;
+            if conn.alpn() == ALPN {
+                debug!(peer = %peer.fmt_short(), "Remote connection accepted");
+                serve_connection(conn, peer, app).await;
+                return;
+            }
+            // The handshake only names a protocol the endpoint offers.
+            let Some(service) = services.iter().find(|s| s.alpn == conn.alpn()).cloned() else {
+                conn.close(2u32.into(), b"protocol not served");
+                return;
+            };
+            debug!(
+                peer = %peer.fmt_short(),
+                protocol = %String::from_utf8_lossy(&service.alpn),
+                "Remote connection accepted"
+            );
+            while let Ok((send, recv)) = conn.accept_bi().await {
+                tokio::spawn((service.serve)(peer, tokio::io::join(recv, send)));
+            }
         });
     }
 }

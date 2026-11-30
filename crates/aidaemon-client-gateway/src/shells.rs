@@ -425,7 +425,7 @@ impl ShellDesk {
     /// Socket `socket`, on a screen of `size` cells, holds shell `id`'s size
     /// now (it attached, or typed): the shell takes that size. Whether the
     /// size changed (its screen is then drawn again).
-    fn hold_size(&self, id: &ShellId, socket: u64, size: (u16, u16)) -> bool {
+    pub(crate) fn hold_size(&self, id: &ShellId, socket: u64, size: (u16, u16)) -> bool {
         lock(&self.sized_by).insert(id.to_string(), socket);
         self.seen(id, socket, size, true);
         let now = |d: &Self| d.registry.get(id).map(|i| (i.cols, i.rows));
@@ -440,7 +440,7 @@ impl ShellDesk {
 
     /// Note socket `socket`'s screen size on shell `id`; `held` moves it
     /// to the end, as the screen that held the size most recently.
-    fn seen(&self, id: &ShellId, socket: u64, size: (u16, u16), held: bool) {
+    pub(crate) fn seen(&self, id: &ShellId, socket: u64, size: (u16, u16), held: bool) {
         let mut screens = lock(&self.screens);
         let list = screens.entry(id.to_string()).or_default();
         let at = list.iter().position(|(s, _)| *s == socket);
@@ -458,7 +458,7 @@ impl ShellDesk {
     /// Socket `socket` left shell `id`. When it held the size, the screen
     /// that held it before takes it back (a phone that typed leaves, and
     /// the computer's terminal is as wide as its window again).
-    fn leave(&self, id: &ShellId, socket: u64) {
+    pub(crate) fn leave(&self, id: &ShellId, socket: u64) {
         let next = {
             let mut screens = lock(&self.screens);
             let Some(list) = screens.get_mut(id.as_str()) else {
@@ -490,8 +490,19 @@ impl ShellDesk {
     }
 
     /// Whether socket `socket` holds shell `id`'s size.
-    fn holds_size(&self, id: &ShellId, socket: u64) -> bool {
+    pub(crate) fn holds_size(&self, id: &ShellId, socket: u64) -> bool {
         lock(&self.sized_by).get(id.as_str()) == Some(&socket)
+    }
+
+    /// A number for a new screen on a shell (a socket, an SSH session).
+    pub(crate) fn next_screen(&self) -> u64 {
+        self.sockets
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Told when a screen holds its shell's size again (shell id, screen).
+    pub(crate) fn handed(&self) -> broadcast::Receiver<(String, u64)> {
+        self.handed.subscribe()
     }
 
     /// Publish the registry's changes as events.
