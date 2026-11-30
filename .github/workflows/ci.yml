@@ -906,10 +906,13 @@ jobs:
           nsh package --target android --abi arm64-v8a
           ls -l .nsh/out/*.apk
 
+  # Off until the app ships on iOS (no signing secrets, nothing released):
+  # ~35 min of macOS per app change for a compile check. To turn it back on,
+  # drop `false &&` below.
   ios-app:
     name: App (iOS simulator)
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: false && needs.changes.outputs.app == 'true'
     runs-on: macos-15
     env:
       NSH_VERSION: "0.7.2"
