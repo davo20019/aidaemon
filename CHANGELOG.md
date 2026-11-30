@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **SSH over remote access.** From another computer whose app is paired with your daemon, plain `ssh` reaches the daemon's computer by its key, with no open port, account or VPN. `aidaemon ssh-config home >> ~/.ssh/config` (or `aidaemon-app ssh-config`) writes two hosts, each with `ssh-proxy` as its `ProxyCommand`. `ssh home` goes through to that computer's own `sshd`, which signs you in as usual, so `scp`, `rsync`, `git` and editors' remote modes work (`[client_gateway.remote.ssh] system = true`; `sshd` must be a loopback address). `ssh home-terminals` goes to the daemon's own SSH server, which serves only your terminals: pick a running one or open a new one (`new`, `list`, `attach <n>`). It is the same session the app shows, it keeps running when you disconnect (`~.`) and across daemon restarts, and `exit` ends it (`terminals = true`; no `sshd` needed, and the paired device's key is the sign-in). Both are off by default and open only to paired devices that may use a terminal. Revoking a device ends its SSH sessions. The terminals' host key is `~/.aidaemon/ssh-host-key`.
+
 ## [0.27.0] - 2026-11-29
 
 ### Upgrading

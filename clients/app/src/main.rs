@@ -14,6 +14,24 @@ mod terminal;
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
+    // SSH to the daemon this app is paired with, over remote access:
+    // `ssh-proxy` is the ProxyCommand (stdout carries the connection, so
+    // nothing else runs), `ssh-config` prints the hosts.
+    let args: Vec<String> = std::env::args().collect();
+    let ssh = match args.get(1).map(String::as_str) {
+        Some("ssh-proxy") => Some(aidaemon_client_core::ssh::run_proxy(&args[2..])),
+        Some("ssh-config") => Some(aidaemon_client_core::ssh::run_config(&args[2..])),
+        _ => None,
+    };
+    if let Some(done) = ssh {
+        std::process::exit(match done {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("aidaemon: {error:#}");
+                1
+            }
+        });
+    }
     if std::env::args().skip(1).any(|arg| arg == "--tui") {
         std::process::exit(match terminal::run() {
             Ok(()) => 0,

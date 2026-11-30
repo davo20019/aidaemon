@@ -39,6 +39,8 @@ pub mod remote;
 pub mod screen_share;
 pub mod shells;
 pub mod signin;
+#[cfg(feature = "remote")]
+pub mod ssh;
 pub mod state;
 pub mod surfaces;
 pub mod text;

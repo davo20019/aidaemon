@@ -56,8 +56,6 @@ mod runtime_ports;
 mod setup;
 mod single_instance;
 mod skills;
-#[cfg(feature = "remote")]
-mod ssh_proxy;
 mod startup;
 mod state;
 use aidaemon_channels::tasks;
@@ -261,8 +259,8 @@ pub fn run() -> anyhow::Result<()> {
     // connection, so nothing of the daemon's set-up (logging, `.env`).
     #[cfg(feature = "remote")]
     match early_args.get(1).map(String::as_str) {
-        Some("ssh-proxy") => return ssh_proxy::run_proxy(&early_args[2..]),
-        Some("ssh-config") => return ssh_proxy::run_config(&early_args[2..]),
+        Some("ssh-proxy") => return aidaemon_client_core::ssh::run_proxy(&early_args[2..]),
+        Some("ssh-config") => return aidaemon_client_core::ssh::run_config(&early_args[2..]),
         _ => {}
     }
     if early_args.get(1).map(String::as_str) == Some("mcp-bridge") {

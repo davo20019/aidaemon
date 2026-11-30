@@ -1,9 +1,9 @@
-//! `aidaemon ssh-proxy` and `aidaemon ssh-config`: SSH to a daemon on
-//! another computer over remote access, from a computer whose app is
-//! paired with it.
+//! SSH to a daemon on another computer over remote access, from a computer
+//! whose app is paired with it: `ssh-proxy` and `ssh-config`, shared by the
+//! `aidaemon` and `aidaemon-app` binaries.
 //!
-//! `ssh-proxy` is the `ProxyCommand`: it dials the daemon by key with this
-//! computer's paired device key and carries the SSH connection on its
+//! [`run_proxy`] is the `ProxyCommand`: it dials the daemon by key with
+//! this computer's paired device key and carries the SSH connection on its
 //! stdin and stdout (nothing else may write to stdout). `--terminals`
 //! reaches the daemon's own SSH server (the owner's terminals); without it
 //! the connection goes through to that computer's `sshd`. The daemon side
@@ -12,12 +12,12 @@
 use anyhow::Context as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The paired device's daemon address and dialer, or why there is none.
-fn paired() -> anyhow::Result<(
-    aidaemon_client_core::StoredDevice,
-    aidaemon_client_core::remote::Dialer,
-)> {
-    let store = aidaemon_client_core::local::device_store()
+use crate::keystore::StoredDevice;
+use crate::remote::{Dialer, RemoteUrl};
+
+/// The paired device and its dialer, or why there is none.
+fn paired() -> anyhow::Result<(StoredDevice, Dialer)> {
+    let store = crate::local::device_store()
         .context("no home folder to find this computer's pairing in")?;
     let device = store
         .load()
@@ -27,17 +27,17 @@ fn paired() -> anyhow::Result<(
              first (on that computer, /pair_device), then run this again",
         )?;
     anyhow::ensure!(
-        aidaemon_client_core::remote::is_remote(&device.gateway),
+        crate::remote::is_remote(&device.gateway),
         "this computer's app is paired over {}, not remote access (iroh): SSH needs a daemon \
          paired by key",
         device.gateway
     );
-    let dialer = aidaemon_client_core::remote::Dialer::for_device(&device)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let dialer = Dialer::for_device(&device).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok((device, dialer))
 }
 
-/// `aidaemon ssh-proxy [--terminals]`.
+/// `ssh-proxy [--terminals]`: carry one SSH connection between stdin and
+/// stdout and the paired daemon. Blocks until either side ends.
 pub fn run_proxy(args: &[String]) -> anyhow::Result<()> {
     let terminals = args.iter().any(|a| a == "--terminals");
     if let Some(unknown) = args.iter().find(|a| a.as_str() != "--terminals") {
@@ -54,10 +54,9 @@ pub fn run_proxy(args: &[String]) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     rt.block_on(async move {
-        let (stream, client) =
-            aidaemon_client_core::remote::open_protocol(&device.gateway, &dialer, alpn)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (stream, client) = crate::remote::open_protocol(&device.gateway, &dialer, alpn)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let (mut from_daemon, mut to_daemon) = tokio::io::split(stream);
         // What ssh writes goes to the daemon; its end ends that half.
         let upload = tokio::spawn(async move {
@@ -98,7 +97,7 @@ pub fn run_proxy(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `~/.ssh/config` block for host alias `name`.
+/// The `~/.ssh/config` block for host alias `name`, run by `program`.
 fn config_block(name: &str, program: &str, daemon_id: &str) -> String {
     // The program path may hold spaces (a macOS app bundle): quoted.
     let program = if program.contains(' ') {
@@ -123,8 +122,9 @@ fn config_block(name: &str, program: &str, daemon_id: &str) -> String {
     )
 }
 
-/// `aidaemon ssh-config [NAME]`: print the `~/.ssh/config` block for the
-/// daemon this computer is paired with (`NAME` defaults to `aidaemon`).
+/// `ssh-config [NAME]`: print the `~/.ssh/config` block for the daemon this
+/// computer is paired with (`NAME` defaults to `aidaemon`), with this
+/// program as the `ProxyCommand`.
 pub fn run_config(args: &[String]) -> anyhow::Result<()> {
     let name = args.first().map(String::as_str).unwrap_or("aidaemon");
     anyhow::ensure!(
@@ -135,8 +135,8 @@ pub fn run_config(args: &[String]) -> anyhow::Result<()> {
         "the host name may hold letters, digits, '-', '_' and '.' only"
     );
     let (device, _) = paired()?;
-    let daemon = aidaemon_client_core::remote::RemoteUrl::parse(&device.gateway)
-        .context("the paired daemon's address is damaged")?;
+    let daemon =
+        RemoteUrl::parse(&device.gateway).context("the paired daemon's address is damaged")?;
     let program = std::env::current_exe()
         .context("could not find this program's path")?
         .display()
@@ -159,14 +159,14 @@ mod tests {
     fn the_config_block_names_both_hosts_and_quotes_a_spaced_path() {
         let block = config_block(
             "home",
-            "/Applications/AI Daemon.app/aidaemon",
+            "/Applications/AIDaemon.app/Contents/MacOS/aidaemon app",
             "0123456789abcdef0123",
         );
         assert!(block.contains("Host home\n"));
         assert!(block.contains("Host home-terminals\n"));
-        assert!(
-            block.contains("ProxyCommand \"/Applications/AI Daemon.app/aidaemon\" ssh-proxy\n")
-        );
+        assert!(block.contains(
+            "ProxyCommand \"/Applications/AIDaemon.app/Contents/MacOS/aidaemon app\" ssh-proxy\n"
+        ));
         assert!(block.contains("ssh-proxy --terminals\n"));
         assert!(block.contains("HostKeyAlias aidaemon-terminals-0123456789abcdef\n"));
         let plain = config_block("home", "/usr/local/bin/aidaemon", "ab");
