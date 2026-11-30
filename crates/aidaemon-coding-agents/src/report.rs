@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 /// The agent's account of its run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// What it did or found, in a few sentences.
+    /// What it did or found: in full when it was asked for content, else a
+    /// few sentences.
     pub summary: String,
     /// The files it says it changed, as paths.
     pub changed_files: Vec<String>,
@@ -44,7 +45,7 @@ pub fn schema() -> Value {
         "properties": {
             "summary": {
                 "type": "string",
-                "description": "What you did or found, in at most three sentences."
+                "description": "What you did or found. When the task asks for content (findings, a review, an answer, a list), it goes here in full: this report is all your reader gets, not your earlier messages. Otherwise a few sentences."
             },
             "changed_files": strings.clone(),
             "checks": {
