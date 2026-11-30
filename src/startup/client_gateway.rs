@@ -1592,6 +1592,9 @@ pub async fn start(
         #[cfg(not(windows))]
         eprintln!("  AIDaemon is running. On this computer: open the AIDaemon app.");
         if !browser_setup {
+            #[cfg(windows)]
+            eprintln!("  For terminal setup, run `.\\aidaemon.exe setup` from the app folder.");
+            #[cfg(not(windows))]
             eprintln!("  For terminal setup, run `aidaemon setup`.");
         }
     }
