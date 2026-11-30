@@ -12,6 +12,16 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-11-30
+
+### Added
+- `aidaemon-client-core`: `ssh` module (`ssh-proxy` and `ssh-config`), so a computer with only the app can reach a paired daemon by `ssh`.
+- `aidaemon-remote`: serves SSH over remote access (through to the computer's `sshd`, and the daemon's own terminals-only SSH server) to paired devices that may use a terminal.
+
+### Changed
+- `aidaemon-coding-agents`: a peer report's summary holds a task's findings in full, and a long report spills to a file the result names; peer listings show idle time.
+- `aidaemon-runtime-base`: a resumed coding-agent run's recorded cost is that run's own, with the session total kept as `session_cost_usd`.
+
 ## [0.27.0] - 2026-11-29
 
 ### Changed (breaking)

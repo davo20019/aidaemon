@@ -7,9 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-11-30
+
 ### Added
 
 - **SSH over remote access.** From another computer whose app is paired with your daemon, plain `ssh` reaches the daemon's computer by its key, with no open port, account or VPN. `aidaemon ssh-config home >> ~/.ssh/config` (or `aidaemon-app ssh-config`) writes two hosts, each with `ssh-proxy` as its `ProxyCommand`. `ssh home` goes through to that computer's own `sshd`, which signs you in as usual, so `scp`, `rsync`, `git` and editors' remote modes work (`[client_gateway.remote.ssh] system = true`; `sshd` must be a loopback address). `ssh home-terminals` goes to the daemon's own SSH server, which serves only your terminals: pick a running one or open a new one (`new`, `list`, `attach <n>`). It is the same session the app shows, it keeps running when you disconnect (`~.`) and across daemon restarts, and `exit` ends it (`terminals = true`; no `sshd` needed, and the paired device's key is the sign-in). Both are off by default; turn them on from the app's Settings (which asks you to approve) or `config.toml`. The change applies immediately with no restart, and turning one off ends its open sessions. Only paired devices that may use a terminal get in. Revoking a device ends its SSH sessions. The terminals' host key is `~/.aidaemon/ssh-host-key`.
+- **App: new project from the sidebar.** A plus on the Projects heading opens the new project form, as the Terminals heading's plus opens a terminal; it replaces Home's New project row.
+- **App: native folder picker** for a project folder on a desktop connected to its own computer.
+
+### Changed
+
+- **Your message reaches a running coding-agent lead at once.** A message to a coding-agent conversation whose lead is still running goes to the lead's inbox and is shown with its next coordination result, instead of starting a new run only after the lead ends (one waited 49 minutes).
+- **Peer reports carry the whole answer.** A coding agent's report summary holds its findings in full (it was cut to three sentences, so a reviewer's findings never reached its lead), and a long report spills whole to a file the result names. `list_peers` shows how long each peer has been idle and when its session would resume without a warm cache.
+- **Coding-agent conversations are the owner's to remember,** and messages that go to a coding agent as written skip memory recall (each spent about a second and a filter call on a block nothing read).
+- **Setup guidance** is no longer shown once its steps are done; browser setup is offered only when the web app is installed; on Windows the terminal setup command is shown ready for PowerShell.
+- **README and package description** call the part you ask things an assistant.
+- **CI:** the iOS simulator and TestFlight jobs are off until the app ships on iOS; pushes to a release branch skip the app jobs when nothing the app is built from changed since that branch's last passing run.
+
+### Fixed
+
+- **A resumed Claude Code run records its own cost,** not its session's running total. A failed run keeps its last message and output tail instead of the raw stream.
 
 ## [0.27.0] - 2026-11-29
 
