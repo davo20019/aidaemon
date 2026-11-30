@@ -5262,13 +5262,30 @@ async fn over_iroh_ssh_reaches_sshd_and_the_terminals_for_a_device_that_may_use_
     let server = Arc::new(SshServer::load_or_create(&dir.path().join("ssh-host-key")).unwrap());
     let host_key = server.host_key();
     let (gw_tunnel, gw_terms) = (f.gateway.clone(), f.gateway.clone());
+    // Whether the owner has the terminals on: turning them off ends the
+    // sessions open on them.
+    let (terminals_on, on_rx) = tokio::sync::watch::channel(true);
     let services = vec![
         StreamService::new(SSH_ALPN, move |peer, stream| {
-            tunnel(gw_tunnel.clone(), endpoint_hex(&peer), stream, sshd_addr)
+            tunnel(
+                gw_tunnel.clone(),
+                endpoint_hex(&peer),
+                stream,
+                sshd_addr,
+                std::future::pending(),
+            )
         }),
         StreamService::new(SSH_TERMINALS_ALPN, move |peer, stream| {
             let (server, gateway) = (server.clone(), gw_terms.clone());
-            async move { server.serve(gateway, endpoint_hex(&peer), stream).await }
+            let mut on = on_rx.clone();
+            async move {
+                let off = async move {
+                    let _ = on.wait_for(|on| !on).await;
+                };
+                server
+                    .serve(gateway, endpoint_hex(&peer), stream, off)
+                    .await
+            }
         }),
     ];
     let listener = RemoteListener::bind_with(
@@ -5446,6 +5463,26 @@ async fn over_iroh_ssh_reaches_sshd_and_the_terminals_for_a_device_that_may_use_
             .is_err(),
         "a stranger reached the terminals"
     );
+
+    // Turned off, the terminals end the session open on them.
+    let open = RemoteClient::bind(key.clone(), &Relays::Disabled)
+        .await
+        .unwrap();
+    let (open, _keep_open) = ssh_session(open, host_key.clone(), listener.addr())
+        .await
+        .unwrap();
+    terminals_on.send_replace(false);
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while !open.is_closed() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "turning the terminals off left a session open"
+    );
+    terminals_on.send_replace(true);
 
     // Revoked, the device's open session ends and it gets no new one.
     let live = RemoteClient::bind(key.clone(), &Relays::Disabled)

@@ -1728,46 +1728,121 @@ async fn start_remote(config: &ClientGatewayConfig, gateway: Arc<ClientGateway>)
     });
 }
 
-/// `[client_gateway.remote.ssh]`: SSH over remote access, each on its own
-/// protocol beside the gateway's. Off unless turned on; each service lets
-/// in only a paired device that may use a shell
-/// ([`aidaemon_client_gateway::ssh`]).
+/// `[client_gateway.remote.ssh]` as it is now: the services read it on
+/// each new connection, and a session ends when its half is turned off.
+/// The app's Settings change it at once ([`apply_ssh`]).
+#[cfg(feature = "remote")]
+static SSH: std::sync::LazyLock<
+    tokio::sync::watch::Sender<aidaemon_client_gateway::SshAccessConfig>,
+> = std::sync::LazyLock::new(|| tokio::sync::watch::channel(Default::default()).0);
+
+/// The daemon's own SSH server, made (with its host key) the first time
+/// the terminals are on.
+#[cfg(feature = "remote")]
+static SSH_SERVER: std::sync::Mutex<Option<Arc<aidaemon_client_gateway::ssh::SshServer>>> =
+    std::sync::Mutex::new(None);
+
+/// Where the terminals' host key is kept, once remote access started.
+#[cfg(feature = "remote")]
+static SSH_HOST_KEY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(feature = "remote")]
+fn ssh_server() -> Result<Arc<aidaemon_client_gateway::ssh::SshServer>, String> {
+    let mut slot = SSH_SERVER.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(server) = slot.as_ref() {
+        return Ok(server.clone());
+    }
+    let path = SSH_HOST_KEY.get().ok_or("Remote access is not running")?;
+    let server = Arc::new(
+        aidaemon_client_gateway::ssh::SshServer::load_or_create(path)
+            .map_err(|e| format!("{e:#}"))?,
+    );
+    tracing::info!(host_key = %server.host_key(), "SSH to the terminals: host key");
+    *slot = Some(server.clone());
+    Ok(server)
+}
+
+/// Take `ssh` as the SSH settings from now on: new connections follow it
+/// and sessions on a half turned off end. An `sshd` that is not a loopback
+/// address is refused and nothing changes.
+#[cfg(feature = "remote")]
+pub(crate) fn apply_ssh(ssh: aidaemon_client_gateway::SshAccessConfig) -> Result<(), String> {
+    if ssh.system {
+        ssh.sshd_addr().map_err(|e| e.to_string())?;
+    }
+    if ssh.terminals && SSH_HOST_KEY.get().is_some() {
+        ssh_server()?;
+    }
+    let before = SSH.send_replace(ssh.clone());
+    if (before.system, before.terminals) != (ssh.system, ssh.terminals) {
+        tracing::info!(
+            system = ssh.system,
+            terminals = ssh.terminals,
+            "SSH over remote access"
+        );
+    }
+    Ok(())
+}
+
+/// Completes once `on` (a half of the SSH settings) reads off.
+#[cfg(feature = "remote")]
+async fn ssh_turned_off(on: fn(&aidaemon_client_gateway::SshAccessConfig) -> bool) {
+    let mut settings = SSH.subscribe();
+    let _ = settings.wait_for(|ssh| !on(ssh)).await;
+}
+
+/// SSH over remote access, each on its own protocol beside the gateway's.
+/// Both are served always and follow [`SSH`] (off unless turned on), so
+/// the app turns them on and off without a restart. Each lets in only a
+/// paired device that may use a shell ([`aidaemon_client_gateway::ssh`]).
 #[cfg(feature = "remote")]
 fn ssh_services(
     config: &ClientGatewayConfig,
     gateway: &Arc<ClientGateway>,
     key_path: &std::path::Path,
 ) -> anyhow::Result<Vec<aidaemon_remote::StreamService>> {
-    use aidaemon_client_gateway::ssh::{SshServer, tunnel};
+    use aidaemon_client_gateway::ssh::tunnel;
     use aidaemon_remote::{SSH_ALPN, SSH_TERMINALS_ALPN, StreamService, endpoint_hex};
-    let ssh = &config.remote.ssh;
-    let mut services = Vec::new();
-    if ssh.system {
-        let sshd = ssh.sshd_addr()?;
-        let gateway = gateway.clone();
-        services.push(StreamService::new(SSH_ALPN, move |peer, stream| {
-            tunnel(gateway.clone(), endpoint_hex(&peer), stream, sshd)
-        }));
-        tracing::info!(%sshd, "SSH over remote access: through to this computer's sshd");
+    let _ = SSH_HOST_KEY.set(key_path.with_file_name("ssh-host-key"));
+    if let Err(why) = apply_ssh(config.remote.ssh.clone()) {
+        tracing::warn!(%why, "SSH over remote access is off");
     }
-    if ssh.terminals {
-        let server = Arc::new(SshServer::load_or_create(
-            &key_path.with_file_name("ssh-host-key"),
-        )?);
-        tracing::info!(
-            host_key = %server.host_key(),
-            "SSH over remote access: the terminals"
-        );
-        let gateway = gateway.clone();
-        services.push(StreamService::new(
-            SSH_TERMINALS_ALPN,
-            move |peer, stream| {
-                let (server, gateway) = (server.clone(), gateway.clone());
-                async move { server.serve(gateway, endpoint_hex(&peer), stream).await }
-            },
-        ));
-    }
-    Ok(services)
+    let tunnel_gateway = gateway.clone();
+    let system = StreamService::new(SSH_ALPN, move |peer, stream| {
+        let gateway = tunnel_gateway.clone();
+        let now = SSH.borrow().clone();
+        async move {
+            let Some(sshd) = now.system.then(|| now.sshd_addr().ok()).flatten() else {
+                tracing::debug!("SSH to sshd refused: it is off");
+                return;
+            };
+            let off = ssh_turned_off(|ssh| ssh.system);
+            tunnel(gateway, endpoint_hex(&peer), stream, sshd, off).await;
+        }
+    });
+    let terminals_gateway = gateway.clone();
+    let terminals = StreamService::new(SSH_TERMINALS_ALPN, move |peer, stream| {
+        let gateway = terminals_gateway.clone();
+        let on = SSH.borrow().terminals;
+        async move {
+            if !on {
+                tracing::debug!("SSH to the terminals refused: it is off");
+                return;
+            }
+            let server = match ssh_server() {
+                Ok(server) => server,
+                Err(why) => {
+                    tracing::warn!(%why, "SSH to the terminals unavailable");
+                    return;
+                }
+            };
+            let off = ssh_turned_off(|ssh| ssh.terminals);
+            server
+                .serve(gateway, endpoint_hex(&peer), stream, off)
+                .await;
+        }
+    });
+    Ok(vec![system, terminals])
 }
 
 /// `/pair_device`, `/devices` and `/revoke_device <id>`: the owner's devices

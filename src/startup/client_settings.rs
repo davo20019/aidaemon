@@ -201,8 +201,9 @@ fn kind_of_text(text: &str) -> SettingKind {
 /// When a change to `key` takes effect: providers and models reload in
 /// place; the rest is read at start.
 fn applies_of(key: &str) -> Applies {
-    // E-ink access starts and stops at once (`startup::eink::apply`).
-    if key.starts_with("client_gateway.eink") {
+    // E-ink access starts and stops at once (`startup::eink::apply`), and
+    // so does SSH over remote access (`startup::client_gateway::apply_ssh`).
+    if key.starts_with("client_gateway.eink") || key.starts_with(SSH_KEY) {
         return Applies::Now;
     }
     // AIdaemon's level and the coding agents' choices are live
@@ -278,6 +279,57 @@ fn eink_bridge_of(table: &toml::Table) -> Option<String> {
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(str::to_string)
+}
+
+/// The table of SSH over remote access.
+const SSH_KEY: &str = "client_gateway.remote.ssh";
+
+/// `[client_gateway.remote.ssh]` in `table`, as the daemon reads it.
+fn ssh_of(table: &toml::Table) -> aidaemon_client_gateway::SshAccessConfig {
+    table
+        .get("client_gateway")
+        .and_then(|gateway| gateway.get("remote"))
+        .and_then(|remote| remote.get("ssh"))
+        .cloned()
+        .and_then(|ssh| ssh.try_into().ok())
+        .unwrap_or_default()
+}
+
+/// Whether a change to SSH over remote access widens who may reach this
+/// computer: turning a half on, or pointing it at another `sshd` while it
+/// is on; turning off is free. `None`: not an SSH setting.
+fn ssh_widens(key: &str, value: Option<&str>, current: &toml::Table) -> Option<bool> {
+    let key = key.trim();
+    let rest = key.strip_prefix(SSH_KEY)?;
+    let now = ssh_of(current);
+    let parsed = |v: Option<&str>| -> Option<toml::Value> {
+        let text = v?;
+        format!("v = {text}")
+            .parse::<toml::Table>()
+            .ok()?
+            .remove("v")
+    };
+    Some(match rest {
+        // A whole table: asked unless it only removes it.
+        "" => value.is_some(),
+        ".system" | ".terminals" => {
+            let on = parsed(value).and_then(|v| v.as_bool()).unwrap_or(false);
+            let was = if rest == ".system" {
+                now.system
+            } else {
+                now.terminals
+            };
+            on && !was
+        }
+        ".sshd" => {
+            let to = parsed(value)
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| aidaemon_client_gateway::SshAccessConfig::default().sshd);
+            to.trim() != now.sshd.trim()
+        }
+        // Not a key of the table: the config's own check refuses it.
+        _ => return None,
+    })
 }
 
 /// Whether a change to e-ink access widens who may reach the daemon:
@@ -693,6 +745,18 @@ impl SettingsHost {
                         .to_string(),
                     true,
                 ));
+            }
+            if let Some(widens) = ssh_widens(key, value.as_deref(), &current) {
+                return Ok(if widens {
+                    ask(
+                        "Turn on SSH over remote access: a paired device that may use a \
+                         terminal can then reach this computer with ssh"
+                            .to_string(),
+                        true,
+                    )
+                } else {
+                    SettingsGate::Free
+                });
             }
             if let Some(widens) = widens_authority(key, value.as_deref(), &current) {
                 return Ok(if widens {
@@ -1155,6 +1219,21 @@ impl SettingsHost {
                         "{} E-ink access did not start: {why}",
                         first_paragraph(&text)
                     ),
+                    applies: Some(Applies::Restart),
+                });
+            }
+        }
+        // SSH over remote access follows the saved file at once: on lets
+        // new connections in, off ends the sessions open on it.
+        #[cfg(feature = "remote")]
+        if key.starts_with(SSH_KEY) {
+            let ssh = self
+                .current()
+                .map(|table| ssh_of(&table))
+                .unwrap_or_default();
+            if let Err(why) = crate::startup::client_gateway::apply_ssh(ssh) {
+                return Ok(SettingsDone {
+                    message: format!("{} SSH did not change: {why}", first_paragraph(&text)),
                     applies: Some(Applies::Restart),
                 });
             }
@@ -1804,6 +1883,45 @@ allowed_user_ids = [1]
             ["telegram_bots[0].allowed_user_ids", "telegram_bots[0].name"]
         );
         assert_eq!(plain_key("telegram_bots[0].name"), "telegram_bots.name");
+    }
+
+    #[test]
+    fn only_turning_ssh_on_or_moving_sshd_asks() {
+        let off = toml::Table::new();
+        let on: toml::Table = "[client_gateway.remote.ssh]\nsystem = true\nterminals = true\n"
+            .parse()
+            .unwrap();
+        let system = "client_gateway.remote.ssh.system";
+        let terminals = "client_gateway.remote.ssh.terminals";
+        assert_eq!(ssh_widens(system, Some("true"), &off), Some(true));
+        assert_eq!(ssh_widens(terminals, Some("true"), &off), Some(true));
+        assert_eq!(ssh_widens(system, Some("true"), &on), Some(false));
+        assert_eq!(ssh_widens(system, Some("false"), &on), Some(false));
+        assert_eq!(ssh_widens(terminals, None, &on), Some(false));
+        let sshd = "client_gateway.remote.ssh.sshd";
+        assert_eq!(ssh_widens(sshd, Some("\"127.0.0.1:22\""), &on), Some(false));
+        assert_eq!(
+            ssh_widens(sshd, Some("\"127.0.0.1:2222\""), &on),
+            Some(true)
+        );
+        assert_eq!(
+            ssh_widens("client_gateway.remote.ssh", Some("{}"), &off),
+            Some(true)
+        );
+        assert_eq!(
+            ssh_widens("client_gateway.remote.ssh", None, &on),
+            Some(false)
+        );
+        assert_eq!(
+            ssh_widens("client_gateway.remote.enabled", Some("true"), &off),
+            None
+        );
+        assert_eq!(applies_of(system), Applies::Now);
+        assert!(ssh_of(&on).system && ssh_of(&on).terminals);
+        // The Settings page offers them: the example config documents them.
+        for key in [system, terminals, sshd] {
+            assert!(CATALOGUE.keys.contains_key(key), "{key} is not offered");
+        }
     }
 
     #[test]

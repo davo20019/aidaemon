@@ -596,6 +596,16 @@ include_raw_tool_args = false
 #                # a QR code: the project's web app, or your own copy of the
 #                # web build (clients/app); "" for links that open the app only
 #
+# SSH over remote access: from another computer whose app is paired with
+# this daemon, `ssh` reaches this one by its key (`aidaemon ssh-config` there
+# writes the hosts). Off unless you turn it on (Settings, or here); changes
+# apply at once, and turning a half off ends its sessions. Only paired
+# devices that may use a terminal get in.
+# [client_gateway.remote.ssh]
+# system = false            # through to this computer's own sshd (Remote Login on macOS)
+# sshd = "127.0.0.1:22"     # where it listens: a loopback address
+# terminals = false         # into your terminals (the app's), on the daemon's own SSH server
+#
 # E-ink access: lets an e-ink reader like a Kindle reach this daemon through
 # a bridge, end-to-end encrypted (the bridge sees only ciphertext). Off unless
 # you turn it on (Settings → Connections → E-ink access, or here). A reader

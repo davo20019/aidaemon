@@ -54,12 +54,14 @@ fn device_label(principal: &Principal) -> &str {
 
 /// Pipe `stream` to this computer's SSH server at `sshd` (a loopback
 /// address), for the device behind `endpoint` (hex) when it may use a
-/// shell. Ends with either side, or when the device is revoked.
+/// shell. Ends with either side, when the device is revoked, or when
+/// `until` completes (the owner turned SSH off).
 pub async fn tunnel<S>(
     gateway: Arc<ClientGateway>,
     endpoint: String,
     mut stream: S,
     sshd: std::net::SocketAddr,
+    until: impl std::future::Future<Output = ()> + Send,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -81,6 +83,9 @@ pub async fn tunnel<S>(
     tokio::select! {
         () = principal.revoked.cancelled() => {
             info!(device = device_label(&principal), "SSH connection ended: the device was revoked");
+        }
+        () = until => {
+            info!(device = device_label(&principal), "SSH connection ended: SSH was turned off");
         }
         piped = tokio::io::copy_bidirectional(&mut stream, &mut server) => {
             if let Err(error) = piped {
@@ -137,9 +142,16 @@ impl SshServer {
     }
 
     /// Serve one SSH connection on `stream` for the device behind
-    /// `endpoint` (hex), when it may use a shell and shells are on.
-    pub async fn serve<S>(&self, gateway: Arc<ClientGateway>, endpoint: String, stream: S)
-    where
+    /// `endpoint` (hex), when it may use a shell and shells are on. Ends
+    /// when the client leaves, the device is revoked, or `until` completes
+    /// (the owner turned the terminals off).
+    pub async fn serve<S>(
+        &self,
+        gateway: Arc<ClientGateway>,
+        endpoint: String,
+        stream: S,
+        until: impl std::future::Future<Output = ()> + Send,
+    ) where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let Some(desk) = gateway.shell_desk().filter(|desk| desk.enabled()) else {
@@ -182,6 +194,15 @@ impl SshServer {
                     .disconnect(
                         russh::Disconnect::ByApplication,
                         "This device was revoked".into(),
+                        String::new(),
+                    )
+                    .await;
+            }
+            () = until => {
+                let _ = handle
+                    .disconnect(
+                        russh::Disconnect::ByApplication,
+                        "SSH to the terminals was turned off".into(),
                         String::new(),
                     )
                     .await;

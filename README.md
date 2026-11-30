@@ -99,7 +99,7 @@ Your own terminals on the daemon's computer, tied to no conversation. On the app
 A terminal keeps running when you close the app, until it exits or you close it. On macOS and Linux it also survives a daemon restart (an update, a crash): a terminal host process holds the shells and the new daemon picks each one up, with what runs in it. Only a device that may control the daemon and answer every approval can use one. Each conversation also has its own shell, its details' **Terminal** tab, which the agent can read and types into only once you allow. Turn them all off with `[shells] enabled = false`; `max_shells` (16) caps how many run at once.
 
 #### SSH over remote access
-From another computer whose app is paired with your daemon, plain `ssh` reaches the daemon's computer over remote access: no open port, account or VPN. Turn it on on the daemon's computer and restart:
+From another computer whose app is paired with your daemon, plain `ssh` reaches the daemon's computer over remote access: no open port, account or VPN. Turn it on in the app (Settings, `client_gateway.remote.ssh`: turning a half on asks you to approve it) or in `config.toml` on the daemon's computer. It applies immediately with no restart, and turning a half off ends its open sessions:
 
 ```toml
 [client_gateway.remote.ssh]
