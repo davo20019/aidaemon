@@ -1489,6 +1489,7 @@ fn project_form(store: Store) -> View {
             .and_then(|p| p.path.clone())
             .unwrap_or_default(),
     );
+    let picking = signal(false);
     let (saving_label, folder_label) = if editing.is_some() {
         ("Save", "Make the folder and save")
     } else {
@@ -1513,9 +1514,52 @@ fn project_form(store: Store) -> View {
                 .w_full(),
         )
         .child(
-            ui::field("Folder, e.g. ~/projects/acme-site", path)
-                .label("Project folder on the daemon's computer")
-                .w_full(),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    ui::field("Folder, e.g. ~/projects/acme-site", path)
+                        .label("Project folder on the daemon's computer")
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
+                .child(when(crate::link::can_browse_project_folders(), move || {
+                    ui::btn("Browse…", ui::Variant::Outline, ui::Size::Sm, move || {
+                        if picking.get_untracked() {
+                            return;
+                        }
+                        picking.set(true);
+                        let current = path.get_untracked();
+                        spawn(async move {
+                            let mut dialog = nsh_core::file_dialog::OpenDialog::folders()
+                                .title("Choose project folder")
+                                .button_label("Choose folder");
+                            let current = std::path::Path::new(current.trim());
+                            if current.is_absolute() && current.is_dir() {
+                                dialog = dialog.directory(current);
+                            }
+                            match pick_paths(dialog).await {
+                                Ok(folders) => {
+                                    if let Some(folder) =
+                                        folders.and_then(|paths| paths.into_iter().next())
+                                    {
+                                        match folder.into_os_string().into_string() {
+                                            Ok(folder) => path.set(folder),
+                                            Err(_) => store
+                                                .say("This folder path cannot be entered as text."),
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    store.say(format!("Could not open the folder chooser: {error}"))
+                                }
+                            }
+                            picking.set(false);
+                        });
+                    })
+                    .disabled(move || picking.get())
+                })),
         )
         .child(
             text("Any folder: a site, a repository, designs. Leave it empty for none.")

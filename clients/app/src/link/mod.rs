@@ -89,6 +89,14 @@ pub fn signs_in_paired() -> bool {
     false
 }
 
+/// Whether a folder chosen on this desktop belongs to the daemon's filesystem.
+pub fn can_browse_project_folders() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return RUNS_DAEMON && native::can_browse_project_folders();
+    #[cfg(target_arch = "wasm32")]
+    false
+}
+
 /// The owner's side of pairing a phone from this computer (a QR code of the
 /// offer, approved here). Only the daemon's own computer offers it.
 pub mod owner_pairing {

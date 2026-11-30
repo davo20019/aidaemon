@@ -169,6 +169,20 @@ pub fn is_paired() -> bool {
     local::local_token().is_none() && local::is_paired()
 }
 
+pub fn can_browse_project_folders() -> bool {
+    idiom() == Idiom::Desktop
+        && CURRENT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|(url, auth)| {
+                matches!(auth, link::Auth::LocalToken(_))
+                    && reqwest::Url::parse(url).is_ok_and(|url| {
+                        matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                    })
+            })
+}
+
 /// Run the daemon on this computer: install it to start at login (no
 /// administrator rights), wait for its token, then connect.
 pub fn install_here(store: Store) {

@@ -38,6 +38,8 @@ Features compose these and layout primitives only. A missing look becomes a vari
 
 ## Motion (`src/ui/motion.rs`)
 
+The local desktop project form uses the standard button press motion for Browse. The system folder chooser owns opening, closing and focus, and choosing a folder updates the existing text field in place.
+
 Tokens: `FAST` 120 ms (hover and colour), `BASE` 180 ms (press, toggle), `ENTER` 260 ms (arriving rows, panels); press scale 0.97 (icon buttons 0.94). Reduced motion is the platform's: transitions take their end state.
 
 ### Motion inventory
