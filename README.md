@@ -72,7 +72,7 @@ The first time it opens, the app starts AIdaemon on this computer (now and at lo
 
 **Phone:** on Android, install `aidaemon-android.apk` from the [latest release](https://github.com/davo20019/aidaemon/releases/latest); on any phone, the web app works in the browser. In the desktop app, **Settings → Paired devices → Pair a phone** shows a QR code to scan.
 
-**On a server:** over SSH, run `aidaemon setup` to connect a model (now, or later; a model is optional), then `aidaemon service install` to keep it running. Run `aidaemon pair` for a QR code: your phone and laptop connect through the encrypted relay, with no tunnel or open port. (Run `aidaemon` with no config and it starts with no model, printing a link and a one-time code for the app on port 8788 every few minutes, for up to an hour or until a device is paired; reach it through SSH port forwarding and connect a model from the app.)
+**On a server:** over SSH, run `aidaemon setup` to connect a model (now, or later; a model is optional), then `aidaemon service install` to keep it running. Run `aidaemon pair` for a QR code: your phone and laptop connect through the encrypted relay, with no tunnel or open port. With the web app installed, `aidaemon` on first run prints a browser setup link and a one-time code on port 8788 every few minutes, for up to an hour or until a device is paired. Reach it through SSH port forwarding and connect a model from the app.
 
 <details>
 <summary>Self-hosted models: notes</summary>
