@@ -8,12 +8,13 @@ on:
   pull_request:
     branches: [master, "release/**"]
 
-# One run per pull request: a new push cancels the run in progress, so its
-# results come without waiting for the older commit's (a waiting run held
-# the newest push back ~20 minutes). Master keeps every run.
+# One run per pull request and per release branch: a new push cancels the
+# run in progress, so its results come without waiting for the older
+# commit's (a waiting run held the newest push back ~20 minutes). Master
+# keeps every run: tag-release.yml needs CI's result on each commit.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/master' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,13 +29,18 @@ permissions:
   contents: read
 
 jobs:
-  # Whether a pull request changes what the app is built from
-  # (scripts/ci-app-inputs.py): the app's jobs skip when it does not. The
-  # whole pull request against its base counts, not the last push, so a
-  # cancelled run never leaves an app change untested. Master runs them all.
+  # Whether this run changes what the app is built from
+  # (scripts/ci-app-inputs.py): the app's jobs skip when it does not. A pull
+  # request counts against its base, not its last push, and a push to a
+  # release branch against that branch's last commit whose CI passed, so a
+  # cancelled or failed run never leaves an app change untested. Master runs
+  # them all.
   changes:
     name: What changed
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # the branch's last passing CI run
     outputs:
       app: ${{ steps.app.outputs.app }}
     steps:
@@ -43,18 +49,33 @@ jobs:
           fetch-depth: 0
       - id: app
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then
-            echo "app=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          set -euo pipefail
+          all() { echo "$1: the app's jobs run."; echo "app=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$EVENT" = pull_request ]; then
+            base="$PR_BASE"; head="$PR_HEAD"
+          elif [ "$EVENT" = push ] && [ "$REF_NAME" != master ]; then
+            head="$GITHUB_SHA"
+            base=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --branch "$REF_NAME" --event push --status success --limit 1 \
+              --json headSha --jq '.[0].headSha // empty' || true)
+            [ -n "$base" ] || all "No passing CI run on $REF_NAME yet"
+            # A force push can leave that commit off the branch.
+            git merge-base --is-ancestor "$base" "$head" 2>/dev/null \
+              || all "Last passing commit $base is not behind this one"
+          else
+            all "$EVENT on $REF_NAME"
           fi
-          mapfile -t changed < <(git diff --name-only "$BASE...$HEAD")
-          if python3 scripts/ci-app-inputs.py --changed "${changed[@]}"; then
+          mapfile -t changed < <(git diff --name-only "$base...$head")
+          if [ "${#changed[@]}" -gt 0 ] && python3 scripts/ci-app-inputs.py --changed "${changed[@]}"; then
             echo "app=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No change to what the app is built from: its jobs skip."
+            echo "No change to what the app is built from since $base: its jobs skip."
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
 
