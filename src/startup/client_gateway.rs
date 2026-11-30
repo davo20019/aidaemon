@@ -49,6 +49,16 @@ pub(crate) fn with_installed_app(mut config: ClientGatewayConfig) -> ClientGatew
     config
 }
 
+/// Whether the configured web app has an entry page for browser setup.
+fn browser_setup_available(config: &ClientGatewayConfig) -> bool {
+    config
+        .app_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .is_some_and(|dir| std::path::Path::new(dir).join("index.html").is_file())
+}
+
 /// The local token, minting one when there is none that still works.
 pub(crate) fn local_token_or_mint(config: &ClientGatewayConfig) -> anyhow::Result<String> {
     if let Some(token) = aidaemon_client_gateway::token::local_token(config) {
@@ -1510,6 +1520,8 @@ pub async fn start(
             }),
         )
     };
+    let gateway_config = with_installed_app(config.client_gateway.clone());
+    let browser_setup = first_run && browser_setup_available(&gateway_config);
     let gateway = ClientGateway::start(GatewayDeps {
         files: files.clone(),
         turns: aidaemon_channels::turns::TurnDeps {
@@ -1538,7 +1550,7 @@ pub async fn start(
             system,
         }),
         log,
-        config: with_installed_app(config.client_gateway.clone()),
+        config: gateway_config,
         endpoints,
         token_file: aidaemon_client_gateway::token::token_file(&config.client_gateway),
         approvals: Some(confirm_tx),
@@ -1568,9 +1580,18 @@ pub async fn start(
         });
     }
     if first_run {
-        // The app on this computer signs in with the local token; a device
-        // elsewhere pairs with the code printed here.
+        // The app on this computer signs in with the local token.
         let _ = local_token_or_mint(&config.client_gateway);
+        eprintln!();
+        #[cfg(windows)]
+        eprintln!("  AIDaemon is running. On this computer: open aidaemon-app.exe.");
+        #[cfg(not(windows))]
+        eprintln!("  AIDaemon is running. On this computer: open the AIDaemon app.");
+        if !browser_setup {
+            eprintln!("  For terminal setup, run `aidaemon setup`.");
+        }
+    }
+    if browser_setup {
         let config_path = commands_config_path.clone();
         let codes = aidaemon_client_gateway::first_run::FirstRunCodes::daemon(
             // Done once the chat step is finished or skipped (or the note
@@ -1580,7 +1601,6 @@ pub async fn start(
             }),
             Arc::new(|offer, link| {
                 eprintln!();
-                eprintln!("  AIDaemon is running. On this computer: open the AIDaemon app.");
                 eprintln!("  From another device: open {link}");
                 eprintln!("  Code: {}  (valid 10 minutes, one device)", offer.code);
                 eprintln!();
@@ -1872,11 +1892,25 @@ fn devices_text(devices: &[aidaemon_client_protocol::DeviceInfo]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_hidden_history_message, outcome_words, run_outcome, session_ends, shown_output,
-        shown_result, snippet, tool_calls,
+        ClientGatewayConfig, browser_setup_available, is_hidden_history_message, outcome_words,
+        run_outcome, session_ends, shown_output, shown_result, snippet, tool_calls,
     };
     use aidaemon_tools::shown::CALL_OUTPUT_CHARS;
 
+    #[test]
+    fn browser_setup_requires_an_installed_web_app() {
+        assert!(!browser_setup_available(&ClientGatewayConfig::default()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = ClientGatewayConfig {
+            app_dir: Some(dir.path().to_str().unwrap().to_owned()),
+            ..Default::default()
+        };
+        assert!(!browser_setup_available(&config));
+
+        std::fs::write(dir.path().join("index.html"), "<!doctype html>").unwrap();
+        assert!(browser_setup_available(&config));
+    }
     /// A run the scheduler skipped reaches the app as `missed`, never as
     /// `failed`; a status this build does not know stays `unknown`.
     #[test]
