@@ -734,6 +734,19 @@ impl TurnEngine<'_> {
         let memory_persistence_allowed = learning_ctx.memory_persistence_allowed;
         let learning = Arc::new(std::sync::Mutex::new(learning_ctx));
         let verdict = Arc::new(TurnVerdict::default());
+        // A conversation set to a coding agent: no model runs, the owner's
+        // message goes to that agent as written.
+        let direct_agent =
+            if self.host.depth() == 0 && !internal_continuation && channel_ctx.in_run.is_none() {
+                crate::session_model::get(self.host.settings(), session_id)
+                    .await
+                    .agent
+            } else {
+                None
+            };
+        if direct_agent.is_some() {
+            verdict.direct_agent.store(true, Ordering::Relaxed);
+        }
         // Memory comes from the active plugin; a mandate worker gets none.
         let memory_turn = MemoryTurn {
             session_id: session_id.to_string(),
@@ -743,7 +756,10 @@ impl TurnEngine<'_> {
             user_text: user_text.to_string(),
             user_role,
             channel_ctx: channel_ctx.clone(),
-            memory_pipeline_allowed: memory_recall_allowed,
+            // A coding agent's turn has no model to read recalled memory:
+            // the agent gets the owner's message as written. What the turn
+            // may persist is unchanged.
+            memory_pipeline_allowed: memory_recall_allowed && direct_agent.is_none(),
             memory_persistence_allowed,
             mandate: self.mandate_execution().is_some(),
             depth: self.depth(),
@@ -1311,19 +1327,6 @@ impl TurnEngine<'_> {
                 sources = ?untrusted_instructions,
                 "Project instructions from outside the trusted roots: the turn starts tainted"
             );
-        }
-        // A conversation set to a coding agent: no model runs, the owner's
-        // message goes to that agent as written.
-        let direct_agent =
-            if self.host.depth() == 0 && !internal_continuation && channel_ctx.in_run.is_none() {
-                crate::session_model::get(self.host.settings(), session_id)
-                    .await
-                    .agent
-            } else {
-                None
-            };
-        if direct_agent.is_some() {
-            verdict.direct_agent.store(true, Ordering::Relaxed);
         }
         let starts_tainted = crate::untrusted::starts_tainted(&crate::untrusted::TaintFacts {
             user_role,

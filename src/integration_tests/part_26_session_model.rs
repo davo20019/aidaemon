@@ -201,6 +201,57 @@ async fn a_coding_agent_conversation_takes_the_message_with_no_model_call() {
     assert!(launched, "the message should go to codex as it is: {history:?}");
 }
 
+/// The owner's message to a coding agent is the owner's: its turn may be
+/// remembered (episodes, facts) though nothing plans it, and it skips memory
+/// recall, which no model would read.
+#[tokio::test]
+async fn a_coding_agent_conversation_turn_is_the_owners_to_remember() {
+    use aidaemon_runtime::session_model::{self, SessionModelSetting};
+    let provider = MockProvider::with_responses(vec![]);
+    let extra_tools = vec![
+        Arc::new(MockTool::new("cli_agent", "delegation tool", "Codex finished the change."))
+            as Arc<dyn crate::traits::Tool>,
+    ];
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(provider, extra_tools, None)
+        .await
+        .unwrap();
+    session_model::set(
+        harness.state.as_ref(),
+        "app:direct-memory",
+        &SessionModelSetting {
+            agent: Some("codex".into()),
+            ..SessionModelSetting::default()
+        },
+    )
+    .await
+    .unwrap();
+    harness
+        .agent
+        .handle_message(
+            "app:direct-memory",
+            "Rename the contact form's submit button to Send",
+            None,
+            UserRole::Owner,
+            ChannelContext::private("app"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let policies: Vec<String> = sqlx::query_scalar(
+        "SELECT json_extract(data, '$.access') FROM events
+         WHERE session_id = 'app:direct-memory' AND event_type = 'memory_policy_compiled'",
+    )
+    .fetch_all(&harness.state.pool())
+    .await
+    .unwrap();
+    assert!(!policies.is_empty(), "the turn compiles a memory policy");
+    assert!(
+        policies.iter().all(|access| access != "suppressed"),
+        "an owner's coding-agent turn may be remembered: {policies:?}"
+    );
+}
+
 /// A run that could not start is reported as the run said, never as a
 /// generic "I completed 1 action".
 #[tokio::test]

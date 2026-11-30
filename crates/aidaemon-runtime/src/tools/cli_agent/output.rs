@@ -595,3 +595,123 @@ pub(super) fn extract_jsonl_content(raw: &str) -> Option<String> {
     }
     last_content
 }
+
+/// How long a spilled report file is kept.
+const SPILLED_REPORT_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// How much of a failed run's raw output its result keeps: its end, where
+/// the cause is.
+const FAILED_OUTPUT_TAIL_CHARS: usize = 2_000;
+
+/// Where the whole text of reports too long for a result is kept: the
+/// owner's own cache directory, as peer worktrees are.
+fn spilled_reports_dir() -> std::path::PathBuf {
+    dirs::cache_dir()
+        .map(|cache| cache.join("aidaemon").join("cli-agent-reports"))
+        .unwrap_or_else(|| std::env::temp_dir().join("aidaemon-cli-agent-reports"))
+}
+
+/// Write `text` to `dir/<task_id>.md` (owner-only), first removing reports
+/// older than [`SPILLED_REPORT_TTL`]. The file's path, or `None` when it
+/// could not be written.
+fn spill_report(dir: &std::path::Path, task_id: &str, text: &str) -> Option<std::path::PathBuf> {
+    std::fs::create_dir_all(dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age > SPILLED_REPORT_TTL);
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    // A task id is the daemon's own short hex id; anything else is not a
+    // file name.
+    if task_id.is_empty()
+        || !task_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return None;
+    }
+    let path = dir.join(format!("{task_id}.md"));
+    std::fs::write(&path, text).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Some(path)
+}
+
+/// An agent's report bounded to `max_chars`. A longer one is kept whole in a
+/// file and its result keeps the start with where the whole is, so whoever
+/// reads the result (a lead, the owner) can read the rest instead of asking
+/// the agent to say it again.
+pub(super) fn bounded_report(text: &str, max_chars: usize, task_id: &str) -> String {
+    bounded_report_in(&spilled_reports_dir(), text, max_chars, task_id)
+}
+
+pub(super) fn bounded_report_in(
+    dir: &std::path::Path,
+    text: &str,
+    max_chars: usize,
+    task_id: &str,
+) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let Some(path) = spill_report(dir, task_id, text) else {
+        return truncate_with_note(text, max_chars);
+    };
+    let note = format!(
+        "\n... (truncated: the whole report, {total} characters, is in {})",
+        path.display()
+    );
+    let keep = max_chars.saturating_sub(note.chars().count());
+    let mut head: String = text.chars().take(keep).collect();
+    head.push_str(&note);
+    head
+}
+
+/// What a failed run's result keeps: its last message when it left one
+/// (bounded as a report), then the end of its raw output, never the whole
+/// event stream.
+pub(super) fn bounded_failure_output(
+    reported: Option<&str>,
+    raw: &str,
+    max_chars: usize,
+    task_id: &str,
+) -> String {
+    let tail_budget = FAILED_OUTPUT_TAIL_CHARS.min(max_chars / 2);
+    let total = raw.chars().count();
+    let tail: String = raw
+        .chars()
+        .skip(total.saturating_sub(tail_budget))
+        .collect();
+    let tail = if total > tail_budget {
+        format!(
+            "[... {} earlier characters of output omitted ...]\n{tail}",
+            total - tail_budget
+        )
+    } else {
+        tail
+    };
+    match reported.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => format!(
+            "Its last message:\n{}\n\nThe end of its output:\n{tail}",
+            bounded_report(text, max_chars.saturating_sub(tail_budget + 64), task_id)
+        ),
+        None => tail,
+    }
+}

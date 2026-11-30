@@ -1037,18 +1037,23 @@ pub async fn run_bootstrap(
             ctx.internal_continuation,
         )
         .await;
+    // The owner's message to the conversation's coding agent: a person
+    // wrote it, though nothing plans it.
+    let coding_agent_conversation = !ctx.internal_continuation
+        && resume_checkpoint.is_none()
+        && !agent.works_for_mandate()
+        && agent.depth() == 0
+        && crate::session_model::get(agent.settings(), session_id)
+            .await
+            .agent
+            .is_some();
     let planner_skip_reason = if ctx.internal_continuation {
         Some("internal_continuation_uses_parent_contract")
     } else if resume_checkpoint.is_some() {
         Some("runtime_resume_uses_parent_contract")
     } else if agent.works_for_mandate() {
         Some("mandate_cycle_uses_only_budgeted_main_loop_calls")
-    } else if agent.depth() == 0
-        && crate::session_model::get(agent.settings(), session_id)
-            .await
-            .agent
-            .is_some()
-    {
+    } else if coding_agent_conversation {
         // The message goes to the conversation's coding agent as it is:
         // nothing is planned and no model reads it first.
         Some("coding_agent_conversation_takes_the_message_as_is")
@@ -1368,9 +1373,11 @@ pub async fn run_bootstrap(
     {
         learning.opt_out();
     }
+    // Who wrote the turn, not whether it was planned: a coding agent's
+    // conversation skips the planner, yet its messages are the owner's.
     let memory_pipeline_policy = crate::turn::task_planning::compile_memory_pipeline_policy(
         &turn_context.completion_contract,
-        planner_skip_reason.is_none(),
+        planner_skip_reason.is_none() || coding_agent_conversation,
     );
     // Persistence and recall are separate: a turn no person wrote may recall
     // but never persist.
@@ -1423,6 +1430,8 @@ pub async fn run_bootstrap(
         && user_role.can_persist_owner_memory()
         && !non_owner_shared_context
         && memory_pipeline_allowed
+        // A coding agent's turn reads no history: nothing to wait for.
+        && !coding_agent_conversation
     {
         let compaction_model = llm_router
             .as_ref()

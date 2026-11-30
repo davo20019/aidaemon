@@ -514,9 +514,20 @@ pub(super) async fn watch_run(
             if completion.success
                 && let Some(reported) = agent_events.reported_text()
             {
-                let reported = truncate_with_note(&reported, max_output_for_log);
+                let reported = bounded_report(&reported, max_output_for_log, &call.task_id);
                 completion.persisted_output = reported.clone();
                 completion.response = Some(reported);
+            } else if !completion.success && !completion.authentication_failed {
+                // A failed run keeps its last message and the end of its
+                // output (where the cause is), not its whole event stream.
+                let bounded = bounded_failure_output(
+                    agent_events.reported_text().as_deref(),
+                    &display_text,
+                    max_output_for_log,
+                    &call.task_id,
+                );
+                completion.persisted_output = bounded.clone();
+                completion.error = Some(bounded);
             }
             completion
         };

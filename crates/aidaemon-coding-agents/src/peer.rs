@@ -286,6 +286,10 @@ pub trait PeerLauncher: Send + Sync {
     }
 }
 
+/// How long a model provider keeps a session's prompt cached (Anthropic's
+/// default: five minutes). A peer idle longer resumes uncached.
+const PROMPT_CACHE_WINDOW_SECS: u64 = 300;
+
 struct TreeInner {
     peers: Vec<PeerRecord>,
     tokens: HashMap<String, CancellationToken>,
@@ -299,6 +303,10 @@ struct TreeInner {
     /// its peers to read, while limits and the run's record count only its own.
     epoch_peers: usize,
     epoch_board: usize,
+    /// When each finished peer's last run ended. A resumed session re-sends
+    /// its whole history; once it has sat idle past the model's prompt-cache
+    /// window that history is billed uncached, so a lead weighs it.
+    ended_at: HashMap<String, std::time::Instant>,
 }
 
 /// A tree's state as kept across a host restart, for a later run of its
@@ -362,6 +370,7 @@ impl PeerTree {
                 next_seq: 1,
                 epoch_peers: 0,
                 epoch_board: 0,
+                ended_at: HashMap::new(),
             }),
         })
     }
@@ -442,6 +451,7 @@ impl PeerTree {
                 next_seq,
                 epoch_peers: 0,
                 epoch_board: 0,
+                ended_at: HashMap::new(),
             }),
         }))
     }
@@ -502,6 +512,18 @@ impl PeerTree {
             .unwrap_or_else(|e| e.into_inner())
             .peers
             .clone()
+    }
+
+    /// Seconds since each finished peer's last run ended, by peer id (peers
+    /// that ran in this process only).
+    pub fn idle_secs(&self) -> HashMap<String, u64> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ended_at
+            .iter()
+            .map(|(peer, at)| (peer.clone(), at.elapsed().as_secs()))
+            .collect()
     }
 
     /// Snapshot of one peer by ID.
@@ -582,6 +604,13 @@ impl PeerTree {
     /// Update a peer's state and metadata after launch or completion.
     pub fn update_peer(&self, peer_id: &str, update: PeerUpdate) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if update.state.is_terminal() {
+            inner
+                .ended_at
+                .insert(peer_id.to_string(), std::time::Instant::now());
+        } else {
+            inner.ended_at.remove(peer_id);
+        }
         if let Some(peer) = inner.peers.iter_mut().find(|p| p.peer_id == peer_id) {
             peer.state = update.state;
             if let Some(run_id) = update.run_id {
@@ -1000,7 +1029,24 @@ mod mcp_bridge {
 
         async fn handle_list_peers(&self) -> ServerToolResult {
             let available = self.launcher.available_agents().await;
-            let peers = self.tree.peers();
+            let idle = self.tree.idle_secs();
+            let peers: Vec<Value> = self
+                .tree
+                .peers()
+                .into_iter()
+                .map(|peer| {
+                    let idle_secs = idle.get(&peer.peer_id).copied();
+                    let mut value = serde_json::to_value(peer).unwrap_or(Value::Null);
+                    if let (Some(secs), Some(object)) = (idle_secs, value.as_object_mut()) {
+                        object.insert("idle_secs".into(), json!(secs));
+                        object.insert(
+                            "session_cache_cold".into(),
+                            json!(secs >= PROMPT_CACHE_WINDOW_SECS),
+                        );
+                    }
+                    value
+                })
+                .collect();
             ServerToolResult::json(&json!({
                 "self_peer_id": self.caller_peer_id,
                 "tree_id": self.tree.id(),
@@ -1573,7 +1619,7 @@ mod mcp_bridge {
                 },
                 ServerToolDef {
                     name: "message_peer".into(),
-                    description: "Send a message to a peer CLI. Set resume=true to follow up on a finished resumable peer session.".into(),
+                    description: "Send a message to a peer CLI. Set resume=true to follow up on a finished resumable peer session. Resuming re-sends that peer's whole session: worth it for a follow-up on its own work, but once list_peers shows it `session_cache_cold` (idle past the prompt-cache window) every token of it is billed again, so for a new or unrelated task delegate_cli a fresh peer and give it what it needs.".into(),
                     input_schema: json!({
                         "type": "object",
                         "properties": {
@@ -2117,6 +2163,18 @@ mod tests {
         assert!(record.contains("[2] lead -> lead (note)"), "{record}");
         assert!(record.contains("… [cut]"), "{record}");
         assert!(record.len() < 2_500, "{}", record.len());
+    }
+
+    /// A finished peer's idle time is kept, so a lead can see its session
+    /// would resume uncached; a running one has none.
+    #[test]
+    fn a_finished_peer_reports_how_long_it_has_been_idle() {
+        let tree = PeerTree::new("claude", "Lead", None, PeerLimits::default());
+        assert!(tree.idle_secs().is_empty());
+        ended(&tree, "peer-root", PeerState::Completed);
+        assert_eq!(tree.idle_secs().get("peer-root"), Some(&0));
+        ended(&tree, "peer-root", PeerState::Running);
+        assert!(tree.idle_secs().is_empty());
     }
 
     fn ended(tree: &PeerTree, peer_id: &str, state: PeerState) {

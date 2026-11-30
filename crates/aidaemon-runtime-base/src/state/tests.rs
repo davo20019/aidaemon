@@ -5653,3 +5653,63 @@ async fn sqlite_cache_mib_is_split_across_pooled_connections() {
     // 0 MiB: the 1 MiB floor.
     assert_eq!(cache_sizes(0).await, vec![-1024; 3]);
 }
+
+/// An agent reports its session's running cost; a resumed run's `usage`
+/// records only what that run added, and the session's total beside it.
+#[tokio::test]
+async fn a_resumed_cli_run_records_its_own_cost() {
+    use crate::state::types::DynamicCliAgentStore;
+    let (store, _db) = setup_test_store().await;
+    let usage = |cost: f64| format!(r#"{{"input_tokens":10,"output_tokens":5,"cost_usd":{cost}}}"#);
+    let cost_of = |id: i64| {
+        let pool = store.pool();
+        async move {
+            let data: String = sqlx::query_scalar(
+                "SELECT data FROM cli_agent_events WHERE invocation_id = ? AND kind = 'usage'",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&data).unwrap();
+            (
+                v["cost_usd"].as_f64().unwrap(),
+                v["session_cost_usd"].as_f64().unwrap(),
+            )
+        }
+    };
+    let first = store
+        .log_cli_agent_start(None, "app:s", "claude", "first", None)
+        .await
+        .unwrap();
+    store.set_cli_agent_session(first, "sess-a").await.unwrap();
+    store
+        .record_cli_agent_event(first, 1, "usage", &usage(4.0))
+        .await
+        .unwrap();
+    let resumed = store
+        .log_cli_agent_start(None, "app:s", "claude", "again", None)
+        .await
+        .unwrap();
+    store
+        .set_cli_agent_session(resumed, "sess-a")
+        .await
+        .unwrap();
+    store
+        .record_cli_agent_event(resumed, 1, "usage", &usage(7.5))
+        .await
+        .unwrap();
+    let other = store
+        .log_cli_agent_start(None, "app:s", "claude", "fresh", None)
+        .await
+        .unwrap();
+    store.set_cli_agent_session(other, "sess-b").await.unwrap();
+    store
+        .record_cli_agent_event(other, 1, "usage", &usage(2.0))
+        .await
+        .unwrap();
+
+    assert_eq!(cost_of(first).await, (4.0, 4.0));
+    assert_eq!(cost_of(resumed).await, (3.5, 7.5));
+    assert_eq!(cost_of(other).await, (2.0, 2.0));
+}

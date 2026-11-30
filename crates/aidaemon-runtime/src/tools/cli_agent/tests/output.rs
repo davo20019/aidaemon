@@ -369,3 +369,41 @@ fn extract_terminal_commands_covers_claude_codex_and_acp_events() {
         vec!["rm -rf ~/.aidaemon/aidaemon.db"]
     );
 }
+
+/// A report too long for a result is kept whole in a file; the result keeps
+/// its start and names the file, within the bound.
+#[test]
+fn a_long_report_spills_to_a_file_the_result_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let report: String = (1..=400)
+        .map(|n| format!("Finding {n}: detail.\n"))
+        .collect();
+    let result = bounded_report_in(dir.path(), &report, 1_000, "ab12cd34");
+    assert!(result.chars().count() <= 1_000, "{}", result.len());
+    assert!(result.starts_with("Finding 1: detail."));
+    let path = dir.path().join("ab12cd34.md");
+    assert!(result.contains(&path.display().to_string()), "{result}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), report);
+    // One that fits stays as it is, and writes nothing.
+    assert_eq!(
+        bounded_report_in(dir.path(), "Short.", 1_000, "ef56"),
+        "Short."
+    );
+    assert!(!dir.path().join("ef56.md").exists());
+}
+
+/// A failed run's result is its last message and the end of its output,
+/// not its whole event stream.
+#[test]
+fn a_failed_run_keeps_its_last_message_and_the_end_of_its_output() {
+    let stream: String = (0..5_000)
+        .map(|n| format!("{{\"type\":\"stream_event\",\"n\":{n}}}\n"))
+        .collect::<String>()
+        + "{\"error\":{\"message\":\"usage limit reached\"},\"type\":\"turn.failed\"}\n";
+    let result = bounded_failure_output(Some("All tests pass; committing."), &stream, 16_000, "x1");
+    assert!(result.len() < 5_000, "{}", result.len());
+    assert!(result.starts_with("Its last message:\nAll tests pass; committing."));
+    assert!(result.contains("usage limit reached"), "{result}");
+    let bare = bounded_failure_output(None, &stream, 16_000, "x2");
+    assert!(bare.contains("usage limit reached") && bare.len() < 3_000);
+}

@@ -182,6 +182,13 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
         kind: &str,
         data: &str,
     ) -> anyhow::Result<()> {
+        let per_run;
+        let data = if kind == "usage" {
+            per_run = self.usage_for_this_run(id, data).await?;
+            per_run.as_deref().unwrap_or(data)
+        } else {
+            data
+        };
         sqlx::query(
             "INSERT INTO cli_agent_events (invocation_id, seq, kind, data) VALUES (?, ?, ?, ?)",
         )
@@ -339,5 +346,54 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
+    }
+}
+
+impl SqliteStateStore {
+    /// A run's `usage` as that run's own. An agent that reports cost reports
+    /// its session's running total (Claude Code's `total_cost_usd` grows
+    /// across `--resume`; probed 2026-11-29), while its token counts are the
+    /// run's. A resumed run's cost is what the session's total grew by since
+    /// the session's previous run; the total is kept as `session_cost_usd`.
+    /// `None`: `data` stays as it is.
+    async fn usage_for_this_run(&self, id: i64, data: &str) -> anyhow::Result<Option<String>> {
+        let Ok(mut usage) = serde_json::from_str::<serde_json::Value>(data) else {
+            return Ok(None);
+        };
+        let Some(total) = usage.get("cost_usd").and_then(serde_json::Value::as_f64) else {
+            return Ok(None);
+        };
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT e.data
+             FROM cli_agent_invocations this
+             JOIN cli_agent_invocations i
+               ON i.agent_session_id = this.agent_session_id
+              AND i.agent_name = this.agent_name
+              AND i.id < this.id
+             JOIN cli_agent_events e ON e.invocation_id = i.id AND e.kind = 'usage'
+             WHERE this.id = ? AND this.agent_session_id IS NOT NULL
+             ORDER BY i.id DESC, e.id DESC
+             LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let previous_total = previous
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|prev| {
+                prev.get("session_cost_usd")
+                    .or_else(|| prev.get("cost_usd"))
+                    .and_then(serde_json::Value::as_f64)
+            });
+        let run_cost = match previous_total {
+            // A total that shrank is a new session under the same id.
+            Some(before) if before <= total => total - before,
+            _ => total,
+        };
+        if let Some(object) = usage.as_object_mut() {
+            object.insert("cost_usd".into(), serde_json::json!(run_cost));
+            object.insert("session_cost_usd".into(), serde_json::json!(total));
+        }
+        Ok(Some(usage.to_string()))
     }
 }
