@@ -25,7 +25,7 @@ use aidaemon_tools::backend::BackendKind;
 use aidaemon_tools::{ExecutionBackend, ExecutionRequest};
 use async_trait::async_trait;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
-use tracing::info;
+use tracing::{info, warn};
 
 use super::shared_files;
 use super::{CliAgentTool, CliWorkspaceMode, StatusUpdate, cli_agent_task_id, cli_run_id};
@@ -227,7 +227,26 @@ impl PeerCoordinator {
                     .is_some_and(|root| !root.state.is_terminal())
             });
             if lead_running && !continued_any && !continuity.fresh {
-                // Leave the running lead's tree as the conversation's.
+                // Leave the running lead's tree as the conversation's. The
+                // owner's new message also goes to that lead now, with its
+                // next coordination result: this run starts only once the
+                // lead ends, and the lead should not work that long without
+                // it.
+                if root_ctx.owner_watches
+                    && let Some(message) = root_ctx.lead_task.as_deref()
+                    && let Some(running) = kept.get(&continuity.lead)
+                {
+                    match running.post_owner_message(message) {
+                        Ok(posted) => info!(
+                            tree_id = %running.id(),
+                            seq = posted.seq,
+                            "The owner's message reached its conversation's running lead"
+                        ),
+                        Err(why) => {
+                            warn!(%why, "The owner's message could not reach the running lead")
+                        }
+                    }
+                }
             } else {
                 Self::keep_conversation_tree(&mut kept, continuity.lead, tree.clone());
             }

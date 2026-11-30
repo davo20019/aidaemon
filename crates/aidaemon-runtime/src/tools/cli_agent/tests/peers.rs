@@ -641,6 +641,22 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         continuity(false, "run-2"),
     );
     assert_ne!(queued.tree.id(), first.tree.id());
+    // Not the owner's message to the agent: the running lead hears nothing.
+    assert!(first.tree.take_owner_messages().is_empty());
+    // The owner's next message to the agent reaches the running lead now.
+    let mut owners = root("/w/a");
+    owners.owner_watches = true;
+    owners.lead_task = Some("Also read design.md".into());
+    let _ = coord.start_root_tree(
+        "bash-agent",
+        "Lead",
+        owners,
+        &[],
+        continuity(false, "run-3"),
+    );
+    let shown = first.tree.take_owner_messages();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].body, "Also read design.md");
     let mut binding = peer_mod::ActivePeerBinding {
         tree: queued.tree.clone(),
         peer_id: "peer-root".into(),
