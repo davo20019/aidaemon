@@ -562,9 +562,12 @@ jobs:
           name: aidaemon-android-aab
           path: aidaemon-android.aab
 
+  # Off until the app ships on iOS. To turn it back on, delete the `if: false`
+  # line; it then still waits for the IOS_* signing secrets.
   ios-app:
     name: iOS app (TestFlight)
     needs: [release]
+    if: false
     runs-on: macos-15
     env:
       IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
