@@ -721,7 +721,17 @@ fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View
         .child(group(store, "Needs you", needs))
         .child(super::terminals::sidebar_section(store))
         .child(group(store, "Pinned", pinned))
-        .child(sidebar_section_header("Projects", None))
+        // Its plus opens the new project form right here, as the
+        // Terminals header's opens a new terminal.
+        .child(sidebar_section_header(
+            "Projects",
+            Some(ui::icon_btn(
+                Glyph::Plus,
+                "New project",
+                ui::Size::Sm,
+                move || store.show_project_form(!store.project_form_open()),
+            )),
+        ))
         .child(when(
             move || store.project_form_open(),
             move || project_form(store),
@@ -731,31 +741,28 @@ fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View
             |id: &String| id.clone(),
             move |id, _| project_row(store, id.get_untracked(), Some(reorder)),
         )))
-        .child(
-            when(more, move || {
-                sidebar_row(
-                    || false,
-                    move || store.show_sidebar_view(SidebarView::Projects),
-                )
-                .min_h(px(ui::fit::compact_row()))
-                .accessibility_label("All projects")
-                .child(icon(Glyph::Grid).text_color(colors::FAINT))
-                .child(
-                    text("All projects")
-                        .flex_1()
-                        .text_size(px(ui::fit::body()))
-                        .text_color(colors::MUTED),
-                )
-                .child(
-                    text(move || total_projects.get().to_string())
-                        .tabular_nums()
-                        .text_size(px(ui::fit::meta()))
-                        .text_color(colors::FAINT),
-                )
-                .child(ui::icon_inline(Glyph::Chevron).text_color(colors::FAINT))
-            })
-            .otherwise(move || new_project_row(store)),
-        )
+        .child(when(more, move || {
+            sidebar_row(
+                || false,
+                move || store.show_sidebar_view(SidebarView::Projects),
+            )
+            .min_h(px(ui::fit::compact_row()))
+            .accessibility_label("All projects")
+            .child(icon(Glyph::Grid).text_color(colors::FAINT))
+            .child(
+                text("All projects")
+                    .flex_1()
+                    .text_size(px(ui::fit::body()))
+                    .text_color(colors::MUTED),
+            )
+            .child(
+                text(move || total_projects.get().to_string())
+                    .tabular_nums()
+                    .text_size(px(ui::fit::meta()))
+                    .text_color(colors::FAINT),
+            )
+            .child(ui::icon_inline(Glyph::Chevron).text_color(colors::FAINT))
+        }))
         // Their heading, with which ones are listed as one filter: where
         // they came from (when from more than one place) and the archived
         // (when there are any).

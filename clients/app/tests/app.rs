@@ -1558,6 +1558,16 @@ fn projects_can_be_pinned_dragged_into_order_and_deleted() -> Result<(), String>
     app.wait_for("Acme site")?;
     app.wait_for("All projects")?;
     assert!(!app.screen().shows("Echo blog"));
+    // The Projects heading's plus opens the new project form right there,
+    // and pressed again puts it away.
+    app.press("label:New project")?;
+    app.wait_for("Project name")?;
+    app.press("label:New project")?;
+    app.wait_until(
+        "the form put away",
+        std::time::Duration::from_secs(5),
+        |s| !s.shows("Project name"),
+    )?;
     // Pinned from the list of every project, it is first there and on Home.
     app.press("All projects")?;
     app.wait_for("Echo blog")?;
