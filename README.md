@@ -6,11 +6,11 @@
 
 [Website](https://aidaemon.ai/) · [Documentation](https://docs.aidaemon.ai/) · [Download](https://github.com/davo20019/aidaemon/releases/latest) · [Discord](https://discord.gg/JCCPtEEy) · [𝕏](https://x.com/aidaemon_ai)
 
-**Your computer, from anywhere: an AI agent, a team of coding agents, and your terminals, on your phone, browser or Kindle.**
+**Your computer, from anywhere: an assistant, a team of coding agents, and your terminals, on your phone, browser or Kindle.**
 
 AIdaemon runs on your computer. Pair your phone by scanning a QR code: no tunnel, port forwarding, VPN or account. Then use it three ways.
 
-- **Ask it.** It's an AI agent with your accounts (this part needs an AI model; connect one when you first ask). It plans trips, cleans up folders, watches prices, writes a morning brief, fixes bugs. It looks things up, runs programs, uses a real browser, remembers what matters to you, and asks before it sends, posts, deletes or spends anything.
+- **Ask it.** It's an assistant with your accounts (this part needs an AI model; connect one when you first ask). It plans trips, cleans up folders, watches prices, writes a morning brief, fixes bugs. It looks things up, runs programs, uses a real browser, remembers what matters to you, and asks before it sends, posts, deletes or spends anything.
 - **Run your coding agents.** Claude Code, Codex, Gemini CLI and the rest work as a team: they hand work to each other in separate git worktrees and review each other, and Codex pauses when its plan runs out of usage. Point a conversation straight at one agent and your messages go to it with no AIdaemon model call in between.
 - **Open a terminal.** Start a shell or a coding agent in a folder on your computer from your phone, pick it up on your laptop, check on it from a Kindle. It's the same session on every screen.
 
@@ -18,12 +18,12 @@ Use it in the AIdaemon app on your Mac, Windows or Linux computer, phone or brow
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/readme/chat-dark.png">
-  <img alt="The AIdaemon desktop app: a conversation where the agent planned a long weekend in Lisbon, with flights, hotel and a day-by-day plan in a table" src=".github/readme/chat-light.png">
+  <img alt="The AIdaemon desktop app: a conversation where the assistant planned a long weekend in Lisbon, with flights, hotel and a day-by-day plan in a table" src=".github/readme/chat-light.png">
 </picture>
 
 ## Not only for developers
 
-Most AI agents live in a terminal. AIdaemon has an app anyone can use: install it and open a terminal or one of your coding agents right away. To ask AIdaemon itself, connect the AI you already pay for (a ChatGPT plan works, no API key needed). The same agent then follows you to your phone.
+Most AI agents live in a terminal. AIdaemon has an app anyone can use: install it and open a terminal or one of your coding agents right away. To ask AIdaemon itself, connect the AI you already pay for (a ChatGPT plan works, no API key needed). The same assistant then follows you to your phone.
 
 <img alt="AIdaemon on a phone: the conversation list, a morning brief, and an approval card asking before it sends an email" src=".github/readme/phone.png">
 

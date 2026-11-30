@@ -2,7 +2,7 @@
 name = "aidaemon"
 version = "0.27.0"
 edition = "2024"
-description = "Your computer from anywhere: an AI agent, a team of coding agents (Claude Code, Codex, Gemini CLI, ...) and your terminals, reachable from the desktop, phone and web app, an e-ink reader, or Telegram, Slack and Discord; it asks before risky actions"
+description = "Your computer from anywhere: an assistant, a team of coding agents (Claude Code, Codex, Gemini CLI, ...) and your terminals, reachable from the desktop, phone and web app, an e-ink reader, or Telegram, Slack and Discord; it asks before risky actions"
 license = "MIT"
 repository = "https://github.com/davo20019/aidaemon"
 homepage = "https://aidaemon.ai/"
