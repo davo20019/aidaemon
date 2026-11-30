@@ -1502,7 +1502,9 @@ pub async fn start(
         events: system.events.clone(),
         model: system.llm.watch_model_connected(),
     };
-    let first_run = crate::setup::progress::load(&commands.config_path).is_some();
+    let setup_progress = crate::setup::progress::load(&commands.config_path);
+    let first_run = setup_progress.is_some();
+    let setup_pending = setup_progress.is_some_and(|progress| !progress.channel_done);
     let commands_config_path = commands.config_path.clone();
     let model_setup = {
         let reload = deps.command_context();
@@ -1521,7 +1523,7 @@ pub async fn start(
         )
     };
     let gateway_config = with_installed_app(config.client_gateway.clone());
-    let browser_setup = first_run && browser_setup_available(&gateway_config);
+    let browser_setup = setup_pending && browser_setup_available(&gateway_config);
     let gateway = ClientGateway::start(GatewayDeps {
         files: files.clone(),
         turns: aidaemon_channels::turns::TurnDeps {
@@ -1582,6 +1584,8 @@ pub async fn start(
     if first_run {
         // The app on this computer signs in with the local token.
         let _ = local_token_or_mint(&config.client_gateway);
+    }
+    if setup_pending {
         eprintln!();
         #[cfg(windows)]
         eprintln!("  AIDaemon is running. On this computer: open aidaemon-app.exe.");
