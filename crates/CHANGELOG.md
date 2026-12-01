@@ -12,6 +12,12 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-11-30
+
+### Changed
+
+- `aidaemon-coding-agents`: `AcpAgent::antigravity()` declares `Delegation::Allowed` on its own sign-in (was `WhileWatched`, with a sign-in note), following Google's updated Antigravity terms.
+
 ## [0.27.1] - 2026-11-30
 
 ### Added

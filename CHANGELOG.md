@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-11-30
+
+### Changed
+
+- **Antigravity CLI takes handed work on its own sign-in, anywhere.** Google's Antigravity terms (section 6) now allow running `agy` behind another app's interface over the Agent Client Protocol and calling it as a tool or subagent from another harness. AIdaemon and other coding agents may hand it work on your own Antigravity sign-in in the background too, not only in a Code session you watch, and the warning about Google's terms is gone. A Gemini API key remains an option.
+
 ## [0.27.1] - 2026-11-30
 
 ### Added
