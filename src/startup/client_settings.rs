@@ -2092,7 +2092,7 @@ allowed_user_ids = [1]
         assert_eq!(agy.sign_ins, vec![AgentSignIn::GeminiApiKey]);
         assert_eq!(agy.sign_in, AgentSignIn::Own);
         assert!(!agy.sign_in_key_saved);
-        assert!(agy.sign_in_note.is_some());
+        assert!(agy.sign_in_note.is_none());
         let gemini = agents
             .iter()
             .find(|a| a.name == "synthetic-sign-in-gemini")
