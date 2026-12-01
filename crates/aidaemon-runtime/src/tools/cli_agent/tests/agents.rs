@@ -186,15 +186,14 @@ async fn test_run_without_tool_and_no_agents_errors() {
 // Enriched prompt test
 // -----------------------------------------------------------------------
 
-/// Antigravity on its own (consumer) sign-in: Google's terms may not allow
-/// another agent to hand it work. The automatic pick passes it over and the
-/// daemon's own delegation is refused before launch; an agent in a Code
-/// session the owner watches may hand it work, with Google's word for them;
-/// the owner's own prompts (`direct_agent`) always reach it.
+/// Antigravity on its own sign-in: Google's terms allow another harness to
+/// hand it work over ACP, so the automatic pick takes it and the daemon's own
+/// delegation, a watched session and the owner's own prompts all reach it,
+/// with no warning.
 /// An `agy` executable of its own, so the test needs none installed.
 #[cfg(unix)]
 #[tokio::test]
-async fn agy_on_its_own_sign_in_is_handed_work_only_while_the_owner_watches() {
+async fn agy_on_its_own_sign_in_is_handed_work_anywhere() {
     use std::os::unix::fs::PermissionsExt;
     let (tool, _db) = setup_bash_tool().await;
     let bin = tempfile::tempdir().unwrap();
@@ -212,9 +211,9 @@ async fn agy_on_its_own_sign_in_is_handed_work_only_while_the_owner_watches() {
             is_dynamic: false,
         },
     );
-    // Ranked above an unknown agent, yet passed over.
+    // Ranked above an unknown agent, and picked.
     assert!(CliAgentTool::tool_priority("agy") < CliAgentTool::tool_priority("bash-agent"));
-    assert_eq!(tool.default_tool_name().as_deref(), Some("bash-agent"));
+    assert_eq!(tool.default_tool_name().as_deref(), Some("agy"));
 
     let prepare = |direct_agent: bool, owner_watches: bool| {
         let tool = &tool;
@@ -249,14 +248,14 @@ async fn agy_on_its_own_sign_in_is_handed_work_only_while_the_owner_watches() {
             .unwrap()
         }
     };
-    let Err(message) = prepare(false, false).await else {
-        panic!("the daemon's own delegation must not reach agy on its own sign-in");
-    };
-    assert!(message.contains("can't be handed work"), "{message}");
+    let background = prepare(false, false)
+        .await
+        .expect("the daemon's own delegation reaches it");
+    assert!(background.delegation_note.is_none());
     let watched = prepare(false, true)
         .await
         .expect("an agent the owner watches may hand it work");
-    assert!(watched.delegation_note.is_some());
+    assert!(watched.delegation_note.is_none());
     let direct = prepare(true, false)
         .await
         .expect("the owner's own prompts reach it");

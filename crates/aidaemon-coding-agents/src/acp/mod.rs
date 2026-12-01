@@ -65,18 +65,6 @@ pub struct AcpAgent {
     per_provider_sign_ins: bool,
 }
 
-/// Google's Antigravity FAQ and Terms (section 6): wrapping `agy` in a
-/// third-party agent on a consumer sign-in is not supported and risks
-/// suspension; a Gemini API key is the supported path. Whether an agent the
-/// owner watches may hand it work is unsettled, so that alone is allowed,
-/// with this word each time.
-const AGY_OWN_SIGN_IN: crate::SignInNote = crate::SignInNote {
-    text: "Google's terms may not allow other AI agents to hand it work on its own sign-in: \
-           AIdaemon never does in the background, and agents in a Code session you watch do so \
-           at your account's risk. A Gemini API key avoids that.",
-    link: "https://antigravity.google/docs/faq",
-};
-
 /// OpenCode signs in to each model provider on its own. A subscription
 /// plan's OAuth sign-in (a Claude plan's terms bar other tools from using
 /// it) is turned off when another agent hands it work.
@@ -127,7 +115,10 @@ impl AcpAgent {
             supports_gemini_key: true,
             gemini_key_folder: Some(AGY_KEY_FOLDER),
             default_sign_in: crate::SignInMethod::Own,
-            own_delegation: crate::Delegation::WhileWatched(AGY_OWN_SIGN_IN),
+            // Google's Antigravity Additional Terms (section 6) allow running
+            // `agy` behind another app's interface over ACP and calling it
+            // as a tool or subagent from another harness, on its own sign-in.
+            own_delegation: crate::Delegation::Allowed,
             ..Self::custom("Antigravity CLI", "agy", &["acp"])
         }
     }
@@ -484,26 +475,20 @@ mod tests {
     }
 
     /// Delegation follows each maker's terms: Antigravity takes work an
-    /// agent hands it on its own (consumer) sign-in only while the owner
-    /// watches, and anywhere on a key;
+    /// agent hands it on its own sign-in or a key;
     /// Claude Code and Codex take it on theirs with a warning; an agent the
     /// owner added takes it.
     #[test]
     fn delegation_follows_each_makers_terms_by_sign_in() {
         use crate::{CodingAgent as _, Delegation, SignInMethod};
         let agy = AcpAgent::antigravity();
-        // Only in a session the owner watches.
-        assert!(matches!(
-            agy.delegation(SignInMethod::Own),
-            Delegation::WhileWatched(_)
-        ));
-        assert!(agy.delegation(SignInMethod::Own).permits(true));
-        assert!(!agy.delegation(SignInMethod::Own).permits(false));
+        assert_eq!(agy.delegation(SignInMethod::Own), Delegation::Allowed);
+        assert!(agy.delegation(SignInMethod::Own).permits(false));
         assert_eq!(
             agy.delegation(SignInMethod::GeminiApiKey),
             Delegation::Allowed
         );
-        assert_eq!(agy.sign_in_note(), agy.delegation(SignInMethod::Own).note());
+        assert_eq!(agy.sign_in_note(), None);
         assert_eq!(
             AcpAgent::gemini().delegation(SignInMethod::Own),
             Delegation::Allowed
@@ -567,7 +552,7 @@ mod tests {
         let agent = AcpAgent::antigravity();
         assert_eq!(agent.sign_ins(), [crate::SignInMethod::GeminiApiKey]);
         assert_eq!(agent.default_sign_in(), crate::SignInMethod::Own);
-        assert!(agent.sign_in_note().is_some());
+        assert!(agent.sign_in_note().is_none());
         // Its own sign-in adds nothing.
         assert_eq!(
             agent.signed_in(&crate::SignIn::Own).unwrap(),
