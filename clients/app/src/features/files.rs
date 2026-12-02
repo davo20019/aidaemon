@@ -220,6 +220,10 @@ fn crumbs(
                         .flex_1()
                         .min_w(px(0.0))
                         .flex_row()
+                        // A single line of text keeps its width: a long
+                        // branch name is cut here, not drawn under the
+                        // switch beside it.
+                        .overflow_hidden()
                         .child(dynamic(move || {
                             let branch = store.folder().ready().and_then(|d| d.branch.clone());
                             // Named, so the code chip reads as the git
@@ -242,11 +246,11 @@ fn crumbs(
                 )
                 // A switch, not a button whose words flip: it says which
                 // files it adds (the ones .gitignore hides) and shows its state.
-                .child(ui::toggle(
+                .child(view().flex_shrink(0.0).child(ui::toggle(
                     "Git-ignored",
                     move || ignored.get(),
                     move |next| ignored.set(next),
-                ))
+                )))
                 .child(ui::icon_btn(Glyph::Retry, "Refresh", Size::Sm, move || {
                     store.list_project_files(&id, &folder.get_untracked(), ignored.get_untracked())
                 })),
