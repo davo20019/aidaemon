@@ -983,6 +983,27 @@ impl CliAgentTool {
                                 .ok()
                                 .flatten()
                                 .unwrap_or_else(|| target.to_string());
+                            // A latest run that ended without keeping its
+                            // agent's session (it failed before the agent
+                            // started) can't be gone on from; the run the
+                            // owner addressed can, when its session is kept.
+                            let kept = |run: &Option<aidaemon_tools::services::CliAgentRun>| {
+                                run.as_ref().is_some_and(|run| {
+                                    run.keeps_session && run.agent_session.is_some()
+                                })
+                            };
+                            let latest_run = if latest_run != target
+                                && let Ok(latest) = self.state.cli_agent_run(&latest_run).await
+                                && latest.as_ref().is_some_and(|run| run.success.is_some())
+                                && !kept(&latest)
+                                && let Ok(addressed) = self.state.cli_agent_run(target).await
+                                && kept(&addressed)
+                            {
+                                info!(%session_id, skipped = %latest_run, run = %target, "A follow-up goes on from the run it addressed: the thread's latest kept no session");
+                                target.to_string()
+                            } else {
+                                latest_run
+                            };
                             match self.earlier_run(&latest_run, &session_id).await {
                                 Ok(earlier) => {
                                     args.tool = Some(earlier.agent);
