@@ -771,6 +771,7 @@ impl ClientHost for Host {
                     .into(),
                 truncated: false,
                 commits: Vec::new(),
+                worktree: None,
             }],
         })
     }

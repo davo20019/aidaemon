@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 68;
+pub const PROTOCOL_MINOR: u16 = 69;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -297,6 +297,12 @@ pub enum Command {
         /// explicitly picks `"New <Agent>"` in the composer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh_agent_session: bool,
+        /// The branch a new coding-agent conversation's own worktree starts
+        /// from (protocol 1.69): another conversation's (`list_branches`),
+        /// to build on its work; absent: the checkout's `HEAD`. Ignored when
+        /// continuing a session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_from: Option<String>,
     },
     /// Stop everything the session has running (`/cancel all`).
     StopTurn { session_id: String },
@@ -521,6 +527,22 @@ pub enum Command {
         root: String,
         path: String,
     },
+    /// Merge the branch of a conversation's own worktree (`root`, a
+    /// repository of `get_changes` with `worktree`) into the branch its
+    /// checkout has out (protocol 1.69). Uncommitted work in the worktree
+    /// is committed to its branch first. A merge that conflicts is undone
+    /// and refused, with the files. Answers with `changes`, as they are
+    /// after.
+    MergeWorktree { session_id: String, root: String },
+    /// Take a conversation's worktree branch into its checkout (protocol
+    /// 1.69): its uncommitted work committed, the worktree removed, and
+    /// the checkout switched to the branch, where the conversation goes on
+    /// working. Refused while the checkout has uncommitted changes.
+    /// Answers with `changes`.
+    CheckOutWorktree { session_id: String, root: String },
+    /// The branches of a project's repository (protocol 1.69), for a new
+    /// conversation's `send_message` `start_from`. Answers with `branches`.
+    ListBranches { project_id: String },
     /// One folder of a project's files (protocol 1.32), read-only: what is
     /// in it, folders first. `path` is relative to the project's folder,
     /// `/`-separated; absent or empty: the folder itself. Files git ignores
@@ -1207,6 +1229,12 @@ pub enum CommandResult {
     Changes {
         changes: SessionChanges,
     },
+    /// `list_branches` (protocol 1.69): the repository's local branches,
+    /// the checked-out one first.
+    Branches {
+        project_id: String,
+        branches: Vec<BranchInfo>,
+    },
     /// `list_project_files` (protocol 1.32).
     ProjectDir {
         dir: ProjectDir,
@@ -1571,6 +1599,39 @@ pub struct RepoChanges {
     /// is no longer among `files`, and shows here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<RepoCommit>,
+    /// `root` is the conversation's own git worktree, on a branch of its
+    /// own (protocol 1.69): where its coding agent works instead of the
+    /// checkout it was made from. `merge_worktree` and `check_out_worktree`
+    /// act on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeOf>,
+}
+
+/// A branch of a project's repository (protocol 1.69).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct BranchInfo {
+    pub name: String,
+    /// The one the checkout has out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub current: bool,
+    /// The conversation whose own worktree branch it is, by session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// The checkout a conversation's worktree belongs to (protocol 1.69).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct WorktreeOf {
+    /// The checkout's top directory, as an absolute path.
+    pub checkout: String,
+    /// The branch checked out there, which a merge goes into; `None` on a
+    /// detached `HEAD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_branch: Option<String>,
+    /// Everything the worktree's branch changed is in the checkout already
+    /// (merged, squashed or fast-forwarded).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
 }
 
 /// A commit in a repository the session worked in (protocol 1.60). Who

@@ -948,6 +948,38 @@ impl ClientHost for DaemonClientHost {
         super::client_changes::revert_file(&self.system.pool, session_id, root, path).await
     }
 
+    async fn merge_worktree(
+        &self,
+        session_id: &str,
+        root: &str,
+    ) -> Result<aidaemon_client_protocol::SessionChanges, String> {
+        super::client_changes::merge_worktree(&self.system.pool, session_id, root).await
+    }
+
+    async fn check_out_worktree(
+        &self,
+        session_id: &str,
+        root: &str,
+    ) -> Result<aidaemon_client_protocol::SessionChanges, String> {
+        super::client_changes::check_out_worktree(&self.system.pool, session_id, root).await
+    }
+
+    async fn branches(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<aidaemon_client_protocol::BranchInfo>, String> {
+        super::client_changes::branches(&self.system.pool, project_id).await
+    }
+
+    async fn set_session_start(&self, session_id: &str, branch: &str) -> Result<(), String> {
+        let mut setting =
+            aidaemon_runtime::session_model::get(self.state.as_ref(), session_id).await;
+        setting.start_from = Some(branch.to_string());
+        aidaemon_runtime::session_model::set(self.state.as_ref(), session_id, &setting)
+            .await
+            .map_err(|error| format!("Could not save where the conversation starts from: {error}"))
+    }
+
     fn is_secret_path(&self, path: &std::path::Path) -> bool {
         // The daemon's own config and env files too, as the file tools
         // judge them.

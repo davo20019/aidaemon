@@ -236,6 +236,7 @@ impl ClientHost for Host {
                 patch: String::new(),
                 truncated: false,
                 commits: Vec::new(),
+                worktree: None,
             }],
         })
     }
@@ -466,6 +467,7 @@ fn send(text: &str) -> Command {
         effort: None,
         in_run: None,
         fresh_agent_session: false,
+        start_from: None,
     }
 }
 
@@ -842,6 +844,7 @@ async fn http_mode_runs_a_turn_and_long_polls_its_events() {
                     effort: None,
                     in_run: None,
                     fresh_agent_session: false,
+                    start_from: None,
                 },
             ),
         )
@@ -2696,6 +2699,7 @@ async fn a_view_action_reaches_only_the_capable_sender() {
                     effort: None,
                     in_run: None,
                     fresh_agent_session: false,
+                    start_from: None,
                 },
             ),
         )
@@ -2871,6 +2875,7 @@ async fn a_marked_up_picture_tells_the_agent_where_the_unmarked_one_is() {
                     effort: None,
                     in_run: None,
                     fresh_agent_session: false,
+                    start_from: None,
                 },
             ),
         )
@@ -2980,6 +2985,7 @@ async fn an_uploaded_picture_goes_to_the_agent_and_back_to_clients() {
                     effort: None,
                     in_run: None,
                     fresh_agent_session: false,
+                    start_from: None,
                 },
             ),
         )
@@ -3042,6 +3048,7 @@ async fn an_uploaded_picture_goes_to_the_agent_and_back_to_clients() {
                     effort: None,
                     in_run: None,
                     fresh_agent_session: false,
+                    start_from: None,
                 },
             ),
         )
@@ -3130,6 +3137,7 @@ async fn only_app_conversations_take_a_model() {
                     effort: Some(Effort::High),
                     in_run: None,
                     fresh_agent_session: false,
+                    start_from: None,
                 },
             ),
         )
@@ -4621,6 +4629,7 @@ fn send_to(
         effort: None,
         in_run: None,
         fresh_agent_session: false,
+        start_from: None,
     }
 }
 

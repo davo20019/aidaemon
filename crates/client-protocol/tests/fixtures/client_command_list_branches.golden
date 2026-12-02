@@ -1,0 +1,8 @@
+{
+  "command": {
+    "project_id": "project-acme",
+    "type": "list_branches"
+  },
+  "request_id": "5d0c2b1e-006b",
+  "type": "command"
+}

@@ -287,6 +287,9 @@ fn command_name(command: &Command) -> &'static str {
         Command::ArchiveSession { .. } => "archive_session",
         Command::DeleteSession { .. } => "delete_session",
         Command::RevertFile { .. } => "revert_file",
+        Command::MergeWorktree { .. } => "merge_worktree",
+        Command::CheckOutWorktree { .. } => "check_out_worktree",
+        Command::ListBranches { .. } => "list_branches",
         Command::ListProjectFiles { .. } => "list_project_files",
         Command::ReadProjectFile { .. } => "read_project_file",
         Command::ListQueued { .. } => "list_queued",
@@ -353,6 +356,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::Setup { .. } => "setup",
         CommandResult::ModelSetup { .. } => "model_setup",
         CommandResult::Changes { .. } => "changes",
+        CommandResult::Branches { .. } => "branches",
         CommandResult::ProjectDir { .. } => "project_dir",
         CommandResult::ProjectFile { .. } => "project_file",
         CommandResult::Projects { .. } => "projects",
@@ -422,6 +426,7 @@ fn client_samples() -> Vec<ClientFrame> {
                 effort: Some(Effort::High),
                 in_run: None,
                 fresh_agent_session: false,
+                start_from: None,
             },
         ),
         command(
@@ -687,6 +692,26 @@ fn client_samples() -> Vec<ClientFrame> {
                 session_id: "app:6c1f".into(),
                 root: "/home/synthetic/acme-site".into(),
                 path: "src/contact.rs".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-0069",
+            Command::MergeWorktree {
+                session_id: "app:6c1f".into(),
+                root: "/home/synthetic/.cache/aidaemon/peer-worktrees/conv/5a8e1c-3adec2".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-006a",
+            Command::CheckOutWorktree {
+                session_id: "app:6c1f".into(),
+                root: "/home/synthetic/.cache/aidaemon/peer-worktrees/conv/5a8e1c-3adec2".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-006b",
+            Command::ListBranches {
+                project_id: "project-acme".into(),
             },
         ),
         command(
@@ -1677,8 +1702,28 @@ fn server_samples() -> Vec<ServerFrame> {
                         patch: "diff --git a/src/form.rs b/src/form.rs\n+fn form() {}\n".into(),
                         at_ms: 1_700_000_000_000,
                     }],
+                    worktree: Some(WorktreeOf {
+                        checkout: "/home/synthetic/acme".into(),
+                        checkout_branch: Some("main".into()),
+                        merged: false,
+                    }),
                 }],
             },
+        }),
+        ack(CommandResult::Branches {
+            project_id: "project-acme".into(),
+            branches: vec![
+                BranchInfo {
+                    name: "main".into(),
+                    current: true,
+                    session_id: None,
+                },
+                BranchInfo {
+                    name: "aidaemon/peer-conv-5a8e1c-3adec2".into(),
+                    current: false,
+                    session_id: Some("app:6c1f".into()),
+                },
+            ],
         }),
         ack(CommandResult::Run {
             run: RunDetail {

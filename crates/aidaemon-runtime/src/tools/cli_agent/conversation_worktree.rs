@@ -72,6 +72,20 @@ pub(super) fn rebase(path: &str, from: &str, to: &str) -> String {
     }
 }
 
+/// The start of the branch names of conversation `session_id`'s own
+/// worktrees (`aidaemon/peer-conv-<tag>-`), for a reader of its changes;
+/// `None` for an id with nothing to name one by.
+pub fn conversation_branch_prefix(session_id: &str) -> Option<String> {
+    let tag = conversation_tag(session_id);
+    (!tag.is_empty()).then(|| format!("aidaemon/peer-{CONVERSATION_TREE}-{tag}-"))
+}
+
+/// Whether `branch` is one of a conversation's own worktrees (a name this
+/// module writes: a machine format).
+pub fn is_conversation_branch(branch: &str) -> bool {
+    branch.starts_with(&format!("aidaemon/peer-{CONVERSATION_TREE}-"))
+}
+
 /// The part of a session id that names its worktree: its letters and digits,
 /// the last twelve (an app session id ends in a random hex id).
 pub(super) fn conversation_tag(session_id: &str) -> String {
@@ -151,7 +165,7 @@ impl CliAgentTool {
             return None;
         }
         // Machine format: the branch names `provision_peer_worktree` writes.
-        let prefix = format!("aidaemon/peer-{CONVERSATION_TREE}-{tag}-");
+        let prefix = conversation_branch_prefix(session_id)?;
         let kept = peers::git_cmd(
             backend,
             &git_root,
@@ -178,7 +192,20 @@ impl CliAgentTool {
         {
             return None;
         }
-        match peers::provision_peer_worktree(backend, &git_root, CONVERSATION_TREE, &tag).await {
+        // A conversation started to build on another's work starts from
+        // that conversation's branch.
+        let start_from = crate::session_model::get(self.state.as_ref(), session_id)
+            .await
+            .start_from;
+        match peers::provision_peer_worktree_from(
+            backend,
+            &git_root,
+            CONVERSATION_TREE,
+            &tag,
+            start_from.as_deref(),
+        )
+        .await
+        {
             Ok(worktree) => {
                 info!(%session_id, branch = %worktree.branch, "A conversation works in its own worktree");
                 copy_included(backend, &git_root, &worktree.path).await;

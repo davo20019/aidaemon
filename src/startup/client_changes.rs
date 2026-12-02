@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use aidaemon_client_protocol::{
-    CheckRun, FileChange, FileStatus, RepoChanges, RepoCommit, SessionChanges,
+    CheckRun, FileChange, FileStatus, RepoChanges, RepoCommit, SessionChanges, WorktreeOf,
 };
 use serde_json::Value;
 
@@ -58,10 +58,18 @@ pub(crate) async fn session_changes(
             .or_else(|| data.get("name")?.as_str().map(str::to_string))?;
         Some((name, data.get("arguments").cloned().unwrap_or(Value::Null)))
     }));
-    if let Some(folder) = folder.map(PathBuf::from)
-        && !touched.seen.contains(&folder)
-    {
-        touched.seen.insert(0, folder);
+    if let Some(folder) = folder.map(PathBuf::from) {
+        // A coding-agent conversation with its own worktree of the folder
+        // works there: its changes are the worktree's, and the checkout's
+        // belong to whoever else works in it.
+        match conversation_worktree_dir(&folder, session_id).await {
+            Some(worktree) => {
+                touched.seen.retain(|path| !path.starts_with(&folder));
+                touched.seen.insert(0, worktree);
+            }
+            None if !touched.seen.contains(&folder) => touched.seen.insert(0, folder),
+            None => {}
+        }
     }
     let check = last_check_call(calls.iter().filter_map(|(tool, data)| {
         let data: Value = serde_json::from_str(data).ok()?;
@@ -306,7 +314,12 @@ fn canonical(path: &Path) -> PathBuf {
         // dunce: std's canonicalize, without Windows' `\\?\` prefix.
         if let Ok(real) = dunce::canonicalize(dir) {
             let rest = path.strip_prefix(dir).unwrap_or(Path::new(""));
-            return real.join(rest);
+            // Joining an empty rest would add a trailing separator.
+            return if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            };
         }
     }
     path.to_path_buf()
@@ -383,6 +396,7 @@ async fn repo_changes(root: &Path, written: &BTreeSet<String>) -> Option<RepoCha
         cut = patch[..cut].rfind('\n').map_or(cut, |at| at + 1);
         patch.truncate(cut);
     }
+    let worktree = worktree_of(root, branch.as_deref()).await;
     Some(RepoChanges {
         root: root.to_string_lossy().into_owned(),
         branch,
@@ -390,6 +404,7 @@ async fn repo_changes(root: &Path, written: &BTreeSet<String>) -> Option<RepoCha
         patch,
         truncated,
         commits: Vec::new(),
+        worktree,
     })
 }
 
@@ -612,6 +627,307 @@ pub(crate) async fn revert_file(
     session_changes(pool, session_id)
         .await
         .map_err(|e| format!("Undone, but the changes could not be read again: {e}"))
+}
+
+/// Where conversation `session_id`'s own worktree of checkout `folder` is
+/// checked out, if it has one.
+async fn conversation_worktree_dir(folder: &Path, session_id: &str) -> Option<PathBuf> {
+    let prefix = aidaemon_runtime::tools::cli_agent::conversation_branch_prefix(session_id)?;
+    let listing = git(folder, &["worktree", "list", "--porcelain"]).await?;
+    worktree_for_branch(&String::from_utf8_lossy(&listing), |branch| {
+        branch.starts_with(&prefix)
+    })
+    .map(PathBuf::from)
+    .filter(|dir| dir.is_dir())
+    .map(|dir| canonical(&dir))
+}
+
+/// The folder `git worktree list --porcelain` (machine format: `worktree
+/// <path>` then `branch refs/heads/<name>`) has a branch `wanted` out in.
+fn worktree_for_branch(listing: &str, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    let mut path: Option<&str> = None;
+    for line in listing.lines() {
+        if let Some(found) = line.strip_prefix("worktree ") {
+            path = Some(found);
+        } else if let Some(branch) = line.strip_prefix("branch refs/heads/")
+            && wanted(branch)
+        {
+            return path.map(str::to_string);
+        }
+    }
+    None
+}
+
+/// The checkout repository `root` is a conversation's own worktree of,
+/// when it is one (its branch is a conversation's).
+async fn worktree_of(root: &Path, branch: Option<&str>) -> Option<WorktreeOf> {
+    let branch =
+        branch.filter(|b| aidaemon_runtime::tools::cli_agent::is_conversation_branch(b))?;
+    let checkout = checkout_of(root).await?;
+    if checkout == canonical(root) {
+        return None;
+    }
+    let checkout_branch = git(&checkout, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+        .filter(|branch| !branch.is_empty());
+    Some(WorktreeOf {
+        merged: merged_into(&checkout, branch).await,
+        checkout: checkout.to_string_lossy().into_owned(),
+        checkout_branch,
+    })
+}
+
+/// The checkout that repository `dir` shares its git folder with: itself,
+/// or the one a linked worktree was made from.
+async fn checkout_of(dir: &Path) -> Option<PathBuf> {
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let common = String::from_utf8_lossy(&common).trim().to_string();
+    Path::new(&common).parent().map(canonical)
+}
+
+/// Whether `branch` had work and all of it is in `checkout`'s `HEAD`
+/// (merged, squashed or fast-forwarded): as the runtime decides a
+/// conversation is done with its worktree.
+async fn merged_into(checkout: &Path, branch: &str) -> bool {
+    let reflog = git(
+        checkout,
+        &[
+            "reflog",
+            "show",
+            "--format=%H",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    if String::from_utf8_lossy(&reflog).lines().count() <= 1 {
+        return false;
+    }
+    if git(checkout, &["merge-base", "--is-ancestor", branch, "HEAD"])
+        .await
+        .is_some()
+    {
+        return true;
+    }
+    let head = git(checkout, &["rev-parse", "HEAD^{tree}"]).await;
+    let merged = git(checkout, &["merge-tree", "--write-tree", "HEAD", branch]).await;
+    match (head, merged) {
+        (Some(head), Some(merged)) => {
+            let head = String::from_utf8_lossy(&head).trim().to_string();
+            !head.is_empty()
+                && String::from_utf8_lossy(&merged).lines().next() == Some(head.as_str())
+        }
+        _ => false,
+    }
+}
+
+/// The conversation's worktree among its changes, at `root`: (its branch,
+/// the checkout it belongs to).
+async fn session_worktree(
+    pool: &sqlx::SqlitePool,
+    session_id: &str,
+    root: &str,
+) -> Result<(String, WorktreeOf), String> {
+    let changes = session_changes(pool, session_id)
+        .await
+        .map_err(|e| format!("Could not read the changes: {e}"))?;
+    let repo = changes
+        .repos
+        .into_iter()
+        .find(|r| r.root == root)
+        .ok_or("That repository is not one this conversation worked in")?;
+    match (repo.branch, repo.worktree) {
+        (Some(branch), Some(of)) => Ok((branch, of)),
+        _ => Err("That repository is not this conversation's own worktree".to_string()),
+    }
+}
+
+/// Commit what is uncommitted in worktree `dir` to its branch, as `why`.
+async fn commit_leftovers(dir: &Path, why: &str) -> Result<(), String> {
+    let status = git(dir, &["status", "--porcelain"])
+        .await
+        .ok_or("Could not read the worktree's state")?;
+    if status.is_empty() {
+        return Ok(());
+    }
+    git(dir, &["add", "-A"])
+        .await
+        .ok_or("Could not stage the worktree's changes")?;
+    if git(dir, &["commit", "-q", "-m", why]).await.is_none() {
+        // Only when the repository has no identity of its own.
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=AIdaemon",
+                "-c",
+                "user.email=aidaemon@localhost",
+                "commit",
+                "-q",
+                "-m",
+                why,
+            ],
+        )
+        .await
+        .ok_or("Could not commit the worktree's changes")?;
+    }
+    Ok(())
+}
+
+/// Merge `branch` of worktree `root` into its checkout ([`merge_worktree`]).
+async fn merge_into_checkout(root: &str, branch: &str, of: &WorktreeOf) -> Result<(), String> {
+    if of.merged {
+        return Err(format!("{branch} is already merged"));
+    }
+    commit_leftovers(
+        Path::new(root),
+        "Work left uncommitted, committed to merge it",
+    )
+    .await?;
+    let checkout = Path::new(&of.checkout);
+    let into = of.checkout_branch.as_deref().unwrap_or("the checkout");
+    if git(checkout, &["merge", "--no-edit", branch])
+        .await
+        .is_none()
+    {
+        let conflicted = git(checkout, &["diff", "--name-only", "--diff-filter=U"])
+            .await
+            .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+            .unwrap_or_default();
+        let _ = git(checkout, &["merge", "--abort"]).await;
+        return Err(if conflicted.is_empty() {
+            format!(
+                "Could not merge {branch} into {into}: the checkout has changes the merge would \
+                 overwrite. Commit or stash them in {} and try again.",
+                of.checkout
+            )
+        } else {
+            format!(
+                "Merging {branch} into {into} conflicts in {}. Nothing was merged: ask the \
+                 agent to merge {into} into its branch and resolve them, then merge again.",
+                conflicted.lines().collect::<Vec<_>>().join(", ")
+            )
+        });
+    }
+    Ok(())
+}
+
+/// Move `branch` from worktree `root` into its checkout ([`check_out_worktree`]).
+async fn check_out_into(root: &str, branch: &str, of: &WorktreeOf) -> Result<(), String> {
+    let checkout = Path::new(&of.checkout);
+    let dirty = git(checkout, &["status", "--porcelain", "--untracked-files=no"])
+        .await
+        .ok_or("Could not read the checkout's state")?;
+    if !dirty.is_empty() {
+        return Err(format!(
+            "{} has uncommitted changes: commit or stash them before checking out {branch}",
+            of.checkout
+        ));
+    }
+    commit_leftovers(
+        Path::new(root),
+        "Work left uncommitted, committed to check it out",
+    )
+    .await?;
+    git(checkout, &["worktree", "remove", root])
+        .await
+        .ok_or("Could not remove the conversation's worktree")?;
+    if git(checkout, &["switch", branch]).await.is_none() {
+        // Put the worktree back as it was.
+        let _ = git(checkout, &["worktree", "add", root, branch]).await;
+        return Err(format!("Could not switch {} to {branch}", of.checkout));
+    }
+    Ok(())
+}
+
+/// Merge the branch of conversation `session_id`'s own worktree `root` into
+/// the branch its checkout has out, its uncommitted work committed first.
+/// A merge that conflicts is undone and refused, naming the files. The
+/// changes after.
+pub(crate) async fn merge_worktree(
+    pool: &sqlx::SqlitePool,
+    session_id: &str,
+    root: &str,
+) -> Result<SessionChanges, String> {
+    let (branch, of) = session_worktree(pool, session_id, root).await?;
+    merge_into_checkout(root, &branch, &of).await?;
+    session_changes(pool, session_id)
+        .await
+        .map_err(|e| format!("Merged, but the changes could not be read again: {e}"))
+}
+
+/// Take conversation `session_id`'s worktree branch into its checkout: its
+/// uncommitted work committed, the worktree removed and the checkout
+/// switched to the branch (the conversation goes on working there).
+/// Refused while the checkout has uncommitted changes. The changes after.
+pub(crate) async fn check_out_worktree(
+    pool: &sqlx::SqlitePool,
+    session_id: &str,
+    root: &str,
+) -> Result<SessionChanges, String> {
+    let (branch, of) = session_worktree(pool, session_id, root).await?;
+    check_out_into(root, &branch, &of).await?;
+    session_changes(pool, session_id)
+        .await
+        .map_err(|e| format!("Checked out, but the changes could not be read again: {e}"))
+}
+
+/// The local branches of project `project_id`'s repository, the checked-out
+/// one first; a conversation's own worktree branch names its conversation.
+pub(crate) async fn branches(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+) -> Result<Vec<aidaemon_client_protocol::BranchInfo>, String> {
+    let folder: Option<String> =
+        sqlx::query_scalar("SELECT path FROM work_projects WHERE id = ? AND path IS NOT NULL")
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| format!("Could not read the project: {e}"))?;
+    let folder = folder.ok_or("That project has no folder")?;
+    let dir = Path::new(&folder);
+    let current = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string());
+    let listed = git(
+        dir,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+        ],
+    )
+    .await
+    .ok_or("That project's folder is not a git repository")?;
+    let sessions: Vec<String> =
+        sqlx::query_scalar("SELECT session_id FROM session_work_projects WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+    let owner = |branch: &str| {
+        sessions.iter().find(|session| {
+            aidaemon_runtime::tools::cli_agent::conversation_branch_prefix(session)
+                .is_some_and(|prefix| branch.starts_with(&prefix))
+        })
+    };
+    let mut branches: Vec<aidaemon_client_protocol::BranchInfo> = String::from_utf8_lossy(&listed)
+        .lines()
+        .filter(|name| !name.is_empty())
+        .map(|name| aidaemon_client_protocol::BranchInfo {
+            current: current.as_deref() == Some(name),
+            session_id: owner(name).cloned(),
+            name: name.to_string(),
+        })
+        .collect();
+    branches.sort_by_key(|branch| !branch.current);
+    Ok(branches)
 }
 
 /// A guarded git command in an agent-written repository
@@ -845,5 +1161,123 @@ mod tests {
             json!({"path": tmp.path().join("loose.txt").to_string_lossy()}),
         )]);
         assert!(changes_for(touched).await.unwrap().repos.is_empty());
+    }
+
+    /// A repository with a conversation's worktree of it: (checkout,
+    /// worktree, its branch). The worktree's branch has one commit.
+    fn repo_with_conversation_worktree() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("acme")).unwrap();
+        let checkout = canonical(&dir.path().join("acme"));
+        run(&checkout, &["init", "-q", "-b", "main"]);
+        std::fs::write(checkout.join("README.md"), "acme\n").unwrap();
+        run(&checkout, &["add", "."]);
+        run(&checkout, &["commit", "-q", "-m", "initial"]);
+        let branch = "aidaemon/peer-conv-5a8e1c2b3d4f-3adec2".to_string();
+        let worktree = dir.path().join("conv");
+        run(
+            &checkout,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &branch,
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let worktree = canonical(&worktree);
+        std::fs::write(worktree.join("form.rs"), "fn form() {}\n").unwrap();
+        run(&worktree, &["add", "form.rs"]);
+        run(&worktree, &["commit", "-q", "-m", "Add the form"]);
+        (dir, checkout, worktree, branch)
+    }
+
+    #[tokio::test]
+    async fn a_conversations_worktree_shows_its_checkout_and_merges_into_it() {
+        let (_dir, checkout, worktree, branch) = repo_with_conversation_worktree();
+        let touched = Touched {
+            seen: vec![worktree.clone()],
+            ..Touched::default()
+        };
+        let changes = changes_for(touched).await.unwrap();
+        let repo = &changes.repos[0];
+        let of = repo.worktree.clone().expect("a conversation's worktree");
+        assert_eq!(of.checkout, checkout.to_string_lossy());
+        assert_eq!(of.checkout_branch.as_deref(), Some("main"));
+        assert!(!of.merged);
+
+        // Left uncommitted by the agent: committed to the branch, then merged.
+        std::fs::write(worktree.join("notes.md"), "left over\n").unwrap();
+        merge_into_checkout(worktree.to_str().unwrap(), &branch, &of)
+            .await
+            .unwrap();
+        assert!(checkout.join("form.rs").is_file());
+        assert!(checkout.join("notes.md").is_file());
+        let after = worktree_of(&worktree, Some(&branch)).await.unwrap();
+        assert!(after.merged);
+        let again = merge_into_checkout(worktree.to_str().unwrap(), &branch, &after)
+            .await
+            .unwrap_err();
+        assert!(again.contains("already merged"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_merge_is_undone_and_names_the_files() {
+        let (_dir, checkout, worktree, branch) = repo_with_conversation_worktree();
+        std::fs::write(worktree.join("README.md"), "from the conversation\n").unwrap();
+        run(&worktree, &["commit", "-q", "-am", "Edit the readme"]);
+        std::fs::write(checkout.join("README.md"), "from the owner\n").unwrap();
+        run(&checkout, &["commit", "-q", "-am", "Owner's edit"]);
+        let of = worktree_of(&worktree, Some(&branch)).await.unwrap();
+        let refused = merge_into_checkout(worktree.to_str().unwrap(), &branch, &of)
+            .await
+            .unwrap_err();
+        assert!(refused.contains("README.md"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("README.md")).unwrap(),
+            "from the owner\n",
+            "the merge was undone"
+        );
+        assert!(
+            git(&checkout, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn checking_out_moves_the_branch_into_the_checkout() {
+        let (_dir, checkout, worktree, branch) = repo_with_conversation_worktree();
+        let of = worktree_of(&worktree, Some(&branch)).await.unwrap();
+        // Refused while the checkout has uncommitted changes.
+        std::fs::write(checkout.join("README.md"), "unsaved\n").unwrap();
+        assert!(
+            check_out_into(worktree.to_str().unwrap(), &branch, &of)
+                .await
+                .unwrap_err()
+                .contains("uncommitted")
+        );
+        run(&checkout, &["checkout", "--", "README.md"]);
+        check_out_into(worktree.to_str().unwrap(), &branch, &of)
+            .await
+            .unwrap();
+        assert!(!worktree.exists());
+        assert!(checkout.join("form.rs").is_file());
+        let on = git(&checkout, &["symbolic-ref", "--short", "HEAD"])
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&on).trim(), branch);
+    }
+
+    #[test]
+    fn the_worktree_listing_names_the_folder_a_branch_is_out_in() {
+        let listing = "worktree /w/acme\nHEAD a\nbranch refs/heads/main\n\n\
+                       worktree /c/conv\nHEAD b\nbranch refs/heads/aidaemon/peer-conv-x-1\n";
+        assert_eq!(
+            worktree_for_branch(listing, |b| b.starts_with("aidaemon/peer-conv-x-")).as_deref(),
+            Some("/c/conv")
+        );
+        assert_eq!(worktree_for_branch(listing, |b| b == "other"), None);
     }
 }

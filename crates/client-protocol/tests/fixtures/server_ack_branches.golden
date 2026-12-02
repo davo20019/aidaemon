@@ -1,0 +1,18 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "branches": [
+      {
+        "current": true,
+        "name": "main"
+      },
+      {
+        "name": "aidaemon/peer-conv-5a8e1c-3adec2",
+        "session_id": "app:6c1f"
+      }
+    ],
+    "project_id": "project-acme",
+    "type": "branches"
+  },
+  "type": "ack"
+}

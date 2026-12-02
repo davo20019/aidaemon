@@ -602,6 +602,14 @@ pub struct Client {
     run_stops: BTreeSet<String>,
     /// The file undo in flight: its request and the file.
     revert_request: Option<(String, String)>,
+    /// A worktree merge or check-out in flight (protocol 1.69): its
+    /// request, and what it reports when done.
+    worktree_request: Option<(String, String)>,
+    /// The branch the next new coding-agent conversation starts from
+    /// (protocol 1.69), chosen before its first message.
+    start_from: Option<String>,
+    /// Each project's branches, as `list_branches` last gave them.
+    branches: BTreeMap<String, Vec<aidaemon_client_protocol::BranchInfo>>,
     /// A project delete in flight, and the project's name.
     delete_project_request: Option<(String, String)>,
     /// Turns that already showed the changes, so the owner's own choice
@@ -1320,6 +1328,42 @@ impl Client {
             {
                 self.revert_request = None;
                 out.push(Effect::Say(error.message.clone()));
+                return true;
+            }
+            ServerFrame::Ack {
+                request_id,
+                result: CommandResult::Changes { changes },
+            } if self
+                .worktree_request
+                .as_ref()
+                .is_some_and(|(id, _)| id == request_id) =>
+            {
+                let (_, done) = self.worktree_request.take().unwrap_or_default();
+                self.changes = Read::Ready(changes.clone());
+                out.push(Effect::Say(done));
+                return true;
+            }
+            ServerFrame::Error {
+                request_id: Some(request_id),
+                error,
+            } if self
+                .worktree_request
+                .as_ref()
+                .is_some_and(|(id, _)| id == request_id) =>
+            {
+                self.worktree_request = None;
+                out.push(Effect::Say(error.message.clone()));
+                return true;
+            }
+            ServerFrame::Ack {
+                result:
+                    CommandResult::Branches {
+                        project_id,
+                        branches,
+                    },
+                ..
+            } => {
+                self.branches.insert(project_id.clone(), branches.clone());
                 return true;
             }
             ServerFrame::Ack {
@@ -3533,6 +3577,11 @@ impl Client {
                 let queueing = effective_mid_run.is_some() && in_run.is_none();
                 // One that waits shows in the waiting list instead.
                 let echo = (!queueing).then(|| (text.clone(), attachments.clone(), in_run.clone()));
+                let start_from = if session.is_none() {
+                    self.start_from.take()
+                } else {
+                    None
+                };
                 let id = self.send(Command::SendMessage {
                     session_id: session.map(str::to_owned),
                     text,
@@ -3543,6 +3592,9 @@ impl Client {
                     effort,
                     in_run,
                     fresh_agent_session,
+                    // The branch a new coding-agent conversation starts
+                    // from, chosen before its first message.
+                    start_from,
                 });
                 if queueing {
                     self.queue_sends.insert(id.clone());
@@ -3617,6 +3669,7 @@ impl Client {
             effort: None,
             in_run: Some(run_id.to_owned()),
             fresh_agent_session: false,
+            start_from: None,
         });
         if self.is_turn_running(session) {
             self.queue_sends.insert(id);
@@ -3643,6 +3696,7 @@ impl Client {
             effort: None,
             in_run: None,
             fresh_agent_session: false,
+            start_from: None,
         });
         self.echo(session, &id, (text, Vec::new()), None);
     }
@@ -3829,6 +3883,7 @@ impl Client {
                     effort: None,
                     in_run: None,
                     fresh_agent_session: false,
+                    start_from: None,
                 });
             }
         }
@@ -3994,6 +4049,52 @@ impl Client {
     /// A file undo is in flight.
     pub fn reverting(&self) -> bool {
         self.revert_request.is_some()
+    }
+
+    /// Merge the branch of `session`'s own worktree `root` into its
+    /// checkout (protocol 1.69); the changes read back after.
+    pub fn merge_worktree(&mut self, session: &str, root: &str, into: &str) {
+        let id = self.send(Command::MergeWorktree {
+            session_id: session.to_owned(),
+            root: root.to_owned(),
+        });
+        self.worktree_request = Some((id, format!("Merged into {into}")));
+    }
+
+    /// Take `session`'s worktree branch into its checkout (protocol 1.69).
+    pub fn check_out_worktree(&mut self, session: &str, root: &str, branch: &str) {
+        let id = self.send(Command::CheckOutWorktree {
+            session_id: session.to_owned(),
+            root: root.to_owned(),
+        });
+        self.worktree_request = Some((id, format!("Checked out {branch}")));
+    }
+
+    /// A worktree merge or check-out is in flight.
+    pub fn worktree_busy(&self) -> bool {
+        self.worktree_request.is_some()
+    }
+
+    /// Read `project`'s branches again (protocol 1.69).
+    pub fn refresh_branches(&mut self, project: &str) {
+        self.send(Command::ListBranches {
+            project_id: project.to_owned(),
+        });
+    }
+
+    /// `project`'s branches as last read, the checked-out one first.
+    pub fn branches(&self, project: &str) -> &[aidaemon_client_protocol::BranchInfo] {
+        self.branches.get(project).map_or(&[], Vec::as_slice)
+    }
+
+    /// The branch the next new coding-agent conversation starts from;
+    /// `None`: the checkout's `HEAD`.
+    pub fn set_start_from(&mut self, branch: Option<String>) {
+        self.start_from = branch;
+    }
+
+    pub fn start_from(&self) -> Option<&str> {
+        self.start_from.as_deref()
     }
 
     /// Read `session`'s waiting messages again.
@@ -7002,6 +7103,7 @@ mod tests {
             [(_, Command::SendMessage {
                 in_run: None,
                 fresh_agent_session: true,
+                start_from: None,
                 model: Some(ModelChoice::Agent { agent }),
                 ..
             })] if agent == "codex"

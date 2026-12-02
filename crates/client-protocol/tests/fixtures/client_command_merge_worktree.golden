@@ -1,0 +1,9 @@
+{
+  "command": {
+    "root": "/home/synthetic/.cache/aidaemon/peer-worktrees/conv/5a8e1c-3adec2",
+    "session_id": "app:6c1f",
+    "type": "merge_worktree"
+  },
+  "request_id": "5d0c2b1e-0069",
+  "type": "command"
+}

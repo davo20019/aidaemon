@@ -731,6 +731,29 @@
       ],
       "type": "object"
     },
+    "BranchInfo": {
+      "description": "A branch of a project's repository (protocol 1.69).",
+      "properties": {
+        "current": {
+          "description": "The one the checkout has out.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "session_id": {
+          "description": "The conversation whose own worktree branch it is, by session id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "Capability": {
       "description": "An optional feature, named instead of a version bump. A client lists the\nones it wants in `hello`; the server lists the ones it offers in\n`welcome`, and only those it offers apply.",
       "oneOf": [
@@ -1420,6 +1443,13 @@
               ]
             },
             "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "start_from": {
+              "description": "The branch a new coding-agent conversation's own worktree starts\nfrom (protocol 1.69): another conversation's (`list_branches`),\nto build on its work; absent: the checkout's `HEAD`. Ignored when\ncontinuing a session.",
               "type": [
                 "string",
                 "null"
@@ -2287,6 +2317,65 @@
             "session_id",
             "root",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Merge the branch of a conversation's own worktree (`root`, a\nrepository of `get_changes` with `worktree`) into the branch its\ncheckout has out (protocol 1.69). Uncommitted work in the worktree\nis committed to its branch first. A merge that conflicts is undone\nand refused, with the files. Answers with `changes`, as they are\nafter.",
+          "properties": {
+            "root": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "merge_worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id",
+            "root"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Take a conversation's worktree branch into its checkout (protocol\n1.69): its uncommitted work committed, the worktree removed, and\nthe checkout switched to the branch, where the conversation goes on\nworking. Refused while the checkout has uncommitted changes.\nAnswers with `changes`.",
+          "properties": {
+            "root": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "check_out_worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id",
+            "root"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The branches of a project's repository (protocol 1.69), for a new\nconversation's `send_message` `start_from`. Answers with `branches`.",
+          "properties": {
+            "project_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "list_branches",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id"
           ],
           "type": "object"
         },
@@ -3318,6 +3407,30 @@
           "required": [
             "type",
             "changes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`list_branches` (protocol 1.69): the repository's local branches,\nthe checked-out one first.",
+          "properties": {
+            "branches": {
+              "items": {
+                "$ref": "#/$defs/BranchInfo"
+              },
+              "type": "array"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "branches",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id",
+            "branches"
           ],
           "type": "object"
         },
@@ -6581,6 +6694,17 @@
         "truncated": {
           "description": "`patch` was cut short to stay small enough to send.",
           "type": "boolean"
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeOf"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`root` is the conversation's own git worktree, on a branch of its\nown (protocol 1.69): where its coding agent works instead of the\ncheckout it was made from. `merge_worktree` and `check_out_worktree`\nact on it."
         }
       },
       "required": [
@@ -10343,6 +10467,30 @@
           "type": "string"
         }
       ]
+    },
+    "WorktreeOf": {
+      "description": "The checkout a conversation's worktree belongs to (protocol 1.69).",
+      "properties": {
+        "checkout": {
+          "description": "The checkout's top directory, as an absolute path.",
+          "type": "string"
+        },
+        "checkout_branch": {
+          "description": "The branch checked out there, which a merge goes into; `None` on a\ndetached `HEAD`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "merged": {
+          "description": "Everything the worktree's branch changed is in the checkout already\n(merged, squashed or fast-forwarded).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "checkout"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://aidaemon.ai/schemas/client-protocol/v1.schema.json",

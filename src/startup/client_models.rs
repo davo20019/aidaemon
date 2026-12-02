@@ -375,8 +375,11 @@ pub(crate) async fn set(
         // The caller checked the agent is ready and the conversation has
         // a folder; it keeps its own model and effort.
         Some(ModelChoice::Agent { agent }) => {
+            // Where its worktree starts from stays: it was chosen with
+            // the conversation's first message.
             setting = SessionModelSetting {
                 agent: Some(agent),
+                start_from: setting.start_from.take(),
                 ..SessionModelSetting::default()
             };
             session_model::set(settings, session_id, &setting)

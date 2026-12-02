@@ -1748,6 +1748,18 @@ pub(super) async fn provision_peer_worktree(
     tree_id: &str,
     peer_id: &str,
 ) -> Result<PeerWorktree, String> {
+    provision_peer_worktree_from(backend, base_dir, tree_id, peer_id, None).await
+}
+
+/// [`provision_peer_worktree`], its branch made off `start` (a branch to
+/// build on) when that names a commit, else off `HEAD`.
+pub(super) async fn provision_peer_worktree_from(
+    backend: &dyn ExecutionBackend,
+    base_dir: &str,
+    tree_id: &str,
+    peer_id: &str,
+    start: Option<&str>,
+) -> Result<PeerWorktree, String> {
     let git_root = git_cmd(
         backend,
         base_dir,
@@ -1759,7 +1771,26 @@ pub(super) async fn provision_peer_worktree(
             "cannot provision worktree: `{base_dir}` is not inside a git repository; use workspace=\"read_only\" or \"subpath\""
         )
     })?;
-    let head = git_cmd(backend, &git_root, vec!["rev-parse".into(), "HEAD".into()]).await?;
+    let start_commit = match start {
+        Some(start) => git_cmd(
+            backend,
+            &git_root,
+            vec![
+                "rev-parse".into(),
+                "--verify".into(),
+                "--quiet".into(),
+                format!("refs/heads/{start}^{{commit}}"),
+            ],
+        )
+        .await
+        .inspect_err(|_| warn!(%start, "The branch to start from is gone; starting from HEAD"))
+        .ok(),
+        None => None,
+    };
+    let head = match start_commit {
+        Some(commit) => commit,
+        None => git_cmd(backend, &git_root, vec!["rev-parse".into(), "HEAD".into()]).await?,
+    };
 
     let safe_tree: String = tree_id
         .chars()

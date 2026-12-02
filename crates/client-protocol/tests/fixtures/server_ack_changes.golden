@@ -38,7 +38,11 @@
             }
           ],
           "patch": "diff --git a/src/contact.rs b/src/contact.rs\n--- a/src/contact.rs\n+++ b/src/contact.rs\n@@ -1,2 +1,3 @@\n-fn send() {}\n+fn send() {\n+}\n fn main() {}\n",
-          "root": "/home/synthetic/acme-site"
+          "root": "/home/synthetic/acme-site",
+          "worktree": {
+            "checkout": "/home/synthetic/acme",
+            "checkout_branch": "main"
+          }
         }
       ]
     },

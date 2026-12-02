@@ -46,6 +46,7 @@ mod background;
 mod ceiling;
 mod claims;
 mod conversation_worktree;
+pub use conversation_worktree::{conversation_branch_prefix, is_conversation_branch};
 mod delivery;
 mod launch;
 mod output;

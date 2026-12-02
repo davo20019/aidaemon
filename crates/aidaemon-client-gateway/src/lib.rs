@@ -251,6 +251,41 @@ pub trait ClientHost: Send + Sync {
         Err("This daemon does not undo changes".to_string())
     }
 
+    /// Merge the branch of session `session_id`'s own worktree `root` into
+    /// its checkout; the changes after (protocol 1.69).
+    async fn merge_worktree(
+        &self,
+        _session_id: &str,
+        _root: &str,
+    ) -> Result<SessionChanges, String> {
+        Err("This daemon does not merge worktrees".to_string())
+    }
+
+    /// Take session `session_id`'s worktree branch into its checkout; the
+    /// changes after (protocol 1.69).
+    async fn check_out_worktree(
+        &self,
+        _session_id: &str,
+        _root: &str,
+    ) -> Result<SessionChanges, String> {
+        Err("This daemon does not check out worktrees".to_string())
+    }
+
+    /// The local branches of project `project_id`'s repository, the
+    /// checked-out one first (protocol 1.69).
+    async fn branches(
+        &self,
+        _project_id: &str,
+    ) -> Result<Vec<aidaemon_client_protocol::BranchInfo>, String> {
+        Err("This daemon does not list branches".to_string())
+    }
+
+    /// The branch new coding-agent conversation `session_id` starts its own
+    /// worktree from (protocol 1.69); a host without worktrees ignores it.
+    async fn set_session_start(&self, _session_id: &str, _branch: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Whether `path` holds secrets (keys, credentials, env files, the
     /// daemon's own config): a project's Files view shows its name, never
     /// its text (protocol 1.32).
@@ -569,7 +604,11 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::ArchiveSession { .. }
         | Command::DeleteSession { .. }
         | Command::RevertFile { .. }
+        | Command::MergeWorktree { .. }
+        | Command::CheckOutWorktree { .. }
         | Command::EditQueued { .. } => Some(Scope::Chat),
+        // A project's branch names: what its Code tab starts from.
+        Command::ListBranches { .. } => Some(Scope::Chat),
         // A project's source is more than a watch should read; a device
         // that may chat could ask the agent for it anyway.
         Command::ListProjectFiles { .. } | Command::ReadProjectFile { .. } => Some(Scope::Chat),
@@ -1233,6 +1272,7 @@ impl ClientGateway {
                 effort,
                 in_run,
                 fresh_agent_session,
+                start_from,
             } => {
                 let placement = match mid_run {
                     Some(MidRun::Steer) => Some(MidRunPlacement::Steer),
@@ -1249,7 +1289,7 @@ impl ClientGateway {
                     project_id,
                     (model, effort),
                     in_run,
-                    fresh_agent_session,
+                    (fresh_agent_session, start_from),
                     crate::eink::sender_ceiling(&caller.principal),
                 )
                 .await
@@ -1332,6 +1372,28 @@ impl ClientGateway {
                     .revert_file(&session_id, &root, &path)
                     .await
                     .map_err(|why| ProtocolError::new(ErrorCode::Invalid, why))?,
+            }),
+            Command::MergeWorktree { session_id, root } => Ok(CommandResult::Changes {
+                changes: self
+                    .host
+                    .merge_worktree(&session_id, &root)
+                    .await
+                    .map_err(|why| ProtocolError::new(ErrorCode::Invalid, why))?,
+            }),
+            Command::CheckOutWorktree { session_id, root } => Ok(CommandResult::Changes {
+                changes: self
+                    .host
+                    .check_out_worktree(&session_id, &root)
+                    .await
+                    .map_err(|why| ProtocolError::new(ErrorCode::Invalid, why))?,
+            }),
+            Command::ListBranches { project_id } => Ok(CommandResult::Branches {
+                branches: self
+                    .host
+                    .branches(&project_id)
+                    .await
+                    .map_err(|why| ProtocolError::new(ErrorCode::Invalid, why))?,
+                project_id,
             }),
             Command::ListQueued { session_id } => Ok(self.queued(session_id).await),
             Command::EditQueued {
@@ -1951,7 +2013,7 @@ impl ClientGateway {
                     None,
                     (None, None),
                     None,
-                    false,
+                    (false, None),
                     crate::eink::sender_ceiling(&caller.principal),
                 )
                 .await
@@ -2754,7 +2816,7 @@ impl ClientGateway {
             Option<aidaemon_client_protocol::Effort>,
         ),
         in_run: Option<String>,
-        fresh_agent_session: bool,
+        (fresh_agent_session, start_from): (bool, Option<String>),
         sender_ceiling: Option<aidaemon_channels::context::SenderCeiling>,
     ) -> Result<CommandResult, ProtocolError> {
         let files = self.message_files(&attachments)?;
@@ -2828,6 +2890,14 @@ impl ClientGateway {
             },
             None => None,
         };
+        // The branch a new coding-agent conversation's worktree starts
+        // from, stored before its first turn makes the worktree.
+        if new_session && let Some(branch) = start_from.filter(|b| !b.trim().is_empty()) {
+            self.host
+                .set_session_start(&session_id, &branch)
+                .await
+                .map_err(|why| ProtocolError::new(ErrorCode::Invalid, why))?;
+        }
         // The model and effort this message sets apply from its own turn,
         // so they are stored before it starts (after its project: a coding
         // agent needs the project's folder).

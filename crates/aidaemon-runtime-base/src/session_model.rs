@@ -51,11 +51,19 @@ pub struct SessionModelSetting {
     /// are not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The branch the conversation's own worktree starts from, when it was
+    /// started to build on another conversation's work; `None`: the
+    /// checkout's `HEAD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_from: Option<String>,
 }
 
 impl SessionModelSetting {
     pub fn is_auto(&self) -> bool {
-        self.pinned.is_none() && self.effort.is_none() && self.agent.is_none()
+        self.pinned.is_none()
+            && self.effort.is_none()
+            && self.agent.is_none()
+            && self.start_from.is_none()
     }
 }
 
@@ -222,6 +230,7 @@ mod tests {
             }),
             effort: Some("high".into()),
             agent: None,
+            start_from: None,
         };
         set(&settings, "app:s1", &pinned).await.unwrap();
         assert_eq!(get(&settings, "app:s1").await, pinned);
