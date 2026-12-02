@@ -880,6 +880,31 @@ pub(crate) async fn has_unfinished_agent_run(pool: &sqlx::SqlitePool, session_id
     .map_or(true, |count| count > 0)
 }
 
+/// Release the worktrees of archived conversations whose coding-agent run
+/// has since ended: one archived while its agent worked, or whose run
+/// crashed and was later closed as stale. Run with the stale-run cleanup.
+pub(crate) async fn release_archived_worktrees(pool: &sqlx::SqlitePool) -> usize {
+    let archived: Vec<String> = sqlx::query_scalar(
+        "SELECT c.session_id FROM session_channels c \
+         JOIN session_work_projects s ON s.session_id = c.session_id \
+         WHERE c.archived = 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut released = 0;
+    for session_id in archived {
+        if has_unfinished_agent_run(pool, &session_id).await {
+            continue;
+        }
+        if let Some((worktree, checkout)) = conversation_worktree_of(pool, &session_id).await {
+            release_worktree(&worktree, &checkout, "archived").await;
+            released += 1;
+        }
+    }
+    released
+}
+
 /// Release a conversation's worktree (deleted or archived, `why` saying
 /// which): its uncommitted work committed to its branch, the worktree
 /// removed, and the branch deleted only when it holds nothing the checkout
@@ -1409,5 +1434,56 @@ mod tests {
             .await
             .unwrap();
         assert!(!has_unfinished_agent_run(&pool, "app:synthetic-a").await);
+    }
+
+    #[tokio::test]
+    async fn an_archived_conversations_worktree_goes_once_its_run_ends() {
+        let (_dir, checkout, worktree, branch) = repo_with_conversation_worktree();
+        let session = "app:synthetic5a8e1c2b3d4f";
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        for sql in [
+            "CREATE TABLE session_channels (session_id TEXT, archived INTEGER)",
+            "CREATE TABLE work_projects (id TEXT, path TEXT)",
+            "CREATE TABLE session_work_projects (session_id TEXT, project_id TEXT)",
+            "CREATE TABLE cli_agent_invocations (session_id TEXT, completed_at TEXT)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO session_channels VALUES (?, 1)")
+            .bind(session)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO work_projects VALUES ('p1', ?)")
+            .bind(checkout.to_string_lossy().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO session_work_projects VALUES (?, 'p1')")
+            .bind(session)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Archived while its agent still works: kept.
+        sqlx::query("INSERT INTO cli_agent_invocations VALUES (?, NULL)")
+            .bind(session)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(release_archived_worktrees(&pool).await, 0);
+        assert!(worktree.is_dir());
+        // The run ended (or was closed as stale): released, branch kept.
+        sqlx::query("UPDATE cli_agent_invocations SET completed_at = 'done'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(release_archived_worktrees(&pool).await, 1);
+        assert!(!worktree.exists());
+        assert!(
+            git(&checkout, &["rev-parse", "--verify", "-q", &branch])
+                .await
+                .is_some()
+        );
+        assert_eq!(release_archived_worktrees(&pool).await, 0);
     }
 }

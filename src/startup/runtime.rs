@@ -476,14 +476,23 @@ pub(crate) async fn init_heartbeat_coordinator(
         );
 
         // Stale CLI agent invocation cleanup (every 15 min)
+        // Then archived conversations whose run has ended release their
+        // worktrees (archived mid-run, or a crashed run closed above).
         let state_for_cli_cleanup = state.clone();
+        let pool_for_cli_cleanup = pool.clone();
         heartbeat.register_job(
             "cli_agent_invocation_cleanup",
             Duration::from_secs(15 * 60),
             move || {
                 let s = state_for_cli_cleanup.clone();
+                let pool = pool_for_cli_cleanup.clone();
                 async move {
-                    match s.cleanup_stale_cli_agent_invocations(2).await {
+                    let closed = s.cleanup_stale_cli_agent_invocations(2).await;
+                    let released = super::client_changes::release_archived_worktrees(&pool).await;
+                    if released > 0 {
+                        info!(released, "Released archived conversations' worktrees");
+                    }
+                    match closed {
                         Ok(count) if count > 0 => {
                             info!(count, "Auto-closed stale CLI agent invocations");
                             Ok(())

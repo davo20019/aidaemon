@@ -1423,9 +1423,8 @@ async fn a_worktree_beyond_the_kept_number_is_released_and_comes_back() {
 
 /// The owner's setup command for a project runs in each new conversation
 /// worktree, given its paths and port; a failing one is told to the agent.
-/// An untracked AGENTS.override.md comes along. (Its commands are a POSIX
-/// shell's.)
-#[cfg(unix)]
+/// An untracked AGENTS.override.md comes along. (Commands run in the
+/// platform shell: POSIX sh, or PowerShell on Windows.)
 #[tokio::test]
 async fn a_projects_setup_command_runs_in_its_new_worktrees() {
     let (mut tool, _runs, _watcher, _db) = one_slot_tool().await;
@@ -1456,7 +1455,12 @@ async fn a_projects_setup_command_runs_in_its_new_worktrees() {
     std::fs::write(repo.path().join("AGENTS.override.md"), "local rules\n").unwrap();
     tool.worktree_setup.insert(
         root.clone(),
-        "echo \"$AIDAEMON_ROOT_PATH $AIDAEMON_PORT\" > setup-ran.txt".to_string(),
+        if cfg!(windows) {
+            "\"$env:AIDAEMON_ROOT_PATH $env:AIDAEMON_PORT\" | Out-File -Encoding ascii setup-ran.txt"
+        } else {
+            "echo \"$AIDAEMON_ROOT_PATH $AIDAEMON_PORT\" > setup-ran.txt"
+        }
+        .to_string(),
     );
     let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let worktree = tool
@@ -1476,8 +1480,13 @@ async fn a_projects_setup_command_runs_in_its_new_worktrees() {
     );
 
     // A failing one: the agent is told what failed.
+    let failing = if cfg!(windows) {
+        "[Console]::Error.WriteLine('missing-tool'); exit 3"
+    } else {
+        "echo missing-tool >&2; exit 3"
+    };
     tool.worktree_setup
-        .insert(root.clone(), "echo missing-tool >&2; exit 3".to_string());
+        .insert(root.clone(), failing.to_string());
     let failed = tool
         .conversation_place(&format!("app:synthetic{unique}b"), &root)
         .await
