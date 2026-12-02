@@ -25,6 +25,7 @@ pub(crate) mod execution;
 #[cfg(test)]
 mod execution_policy;
 use aidaemon_work::goal_tokens;
+mod decision_check;
 pub mod harness_eval;
 mod health;
 mod heartbeat;
@@ -284,6 +285,10 @@ pub fn run() -> anyhow::Result<()> {
         working_dir.join(".env"),
     ]);
     load_startup_env_file(&env_file_path);
+    // A one-off check of the decision backend; nothing of the daemon's set-up.
+    if early_args.get(1).map(String::as_str) == Some("decision-check") {
+        return decision_check::run(&config_path, &early_args[2..]);
+    }
 
     // Interactive runs log to stderr. Background service logs are written to
     // an owner-only, size-rotated file so a long-lived daemon cannot consume

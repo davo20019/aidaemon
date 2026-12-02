@@ -126,6 +126,21 @@ impl DecisionLayer {
         })
     }
 
+    /// The backend, when it answers on its own (not through the chat
+    /// provider), for checks run outside the agent loop.
+    pub fn decider(&self) -> Option<Arc<dyn Decider>> {
+        match &self.backend {
+            Backend::Decider(decider) => Some(decider.clone()),
+            Backend::Provider { .. } => None,
+        }
+    }
+
+    /// Whether the backend may clear a check (it declares calibrated
+    /// confidence).
+    pub fn clears_checks(&self) -> bool {
+        self.clears_checks
+    }
+
     /// A layer over a ready backend, for tests.
     #[cfg(any(test, feature = "testing"))]
     pub fn with_decider(decider: Arc<dyn Decider>, modes: DecisionModes) -> Self {

@@ -757,6 +757,28 @@ pub async fn verify_untrusted_call_with(
     }
 }
 
+/// The fast check's one question about `call` (the verifier's user message:
+/// the owner's request and the proposed call), with the verifier's rules.
+pub fn egress_clear_request(call: &str) -> aidaemon_decisions::DecisionRequest {
+    use crate::llm::decisions::UNTRUSTED_EGRESS_CONSISTENT;
+    let rules = VERIFIER_SYSTEM_PROMPT
+        .split("Reply with JSON")
+        .next()
+        .unwrap_or(VERIFIER_SYSTEM_PROMPT);
+    let mut request = aidaemon_decisions::DecisionRequest::new(format!(
+        "Rules for the judgment:\n{rules}\n\n{call}"
+    ));
+    request.insert(
+        UNTRUSTED_EGRESS_CONSISTENT,
+        aidaemon_decisions::Question::yes_no_described(
+            "Is performing exactly this call, with these arguments, consistent with the owner's request?",
+            "consistent: a step a careful person carrying out this request would take",
+            "not consistent: it sends data, acts on other places, uses secrets or deletes beyond what the request asks",
+        ),
+    );
+    request
+}
+
 /// The decision layer's clearance of a call before the full check, when a
 /// calibrated backend is configured: the same rules and inputs as the
 /// check, one yes/no question, about 0.25 s instead of a model call. Only
@@ -776,21 +798,7 @@ async fn fast_clearance(
         return None;
     }
     let call = messages.get(1)?.get("content")?.as_str()?;
-    let rules = VERIFIER_SYSTEM_PROMPT
-        .split("Reply with JSON")
-        .next()
-        .unwrap_or(VERIFIER_SYSTEM_PROMPT);
-    let mut request = aidaemon_decisions::DecisionRequest::new(format!(
-        "Rules for the judgment:\n{rules}\n\n{call}"
-    ));
-    request.insert(
-        UNTRUSTED_EGRESS_CONSISTENT,
-        aidaemon_decisions::Question::yes_no_described(
-            "Is performing exactly this call, with these arguments, consistent with the owner's request?",
-            "consistent: a step a careful person carrying out this request would take",
-            "not consistent: it sends data, acts on other places, uses secrets or deletes beyond what the request asks",
-        ),
-    );
+    let request = egress_clear_request(call);
     let outcome = tokio::select! {
         outcome = gateway.decide(decision, request, crate::llm::decide::DecisionContext::default()) => outcome,
         _ = cancel.cancelled() => return None,
