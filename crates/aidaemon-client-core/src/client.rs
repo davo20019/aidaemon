@@ -508,11 +508,12 @@ pub struct Client {
     /// target once its first `RunUpdated` arrives.
     pending_new_sessions: BTreeMap<String, (String, BTreeSet<String>)>,
     /// A message the owner sent to an agent's session (by conversation):
-    /// that thread, its agent's name and the conversation's agent threads
+    /// that thread, its agent's name and the conversation's agent runs
     /// then. When the daemon could not continue it (its session was tied to
     /// a worktree since released) the work goes to a new session of that
-    /// agent, which the composer then follows; a run on the thread itself
-    /// means it continued, and the watch ends.
+    /// agent, which the composer then follows; a new run on the thread
+    /// itself means it continued, and the watch ends. Runs that were there
+    /// before (re-published, as a merge does) are not an answer.
     pending_continuations: BTreeMap<String, (String, String, BTreeSet<String>)>,
     /// Settings changes waiting for an approval, and whether another
     /// device must give it.
@@ -920,6 +921,13 @@ impl Client {
             )),
             _ => None,
         };
+        let updated_run_id = match &frame {
+            ServerFrame::Event {
+                event: Event::RunUpdated { run },
+                ..
+            } => Some(run.id.clone()),
+            _ => None,
+        };
         // A coding agent's run that has just failed may have taken it out
         // of use (a sign-in that expired, a plan out of usage): read again
         // which agents a conversation can be set to, so the picker stops
@@ -960,12 +968,14 @@ impl Client {
                 .insert(session_id, ComposerTarget::Session { thread });
         }
         if let Some((session_id, thread, run_agent_name)) = updated_run_info
-            && let Some((addressed, agent_name, existing_threads)) =
+            && let Some(run_id) = updated_run_id
+            && let Some((addressed, agent_name, existing_runs)) =
                 self.pending_continuations.get(&session_id).cloned()
+            && !existing_runs.contains(&run_id)
         {
             if thread == addressed {
                 self.pending_continuations.remove(&session_id);
-            } else if !existing_threads.contains(&thread) && run_agent_name == agent_name {
+            } else if run_agent_name == agent_name {
                 self.pending_continuations.remove(&session_id);
                 if matches!(
                     self.composer_targets.get(&session_id),
@@ -3596,14 +3606,11 @@ impl Client {
                                 })
                                 .find_map(|run| run.agent.clone());
                             if let Some(agent_name) = agent_name {
-                                let existing_threads: BTreeSet<String> = runs
-                                    .iter()
-                                    .filter(|run| run.agent.is_some())
-                                    .map(|run| run.thread.clone().unwrap_or_else(|| run.id.clone()))
-                                    .collect();
+                                let existing_runs: BTreeSet<String> =
+                                    runs.iter().map(|run| run.id.clone()).collect();
                                 self.pending_continuations.insert(
                                     session_id.to_owned(),
-                                    (thread.clone(), agent_name, existing_threads),
+                                    (thread.clone(), agent_name, existing_runs),
                                 );
                             }
                             (None, None, Some(thread), false, mid_run)
@@ -7111,16 +7118,23 @@ mod tests {
             client.submit(Some("app:code2"), "Then this", None, None),
             Ok(true)
         );
+        // The addressed run re-published (as a merge does): not an answer.
         client.update(
             frame(
-                r#"{"type":"event","seq":9,"at_ms":310,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-codex-2","session_id":"app:code2","label":"Tests","agent":"Codex","phase":"running","background":true,"started_at_ms":310}}}"#,
+                r#"{"type":"event","seq":9,"at_ms":305,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-agy-2","session_id":"app:code2","label":"One more","agent":"Antigravity CLI","phase":"succeeded","background":true,"started_at_ms":200,"ended_at_ms":290,"continues":"run-agy-1","thread":"run-agy-1","can_continue":true}}}"#,
+            ),
+            &cx(Some("app:code2")),
+        );
+        client.update(
+            frame(
+                r#"{"type":"event","seq":10,"at_ms":310,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-codex-2","session_id":"app:code2","label":"Tests","agent":"Codex","phase":"running","background":true,"started_at_ms":310}}}"#,
             ),
             &cx(Some("app:code2")),
         );
         assert_eq!(client.composer_target("app:code2"), agy());
         client.update(
             frame(
-                r#"{"type":"event","seq":10,"at_ms":320,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-agy-3","session_id":"app:code2","label":"Then this","agent":"Antigravity CLI","phase":"running","background":true,"started_at_ms":320}}}"#,
+                r#"{"type":"event","seq":11,"at_ms":320,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-agy-3","session_id":"app:code2","label":"Then this","agent":"Antigravity CLI","phase":"running","background":true,"started_at_ms":320}}}"#,
             ),
             &cx(Some("app:code2")),
         );
