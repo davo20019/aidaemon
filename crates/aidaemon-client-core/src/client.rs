@@ -507,6 +507,13 @@ pub struct Client {
     /// existed so the newly created session automatically becomes the sticky
     /// target once its first `RunUpdated` arrives.
     pending_new_sessions: BTreeMap<String, (String, BTreeSet<String>)>,
+    /// A message the owner sent to an agent's session (by conversation):
+    /// that thread, its agent's name and the conversation's agent threads
+    /// then. When the daemon could not continue it (its session was tied to
+    /// a worktree since released) the work goes to a new session of that
+    /// agent, which the composer then follows; a run on the thread itself
+    /// means it continued, and the watch ends.
+    pending_continuations: BTreeMap<String, (String, String, BTreeSet<String>)>,
     /// Settings changes waiting for an approval, and whether another
     /// device must give it.
     pub settings_waiting: BTreeMap<String, bool>,
@@ -942,7 +949,7 @@ impl Client {
             self.pending_new_sessions
                 .insert(session_id, (agent, BTreeSet::new()));
         }
-        if let Some((session_id, thread, run_agent_name)) = updated_run_info
+        if let Some((session_id, thread, run_agent_name)) = updated_run_info.clone()
             && let Some((wanted_agent, existing_threads)) =
                 self.pending_new_sessions.get(&session_id)
             && !existing_threads.contains(&thread)
@@ -951,6 +958,23 @@ impl Client {
             self.pending_new_sessions.remove(&session_id);
             self.composer_targets
                 .insert(session_id, ComposerTarget::Session { thread });
+        }
+        if let Some((session_id, thread, run_agent_name)) = updated_run_info
+            && let Some((addressed, agent_name, existing_threads)) =
+                self.pending_continuations.get(&session_id).cloned()
+        {
+            if thread == addressed {
+                self.pending_continuations.remove(&session_id);
+            } else if !existing_threads.contains(&thread) && run_agent_name == agent_name {
+                self.pending_continuations.remove(&session_id);
+                if matches!(
+                    self.composer_targets.get(&session_id),
+                    Some(ComposerTarget::Session { thread: current }) if *current == addressed
+                ) {
+                    self.composer_targets
+                        .insert(session_id, ComposerTarget::Session { thread });
+                }
+            }
         }
         if names_agent && matches!(self.models, Read::NotYet) {
             self.refresh_models();
@@ -2647,6 +2671,7 @@ impl Client {
             }
         }
         self.pending_new_sessions.remove(session);
+        self.pending_continuations.remove(session);
         self.session_models.insert(
             session.to_owned(),
             Read::Ready(SessionModel {
@@ -3100,6 +3125,7 @@ impl Client {
     /// the next turn.
     pub fn set_composer_target(&mut self, session: &str, target: ComposerTarget) {
         self.pending_new_sessions.remove(session);
+        self.pending_continuations.remove(session);
         match &target {
             ComposerTarget::Aidaemon => {
                 if matches!(self.model_of(Some(session)).0, ModelChoice::Agent { .. }) {
@@ -3552,6 +3578,24 @@ impl Client {
                                     thread: thread.clone(),
                                 },
                             );
+                            let runs = self.state.runs_for(session_id);
+                            let agent_name = runs
+                                .iter()
+                                .filter(|run| {
+                                    run.thread.as_deref().unwrap_or(run.id.as_str()) == thread
+                                })
+                                .find_map(|run| run.agent.clone());
+                            if let Some(agent_name) = agent_name {
+                                let existing_threads: BTreeSet<String> = runs
+                                    .iter()
+                                    .filter(|run| run.agent.is_some())
+                                    .map(|run| run.thread.clone().unwrap_or_else(|| run.id.clone()))
+                                    .collect();
+                                self.pending_continuations.insert(
+                                    session_id.to_owned(),
+                                    (thread.clone(), agent_name, existing_threads),
+                                );
+                            }
                             (None, None, Some(thread), false, mid_run)
                         }
                         ComposerTarget::NewAgent { agent } => {
@@ -7005,6 +7049,78 @@ mod tests {
         );
         client.update(Update::Connected, &cx(Some("app:s1")));
         assert_eq!(history(&mut client), 1);
+    }
+
+    #[test]
+    fn a_reply_the_daemon_gives_to_a_new_agent_session_moves_the_composer_there() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(Some("app:code2")));
+        client.update(
+            frame(
+                r#"{"type":"snapshot","seq":5,"state":{"sessions":[{"id":"app:code2","channel":"app","title":"Fix parser","writable":true,"project_id":"proj-1","agent":"agy"}],"running_tasks":[],"pending_approvals":[],"runs":[{"id":"run-agy-1","session_id":"app:code2","label":"First pass","agent":"Antigravity CLI","phase":"succeeded","background":true,"started_at_ms":100,"ended_at_ms":150,"can_continue":true},{"id":"run-codex-1","session_id":"app:code2","label":"Tests","agent":"Codex","phase":"succeeded","background":true,"started_at_ms":110,"ended_at_ms":160,"can_continue":true}]}}"#,
+            ),
+            &cx(Some("app:code2")),
+        );
+        let agy = || ComposerTarget::Session {
+            thread: "run-agy-1".into(),
+        };
+        client.set_composer_target("app:code2", agy());
+        client.take_outgoing();
+
+        // Continued as usual: a run on its own thread; the target stays.
+        assert_eq!(
+            client.submit(Some("app:code2"), "One more", None, None),
+            Ok(true)
+        );
+        client.update(
+            frame(
+                r#"{"type":"event","seq":6,"at_ms":200,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-agy-2","session_id":"app:code2","label":"One more","agent":"Antigravity CLI","phase":"running","background":true,"started_at_ms":200,"continues":"run-agy-1","thread":"run-agy-1"}}}"#,
+            ),
+            &cx(Some("app:code2")),
+        );
+        assert_eq!(client.composer_target("app:code2"), agy());
+        // A later new session of the same agent (not from this reply) leaves it too.
+        client.update(
+            frame(
+                r#"{"type":"event","seq":7,"at_ms":250,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-agy-9","session_id":"app:code2","label":"Side job","agent":"Antigravity CLI","phase":"running","background":true,"started_at_ms":250}}}"#,
+            ),
+            &cx(Some("app:code2")),
+        );
+        assert_eq!(client.composer_target("app:code2"), agy());
+
+        // Not continued (its session was tied to a released worktree): the
+        // reply's work runs in a new session of that agent, which the
+        // composer follows; another agent's run on the way does not count.
+        client.update(
+            frame(
+                r#"{"type":"event","seq":8,"at_ms":300,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-agy-2","session_id":"app:code2","label":"One more","agent":"Antigravity CLI","phase":"succeeded","background":true,"started_at_ms":200,"ended_at_ms":290,"continues":"run-agy-1","thread":"run-agy-1","can_continue":true}}}"#,
+            ),
+            &cx(Some("app:code2")),
+        );
+        assert_eq!(
+            client.submit(Some("app:code2"), "Then this", None, None),
+            Ok(true)
+        );
+        client.update(
+            frame(
+                r#"{"type":"event","seq":9,"at_ms":310,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-codex-2","session_id":"app:code2","label":"Tests","agent":"Codex","phase":"running","background":true,"started_at_ms":310}}}"#,
+            ),
+            &cx(Some("app:code2")),
+        );
+        assert_eq!(client.composer_target("app:code2"), agy());
+        client.update(
+            frame(
+                r#"{"type":"event","seq":10,"at_ms":320,"session_id":"app:code2","event":{"type":"run_updated","run":{"id":"run-agy-3","session_id":"app:code2","label":"Then this","agent":"Antigravity CLI","phase":"running","background":true,"started_at_ms":320}}}"#,
+            ),
+            &cx(Some("app:code2")),
+        );
+        assert_eq!(
+            client.composer_target("app:code2"),
+            ComposerTarget::Session {
+                thread: "run-agy-3".into()
+            }
+        );
+        assert!(client.composer_target_view(Some("app:code2"), true).working);
     }
 
     #[test]
