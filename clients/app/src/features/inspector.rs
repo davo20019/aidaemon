@@ -31,7 +31,7 @@ fn tabs(store: Store) -> View {
     let agents = computed(move || store.has_participants());
     // A medium window's drawer (narrower than the page's side pane): a
     // phone's room, so a phone's tabs and its Close.
-    let drawer = computed(move || store.details_drawer() && window().width.0 < 1180.0);
+    let drawer = computed(move || store.details_drawer() && !crate::store::details_beside());
     view()
         .w_full()
         .flex_1()

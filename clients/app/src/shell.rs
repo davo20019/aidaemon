@@ -15,7 +15,7 @@ use crate::ui::{self, colors, radius, size, type_scale};
 
 pub fn shell(store: Store) -> View {
     let terminal = idiom() == Idiom::Terminal;
-    let wide = computed(move || window().width.0 >= 1180.0);
+    let wide = computed(crate::store::details_beside);
     let roomy = computed(move || window().width.0 >= 760.0);
     store.set_inspector(!terminal);
     if terminal {

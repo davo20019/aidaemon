@@ -1817,11 +1817,17 @@ fn header(store: Store, session: Option<String>) -> View {
                 // its corner, in the tone of the most pressing state (one
                 // waits on the owner, one works, all idle). The words are
                 // its label.
-                view().child(dynamic(move || {
+                // Its counts, read once per change of them: the button is
+                // remade only when they change, not on every change of the
+                // client.
+                let counts = computed(move || {
                     let list = store.participants();
-                    let total = list.len();
                     let working = list.iter().filter(|p| p.working() && !p.waiting).count();
                     let waiting = list.iter().filter(|p| p.waiting).count();
+                    (list.len(), working, waiting)
+                });
+                view().child(dynamic(move || {
+                    let (total, working, waiting) = counts.get();
                     let mut label = match total {
                         1 => "1 agent".to_string(),
                         n => format!("{n} agents"),

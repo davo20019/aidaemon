@@ -188,6 +188,15 @@ pub const AGENTS_TAB: usize = 5;
 /// Files only for code, Steps only on a wide window (a phone has them
 /// under each reply), Agents once a coding agent worked in it, Terminal and
 /// Browser always.
+/// From this window width the details sit beside the page; narrower (and
+/// not a phone), they are a drawer that slides in over it.
+pub const DETAILS_BESIDE_WIDTH: f32 = 1180.0;
+
+/// Whether the details are beside the page (a wide window), not a drawer.
+pub fn details_beside() -> bool {
+    window().width.0 >= DETAILS_BESIDE_WIDTH
+}
+
 pub fn detail_tabs(coding: bool, compact: bool, agents: bool) -> Vec<(usize, &'static str)> {
     // The work's tabs first (what changed, the files, who did it), then
     // the turn's steps and the shared terminal and browser.
@@ -3176,6 +3185,10 @@ impl Store {
             self.inspector_tab.set(CHANGES_TAB);
             self.sidebar.set(false);
             self.inspector.set(true);
+        } else if !untracked(details_beside) {
+            // A medium window's details are a drawer: toggling the side
+            // pane (not shown at this width) did nothing.
+            self.show_detail(CHANGES_TAB);
         } else {
             self.toggle_inspector();
         }
