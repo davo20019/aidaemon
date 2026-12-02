@@ -2566,11 +2566,13 @@ impl Store {
     }
 
     pub fn list_project_files(&self, project: &str, path: &str, ignored: bool) {
-        self.act(|c| c.list_project_files(project, path, ignored));
+        let session = self.selected.get_untracked();
+        self.act(|c| c.list_project_files(project, session.as_deref(), path, ignored));
     }
 
     pub fn read_project_file(&self, project: &str, path: &str) {
-        self.act(|c| c.read_project_file(project, path));
+        let session = self.selected.get_untracked();
+        self.act(|c| c.read_project_file(project, session.as_deref(), path));
     }
 
     pub fn close_project_file(&self) {

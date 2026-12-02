@@ -2401,6 +2401,13 @@
             "project_id": {
               "type": "string"
             },
+            "session_id": {
+              "description": "The conversation whose files these are (protocol 1.70): one\nthat works in a git worktree of its own reads that worktree,\nwhere its agent works, not the project's folder.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "const": "list_project_files",
               "type": "string"
@@ -2420,6 +2427,13 @@
             },
             "project_id": {
               "type": "string"
+            },
+            "session_id": {
+              "description": "As `list_project_files`'s (protocol 1.70).",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "const": "read_project_file",

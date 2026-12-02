@@ -2,6 +2,7 @@
   "command": {
     "path": "src",
     "project_id": "p-acme",
+    "session_id": "app:synthetic-1",
     "type": "list_project_files"
   },
   "request_id": "5d0c2b1e-0016a",

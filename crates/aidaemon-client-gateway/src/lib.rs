@@ -251,6 +251,16 @@ pub trait ClientHost: Send + Sync {
         Err("This daemon does not undo changes".to_string())
     }
 
+    /// Session `session_id`'s own git worktree and the checkout it is a
+    /// worktree of, when it works in one (protocol 1.70: its Files read
+    /// it). `None`: it works in its project's folder.
+    async fn conversation_worktree(
+        &self,
+        _session_id: &str,
+    ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        None
+    }
+
     /// Merge the branch of session `session_id`'s own worktree `root` into
     /// its checkout; the changes after (protocol 1.69).
     async fn merge_worktree(
@@ -1892,8 +1902,11 @@ impl ClientGateway {
                 project_id,
                 path,
                 ignored,
+                session_id,
             } => {
-                let folder = self.project_folder(&project_id).await?;
+                let folder = self
+                    .files_folder(&project_id, session_id.as_deref())
+                    .await?;
                 let host = self.host.clone();
                 let dir = tokio::task::spawn_blocking(move || {
                     project_files::list(
@@ -1910,8 +1923,14 @@ impl ClientGateway {
                 })??;
                 Ok(CommandResult::ProjectDir { dir })
             }
-            Command::ReadProjectFile { project_id, path } => {
-                let folder = self.project_folder(&project_id).await?;
+            Command::ReadProjectFile {
+                project_id,
+                path,
+                session_id,
+            } => {
+                let folder = self
+                    .files_folder(&project_id, session_id.as_deref())
+                    .await?;
                 let host = self.host.clone();
                 let files = self.files.clone();
                 let file = tokio::task::spawn_blocking(move || {
@@ -2757,6 +2776,30 @@ impl ClientGateway {
     /// between projects).
     /// `session_id`'s waiting messages, as `queued` gives them.
     /// Project `id`'s folder, for its Files view.
+    /// The folder a conversation's Files read: its own worktree of project
+    /// `id`'s folder when it works in one, else the project's folder.
+    async fn files_folder(
+        &self,
+        id: &str,
+        session_id: Option<&str>,
+    ) -> Result<std::path::PathBuf, ProtocolError> {
+        let folder = self.project_folder(id).await?;
+        let Some(session_id) = session_id else {
+            return Ok(folder);
+        };
+        let same = |a: &std::path::Path, b: &std::path::Path| match (
+            std::fs::canonicalize(a),
+            std::fs::canonicalize(b),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => a == b,
+        };
+        match self.host.conversation_worktree(session_id).await {
+            Some((worktree, checkout)) if same(&checkout, &folder) => Ok(worktree),
+            _ => Ok(folder),
+        }
+    }
+
     async fn project_folder(&self, id: &str) -> Result<std::path::PathBuf, ProtocolError> {
         let projects = self.host.projects().await.map_err(|e| {
             warn!(error = %e, "Listing projects failed");

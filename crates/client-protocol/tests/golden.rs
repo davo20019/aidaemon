@@ -574,6 +574,7 @@ fn client_samples() -> Vec<ClientFrame> {
                 project_id: "p-acme".into(),
                 path: Some("src".into()),
                 ignored: false,
+                session_id: Some("app:synthetic-1".into()),
             },
         ),
         command(
@@ -581,6 +582,7 @@ fn client_samples() -> Vec<ClientFrame> {
             Command::ReadProjectFile {
                 project_id: "p-acme".into(),
                 path: "src/contact.rs".into(),
+                session_id: None,
             },
         ),
         command(

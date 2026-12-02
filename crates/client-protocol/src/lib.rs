@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 69;
+pub const PROTOCOL_MINOR: u16 = 70;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -560,12 +560,23 @@ pub enum Command {
         path: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ignored: bool,
+        /// The conversation whose files these are (protocol 1.70): one
+        /// that works in a git worktree of its own reads that worktree,
+        /// where its agent works, not the project's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     /// One file of a project (protocol 1.32), read-only; `path` as
     /// `list_project_files`'s. A file that holds secrets, a binary one or
     /// one too large comes back without its text, and says why. Needs
     /// scope `chat`. Answers with `project_file`.
-    ReadProjectFile { project_id: String, path: String },
+    ReadProjectFile {
+        project_id: String,
+        path: String,
+        /// As `list_project_files`'s (protocol 1.70).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
     /// The messages waiting for a session's running work to end (protocol
     /// 1.17). Answers with `queued`.
     ListQueued { session_id: String },

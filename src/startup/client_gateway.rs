@@ -926,6 +926,13 @@ impl ClientHost for DaemonClientHost {
         super::client_sessions::rename(&self.system.pool, session_id, title).await
     }
 
+    async fn conversation_worktree(
+        &self,
+        session_id: &str,
+    ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        super::client_changes::conversation_worktree_of(&self.system.pool, session_id).await
+    }
+
     async fn archive_session(&self, session_id: &str, archived: bool) -> Result<(), String> {
         super::client_sessions::archive(&self.system.pool, session_id, archived).await?;
         // Archived and not working: its own worktree goes (its work kept on

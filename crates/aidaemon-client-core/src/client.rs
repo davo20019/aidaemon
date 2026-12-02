@@ -2258,13 +2258,21 @@ impl Client {
     // ----- A project's files ----------------------------------------------------
 
     /// Read folder `path` (relative, `""` for the folder itself) of project
-    /// `project_id`. What was shown stays until the answer, unless it was
-    /// another project's.
-    pub fn list_project_files(&mut self, project_id: &str, path: &str, ignored: bool) {
+    /// `project_id`, as conversation `session` sees it (its own worktree,
+    /// when it works in one). What was shown stays until the answer,
+    /// unless it was another project's.
+    pub fn list_project_files(
+        &mut self,
+        project_id: &str,
+        session: Option<&str>,
+        path: &str,
+        ignored: bool,
+    ) {
         let command = Command::ListProjectFiles {
             project_id: project_id.to_owned(),
             path: (!path.is_empty()).then(|| path.to_owned()),
             ignored,
+            session_id: session.map(str::to_owned),
         };
         if self.files_dir_request.is_some() && self.files_dir_asked.as_ref() == Some(&command) {
             return;
@@ -2280,11 +2288,13 @@ impl Client {
         self.files_dir_request = Some(self.send(command));
     }
 
-    /// Read file `path` of project `project_id`.
-    pub fn read_project_file(&mut self, project_id: &str, path: &str) {
+    /// Read file `path` of project `project_id`, as conversation `session`
+    /// sees it.
+    pub fn read_project_file(&mut self, project_id: &str, session: Option<&str>, path: &str) {
         let command = Command::ReadProjectFile {
             project_id: project_id.to_owned(),
             path: path.to_owned(),
+            session_id: session.map(str::to_owned),
         };
         if self.files_file_request.is_some() && self.files_file_asked.as_ref() == Some(&command) {
             return;
@@ -5045,7 +5055,7 @@ mod tests {
         let mut client = Client::new();
         client.update(Update::Connected, &cx(None));
         assert!(!client.resign_project_file(1_000), "no file open");
-        client.read_project_file("p1", "docs/plan.pdf");
+        client.read_project_file("p1", None, "docs/plan.pdf");
         let first = client.take_outgoing();
         let (request, _) = first.last().expect("read sent").clone();
         // Still reading: the answer brings fresh links anyway.
@@ -5190,12 +5200,12 @@ mod tests {
         client.take_outgoing();
         // A view drawn again and again while offline asks each time.
         for _ in 0..8 {
-            client.list_project_files("p-acme", "", false);
-            client.read_project_file("p-acme", "README.md");
+            client.list_project_files("p-acme", None, "", false);
+            client.read_project_file("p-acme", None, "README.md");
         }
         assert_eq!(client.take_outgoing().len(), 2);
         // Another read is sent, and once answered the same one may be again.
-        client.list_project_files("p-acme", "", true);
+        client.list_project_files("p-acme", None, "", true);
         let (id, _) = client.take_outgoing().pop().unwrap();
         client.update(
             frame(&format!(
@@ -5203,7 +5213,7 @@ mod tests {
             )),
             &cx(None),
         );
-        client.list_project_files("p-acme", "", true);
+        client.list_project_files("p-acme", None, "", true);
         assert_eq!(client.take_outgoing().len(), 1);
     }
 
@@ -5212,8 +5222,8 @@ mod tests {
         let mut client = Client::new();
         client.update(Update::Connected, &cx(None));
         client.take_outgoing();
-        client.list_project_files("p-acme", "", false);
-        client.list_project_files("p-acme", "src", false);
+        client.list_project_files("p-acme", None, "", false);
+        client.list_project_files("p-acme", None, "src", false);
         let sent = client.take_outgoing();
         assert!(matches!(
             &sent[1].1,
@@ -5238,7 +5248,7 @@ mod tests {
         );
         assert_eq!(client.files_dir.ready().unwrap().entries.len(), 1);
 
-        client.read_project_file("p-acme", "src/contact.rs");
+        client.read_project_file("p-acme", None, "src/contact.rs");
         let (request, _) = client.take_outgoing().pop().unwrap();
         client.close_project_file();
         client.update(
@@ -5248,7 +5258,7 @@ mod tests {
             &cx(None),
         );
         assert!(matches!(client.files_file, Read::NotYet));
-        client.read_project_file("p-acme", "nope.rs");
+        client.read_project_file("p-acme", None, "nope.rs");
         let (request, _) = client.take_outgoing().pop().unwrap();
         client.update(
             frame(&format!(

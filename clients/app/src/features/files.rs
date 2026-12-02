@@ -103,6 +103,9 @@ fn browser(store: Store, project: ProjectSummary, in_page: bool) -> View {
         let id = id.clone();
         effect(move || {
             let (path, all) = (folder.get(), ignored.get());
+            // Another conversation of the project may work in its own
+            // worktree: its files are read there.
+            store.selected();
             let id = id.clone();
             untracked(move || store.list_project_files(&id, &path, all));
         });
