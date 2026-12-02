@@ -1082,3 +1082,121 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
     assert!(!std::path::Path::new(&worktree.path).exists());
     assert_eq!(git(&root, &["branch", "--list", &worktree.branch]), "");
 }
+
+/// A conversation's branch squash-merged into the checkout counts as merged
+/// (its worktree and branch go); a branch it never committed to does not
+/// (the conversation keeps its worktree, and its agent's session there).
+#[tokio::test]
+async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
+    let (tool, _runs, _watcher, _db) = one_slot_tool().await;
+    let repo = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(repo.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let git = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&root, &["init"]);
+    std::fs::write(repo.path().join("README.md"), "synthetic repo\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-m", "initial"]);
+    let make = |name: &str| {
+        let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        format!("app:synthetic{name}{unique}")
+    };
+    // Each conversation is made to work in its own worktree while another
+    // conversation's run holds the folder.
+    let holder_call = RunCall {
+        task_id: "holder".to_string(),
+        tool_name: "bash-agent".to_string(),
+        session_id: "app:synthetic-holder".to_string(),
+        goal_id: None,
+        delegated_task_id: None,
+        label: "holder".to_string(),
+        short_summary: "holder".to_string(),
+        async_mode: true,
+        status_tx: None,
+        grant_session: "app:synthetic-holder".to_string(),
+        new_folders: Vec::new(),
+        began: chrono::Utc::now(),
+        owner_follow_up: false,
+        direct_agent: true,
+        fresh_session: false,
+        is_peer_run: false,
+        continues_session: false,
+        peer_binding: None,
+        device_cap: None,
+    };
+    let holder_shared = RunShared::default();
+    tool.running.lock().await.insert(
+        "holder".to_string(),
+        tracked(
+            &holder_call,
+            &holder_shared,
+            Instant::now(),
+            Some(root.clone()),
+            WriteScope::Whole,
+            4096,
+        ),
+    );
+    lock_claims(&tool.working_dir_claims)
+        .entry(root.clone())
+        .or_default()
+        .push(WorkingDirClaim {
+            task_id: "holder".to_string(),
+            tool_name: "bash-agent".to_string(),
+            prompt_summary: "holder".to_string(),
+            writes: WriteScope::Whole,
+            state: ClaimState::Active,
+        });
+    let squashed = make("squash");
+    let unused = make("unused");
+    let squashed_tree = tool
+        .conversation_place(&squashed, &root)
+        .await
+        .unwrap()
+        .worktree
+        .unwrap();
+    let unused_tree = tool
+        .conversation_place(&unused, &root)
+        .await
+        .unwrap()
+        .worktree
+        .unwrap();
+    tool.running.lock().await.remove("holder");
+    lock_claims(&tool.working_dir_claims).clear();
+
+    // Two commits on the branch, squashed into one on the checkout.
+    for (file, text) in [("a.md", "a\n"), ("b.md", "b\n")] {
+        std::fs::write(std::path::Path::new(&squashed_tree.path).join(file), text).unwrap();
+        git(&squashed_tree.path, &["add", file]);
+        git(&squashed_tree.path, &["commit", "-m", file]);
+    }
+    git(&root, &["merge", "--squash", &squashed_tree.branch]);
+    git(&root, &["commit", "-m", "squashed"]);
+
+    let back = tool.conversation_place(&squashed, &root).await.unwrap();
+    assert_eq!(
+        (back.dir.as_str(), back.worktree.as_ref()),
+        (root.as_str(), None)
+    );
+    assert!(!std::path::Path::new(&squashed_tree.path).exists());
+
+    // The unused branch is an ancestor of the moved checkout, but it was
+    // never worked on: the conversation keeps its worktree.
+    let kept = tool.conversation_place(&unused, &root).await.unwrap();
+    assert_eq!(kept.worktree.as_ref(), Some(&unused_tree));
+    git(&root, &["worktree", "remove", "--force", &unused_tree.path]);
+}

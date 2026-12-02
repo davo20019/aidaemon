@@ -6,6 +6,7 @@
 //! from; then the conversation is back in that checkout.
 
 use super::*;
+use aidaemon_tools::ExecutionBackend;
 use std::path::Path;
 
 /// The `tree_id` conversation worktrees are made under, beside the peers'.
@@ -230,23 +231,14 @@ impl CliAgentTool {
         })
     }
 
-    /// Whether `branch` holds nothing the checkout lacks and its worktree
-    /// (if any) has nothing uncommitted: then its worktree and branch go.
+    /// Whether `branch` had work and all of it is in the checkout now
+    /// (merged, fast-forwarded or squashed in), and its worktree (if any)
+    /// has nothing uncommitted: then its worktree and branch go.
     async fn merged_and_done(&self, git_root: &str, branch: &str) -> bool {
         let backend = self.backend.as_ref();
-        let merged = peers::git_cmd(
-            backend,
-            git_root,
-            vec![
-                "merge-base".into(),
-                "--is-ancestor".into(),
-                branch.into(),
-                "HEAD".into(),
-            ],
-        )
-        .await
-        .is_ok();
-        if !merged {
+        if !branch_had_work(backend, git_root, branch).await
+            || !in_head(backend, git_root, branch).await
+        {
             return false;
         }
         let listed = peers::git_cmd(
@@ -302,6 +294,65 @@ impl CliAgentTool {
             })
         })
     }
+}
+
+/// Whether `branch` moved since it was made (its reflog has more than its
+/// creation): a branch with no commit is not "merged", it is unused.
+async fn branch_had_work(backend: &dyn ExecutionBackend, git_root: &str, branch: &str) -> bool {
+    peers::git_cmd(
+        backend,
+        git_root,
+        vec![
+            "reflog".into(),
+            "show".into(),
+            "--format=%H".into(),
+            format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .is_ok_and(|log| log.lines().count() > 1)
+}
+
+/// Whether everything `branch` changed is in the checkout's `HEAD`: `HEAD`
+/// contains it, or merging it into `HEAD` would change nothing (a squash
+/// merge, or the same changes made there).
+async fn in_head(backend: &dyn ExecutionBackend, git_root: &str, branch: &str) -> bool {
+    let contained = peers::git_cmd(
+        backend,
+        git_root,
+        vec![
+            "merge-base".into(),
+            "--is-ancestor".into(),
+            branch.into(),
+            "HEAD".into(),
+        ],
+    )
+    .await
+    .is_ok();
+    if contained {
+        return true;
+    }
+    let head_tree = peers::git_cmd(
+        backend,
+        git_root,
+        vec!["rev-parse".into(), "HEAD^{tree}".into()],
+    )
+    .await;
+    // `merge-tree --write-tree` prints the merged tree's id first (git 2.38+;
+    // it fails on a conflict or an older git: then it is not merged).
+    let merged_tree = peers::git_cmd(
+        backend,
+        git_root,
+        vec![
+            "merge-tree".into(),
+            "--write-tree".into(),
+            "HEAD".into(),
+            branch.into(),
+        ],
+    )
+    .await
+    .map(|out| out.lines().next().unwrap_or_default().to_string());
+    matches!((head_tree, merged_tree), (Ok(head), Ok(merged)) if !head.is_empty() && head == merged)
 }
 
 /// Where `branch` is checked out, from `git worktree list --porcelain`
