@@ -845,12 +845,12 @@ async fn check_out_into(root: &str, branch: &str, of: &WorktreeOf) -> Result<(),
     Ok(())
 }
 
-/// Release conversation `session_id`'s own worktree of its project's
-/// folder, the conversation being deleted: its uncommitted work committed
-/// to its branch, the worktree removed, and the branch deleted when it
-/// holds nothing the checkout lacks (else kept, with the work). Nothing
-/// when it has none.
-pub(crate) async fn release_conversation_worktree(pool: &sqlx::SqlitePool, session_id: &str) {
+/// Conversation `session_id`'s own worktree of its project's folder, if it
+/// has one checked out: (the worktree, its checkout).
+pub(crate) async fn conversation_worktree_of(
+    pool: &sqlx::SqlitePool,
+    session_id: &str,
+) -> Option<(PathBuf, PathBuf)> {
     let folder: Option<String> = sqlx::query_scalar(
         "SELECT p.path FROM session_work_projects s \
          JOIN work_projects p ON p.id = s.project_id \
@@ -861,41 +861,57 @@ pub(crate) async fn release_conversation_worktree(pool: &sqlx::SqlitePool, sessi
     .await
     .ok()
     .flatten();
-    let Some(folder) = folder.map(PathBuf::from) else {
-        return;
-    };
-    let Some(worktree) = conversation_worktree_dir(&folder, session_id).await else {
-        return;
-    };
-    let Some(checkout) = checkout_of(&worktree).await else {
-        return;
-    };
-    let branch = git(&worktree, &["symbolic-ref", "--short", "-q", "HEAD"])
+    let worktree = conversation_worktree_dir(&PathBuf::from(folder?), session_id).await?;
+    let checkout = checkout_of(&worktree).await?;
+    Some((worktree, checkout))
+}
+
+/// Whether conversation `session_id` has a coding-agent run that has not
+/// ended (its record has no completion): its worktree is in use.
+pub(crate) async fn has_unfinished_agent_run(pool: &sqlx::SqlitePool, session_id: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM cli_agent_invocations \
+         WHERE session_id = ? AND completed_at IS NULL",
+    )
+    .bind(session_id)
+    .fetch_one(pool)
+    .await
+    // Unknown: as in use, so nothing is released under a running agent.
+    .map_or(true, |count| count > 0)
+}
+
+/// Release a conversation's worktree (deleted or archived, `why` saying
+/// which): its uncommitted work committed to its branch, the worktree
+/// removed, and the branch deleted only when it holds nothing the checkout
+/// lacks (else kept, with the work; reopening the conversation checks it
+/// out again).
+pub(crate) async fn release_worktree(worktree: &Path, checkout: &Path, why: &str) {
+    let branch = git(worktree, &["symbolic-ref", "--short", "-q", "HEAD"])
         .await
         .map(|out| String::from_utf8_lossy(&out).trim().to_string())
         .filter(|branch| !branch.is_empty());
     let _ = commit_leftovers(
-        &worktree,
-        "Work left uncommitted when its conversation was deleted",
+        worktree,
+        &format!("Work left uncommitted when its conversation was {why}"),
     )
     .await;
     let removed = git(
-        &checkout,
+        checkout,
         &["worktree", "remove", "--force", &worktree.to_string_lossy()],
     )
     .await
     .is_some();
     if let (true, Some(branch)) = (removed, branch) {
         let unused = git(
-            &checkout,
+            checkout,
             &["rev-list", "--count", &format!("HEAD..{branch}")],
         )
         .await
         .is_some_and(|out| String::from_utf8_lossy(&out).trim() == "0");
-        if unused || merged_into(&checkout, &branch).await {
-            let _ = git(&checkout, &["branch", "-D", &branch]).await;
+        if unused || merged_into(checkout, &branch).await {
+            let _ = git(checkout, &["branch", "-D", &branch]).await;
         }
-        tracing::info!(%session_id, %branch, deleted_branch = unused, "Released a deleted conversation's worktree");
+        tracing::info!(%branch, deleted_branch = unused, "Released a {why} conversation's worktree");
     }
 }
 
@@ -1356,7 +1372,11 @@ mod tests {
             .await
             .unwrap();
         std::fs::write(worktree.join("left.md"), "uncommitted\n").unwrap();
-        release_conversation_worktree(&pool, "app:synthetic5a8e1c2b3d4f").await;
+        let (found, of) = conversation_worktree_of(&pool, "app:synthetic5a8e1c2b3d4f")
+            .await
+            .expect("its worktree is found by its project");
+        assert_eq!(found, worktree);
+        release_worktree(&found, &of, "deleted").await;
         assert!(!worktree.exists());
         // Its commit and its left-over file are kept on the branch.
         let files = git(&checkout, &["ls-tree", "--name-only", &branch])
@@ -1367,5 +1387,27 @@ mod tests {
             files.contains("form.rs") && files.contains("left.md"),
             "{files}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_agent_run_keeps_its_conversation_in_use() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        // No record to read: in use, so nothing is released under an agent.
+        assert!(has_unfinished_agent_run(&pool, "app:synthetic-a").await);
+        sqlx::query("CREATE TABLE cli_agent_invocations (session_id TEXT, completed_at TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!has_unfinished_agent_run(&pool, "app:synthetic-a").await);
+        sqlx::query("INSERT INTO cli_agent_invocations VALUES ('app:synthetic-a', NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(has_unfinished_agent_run(&pool, "app:synthetic-a").await);
+        sqlx::query("UPDATE cli_agent_invocations SET completed_at = 'done'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!has_unfinished_agent_run(&pool, "app:synthetic-a").await);
     }
 }

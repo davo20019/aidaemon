@@ -313,6 +313,8 @@ async fn setup_echo_tool() -> (CliAgentTool, tempfile::NamedTempFile) {
 
     let tool = CliAgentTool {
         conversation_worktrees: false,
+        conversation_worktree_limit: 15,
+        worktree_setup: HashMap::new(),
         context_facts: None,
         project_notes: None,
         backend: aidaemon_tools::testing::active_execution_backend(),
@@ -362,6 +364,8 @@ async fn setup_bash_tool() -> (CliAgentTool, tempfile::NamedTempFile) {
 
     let tool = CliAgentTool {
         conversation_worktrees: false,
+        conversation_worktree_limit: 15,
+        worktree_setup: HashMap::new(),
         context_facts: None,
         project_notes: None,
         backend: aidaemon_tools::testing::active_execution_backend(),

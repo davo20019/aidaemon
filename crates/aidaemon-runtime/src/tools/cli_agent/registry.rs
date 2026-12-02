@@ -325,6 +325,18 @@ impl CliAgentTool {
             default_max_output,
             max_concurrent,
             conversation_worktrees: config.conversation_worktrees,
+            conversation_worktree_limit: config.conversation_worktree_limit,
+            worktree_setup: config
+                .worktree_setup
+                .iter()
+                .map(|(folder, command)| {
+                    let folder = shellexpand::tilde(folder).to_string();
+                    let folder = dunce::canonicalize(&folder)
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or(folder);
+                    (folder, command.clone())
+                })
+                .collect(),
             concurrency_limiter: Arc::new(Semaphore::new(max_concurrent)),
             hub: OnceLock::new(),
             runs: OnceLock::new(),
@@ -475,8 +487,7 @@ impl CliAgentTool {
     pub async fn release_orphaned_peer_worktrees(&self) {
         if self.backend.kind() == aidaemon_tools::backend::BackendKind::Local {
             peers::sweep_orphaned_peer_worktrees(self.backend.as_ref()).await;
-            self.release_idle_conversation_worktrees(super::conversation_worktree::IDLE_RELEASE)
-                .await;
+            self.release_conversation_worktrees_beyond_limit().await;
         }
     }
 

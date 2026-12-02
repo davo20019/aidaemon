@@ -118,6 +118,20 @@ pub struct CliAgentsConfig {
     /// conversation's run holds the folder.
     #[serde(default = "default_conversation_worktrees")]
     pub conversation_worktrees: bool,
+    /// How many conversations' worktrees are kept, the most recently used;
+    /// beyond it the others are released (their work committed to their
+    /// branch, which stays; the conversation's next message checks it out
+    /// again). 0: none is released for this reason. As Codex keeps its 15
+    /// most recent worktrees.
+    #[serde(default = "default_conversation_worktree_limit")]
+    pub conversation_worktree_limit: usize,
+    /// The command each new conversation worktree of a project runs before
+    /// its agent starts, by the project's folder (`pnpm install`,
+    /// `./script/setup.sh`): the owner's, never one a repository supplies.
+    /// It runs in the worktree, given `AIDAEMON_WORKTREE_PATH`,
+    /// `AIDAEMON_ROOT_PATH` (the checkout) and `AIDAEMON_PORT`.
+    #[serde(default)]
+    pub worktree_setup: HashMap<String, String>,
 }
 
 impl Default for CliAgentsConfig {
@@ -132,12 +146,18 @@ impl Default for CliAgentsConfig {
             tools: HashMap::new(),
             permissions: HashMap::new(),
             conversation_worktrees: default_conversation_worktrees(),
+            conversation_worktree_limit: default_conversation_worktree_limit(),
+            worktree_setup: HashMap::new(),
         }
     }
 }
 
 fn default_conversation_worktrees() -> bool {
     false
+}
+
+fn default_conversation_worktree_limit() -> usize {
+    15
 }
 
 fn default_cli_agents_enabled() -> bool {
@@ -330,6 +350,10 @@ pub struct CliAgentTool {
     max_concurrent: usize,
     /// [`CliAgentsConfig::conversation_worktrees`].
     conversation_worktrees: bool,
+    /// [`CliAgentsConfig::conversation_worktree_limit`].
+    conversation_worktree_limit: usize,
+    /// [`CliAgentsConfig::worktree_setup`], by canonical project folder.
+    worktree_setup: HashMap<String, String>,
     concurrency_limiter: Arc<Semaphore>,
     hub: OnceLock<Weak<dyn OutboundRouter>>,
     /// The runtime's run records: an agent left running in the background is

@@ -22,6 +22,8 @@ pub(super) struct ConversationWorktree {
     pub(super) git_root: String,
     /// The port its servers use, so conversations' servers don't collide.
     pub(super) port: u16,
+    /// What failed of the project's setup command, run as it was made.
+    pub(super) setup_failed: Option<String>,
 }
 
 /// What a fresh checkout of the repository at `git_root` lacks beyond its
@@ -55,10 +57,16 @@ impl ConversationWorktree {
             path = self.path,
             branch = self.branch,
             port = self.port,
-            needs = setup_needs(&self.git_root)
-                .iter()
-                .map(|need| format!(" In this repository {need}."))
-                .collect::<String>(),
+            needs = match &self.setup_failed {
+                Some(failed) => format!(
+                    " The project's setup command failed as the worktree was made: {failed}. \
+                     Set things up yourself before the task."
+                ),
+                None => setup_needs(&self.git_root)
+                    .iter()
+                    .map(|need| format!(" In this repository {need}."))
+                    .collect::<String>(),
+            },
         )
     }
 }
@@ -240,8 +248,8 @@ impl CliAgentTool {
         let start_from = crate::session_model::get(self.state.as_ref(), session_id)
             .await
             .start_from;
-        // Making one is when others left unused go.
-        self.release_idle_conversation_worktrees(IDLE_RELEASE).await;
+        // Making one is when those beyond the kept number go.
+        self.release_conversation_worktrees_beyond_limit().await;
         match peers::provision_peer_worktree_from(
             backend,
             &git_root,
@@ -254,11 +262,16 @@ impl CliAgentTool {
             Ok(worktree) => {
                 info!(%session_id, branch = %worktree.branch, "A conversation works in its own worktree");
                 copy_included(backend, &git_root, &worktree.path).await;
+                let port = conversation_port(&tag);
+                let setup_failed = self
+                    .run_worktree_setup(&git_root, &worktree.path, port)
+                    .await;
                 Some(ConversationWorktree {
                     path: worktree.path,
                     branch: worktree.branch,
                     git_root,
-                    port: conversation_port(&tag),
+                    port,
+                    setup_failed,
                 })
             }
             Err(why) => {
@@ -285,6 +298,8 @@ impl CliAgentTool {
         .await
         .unwrap_or_default();
         let open = checked_out_at(&listed, branch).filter(|path| Path::new(path).is_dir());
+        let port = conversation_port(tag);
+        let mut setup_failed = None;
         let path = match open {
             Some(path) => path,
             None => {
@@ -298,7 +313,11 @@ impl CliAgentTool {
                 .await
                 {
                     Ok(worktree) => {
+                        // A fresh folder again: set up as a new one is.
                         copy_included(backend, git_root, &worktree.path).await;
+                        setup_failed = self
+                            .run_worktree_setup(git_root, &worktree.path, port)
+                            .await;
                         worktree.path
                     }
                     Err(why) => {
@@ -312,7 +331,8 @@ impl CliAgentTool {
             path,
             branch: branch.to_string(),
             git_root: git_root.to_string(),
-            port: conversation_port(tag),
+            port,
+            setup_failed,
         })
     }
 
@@ -401,6 +421,15 @@ const MAX_INCLUDED_FILES: usize = 500;
 /// such as `.env`): a worktree holds only tracked files. Nothing the
 /// worktree already has is replaced; nothing runs.
 async fn copy_included(backend: &dyn ExecutionBackend, from: &str, to: &str) {
+    // The project's own instructions for agents when untracked (its local
+    // override, which the daemon's loader reads first): a checkout lacks it
+    // as it lacks any untracked file, and Codex copies it the same way.
+    // A file name the instruction loader defines: a machine format.
+    let local = Path::new(from).join("AGENTS.override.md");
+    let target = Path::new(to).join("AGENTS.override.md");
+    if local.is_file() && !target.exists() {
+        let _ = std::fs::copy(&local, &target);
+    }
     let list = Path::new(from).join(".worktreeinclude");
     if !list.is_file() {
         return;
@@ -503,29 +532,27 @@ async fn in_head(backend: &dyn ExecutionBackend, git_root: &str, branch: &str) -
     matches!((head_tree, merged_tree), (Ok(head), Ok(merged)) if !head.is_empty() && head == merged)
 }
 
-/// How long a conversation's worktree may go unused before its folder is
-/// released (its branch kept; the conversation's next message checks it
-/// out again at the same path).
-pub(super) const IDLE_RELEASE: std::time::Duration =
-    std::time::Duration::from_secs(3 * 24 * 60 * 60);
-
 impl CliAgentTool {
-    /// Release the conversations' worktrees unused for `idle` or longer:
-    /// what was left uncommitted committed to its branch, the folder
-    /// removed, the branch kept. Unused: no run of this daemon working in
-    /// it, and no git activity in it (its index, its branch) since. Users
-    /// of tools that keep a worktree per session report them piling up
-    /// unnoticed, each a full copy of the repository.
-    pub(super) async fn release_idle_conversation_worktrees(&self, idle: std::time::Duration) {
-        self.release_idle_conversation_worktrees_in(idle, None)
-            .await;
+    /// Release the conversations' worktrees beyond
+    /// [`CliAgentsConfig::conversation_worktree_limit`], the least recently
+    /// used first (nothing when the limit is 0).
+    pub(super) async fn release_conversation_worktrees_beyond_limit(&self) {
+        if self.conversation_worktree_limit > 0 {
+            self.release_conversation_worktrees_beyond(self.conversation_worktree_limit, None)
+                .await;
+        }
     }
 
-    /// [`Self::release_idle_conversation_worktrees`], limited to the one at
-    /// `only` when given (a test must never touch the owner's own).
-    pub(super) async fn release_idle_conversation_worktrees_in(
+    /// Keep the `keep` most recently used conversation worktrees and release
+    /// the others: what was left uncommitted committed to its branch, the
+    /// folder removed, the branch kept, so the conversation's next message
+    /// checks it out again. One a run of this daemon works in is never
+    /// released (it counts as kept). Used: git activity in it (its index,
+    /// its last commit). `only`: release that one alone, when it is beyond
+    /// the limit (a test must never touch the owner's own).
+    pub(super) async fn release_conversation_worktrees_beyond(
         &self,
-        idle: std::time::Duration,
+        keep: usize,
         only: Option<&Path>,
     ) {
         let root = peers::peer_worktrees_root().join(CONVERSATION_TREE);
@@ -541,19 +568,11 @@ impl CliAgentTool {
             .filter_map(|agent| agent.claim_dir.clone())
             .collect();
         let backend = self.backend.as_ref();
-        let now = std::time::SystemTime::now();
+        let mut found: Vec<(std::path::PathBuf, String, Option<std::time::SystemTime>)> =
+            Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if only.is_some_and(|only| {
-                dunce::canonicalize(&path).ok().as_deref()
-                    != dunce::canonicalize(only).ok().as_deref()
-            }) {
-                continue;
-            }
             let path_text = path.to_string_lossy().into_owned();
-            if busy.iter().any(|dir| Path::new(dir).starts_with(&path)) {
-                continue;
-            }
             let Ok(git_dir) = peers::git_cmd(
                 backend,
                 &path_text,
@@ -575,8 +594,21 @@ impl CliAgentTool {
             .ok()
             .and_then(|secs| secs.trim().parse::<u64>().ok())
             .map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
-            let last = index.into_iter().chain(committed).max();
-            if last.is_some_and(|last| now.duration_since(last).unwrap_or_default() < idle) {
+            found.push((path, path_text, index.into_iter().chain(committed).max()));
+        }
+        // Most recently used first; never used, last.
+        found.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+        let mut kept = 0usize;
+        for (path, path_text, _) in found {
+            let running = busy.iter().any(|dir| Path::new(dir).starts_with(&path));
+            if running || kept < keep {
+                kept += 1;
+                continue;
+            }
+            if only.is_some_and(|only| {
+                dunce::canonicalize(&path).ok().as_deref()
+                    != dunce::canonicalize(only).ok().as_deref()
+            }) {
                 continue;
             }
             let (Ok(branch), Ok(common)) = (
@@ -616,22 +648,81 @@ impl CliAgentTool {
                 branch: branch.clone(),
                 // Unknown: the branch is always kept.
                 base: None,
-                peer_id: entry.file_name().to_string_lossy().into_owned(),
+                peer_id: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
             };
             match peers::release_peer_worktree(backend, &worktree).await {
                 Ok(released) => info!(
                     worktree = %path_text,
                     %branch,
                     committed = released.committed,
-                    "Released an unused conversation worktree; its branch stays"
+                    "Released a conversation worktree beyond the kept number; its branch stays"
                 ),
                 Err(why) => {
-                    warn!(worktree = %path_text, %why, "Could not release an unused conversation worktree")
+                    warn!(worktree = %path_text, %why, "Could not release a conversation worktree")
                 }
             }
         }
     }
+
+    /// Run the owner's setup command for the project at `git_root`
+    /// ([`CliAgentsConfig::worktree_setup`]) in its new worktree `path`.
+    /// `None`: none set, or it ran fine; else what failed, for the agent.
+    async fn run_worktree_setup(&self, git_root: &str, path: &str, port: u16) -> Option<String> {
+        let command = self.worktree_setup.get(git_root)?.clone();
+        let mut request = aidaemon_tools::ExecutionRequest::shell(command.clone());
+        request.cwd = Some(aidaemon_tools::backend::BackendPath::new(path));
+        request
+            .env
+            .insert("AIDAEMON_WORKTREE_PATH".into(), path.to_string());
+        request
+            .env
+            .insert("AIDAEMON_ROOT_PATH".into(), git_root.to_string());
+        request.env.insert("AIDAEMON_PORT".into(), port.to_string());
+        let started = std::time::Instant::now();
+        let outcome = self.backend.execute(request, WORKTREE_SETUP_TIMEOUT).await;
+        let failure = match outcome {
+            Ok(output) if !output.timed_out && output.exit_code == 0 => None,
+            Ok(output) => {
+                let mut tail = output.stderr_lossy().trim().to_string();
+                if tail.is_empty() {
+                    tail = output.stdout_lossy().trim().to_string();
+                }
+                let tail: String = tail
+                    .chars()
+                    .rev()
+                    .take(SETUP_TAIL_CHARS)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                Some(if output.timed_out {
+                    format!("`{command}` did not finish in time. Its last output: {tail}")
+                } else {
+                    format!(
+                        "`{command}` exited with {}. Its last output: {tail}",
+                        output.exit_code
+                    )
+                })
+            }
+            Err(error) => Some(format!("`{command}` could not run: {error}")),
+        };
+        info!(
+            worktree = %path,
+            secs = started.elapsed().as_secs(),
+            ok = failure.is_none(),
+            "Ran the project's setup command in a conversation worktree"
+        );
+        failure
+    }
 }
+
+/// The longest a project's worktree setup may take (dependency installs).
+const WORKTREE_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// How much of a failed setup's output the agent is told.
+const SETUP_TAIL_CHARS: usize = 1500;
 
 /// Where `branch` is checked out, from `git worktree list --porcelain`
 /// (machine format: `worktree <path>` then `branch refs/heads/<name>`).
@@ -681,6 +772,7 @@ mod tests {
             branch: "aidaemon/peer-conv-abc-123456".into(),
             git_root: "/w/repo".into(),
             port: conversation_port("abc"),
+            setup_failed: None,
         };
         assert!(worktree.note().contains("aidaemon/peer-conv-abc-123456"));
         let port = conversation_port("abc");

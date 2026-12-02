@@ -1356,11 +1356,11 @@ async fn a_conversation_works_where_it_chose_at_its_start() {
     git(&["worktree", "remove", "--force", &worktree.path]);
 }
 
-/// A conversation's worktree unused for a while is released (its work
+/// A conversation's worktree beyond the kept number is released (its work
 /// committed to its branch, the folder removed, the branch kept), and the
 /// conversation's next run checks it out again at the same path.
 #[tokio::test]
-async fn an_unused_conversation_worktree_is_released_and_comes_back() {
+async fn a_worktree_beyond_the_kept_number_is_released_and_comes_back() {
     let (mut tool, _runs, _watcher, _db) = one_slot_tool().await;
     tool.conversation_worktrees = true;
     let repo = tempfile::tempdir().unwrap();
@@ -1400,14 +1400,14 @@ async fn an_unused_conversation_worktree_is_released_and_comes_back() {
     )
     .unwrap();
 
-    // Not yet idle: kept.
+    // Within the kept number: kept.
     // Only this test's worktree: never the owner's own.
     let mine = std::path::Path::new(&worktree.path).to_path_buf();
-    tool.release_idle_conversation_worktrees_in(std::time::Duration::from_secs(3600), Some(&mine))
+    tool.release_conversation_worktrees_beyond(usize::MAX, Some(&mine))
         .await;
     assert!(std::path::Path::new(&worktree.path).exists());
-    // Idle: released, its left-over work on the kept branch.
-    tool.release_idle_conversation_worktrees_in(std::time::Duration::ZERO, Some(&mine))
+    // Beyond it: released, its left-over work on the kept branch.
+    tool.release_conversation_worktrees_beyond(0, Some(&mine))
         .await;
     assert!(!std::path::Path::new(&worktree.path).exists());
     assert!(git(&root, &["ls-tree", "--name-only", &worktree.branch]).contains("left.md"));
@@ -1419,4 +1419,78 @@ async fn an_unused_conversation_worktree_is_released_and_comes_back() {
         (worktree.path.as_str(), worktree.branch.as_str())
     );
     git(&root, &["worktree", "remove", "--force", &back.path]);
+}
+
+/// The owner's setup command for a project runs in each new conversation
+/// worktree, given its paths and port; a failing one is told to the agent.
+/// An untracked AGENTS.override.md comes along. (Its commands are a POSIX
+/// shell's.)
+#[cfg(unix)]
+#[tokio::test]
+async fn a_projects_setup_command_runs_in_its_new_worktrees() {
+    let (mut tool, _runs, _watcher, _db) = one_slot_tool().await;
+    tool.conversation_worktrees = true;
+    let repo = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(repo.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let git = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    git(&root, &["init", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "synthetic repo\n").unwrap();
+    std::fs::write(repo.path().join(".gitignore"), "AGENTS.override.md\n").unwrap();
+    git(&root, &["add", "README.md", ".gitignore"]);
+    git(&root, &["commit", "-m", "initial"]);
+    std::fs::write(repo.path().join("AGENTS.override.md"), "local rules\n").unwrap();
+    tool.worktree_setup.insert(
+        root.clone(),
+        "echo \"$AIDAEMON_ROOT_PATH $AIDAEMON_PORT\" > setup-ran.txt".to_string(),
+    );
+    let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let worktree = tool
+        .conversation_place(&format!("app:synthetic{unique}a"), &root)
+        .await
+        .unwrap()
+        .worktree
+        .unwrap();
+    let ran = std::fs::read_to_string(std::path::Path::new(&worktree.path).join("setup-ran.txt"))
+        .unwrap();
+    assert_eq!(ran.trim(), format!("{root} {}", worktree.port));
+    assert_eq!(worktree.setup_failed, None);
+    assert!(
+        std::path::Path::new(&worktree.path)
+            .join("AGENTS.override.md")
+            .is_file()
+    );
+
+    // A failing one: the agent is told what failed.
+    tool.worktree_setup
+        .insert(root.clone(), "echo missing-tool >&2; exit 3".to_string());
+    let failed = tool
+        .conversation_place(&format!("app:synthetic{unique}b"), &root)
+        .await
+        .unwrap()
+        .worktree
+        .unwrap();
+    let why = failed.setup_failed.clone().expect("the failure is kept");
+    assert!(
+        why.contains("exited with 3") && why.contains("missing-tool"),
+        "{why}"
+    );
+    assert!(failed.note().contains("missing-tool"));
+    for path in [&worktree.path, &failed.path] {
+        git(&root, &["worktree", "remove", "--force", path]);
+    }
 }

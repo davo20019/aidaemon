@@ -927,19 +927,35 @@ impl ClientHost for DaemonClientHost {
     }
 
     async fn archive_session(&self, session_id: &str, archived: bool) -> Result<(), String> {
-        super::client_sessions::archive(&self.system.pool, session_id, archived).await
+        super::client_sessions::archive(&self.system.pool, session_id, archived).await?;
+        // Archived and not working: its own worktree goes (its work kept on
+        // its branch; reopening it checks the branch out again).
+        let pool = &self.system.pool;
+        if archived
+            && !super::client_changes::has_unfinished_agent_run(pool, session_id).await
+            && let Some((worktree, checkout)) =
+                super::client_changes::conversation_worktree_of(pool, session_id).await
+        {
+            super::client_changes::release_worktree(&worktree, &checkout, "archived").await;
+        }
+        Ok(())
     }
 
     async fn delete_session(&self, session_id: &str) -> Result<(), String> {
-        // Its own worktree goes first (its project is still known), its
-        // unmerged work kept on its branch.
-        super::client_changes::release_conversation_worktree(&self.system.pool, session_id).await;
+        // Found while its project is still known; released once the erase
+        // has stopped its running work, its unmerged work kept on its branch.
+        let worktree =
+            super::client_changes::conversation_worktree_of(&self.system.pool, session_id).await;
         // The same erase a confirmed `/wipe` makes; the app asked first.
         self.commands
             .erase_session(session_id)
             .await
             .map(|_| ())
-            .map_err(|error| format!("Could not delete the conversation: {error}"))
+            .map_err(|error| format!("Could not delete the conversation: {error}"))?;
+        if let Some((worktree, checkout)) = worktree {
+            super::client_changes::release_worktree(&worktree, &checkout, "deleted").await;
+        }
+        Ok(())
     }
 
     async fn revert_file(
