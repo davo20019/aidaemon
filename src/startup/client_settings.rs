@@ -1760,8 +1760,15 @@ async fn coding_agents(permissions: &Permissions) -> Vec<aidaemon_client_protoco
     // An agent not asked yet is asked now (the page shows its answer).
     agent_mode::ensure_checked().await;
     let cap = aidaemon_runtime::permissions::agent_cap(permissions.level());
+    let infos = agent_mode::agents();
+    // Each agent's usage, read side by side (cached for a minute).
+    let mut usages =
+        futures::future::join_all(infos.iter().map(|info| agent_mode::usage_of(&info.name)))
+            .await
+            .into_iter();
     let mut out = Vec::new();
-    for info in agent_mode::agents() {
+    for info in infos {
+        let usage = usages.next().unwrap_or_default();
         let agent = &info.agent;
         // The models it listed when asked (only one that takes a model).
         let listed = agent
@@ -1827,6 +1834,15 @@ async fn coding_agents(permissions: &Permissions) -> Vec<aidaemon_client_protoco
                     link: note.link.to_string(),
                 }
             }),
+            usage: usage
+                .into_iter()
+                .map(|window| aidaemon_client_protocol::AgentUsageWindow {
+                    group: window.group,
+                    window: window.window,
+                    remaining_percent: window.remaining_percent,
+                    resets_at_ms: window.resets_at_ms,
+                })
+                .collect(),
             name: info.name,
         });
     }

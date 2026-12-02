@@ -147,6 +147,14 @@ pub trait CodingAgent: Send + Sync {
         None
     }
 
+    /// How to read how much of each usage window its account has left,
+    /// for the owner to see, on `sign_in`. `None`: it cannot be read (or
+    /// that sign-in has no plan windows, as an API key's does not).
+    fn usage_readout(&self, sign_in: crate::SignInMethod) -> Option<crate::UsageReadout> {
+        let _ = sign_in;
+        None
+    }
+
     /// The actions its own permission check refused, from the record it
     /// writes at the end of a run (`stdout` is its whole output, as the
     /// embedding agent reads it). Empty when it keeps none.

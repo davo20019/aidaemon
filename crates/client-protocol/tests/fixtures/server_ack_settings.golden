@@ -88,6 +88,19 @@
             "gemini_api_key"
           ],
           "takes_model": true,
+          "usage": [
+            {
+              "group": "Synthetic Models",
+              "remaining_percent": 64,
+              "resets_at_ms": 1796745667000,
+              "window": "Weekly"
+            },
+            {
+              "group": "Synthetic Models",
+              "remaining_percent": 100,
+              "window": "5-hour"
+            }
+          ],
           "within_level": [
             "every_command"
           ]

@@ -12,6 +12,11 @@ stability promise.
 
 ## [Unreleased]
 
+### Added
+
+- `aidaemon-coding-agents`: `usage_report` reads how much of each usage window an agent's account has left (`UsageWindow`), as `CodingAgent::usage_readout` says to ask (`UsageReadout::Antigravity`: `agy usage --json`; `UsageReadout::Codex`: its app server's rate limits). `AcpAgent::antigravity()` and Codex declare one for their own sign-in.
+- `aidaemon-client-protocol` 1.71: `CodingAgent::usage` (`AgentUsageWindow`).
+
 ## [0.27.2] - 2026-11-30
 
 ### Changed

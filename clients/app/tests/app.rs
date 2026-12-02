@@ -547,6 +547,31 @@ fn a_coding_agent_s_mode_is_picked_and_full_access_waits_for_approval() -> Resul
 }
 
 #[test]
+fn a_coding_agents_usage_left_shows_under_it_on_the_models_tab() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before = sent("get_settings");
+    feed([Update::Connected]);
+    app.press("Settings: change how the daemon runs")?;
+    let id = wait_sent_new("get_settings", before)?;
+    let result = SETTINGS.replace(
+        r#""restart_pending": false}"#,
+        r#""restart_pending": false, "coding_agents": [{"name": "agy", "program": "Antigravity CLI", "mode": "every_command", "modes": ["every_command", "full_access"], "readiness": "ready", "takes_model": true, "usage": [{"group": "Synthetic Models", "window": "Weekly", "remaining_percent": 64}, {"group": "Synthetic Models", "window": "5-hour", "remaining_percent": 0}]}]}"#,
+    );
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
+    ))]);
+    app.wait_for("On this device")?;
+    app.press("Models")?;
+    app.wait_for("Usage left")?;
+    app.wait_for("Synthetic Models · Weekly: 64% left")?;
+    app.wait_for("Synthetic Models · 5-hour: 0% left")?;
+    app.wait_for("Out of usage")?;
+    Ok(())
+}
+
+#[test]
 fn agy_s_sign_in_is_picked_in_the_app_and_a_key_is_pasted_there() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();

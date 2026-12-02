@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 70;
+pub const PROTOCOL_MINOR: u16 = 71;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -1955,6 +1955,27 @@ pub struct CodingAgent {
     /// choice (protocol 1.54).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_note: Option<AgentSignInNote>,
+    /// How much of each usage window its account has left, as it said
+    /// when last asked; empty when it cannot be asked (protocol 1.71).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<AgentUsageWindow>,
+}
+
+/// One usage window of a coding agent's account (protocol 1.71).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct AgentUsageWindow {
+    /// The models that share it, as the agent names them ("Gemini
+    /// Models"); empty when the agent has one group.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// The window, in plain words ("Weekly", "5-hour").
+    pub window: String,
+    /// How much of it is left, 0 to 100.
+    pub remaining_percent: u8,
+    /// When it fully refreshes, ms since the epoch; absent: not started
+    /// (nothing used in it yet) or not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<u64>,
 }
 
 /// How a coding agent signs in to its own service (protocol 1.54).

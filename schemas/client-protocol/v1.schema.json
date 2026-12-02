@@ -155,6 +155,40 @@
       ],
       "type": "object"
     },
+    "AgentUsageWindow": {
+      "description": "One usage window of a coding agent's account (protocol 1.71).",
+      "properties": {
+        "group": {
+          "description": "The models that share it, as the agent names them (\"Gemini\nModels\"); empty when the agent has one group.",
+          "type": "string"
+        },
+        "remaining_percent": {
+          "description": "How much of it is left, 0 to 100.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resets_at_ms": {
+          "description": "When it fully refreshes, ms since the epoch; absent: not started\n(nothing used in it yet) or not said.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window": {
+          "description": "The window, in plain words (\"Weekly\", \"5-hour\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "window",
+        "remaining_percent"
+      ],
+      "type": "object"
+    },
     "Applies": {
       "description": "When a saved change takes effect.",
       "oneOf": [
@@ -1362,6 +1396,13 @@
           "default": false,
           "description": "It can be given a model to work with (protocol 1.47).",
           "type": "boolean"
+        },
+        "usage": {
+          "description": "How much of each usage window its account has left, as it said\nwhen last asked; empty when it cannot be asked (protocol 1.71).",
+          "items": {
+            "$ref": "#/$defs/AgentUsageWindow"
+          },
+          "type": "array"
         },
         "within_level": {
           "description": "The modes the owner may pick for it under AIdaemon's level, safest\nfirst: never more than AIdaemon itself (protocol 1.43).",

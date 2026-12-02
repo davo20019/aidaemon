@@ -8,8 +8,8 @@
 //! path.
 
 use aidaemon_client_protocol::{
-    AgentMode, AgentReadiness, AgentSignIn, AgentSignInNote, CodingAgent, PermissionLevel,
-    SecretText, Setting, Settings, SettingsChange,
+    AgentMode, AgentReadiness, AgentSignIn, AgentSignInNote, AgentUsageWindow, CodingAgent,
+    PermissionLevel, SecretText, Setting, Settings, SettingsChange,
 };
 use nsh_core::prelude::*;
 
@@ -512,10 +512,19 @@ pub fn agent_models(store: Store, agents: &[CodingAgent]) -> View {
         );
         if agent.readiness == AgentReadiness::NotUsable {
             title = title.child(ui::status("Unavailable", Tone::Danger));
+        } else if agent
+            .usage
+            .iter()
+            .any(|window| window.remaining_percent == 0)
+        {
+            title = title.child(ui::status("Out of usage", Tone::Warning));
         }
         let mut row = view().p_3().gap_2().child(title);
         if !agent.account.is_empty() {
             row = row.child(faint(agent.account.clone()));
+        }
+        if !agent.usage.is_empty() {
+            row = row.child(agent_usage(&agent.usage));
         }
         let picker = agent_model(store, agent, available);
         row = row.child(if available {
@@ -543,6 +552,40 @@ pub fn agent_models(store: Store, agents: &[CodingAgent]) -> View {
              are on the General tab.",
         ))
         .child(list)
+}
+
+/// How much of each usage window an agent's account has left, one line
+/// each, as it said when Settings was opened.
+fn agent_usage(windows: &[AgentUsageWindow]) -> View {
+    let now = crate::store::now_ms();
+    let mut list = view().gap_1().child(muted("Usage left"));
+    for window in windows {
+        list = list.child(faint(usage_line(window, now)));
+    }
+    list
+}
+
+/// "Gemini Models · Weekly: 64% left, resets Tuesday 11:01 AM"; a window
+/// not started yet has no reset ("… · 5-hour: 100% left").
+fn usage_line(window: &AgentUsageWindow, now_ms: u64) -> String {
+    let mut line = if window.group.is_empty() {
+        String::new()
+    } else {
+        format!("{} · ", window.group)
+    };
+    line.push_str(&format!(
+        "{}: {}% left",
+        window.window, window.remaining_percent
+    ));
+    if let Some(at) = window.resets_at_ms.filter(|at| *at > now_ms) {
+        let day = ui::time::day_label(at, now_ms);
+        if day == "Today" {
+            line.push_str(&format!(", resets {}", ui::time::clock(at)));
+        } else {
+            line.push_str(&format!(", resets {day} {}", ui::time::clock(at)));
+        }
+    }
+    line
 }
 
 /// A sign-in's id in the picker, and its words (`None`: one this app
@@ -1218,6 +1261,31 @@ pub fn setting_title(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_usage_window_reads_as_what_is_left_and_when_it_resets() {
+        use aidaemon_client_protocol::AgentUsageWindow;
+        let now = 1_796_000_000_000;
+        let mut window = AgentUsageWindow {
+            group: "Gemini Models".into(),
+            window: "5-hour".into(),
+            remaining_percent: 93,
+            resets_at_ms: Some(now + 60_000),
+        };
+        assert_eq!(
+            super::usage_line(&window, now),
+            format!(
+                "Gemini Models · 5-hour: 93% left, resets {}",
+                crate::ui::time::clock(now + 60_000)
+            )
+        );
+        // Not started (or already past): no reset to show.
+        window.resets_at_ms = None;
+        window.group = String::new();
+        assert_eq!(super::usage_line(&window, now), "5-hour: 93% left");
+        window.resets_at_ms = Some(now - 1);
+        assert_eq!(super::usage_line(&window, now), "5-hour: 93% left");
+    }
+
     use super::*;
 
     #[test]

@@ -335,6 +335,61 @@ pub async fn check_usage(name: &str) -> Option<(String, Option<chrono::DateTime<
     Some((info.agent.name().to_string(), resets_at))
 }
 
+/// An agent's usage windows as last read, and when.
+struct UsageRead {
+    windows: Vec<aidaemon_coding_agents::UsageWindow>,
+    at: std::time::Instant,
+}
+
+fn usage_reads() -> &'static Mutex<std::collections::HashMap<String, UsageRead>> {
+    static READS: OnceLock<Mutex<std::collections::HashMap<String, UsageRead>>> = OnceLock::new();
+    READS.get_or_init(Mutex::default)
+}
+
+/// How long a usage reading is shown before the agent is asked again.
+const USAGE_FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How much of each usage window the agent named `name` has left, for the
+/// owner to see ([`aidaemon_coding_agents::CodingAgent::usage_readout`] on
+/// the sign-in it runs with). Read at most once a minute; empty when it
+/// cannot be read.
+pub async fn usage_of(name: &str) -> Vec<aidaemon_coding_agents::UsageWindow> {
+    let now = std::time::Instant::now();
+    if let Some(windows) = usage_reads().lock().ok().and_then(|reads| {
+        reads
+            .get(name)
+            .filter(|read| now.duration_since(read.at) < USAGE_FRESH_FOR)
+            .map(|read| read.windows.clone())
+    }) {
+        return windows;
+    }
+    let Some(info) = agents()
+        .into_iter()
+        .find(|info| info.name == name && info.local)
+    else {
+        return Vec::new();
+    };
+    let Ok(sign_in) = &info.sign_in else {
+        return Vec::new();
+    };
+    let Some(readout) = info.agent.usage_readout(sign_in.method()) else {
+        return Vec::new();
+    };
+    let windows = aidaemon_coding_agents::usage_report(readout, &info.command, &info.prefix)
+        .await
+        .unwrap_or_default();
+    if let Ok(mut reads) = usage_reads().lock() {
+        reads.insert(
+            name.to_string(),
+            UsageRead {
+                windows: windows.clone(),
+                at: now,
+            },
+        );
+    }
+    windows
+}
+
 /// Judges a hosted agent's requests through the run's nested-call seam,
 /// falling back to a detached safety judge when the launching turn's tool
 /// batch has already returned (`async_mode`, queued runs, or timeout detach).

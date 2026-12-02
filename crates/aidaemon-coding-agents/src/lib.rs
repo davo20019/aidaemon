@@ -57,4 +57,4 @@ pub use readiness::{AgentModel, AgentModels, Checked, Probe, Readiness, check, c
 pub use registry::CodingAgents;
 pub use report::{Check, Report};
 pub use sign_in::{Delegation, SignIn, SignInMethod, SignInNote, SignedIn};
-pub use usage::{UsageCheck, UsageLimit, usage_limit};
+pub use usage::{UsageCheck, UsageLimit, UsageReadout, UsageWindow, usage_limit, usage_report};

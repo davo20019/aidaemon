@@ -63,6 +63,8 @@ pub struct AcpAgent {
     /// Its own sign-in holds one per model provider (OpenCode): work handed
     /// to it runs without those on a subscription plan.
     per_provider_sign_ins: bool,
+    /// How its own sign-in's usage windows are read, when they can be.
+    usage_readout: Option<crate::UsageReadout>,
 }
 
 /// OpenCode signs in to each model provider on its own. A subscription
@@ -92,6 +94,7 @@ impl AcpAgent {
             default_sign_in: crate::SignInMethod::Own,
             own_delegation: crate::Delegation::Allowed,
             per_provider_sign_ins: false,
+            usage_readout: None,
         }
     }
 
@@ -119,6 +122,7 @@ impl AcpAgent {
             // `agy` behind another app's interface over ACP and calling it
             // as a tool or subagent from another harness, on its own sign-in.
             own_delegation: crate::Delegation::Allowed,
+            usage_readout: Some(crate::UsageReadout::Antigravity),
             ..Self::custom("Antigravity CLI", "agy", &["acp"])
         }
     }
@@ -171,6 +175,13 @@ impl AcpAgent {
 }
 
 impl CodingAgent for AcpAgent {
+    fn usage_readout(&self, sign_in: crate::SignInMethod) -> Option<crate::UsageReadout> {
+        // A Gemini API key is billed by use: it has no plan windows.
+        (sign_in == crate::SignInMethod::Own)
+            .then_some(self.usage_readout)
+            .flatten()
+    }
+
     fn reports_steps(&self) -> bool {
         true
     }

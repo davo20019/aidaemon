@@ -1534,6 +1534,7 @@ fn server_samples() -> Vec<ServerFrame> {
                         sign_in: AgentSignIn::Own,
                         sign_in_key_saved: false,
                         sign_in_note: None,
+                        usage: Vec::new(),
                     },
                     CodingAgent {
                         name: "aider".into(),
@@ -1556,6 +1557,7 @@ fn server_samples() -> Vec<ServerFrame> {
                         sign_in: AgentSignIn::Own,
                         sign_in_key_saved: false,
                         sign_in_note: None,
+                        usage: Vec::new(),
                     },
                     CodingAgent {
                         name: "agy".into(),
@@ -1581,6 +1583,20 @@ fn server_samples() -> Vec<ServerFrame> {
                             text: "Use a key.".into(),
                             link: "https://example.com/faq".into(),
                         }),
+                        usage: vec![
+                            AgentUsageWindow {
+                                group: "Synthetic Models".into(),
+                                window: "Weekly".into(),
+                                remaining_percent: 64,
+                                resets_at_ms: Some(1_796_745_667_000),
+                            },
+                            AgentUsageWindow {
+                                group: "Synthetic Models".into(),
+                                window: "5-hour".into(),
+                                remaining_percent: 100,
+                                resets_at_ms: None,
+                            },
+                        ],
                     },
                 ],
                 permission_level: Some(PermissionLevel::Standard),

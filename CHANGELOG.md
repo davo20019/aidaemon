@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **See how much of each coding agent's plan is left.** Settings → Models → Coding agents shows each window's remaining usage and when it resets under Antigravity CLI (its weekly and 5-hour limits per model group, from `agy usage`) and Codex (its plan's windows), with "Out of usage" when one is spent. Read when Settings opens, at most once a minute; nothing shows for an agent on an API key. Client protocol 1.71.
+
 ### Changed
 
 - **The app is on Native Shell 0.8.0 from crates.io,** dropping the temporary upstream Git pin (`[patch.crates-io]` and the `nsh_send_composing` build flag), with CI and releases using the matching `nsh` 0.8.0 CLI and prebuilt runtimes.

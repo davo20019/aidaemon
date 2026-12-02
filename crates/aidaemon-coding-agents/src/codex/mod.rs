@@ -297,6 +297,10 @@ impl CodingAgent for Codex {
         Some(crate::UsageCheck::Codex)
     }
 
+    fn usage_readout(&self, _sign_in: crate::SignInMethod) -> Option<crate::UsageReadout> {
+        Some(crate::UsageReadout::Codex)
+    }
+
     fn model_listing(&self) -> Option<crate::ModelListing> {
         Some(crate::ModelListing::Codex)
     }
