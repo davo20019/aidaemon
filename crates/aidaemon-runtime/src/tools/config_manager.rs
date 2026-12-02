@@ -790,7 +790,11 @@ impl ConfigManagerTool {
                 action_name
             ));
         }
-        let api_key_stored = self.secrets.contains(&api_key_name);
+        // A provider that takes no key (a subscription's sign-in) has none
+        // stored, whatever the main slot holds: that is the outgoing main
+        // provider's key, which must move with it (taken as this one's, it
+        // stayed behind and the failover it became read an empty slot).
+        let api_key_stored = preset.needs_api_key && self.secrets.contains(&api_key_name);
         if preset.needs_api_key && !api_key_stored {
             return Err(format!(
                 "No API key for {} in the secret store. {} Then call {} again.",
@@ -3222,6 +3226,53 @@ default = "synthetic-c"
         assert_eq!(kinds, ["openai_chatgpt", "google_genai"]);
         assert_eq!(failover_keys(&path, &store)[1].1, "key-c");
         assert_eq!(store.get("api_key").unwrap().expose(), "key-a");
+    }
+
+    #[tokio::test]
+    async fn making_a_keyless_failover_main_keeps_the_old_main_providers_key() {
+        let (_dir, path) = write_temp_config(
+            r#"
+[provider]
+kind = "anthropic"
+api_key = "keychain"
+
+[provider.models]
+default = "synthetic-main"
+
+[[provider.fallbacks]]
+kind = "openai_chatgpt"
+
+[provider.fallbacks.models]
+default = "synthetic-a"
+
+[[provider.fallbacks]]
+kind = "google_genai"
+api_key = "keychain"
+
+[provider.fallbacks.models]
+default = "synthetic-c"
+"#,
+        );
+        let (tool, store) = tool_with_secrets(
+            path.clone(),
+            &[
+                ("api_key", "main-key"),
+                ("provider_fallback_1_api_key", "key-c"),
+            ],
+        );
+        let reply = tool
+            .switch_provider(&switch_args("openai_chatgpt"))
+            .await
+            .unwrap();
+        assert!(reply.contains("is now failover 1"), "{reply}");
+        let saved = fs::read_to_string(&path).unwrap();
+        let doc: toml::Table = saved.parse().unwrap();
+        assert_eq!(doc["provider"]["kind"].as_str(), Some("openai_chatgpt"));
+        assert_eq!(
+            failover_keys(&path, &store),
+            [("synthetic-main", "main-key"), ("synthetic-c", "key-c")]
+                .map(|(m, k)| (m.to_string(), k.to_string()))
+        );
     }
 
     #[tokio::test]
