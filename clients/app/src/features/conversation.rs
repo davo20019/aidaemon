@@ -1553,24 +1553,31 @@ fn header(store: Store, session: Option<String>) -> View {
         });
         if in_folder {
             untracked(|| store.refresh_changes_if_stale());
-            // And again when its agent starts or stops working: a run's
-            // worktree is made when it starts, and a background run ends
-            // after its turn (whose end refreshes them only while Changes
-            // are open). Only the working state is read here, which a read
-            // of changes never moves.
-            let id = session.clone().unwrap_or_default();
-            let was = std::cell::Cell::new(None::<bool>);
-            effect(move || {
-                let working = store.is_working(&id);
-                if was
-                    .replace(Some(working))
-                    .is_some_and(|before| before != working)
-                {
-                    untracked(|| store.refresh_changes());
-                }
-            });
         }
     }
+    // And again when one of the shown conversation's agent runs starts or
+    // ends: a run is told once its worktree is made, and a background run
+    // ends after its turn (whose end refreshes them only while Changes are
+    // open). Read from the selection, not `session`: a new conversation's
+    // header is built before it has an id. Only the selection and its runs
+    // are read here, which a read of changes never moves.
+    let was = std::cell::Cell::new(None::<(String, usize, usize)>);
+    effect(move || {
+        let Some(id) = store.selected() else {
+            was.set(None);
+            return;
+        };
+        let runs = store.runs_for(&id);
+        let now = (
+            id,
+            runs.len(),
+            runs.iter().filter(|run| run.phase.is_running()).count(),
+        );
+        let before = was.replace(Some(now.clone()));
+        if before.is_some_and(|before| before.0 == now.0 && before != now) {
+            untracked(|| store.refresh_changes());
+        }
+    });
     let title = session.clone();
     let chat = session
         .clone()
