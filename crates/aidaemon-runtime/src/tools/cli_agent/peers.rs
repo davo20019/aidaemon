@@ -1700,7 +1700,7 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     normalized
 }
 
-async fn git_cmd(
+pub(super) async fn git_cmd(
     backend: &dyn ExecutionBackend,
     cwd: &str,
     args: Vec<String>,

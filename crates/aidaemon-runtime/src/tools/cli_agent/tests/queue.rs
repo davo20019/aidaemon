@@ -936,3 +936,126 @@ async fn continue_run_steers_live_host_that_accepts_mid_run_notes() {
         "last_note_at should be stamped on the steered run"
     );
 }
+
+/// A coding-agent conversation whose folder another conversation's run is
+/// changing gets its own git worktree instead of waiting; its next run goes
+/// on in that worktree even once the folder is free; once its branch is
+/// merged into the checkout, it works in the checkout again.
+#[tokio::test]
+async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder() {
+    let (tool, _runs, _watcher, _db) = one_slot_tool().await;
+    let repo = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(repo.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let git = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&root, &["init"]);
+    std::fs::write(repo.path().join("README.md"), "synthetic repo\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-m", "initial"]);
+    let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let second = format!("app:synthetic{unique}");
+
+    // Nobody holds the folder and the conversation has no worktree: its run
+    // works in the folder itself.
+    assert_eq!(tool.conversation_worktree(&second, &root).await, None);
+
+    // Another conversation's run holds it.
+    let holder_call = RunCall {
+        task_id: "holder".to_string(),
+        tool_name: "bash-agent".to_string(),
+        session_id: "app:synthetic-holder".to_string(),
+        goal_id: None,
+        delegated_task_id: None,
+        label: "holder".to_string(),
+        short_summary: "holder".to_string(),
+        async_mode: true,
+        status_tx: None,
+        grant_session: "app:synthetic-holder".to_string(),
+        new_folders: Vec::new(),
+        began: chrono::Utc::now(),
+        owner_follow_up: false,
+        direct_agent: true,
+        fresh_session: false,
+        is_peer_run: false,
+        continues_session: false,
+        peer_binding: None,
+        device_cap: None,
+    };
+    let holder_shared = RunShared::default();
+    tool.running.lock().await.insert(
+        "holder".to_string(),
+        tracked(
+            &holder_call,
+            &holder_shared,
+            Instant::now(),
+            Some(root.clone()),
+            WriteScope::Whole,
+            4096,
+        ),
+    );
+    lock_claims(&tool.working_dir_claims)
+        .entry(root.clone())
+        .or_default()
+        .push(WorkingDirClaim {
+            task_id: "holder".to_string(),
+            tool_name: "bash-agent".to_string(),
+            prompt_summary: "holder".to_string(),
+            writes: WriteScope::Whole,
+            state: ClaimState::Active,
+        });
+    // Its own run in the folder is not "another conversation".
+    assert_eq!(
+        tool.conversation_worktree("app:synthetic-holder", &root)
+            .await,
+        None
+    );
+    let worktree = tool
+        .conversation_worktree(&second, &root)
+        .await
+        .expect("a worktree while another conversation holds the folder");
+    assert!(
+        std::path::Path::new(&worktree.path)
+            .join("README.md")
+            .is_file()
+    );
+    assert_eq!(worktree.git_root, root);
+    assert!(
+        worktree.branch.starts_with("aidaemon/peer-conv-"),
+        "{}",
+        worktree.branch
+    );
+
+    // The folder frees; the conversation's next run stays on its branch.
+    tool.running.lock().await.remove("holder");
+    lock_claims(&tool.working_dir_claims).clear();
+    std::fs::write(
+        std::path::Path::new(&worktree.path).join("NOTES.md"),
+        "made in the worktree\n",
+    )
+    .unwrap();
+    git(&worktree.path, &["add", "NOTES.md"]);
+    git(&worktree.path, &["commit", "-m", "notes"]);
+    let again = tool.conversation_worktree(&second, &root).await;
+    assert_eq!(again.as_ref(), Some(&worktree));
+
+    // Merged into the checkout: back in the folder, its branch gone.
+    git(&root, &["merge", "--ff-only", &worktree.branch]);
+    assert_eq!(tool.conversation_worktree(&second, &root).await, None);
+    assert!(!std::path::Path::new(&worktree.path).exists());
+    assert_eq!(git(&root, &["branch", "--list", &worktree.branch]), "");
+}

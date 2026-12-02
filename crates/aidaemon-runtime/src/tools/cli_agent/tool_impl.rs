@@ -795,6 +795,24 @@ impl CliAgentTool {
                         .agent
                         .as_deref()
                         == args.tool.as_deref();
+                // A conversation whose folder another conversation's run is
+                // changing (or that already has its own worktree) works in
+                // its own git worktree instead of waiting for the folder.
+                let conversation_worktree = match args.working_dir.clone() {
+                    Some(dir)
+                        if direct_agent_conversation
+                            && args.continue_run.is_none()
+                            && !args.write_paths.is_empty() =>
+                    {
+                        self.conversation_worktree(&session_id, &dir).await
+                    }
+                    _ => None,
+                };
+                if let Some(worktree) = &conversation_worktree {
+                    args.working_dir = args.working_dir.as_deref().map(|dir| worktree.map(dir));
+                    args.write_paths = args.write_paths.iter().map(|p| worktree.map(p)).collect();
+                    args.read_paths = args.read_paths.iter().map(|p| worktree.map(p)).collect();
+                }
                 if args.continue_run.is_none()
                     && !args.fresh_session
                     && direct_agent_conversation
@@ -806,6 +824,17 @@ impl CliAgentTool {
                         .await
                     {
                         Ok(Some(run)) => match self.earlier_run(&run, &session_id).await {
+                            // An agent's session is kept for the folder it
+                            // ran in: one that moved (into or out of its own
+                            // worktree) starts a new session, with the
+                            // conversation so far before its prompt.
+                            Ok(earlier)
+                                if earlier.working_dir.is_some()
+                                    && args.working_dir.is_some()
+                                    && earlier.working_dir != args.working_dir =>
+                            {
+                                info!(%session_id, %agent, %run, "Coding agent conversation: a new session (it works in another folder now)");
+                            }
                             Ok(_) => {
                                 info!(%session_id, %agent, %run, "Coding agent conversation: going on from the agent's last session");
                                 args.continue_run = Some(run);
@@ -1144,7 +1173,17 @@ impl CliAgentTool {
                     continues,
                     prior_context: None,
                 };
-                let write_paths = helper_write_paths(&args, &spec, &session_id, facts);
+                let mut write_paths = helper_write_paths(&args, &spec, &session_id, facts);
+                // The conversation's own worktree is a checkout of the folder
+                // it may change (its write roots name that folder, not the
+                // checkout), as a peer's worktree is.
+                if let Some(worktree) = &conversation_worktree
+                    && !write_paths.contains(&worktree.path)
+                {
+                    write_paths
+                        .retain(|path| !std::path::Path::new(path).starts_with(&worktree.git_root));
+                    write_paths.push(worktree.path.clone());
+                }
                 let working_dir = args
                     .working_dir
                     .clone()
@@ -1180,6 +1219,11 @@ impl CliAgentTool {
                 // own session kept.
                 let prompt = match unfinished {
                     Some(note) => format!("{note}\n\n{prompt}"),
+                    None => prompt,
+                };
+                // Where it works, when that is its own worktree.
+                let prompt = match &conversation_worktree {
+                    Some(worktree) => format!("{}\n\n{prompt}", worktree.note()),
                     None => prompt,
                 };
                 // Files it needs to see: their paths, or a copy in its own

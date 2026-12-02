@@ -45,6 +45,7 @@ mod args;
 mod background;
 mod ceiling;
 mod claims;
+mod conversation_worktree;
 mod delivery;
 mod launch;
 mod output;
