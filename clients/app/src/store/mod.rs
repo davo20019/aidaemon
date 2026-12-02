@@ -1359,14 +1359,14 @@ impl Store {
 
     // ----- Connecting a model (protocol 1.68) --------------------------------
 
-    /// Whether a model of AIdaemon's own is connected (an older daemon
+    /// Whether a model of AIDaemon's own is connected (an older daemon
     /// always has one).
     pub fn model_connected(&self) -> bool {
         self.reads.model_connected.get()
     }
 
     /// Whether a message written in `session` (`None`: a new conversation)
-    /// needs AIdaemon's model and none is connected.
+    /// needs AIDaemon's model and none is connected.
     pub fn needs_model(&self, session: Option<&str>) -> bool {
         // Read through the memo, so a page redraws when it changes.
         if self.model_connected() {
@@ -1954,12 +1954,12 @@ impl Store {
         self.act(|c| c.set_agent_mode(&agent, mode));
     }
 
-    /// Set AIdaemon's permission level.
+    /// Set AIDaemon's permission level.
     pub fn set_permission_level(&self, level: aidaemon_client_protocol::PermissionLevel) {
         self.act(|c| c.set_permission_level(level));
     }
 
-    /// Have coding agent `agent` follow AIdaemon's permission level.
+    /// Have coding agent `agent` follow AIDaemon's permission level.
     pub fn set_agent_same(&self, agent: String) {
         self.act(|c| c.set_agent_same(&agent));
     }

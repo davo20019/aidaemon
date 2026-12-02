@@ -18,7 +18,7 @@ nsh run                    # desktop window against the local daemon
 nsh test --target tui      # the terminal build
 CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang \
 AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar \
-nsh package --target web   # .nsh/out/AIdaemon; needs wasm-bindgen-cli 0.2.129
+nsh package --target web   # .nsh/out/AIDaemon; needs wasm-bindgen-cli 0.2.129
 ```
 
 The phones build the library alone (`src/main.rs` is the desktops' binary):
@@ -60,7 +60,7 @@ built-in browser refuses service workers: test with Playwright's Chromium.
 The web build is served by the gateway from `[client_gateway] app_dir`
 at `/client/v1/next/` (same origin, so sign-in needs no CORS). The demo
 gateway serves it with
-`AIDAEMON_APP_DIR=<path to .nsh/out/AIdaemon> cargo run -p aidaemon-client-gateway --example demo_gateway -- <port>`;
+`AIDAEMON_APP_DIR=<path to .nsh/out/AIDaemon> cargo run -p aidaemon-client-gateway --example demo_gateway -- <port>`;
 its pairing link approves itself (use `/client/v1/next/#offer=…`). With
 `AIDAEMON_DEMO_SETUP=1` it starts in first-run setup with a model found
 (`=none`: with none), so the setup screens can be tried with no real key.

@@ -525,7 +525,7 @@ pub trait ClientHost: Send + Sync {
         Err("This daemon is already set up".to_string())
     }
 
-    /// Whether a model of AIdaemon's own is connected. Default: true (a
+    /// Whether a model of AIDaemon's own is connected. Default: true (a
     /// host that cannot run without one).
     fn model_connected(&self) -> bool {
         true
@@ -583,9 +583,9 @@ impl Publisher {
     }
 }
 
-/// What a send that needs AIdaemon's model, with none connected, is refused
+/// What a send that needs AIDaemon's model, with none connected, is refused
 /// with: a full sentence, since an older app shows only the text.
-pub const NO_MODEL_MESSAGE: &str = "AIdaemon needs a model to answer here. Connect one in \
+pub const NO_MODEL_MESSAGE: &str = "AIDaemon needs a model to answer here. Connect one in \
                                     Settings, or set this conversation to a coding agent.";
 
 /// The scope a device needs for `command`; `None`: none beyond pairing, or
@@ -1060,7 +1060,7 @@ impl ClientGateway {
         self.host.setup().await
     }
 
-    /// Whether a model of AIdaemon's own is connected.
+    /// Whether a model of AIDaemon's own is connected.
     pub fn model_connected(&self) -> bool {
         self.host.model_connected()
     }
@@ -1563,7 +1563,7 @@ impl ClientGateway {
                 args,
             } => {
                 let command = command.trim().trim_start_matches('/').to_string();
-                // Exact command words: `/trustall on` raises AIdaemon's
+                // Exact command words: `/trustall on` raises AIDaemon's
                 // level, so it takes the same check (and card) as Settings.
                 if command == "trustall" && args.trim().eq_ignore_ascii_case("on") {
                     return self.trust_all_on(caller).await;
@@ -2492,7 +2492,7 @@ impl ClientGateway {
                 )
                 .await;
                 Ok(
-                    "Approve it in the AIdaemon app on one of your paired devices; I'll say \
+                    "Approve it in the AIDaemon app on one of your paired devices; I'll say \
                      here when it's done."
                         .to_string(),
                 )
@@ -2877,7 +2877,7 @@ impl ClientGateway {
                 "The message is empty",
             ));
         }
-        // With no model connected, a send that AIdaemon's model would answer
+        // With no model connected, a send that AIDaemon's model would answer
         // is refused before anything is stored or started; one its own
         // `model` sets to a coding agent, or to a conversation set to one,
         // still runs.
@@ -3165,10 +3165,10 @@ impl ClientGateway {
             Ok(CommandResult::SettingsChanged {
                 outcome: SettingsOutcome::AwaitingApproval { other_device, .. },
             }) => if other_device {
-                "Approve it on another of your devices: raising AIdaemon to Full access \
+                "Approve it on another of your devices: raising AIDaemon to Full access \
                  needs a second device."
             } else {
-                "Confirm it on the card: raising AIdaemon to Full access asks first."
+                "Confirm it on the card: raising AIDaemon to Full access asks first."
             }
             .to_string(),
             Ok(_) => "Nothing was changed.".to_string(),

@@ -15,7 +15,7 @@ pub struct SdkEngineSettings {
     /// daemon's own selection.
     pub model_override: Option<String>,
     pub max_turns: u32,
-    /// AIdaemon's permission level and the coding agents' choices, live
+    /// AIDaemon's permission level and the coding agents' choices, live
     /// (`[authority] owner_default`: the owner's level when no session mode
     /// sets one).
     pub permissions: crate::permissions::Permissions,

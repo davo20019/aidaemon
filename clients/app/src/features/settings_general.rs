@@ -2,7 +2,7 @@
 //! settings most owners change, each with a real control) and the decision
 //! model on the Models tab. Every change is a `SettingsChange::Set` of the
 //! config key, so it takes the same path, approvals and refusals as the
-//! full list on the Advanced tab; AIdaemon's permission level and a coding
+//! full list on the Advanced tab; AIDaemon's permission level and a coding
 //! agent's mode and model are `SettingsChange::SetPermissionLevel`,
 //! `SetAgentMode`, `AgentSameAsAidaemon` and `SetAgentModel` on that same
 //! path.
@@ -235,7 +235,7 @@ pub fn general(store: Store, settings: &Settings) -> View {
     page.child(this_device(store))
 }
 
-/// AIdaemon's permission levels: id, title and what each means, safest
+/// AIDaemon's permission levels: id, title and what each means, safest
 /// first.
 const LEVELS: &[(PermissionLevel, &str, &str, &str)] = &[
     (
@@ -266,7 +266,7 @@ fn level_title(level: PermissionLevel) -> &'static str {
         .unwrap_or("Unknown")
 }
 
-/// AIdaemon's own permission level: the most it, its sub-agents and every
+/// AIDaemon's own permission level: the most it, its sub-agents and every
 /// coding agent may do. Full access asks first, like any guarded change.
 fn permission_level(store: Store, level: PermissionLevel) -> View {
     let mut key = view().gap_1();
@@ -282,7 +282,7 @@ fn permission_level(store: Store, level: PermissionLevel) -> View {
         .find(|(l, ..)| *l == level)
         .map(|(_, id, ..)| *id);
     let control = ui::choice(
-        "AIdaemon permission level",
+        "AIDaemon permission level",
         "Choose a level",
         items,
         move || current.map(str::to_owned),
@@ -299,7 +299,7 @@ fn permission_level(store: Store, level: PermissionLevel) -> View {
     .max_w(px(if ui::touch() { f32::MAX } else { 360.0 }));
     view()
         .gap_2()
-        .child(section_label("AIdaemon permissions"))
+        .child(section_label("AIDaemon permissions"))
         .child(key)
         .child(
             ui::surface()
@@ -307,7 +307,7 @@ fn permission_level(store: Store, level: PermissionLevel) -> View {
                 .gap_2()
                 .child(view().flex_row().child(control))
                 .child(faint(
-                    "The most AIdaemon, its sub-agents and every coding agent may do. \
+                    "The most AIDaemon, its sub-agents and every coding agent may do. \
                      A coding agent can be stricter, never looser.",
                 )),
         )
@@ -375,7 +375,7 @@ fn coding_agents(store: Store, agents: &[CodingAgent], level: Option<PermissionL
     view().gap_2().child(head).child(key).child(list)
 }
 
-/// The choice that follows AIdaemon's level.
+/// The choice that follows AIDaemon's level.
 const SAME: &str = "same";
 
 fn coding_agent(store: Store, agent: &CodingAgent, level: Option<PermissionLevel>) -> View {
@@ -418,7 +418,7 @@ fn coding_agent(store: Store, agent: &CodingAgent, level: Option<PermissionLevel
             .last()
             .and_then(|mode| mode_title(*mode))
             .unwrap_or("not allowed");
-        items.push((SAME.to_owned(), format!("Same as AIdaemon ({runs})")));
+        items.push((SAME.to_owned(), format!("Same as AIDaemon ({runs})")));
     }
     items.extend(pickable.iter().filter_map(|mode| {
         AGENT_MODES
@@ -468,7 +468,7 @@ fn coding_agent(store: Store, agent: &CodingAgent, level: Option<PermissionLevel
     if let Some(level) = level {
         if agent.capped {
             row = row.child(muted(format!(
-                "Runs as {} while AIdaemon is on {}.",
+                "Runs as {} while AIDaemon is on {}.",
                 agent.mode.and_then(mode_title).unwrap_or("nothing"),
                 level_title(level)
             )));
@@ -481,7 +481,7 @@ fn coding_agent(store: Store, agent: &CodingAgent, level: Option<PermissionLevel
             .collect();
         if !hidden.is_empty() {
             row = row.child(shown(view().child(faint(format!(
-                "{} needs AIdaemon on a higher permission level.",
+                "{} needs AIDaemon on a higher permission level.",
                 hidden.join(" and ")
             )))));
         }
@@ -495,7 +495,7 @@ fn coding_agent(store: Store, agent: &CodingAgent, level: Option<PermissionLevel
 }
 
 /// The coding agents' models, for the Models tab: each works with its own
-/// sign-in, not AIdaemon's providers, so each picks among its own models.
+/// sign-in, not AIDaemon's providers, so each picks among its own models.
 pub fn agent_models(store: Store, agents: &[CodingAgent]) -> View {
     let mut list = ui::surface().gap_0();
     let mut first = true;
@@ -547,8 +547,8 @@ pub fn agent_models(store: Store, agents: &[CodingAgent]) -> View {
         .gap_2()
         .child(section_label("Coding agents"))
         .child(muted(
-            "AIdaemon hands coding work to these. Each runs on its own sign-in, not on \
-             AIdaemon's providers above, so each offers its own models. Their permissions \
+            "AIDaemon hands coding work to these. Each runs on its own sign-in, not on \
+             AIDaemon's providers above, so each offers its own models. Their permissions \
              are on the General tab.",
         ))
         .child(list)
@@ -612,7 +612,7 @@ fn sign_in_note(note: AgentSignInNote) -> View {
 }
 
 /// How an agent that can be given a key signs in: its own sign-in, with
-/// its note, or a key AIdaemon keeps and hands it at launch. A key way is
+/// its note, or a key AIDaemon keeps and hands it at launch. A key way is
 /// sent once a key is saved or pasted.
 fn agent_sign_in(store: Store, agent: &CodingAgent) -> View {
     let ways: Vec<AgentSignIn> = std::iter::once(AgentSignIn::Own)

@@ -9,7 +9,7 @@
 //!
 //! OpenCode lets itself edit files and run commands unasked by default, so
 //! every launch sets its permissions to ask (`permission`): each action
-//! then comes to AIdaemon's host, which judges it in the checked mode and
+//! then comes to AIDaemon's host, which judges it in the checked mode and
 //! answers yes in full access.
 
 /// The variable OpenCode reads extra config from, merged over its own.

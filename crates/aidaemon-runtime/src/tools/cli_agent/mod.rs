@@ -107,7 +107,7 @@ pub struct CliAgentsConfig {
     pub tools: HashMap<String, CliToolConfig>,
     /// `[cli_agents.permissions]`: the owner's mode per agent, by name
     /// (`same`, `checked`, `every_command`, `full_access`), read through
-    /// [`crate::permissions`]; never more than AIdaemon's level allows.
+    /// [`crate::permissions`]; never more than AIDaemon's level allows.
     #[serde(default)]
     pub permissions: HashMap<String, String>,
     /// Whether a coding-agent conversation (the app's Code tab) that changes
@@ -367,7 +367,7 @@ pub struct CliAgentTool {
     reengagements: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
     /// The coding agents it knows: how each is launched in each mode.
     coding_agents: aidaemon_coding_agents::CodingAgents,
-    /// The owner's choice per agent and AIdaemon's level, which caps it:
+    /// The owner's choice per agent and AIDaemon's level, which caps it:
     /// the daemon's shared value once [`Self::set_permissions`] wires it.
     permissions: Arc<OnceLock<crate::permissions::Permissions>>,
     /// Daemon-hosted MCP peer coordinator so CLI agents can delegate to and

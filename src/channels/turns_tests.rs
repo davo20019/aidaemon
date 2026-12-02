@@ -241,7 +241,7 @@ async fn chat_channel_message_with_no_model_gets_the_fixed_line() {
         .await;
     assert_eq!(
         *surface.0.lock().unwrap(),
-        vec!["No model is connected. Connect one in the AIdaemon app.".to_string()]
+        vec!["No model is connected. Connect one in the AIDaemon app.".to_string()]
     );
     assert_eq!(provider.call_count().await, 0);
 }

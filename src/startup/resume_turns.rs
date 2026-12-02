@@ -85,7 +85,7 @@ pub struct ResumeDeps {
     /// stop cut off is safe to repeat.
     pub tools: Vec<Arc<dyn aidaemon_tools::OutcomeTool>>,
     /// Whether a model is connected. With none, a chat whose conversation
-    /// needs AIdaemon's model is told so once instead of being continued.
+    /// needs AIDaemon's model is told so once instead of being continued.
     pub model_connected: bool,
 }
 

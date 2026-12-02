@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Package the AIdaemon app for macOS as a disk image: AIdaemon.app with the
+# Package the AIDaemon app for macOS as a disk image: AIDaemon.app with the
 # daemon inside it as a helper app, so a download needs no terminal. The app's
 # "Run it here" starts the helper at login from where it is.
 #
-#   AIdaemon.app/Contents/MacOS/AIdaemon                 the app (aidaemon-app)
-#   AIdaemon.app/Contents/Helpers/AIdaemon Daemon.app    the daemon (aidaemon),
+#   AIDaemon.app/Contents/MacOS/AIDaemon                 the app (aidaemon-app)
+#   AIDaemon.app/Contents/Helpers/AIDaemon Daemon.app    the daemon (aidaemon),
 #                                                        bundle id ai.aidaemon
 #
 # Usage:
@@ -27,24 +27,24 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/AIdaemon.app"
-helper="$app/Contents/Helpers/AIdaemon Daemon.app"
+app="$stage/AIDaemon.app"
+helper="$app/Contents/Helpers/AIDaemon Daemon.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$helper/Contents/MacOS"
 
-cp "$app_bin" "$app/Contents/MacOS/AIdaemon"
+cp "$app_bin" "$app/Contents/MacOS/AIDaemon"
 cp "$daemon_bin" "$helper/Contents/MacOS/aidaemon"
 
 # The icon, from the mascot.
 icon_src="$here/aidaemon-art/aidaemon_mascot_v3_1771684480903.png"
 if [ -f "$icon_src" ]; then
-  iconset="$stage/AIdaemon.iconset"
+  iconset="$stage/AIDaemon.iconset"
   mkdir -p "$iconset"
   for size in 16 32 128 256 512; do
     sips -s format png -z "$size" "$size" "$icon_src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))
     sips -s format png -z "$double" "$double" "$icon_src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
   done
-  iconutil -c icns "$iconset" -o "$app/Contents/Resources/AIdaemon.icns"
+  iconutil -c icns "$iconset" -o "$app/Contents/Resources/AIDaemon.icns"
 fi
 
 cat >"$app/Contents/Info.plist" <<EOF
@@ -53,17 +53,17 @@ cat >"$app/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>ai.aidaemon.app</string>
-    <key>CFBundleName</key><string>AIdaemon</string>
-    <key>CFBundleDisplayName</key><string>AIdaemon</string>
-    <key>CFBundleExecutable</key><string>AIdaemon</string>
-    <key>CFBundleIconFile</key><string>AIdaemon</string>
+    <key>CFBundleName</key><string>AIDaemon</string>
+    <key>CFBundleDisplayName</key><string>AIDaemon</string>
+    <key>CFBundleExecutable</key><string>AIDaemon</string>
+    <key>CFBundleIconFile</key><string>AIDaemon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>${version}</string>
     <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>AIdaemon listens to the microphone while you dictate a message.</string>
-    <key>NSSpeechRecognitionUsageDescription</key><string>AIdaemon turns what you dictate into the text of your message.</string>
+    <key>NSMicrophoneUsageDescription</key><string>AIDaemon listens to the microphone while you dictate a message.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>AIDaemon turns what you dictate into the text of your message.</string>
 </dict>
 </plist>
 EOF
@@ -76,7 +76,7 @@ cat >"$helper/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>ai.aidaemon</string>
-    <key>CFBundleName</key><string>AIdaemon Daemon</string>
+    <key>CFBundleName</key><string>AIDaemon Daemon</string>
     <key>CFBundleExecutable</key><string>aidaemon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>${version}</string>
@@ -100,7 +100,7 @@ sign --identifier ai.aidaemon "$helper"
 # The app dictates (microphone and speech recognition): its Info.plist
 # explains both, and the hardened runtime allows audio input only with this
 # entitlement.
-sign --identifier ai.aidaemon.app --entitlements "$here/scripts/macos/AIdaemon.entitlements" "$app"
+sign --identifier ai.aidaemon.app --entitlements "$here/scripts/macos/AIDaemon.entitlements" "$app"
 codesign --verify --deep --strict "$app"
 echo "Signed and verified ${app}"
 
@@ -110,7 +110,7 @@ echo "Signed and verified ${app}"
 volume="$stage/volume"
 mkdir -p "$volume"
 mv "$app" "$volume/"
-app="$volume/AIdaemon.app"
+app="$volume/AIDaemon.app"
 ln -s /Applications "$volume/Applications"
 rm -f "$out_dmg"
 # hdiutil fails now and then on CI's macOS runners while something else
@@ -124,7 +124,7 @@ volume_mb=$(du -sm "$volume" | cut -f1)
 image_mb=$((volume_mb + volume_mb / 4 + 64))
 made=0
 for attempt in 1 2 3 4 5; do
-  if hdiutil create -volname "AIdaemon" -srcfolder "$volume" -size "${image_mb}m" -fs HFS+ -ov -format UDZO "$out_dmg"; then
+  if hdiutil create -volname "AIDaemon" -srcfolder "$volume" -size "${image_mb}m" -fs HFS+ -ov -format UDZO "$out_dmg"; then
     made=1
     break
   fi

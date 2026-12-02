@@ -1,4 +1,4 @@
-# AIdaemon
+# AIDaemon
 
 [![CI](https://github.com/davo20019/aidaemon/actions/workflows/ci.yml/badge.svg)](https://github.com/davo20019/aidaemon/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/aidaemon)](https://crates.io/crates/aidaemon)
@@ -8,24 +8,24 @@
 
 **Your computer, from anywhere: an assistant, a team of coding agents, and your terminals, on your phone, browser or Kindle.**
 
-AIdaemon runs on your computer. Pair your phone by scanning a QR code: no tunnel, port forwarding, VPN or account. Then use it three ways.
+AIDaemon runs on your computer. Pair your phone by scanning a QR code: no tunnel, port forwarding, VPN or account. Then use it three ways.
 
 - **Ask it.** It's an assistant with your accounts (this part needs an AI model; connect one when you first ask). It plans trips, cleans up folders, watches prices, writes a morning brief, fixes bugs. It looks things up, runs programs, uses a real browser, remembers what matters to you, and asks before it sends, posts, deletes or spends anything.
-- **Run your coding agents.** Claude Code, Codex, Gemini CLI and the rest work as a team: they hand work to each other in separate git worktrees and review each other, and Codex pauses when its plan runs out of usage. Point a conversation straight at one agent and your messages go to it with no AIdaemon model call in between.
+- **Run your coding agents.** Claude Code, Codex, Gemini CLI and the rest work as a team: they hand work to each other in separate git worktrees and review each other, and Codex pauses when its plan runs out of usage. Point a conversation straight at one agent and your messages go to it with no AIDaemon model call in between.
 - **Open a terminal.** Start a shell or a coding agent in a folder on your computer from your phone, pick it up on your laptop, check on it from a Kindle. It's the same session on every screen.
 
-Use it in the AIdaemon app on your Mac, Windows or Linux computer, phone or browser, in Telegram, Slack and Discord, or on an e-ink reader.
+Use it in the AIDaemon app on your Mac, Windows or Linux computer, phone or browser, in Telegram, Slack and Discord, or on an e-ink reader.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/readme/chat-dark.png">
-  <img alt="The AIdaemon desktop app: a conversation where the assistant planned a long weekend in Lisbon, with flights, hotel and a day-by-day plan in a table" src=".github/readme/chat-light.png">
+  <img alt="The AIDaemon desktop app: a conversation where the assistant planned a long weekend in Lisbon, with flights, hotel and a day-by-day plan in a table" src=".github/readme/chat-light.png">
 </picture>
 
 ## Not only for developers
 
-Most AI agents live in a terminal. AIdaemon has an app anyone can use: install it and open a terminal or one of your coding agents right away. To ask AIdaemon itself, connect the AI you already pay for (a ChatGPT plan works, no API key needed). The same assistant then follows you to your phone.
+Most AI agents live in a terminal. AIDaemon has an app anyone can use: install it and open a terminal or one of your coding agents right away. To ask AIDaemon itself, connect the AI you already pay for (a ChatGPT plan works, no API key needed). The same assistant then follows you to your phone.
 
-<img alt="AIdaemon on a phone: the conversation list, a morning brief, and an approval card asking before it sends an email" src=".github/readme/phone.png">
+<img alt="AIDaemon on a phone: the conversation list, a morning brief, and an approval card asking before it sends an email" src=".github/readme/phone.png">
 
 <p align="center"><img width="360" alt="On a phone: asked to clean up the Downloads folder, it looks through it and proposes a plan; after 'Go ahead' it asks for approval before moving 312 installers to the Trash, then reports 11.2 GB freed" src=".github/readme/phone-approval.gif"><br><sub>Recorded in the app with a scripted demo agent and synthetic data.</sub></p>
 
@@ -41,7 +41,7 @@ A few things people ask it for:
 
 - **It's yours.** It runs on your own computer or server, with your accounts. Your conversations, memory and files stay there; what goes out is the calls to the AI model you choose and whatever a task you asked for needs, such as a search.
 - **Reach it from anywhere. No tunnels.** Pair your phone by scanning a QR code, and that's the whole setup: no tunnel, port forwarding, VPN, domain or account. The app connects straight to your computer when the network allows, and through an encrypted relay otherwise (the project's own by default, or yours). It's end-to-end encrypted, so the relay never sees what you say. Or message it on Telegram, Slack or Discord.
-- **Your coding agents work as a team.** Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Antigravity, OpenCode, Aider and any [Agent Client Protocol](https://agentclientprotocol.com) agent work under AIdaemon as a team: they hand work to each other (in separate git worktrees, or read-only for a review), AIdaemon pauses Codex when its plan runs out of usage and hands its work to another agent, and shows every changed file, step and test run in the app. AIdaemon's own model can lead them, or stay out of it: a conversation pointed at an agent sends your messages straight to it, and the agents still coordinate among themselves with no AIdaemon model call.
+- **Your coding agents work as a team.** Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Antigravity, OpenCode, Aider and any [Agent Client Protocol](https://agentclientprotocol.com) agent work under AIDaemon as a team: they hand work to each other (in separate git worktrees, or read-only for a review), AIDaemon pauses Codex when its plan runs out of usage and hands its work to another agent, and shows every changed file, step and test run in the app. AIDaemon's own model can lead them, or stay out of it: a conversation pointed at an agent sends your messages straight to it, and the agents still coordinate among themselves with no AIDaemon model call.
 - **Your terminals, on every screen.** Open a shell, or Claude Code or Codex in a terminal, in any folder on your computer from the app on your phone, browser or computer. It keeps running there: open it again from another device and you're in the same session, with its screen and scrollback. A Kindle you allow can read and type into it too.
 - **It does the work, not just the talking.** It runs commands, edits files, uses git, browses the web in a real browser you can watch and take over, calls APIs, connects MCP servers, and, in a Mac build with computer use (see [Computer use](#computer-use-macos)), can operate your apps for you.
 - **Safe by design.** Anything that sends, posts, deletes, spends or runs a risky command waits for your OK on a card like the one above, unless you raised it to Full access or set it up as a trusted automation. When it has read something someone else wrote (a web page, an email, a stranger's message), every outward action it then tries is checked against only what *you* asked for, so text written to steer an AI agent can't make it act for someone else.
@@ -50,15 +50,15 @@ A few things people ask it for:
 - **Any model.** Use your ChatGPT plan, or an API key for Anthropic, OpenAI, Google Gemini, xAI, DeepSeek, Moonshot, MiniMax, OpenRouter or Cloudflare AI Gateway, or run models on your own hardware with Ollama, llama.cpp, LM Studio or vLLM. Fallbacks take over when one is down or out of quota.
 - **One small program.** A single Rust binary: no Docker, Node.js or Python needed. It runs on a laptop, a Raspberry Pi or a cheap server, and it is open source under the MIT license.
 
-<img alt="Asking AIdaemon to rebuild a pricing page: Claude Code starts, hands the API to Codex, Gemini CLI reviews both, Claude Code applies the review, and the reply sums it up with the four agents' runs below" src=".github/readme/agents-team.gif">
+<img alt="Asking AIDaemon to rebuild a pricing page: Claude Code starts, hands the API to Codex, Gemini CLI reviews both, Claude Code applies the review, and the reply sums it up with the four agents' runs below" src=".github/readme/agents-team.gif">
 
 <sub>Recorded in the app with a scripted demo agent and synthetic data.</sub>
 
 ## Quick start
 
-**Mac:** download `AIdaemon-macos-aarch64.dmg` (Apple silicon) or `AIdaemon-macos-x86_64.dmg` (Intel) from the [latest release](https://github.com/davo20019/aidaemon/releases/latest), drag AIdaemon to Applications and open it. Until the download is notarized, macOS asks once: open it, then **System Settings → Privacy & Security → Open Anyway**.
+**Mac:** download `AIdaemon-macos-aarch64.dmg` (Apple silicon) or `AIdaemon-macos-x86_64.dmg` (Intel) from the [latest release](https://github.com/davo20019/aidaemon/releases/latest), drag AIDaemon to Applications and open it. Until the download is notarized, macOS asks once: open it, then **System Settings → Privacy & Security → Open Anyway**.
 
-**Windows:** download `aidaemon-windows-x86_64.zip` from the [latest release](https://github.com/davo20019/aidaemon/releases/latest), extract it to a folder you keep (for example `%LOCALAPPDATA%\AIdaemon`) and open `aidaemon-app.exe`. If SmartScreen warns about an unrecognized app: **More info → Run anyway**.
+**Windows:** download `aidaemon-windows-x86_64.zip` from the [latest release](https://github.com/davo20019/aidaemon/releases/latest), extract it to a folder you keep (for example `%LOCALAPPDATA%\AIDaemon`) and open `aidaemon-app.exe`. If SmartScreen warns about an unrecognized app: **More info → Run anyway**.
 
 **Linux, or any machine with a terminal:**
 
@@ -68,7 +68,7 @@ curl -sSfL https://get.aidaemon.ai | bash
 
 Or with Homebrew (`brew install davo20019/tap/aidaemon`) or Cargo (`cargo install --locked aidaemon`, the daemon only: use `aidaemon web` or `aidaemon pair` there). With the installer or Homebrew, run `aidaemon app` to open the app.
 
-The first time it opens, the app starts AIdaemon on this computer (now and at login, with no administrator password). A model is optional: with none, terminals and coding-agent conversations (Claude Code, Codex and the like installed there) work right away. A conversation that needs AIdaemon's own model says so above its composer with **Connect a model**: it finds an AI you already have (a ChatGPT sign-in, a provider key in your environment, Ollama or llama.cpp running locally) and offers it in one click, or connects the one you pick. Each is tested before anything is saved, each says whether it uses your plan, bills per token or runs on your own machine, and it applies at once, with no restart. You can also connect one from **Settings → Models**. Until you do, Telegram, Slack and Discord bots, automations and memory learning wait; terminals and coding agents don't. A new install turns coding agents on; in an older `config.toml`, add `[cli_agents] enabled = true` to use them. To reach it from your phone or from Telegram, Slack or Discord, open **Settings → Reach it from your phone**.
+The first time it opens, the app starts AIDaemon on this computer (now and at login, with no administrator password). A model is optional: with none, terminals and coding-agent conversations (Claude Code, Codex and the like installed there) work right away. A conversation that needs AIDaemon's own model says so above its composer with **Connect a model**: it finds an AI you already have (a ChatGPT sign-in, a provider key in your environment, Ollama or llama.cpp running locally) and offers it in one click, or connects the one you pick. Each is tested before anything is saved, each says whether it uses your plan, bills per token or runs on your own machine, and it applies at once, with no restart. You can also connect one from **Settings → Models**. Until you do, Telegram, Slack and Discord bots, automations and memory learning wait; terminals and coding agents don't. A new install turns coding agents on; in an older `config.toml`, add `[cli_agents] enabled = true` to use them. To reach it from your phone or from Telegram, Slack or Discord, open **Settings → Reach it from your phone**.
 
 **Phone:** on Android, install `aidaemon-android.apk` from the [latest release](https://github.com/davo20019/aidaemon/releases/latest); on any phone, the web app works in the browser. In the desktop app, **Settings → Paired devices → Pair a phone** shows a QR code to scan.
 
@@ -94,7 +94,7 @@ One app for Mac, Windows, Linux, Android, the browser and the terminal (an iPhon
 - **`aidaemon share-screen`** shares a Mac's screen with your daemon elsewhere so you can watch and drive it from the app (`--pair <link>` the first time, with a link from `aidaemon pair`; needs the `computer_use-macos` build).
 
 ### Terminals
-Your own terminals on the daemon's computer, tied to no conversation. On the app's new screen pick **Terminal** (beside Chat and Code), choose a folder (your home folder, one of your projects, or any path) and what to run: your login shell, or a coding agent installed and signed in on that computer (Claude Code, Codex, Gemini CLI and the others), typed into the shell for you. The agent signs in as it does in your own terminal; AIdaemon passes it no key. The drawer's **Terminals** list shows them; open one from another device and you're in the same session, with its screen and scrollback, sized to that screen. On a phone a key bar over the keyboard adds Esc, Tab, Shift+Tab, Ctrl, Ctrl+C, the arrows, Backspace and Enter.
+Your own terminals on the daemon's computer, tied to no conversation. On the app's new screen pick **Terminal** (beside Chat and Code), choose a folder (your home folder, one of your projects, or any path) and what to run: your login shell, or a coding agent installed and signed in on that computer (Claude Code, Codex, Gemini CLI and the others), typed into the shell for you. The agent signs in as it does in your own terminal; AIDaemon passes it no key. The drawer's **Terminals** list shows them; open one from another device and you're in the same session, with its screen and scrollback, sized to that screen. On a phone a key bar over the keyboard adds Esc, Tab, Shift+Tab, Ctrl, Ctrl+C, the arrows, Backspace and Enter.
 
 A terminal keeps running when you close the app, until it exits or you close it. On macOS and Linux it also survives a daemon restart (an update, a crash): a terminal host process holds the shells and the new daemon picks each one up, with what runs in it. Only a device that may control the daemon and answer every approval can use one. Each conversation also has its own shell, its details' **Terminal** tab, which the agent can read and types into only once you allow. Turn them all off with `[shells] enabled = false`; `max_shells` (16) caps how many run at once.
 
@@ -130,9 +130,9 @@ Dozens of built-in tools: terminal, files, git, a headless Chrome browser, web s
 ### Coding agents as a team
 <img alt="One request worked by three coding agents: Claude Code built a pricing page and handed the API to Codex, Gemini CLI reviewed both, and Claude Code applied the review. The Agents tab lists each agent by the name the owner gave it" src=".github/readme/agents-team.png">
 
-Ask for a change and say who should do what ("Claude Code does the page, Codex the API, then have Gemini review"), or let AIdaemon decide. Or skip AIdaemon's model: in a project conversation, pick a coding agent as its model, and each message goes straight to that agent in the project's folder. It can still hand work to the others, check on them and share the board, with no AIdaemon model call. Each agent runs in its own session: in its own git worktree for parallel edits, or read-only for a review. Agents hand work to each other, check on one another and share a coordination board, so the work doesn't collide. The app shows every agent in the conversation's **Agents** tab under a name you give it ("Frontend", "Reviewer"). Open one to see what it was asked, what it answered, its checks, changed files and steps, and send it a follow-up that continues its own session. Each changed file opens its diff. When Codex's plan runs out of usage it pauses until the usage resets, and its work goes to another agent meanwhile.
+Ask for a change and say who should do what ("Claude Code does the page, Codex the API, then have Gemini review"), or let AIDaemon decide. Or skip AIDaemon's model: in a project conversation, pick a coding agent as its model, and each message goes straight to that agent in the project's folder. It can still hand work to the others, check on them and share the board, with no AIDaemon model call. Each agent runs in its own session: in its own git worktree for parallel edits, or read-only for a review. Agents hand work to each other, check on one another and share a coordination board, so the work doesn't collide. The app shows every agent in the conversation's **Agents** tab under a name you give it ("Frontend", "Reviewer"). Open one to see what it was asked, what it answered, its checks, changed files and steps, and send it a follow-up that continues its own session. Each changed file opens its diff. When Codex's plan runs out of usage it pauses until the usage resets, and its work goes to another agent meanwhile.
 
-<img alt="Claude Code's run view: what AIdaemon asked it, its answer, the passing test run, the files it changed, and a reply box for a follow-up in the same session" src=".github/readme/agents-run.png">
+<img alt="Claude Code's run view: what AIDaemon asked it, its answer, the passing test run, the files it changed, and a reply box for a follow-up in the same session" src=".github/readme/agents-run.png">
 
 ### Computer use (macOS)
 Built with `--features computer_use-macos`, the agent can operate Mac apps: it reads an app's accessibility tree, takes a screenshot, and clicks, types and scrolls to finish a task. Off by default; setup and permissions in [COMPUTER_USE_MACOS.md](COMPUTER_USE_MACOS.md).
@@ -174,7 +174,7 @@ This is what the app's **Run it here** does: a launchd agent on macOS, a systemd
 | `aidaemon node <command>` | Pair, inspect, authorize or revoke Nodes |
 | `aidaemon share-screen` | Share this Mac's screen with your daemon (see The app) |
 | `aidaemon browser login` | Open Chrome to sign in to services the agent will use |
-| `aidaemon agent start <agent>`, `codex`, `claude`, `gemini`, `opencode` | Start a coding agent through AIdaemon |
+| `aidaemon agent start <agent>`, `codex`, `claude`, `gemini`, `opencode` | Start a coding agent through AIDaemon |
 | `aidaemon attach <code>` / `share [session_id]` | Continue a Telegram `/agent` session here, or make a code to resume one there |
 | `aidaemon keychain set\|get\|delete <key>` | Manage a secret in the OS keychain |
 | `aidaemon memory-export DIR` | Write a readable copy of memory to a new directory |
@@ -237,7 +237,7 @@ allow_outside_workspace = false
 enabled = true
 ```
 
-Checkpoints use a bare shadow-Git object store in AIdaemon's platform data
+Checkpoints use a bare shadow-Git object store in AIDaemon's platform data
 directory. They never modify the project's `.git` directory, index, or
 working-tree metadata. `.env*` secrets (except example/template files), keys,
 credentials, dependencies, build outputs, caches, logs, special files, and
@@ -261,7 +261,7 @@ retention and size limits appropriate for the machine.
 <summary><b>Authority and untrusted content</b></summary>
 
 Pages, emails, other people's messages and files outside your own folders can
-contain text written to steer an AI agent. AIdaemon tracks this. Once a turn
+contain text written to steer an AI agent. AIDaemon tracks this. Once a turn
 has read content someone else wrote, any outward action it then tries (sending
 a message or email, posting, calling a remote API with your credentials,
 deleting outside your folders, changing configuration, running an unknown
@@ -280,15 +280,15 @@ owner_default = "full"   # read_only | full (Standard) | full_access
 trusted_roots = ["~/projects"]
 ```
 
-`owner_default` is AIdaemon's permission level, the most it, its helper
+`owner_default` is AIDaemon's permission level, the most it, its helper
 agents and every coding agent it starts may do. **Read only** allows only
 tools that read. **Standard** (`full`, the default) allows every tool and
 asks before risky terminal commands. **Full access** runs every terminal
 command without asking; `/trustall on` and `/trustall off` switch it, as
-does Settings → AIdaemon permissions in the app. Lowering the level applies
+does Settings → AIDaemon permissions in the app. Lowering the level applies
 at once. Raising it to Full access is approved on another paired device, or,
 with none, by sending `/trustall on confirm`. Each coding agent follows the
-level ("Same as AIdaemon") or a stricter mode you pick under
+level ("Same as AIDaemon") or a stricter mode you pick under
 `[cli_agents.permissions]`; a mode above the level runs at the most the level
 allows. Older settings move into this key at startup without widening
 anything: trust-all becomes `full_access`, and `owner_default =
@@ -297,7 +297,7 @@ anything: trust-all becomes `full_access`, and `owner_default =
 Your own folders are only the ones you grant on purpose: `[authority]
 trusted_roots`, the daemon's working directory, a scheduled goal's workspace
 set with `bind_workspace`, and a group chat's workspace grant. Path aliases
-(`[path_aliases] projects`) only help AIdaemon find projects by name; they do
+(`[path_aliases] projects`) only help AIDaemon find projects by name; they do
 not grant trust, so add a folder to `trusted_roots` if you want it trusted.
 A folder named only in a message or a goal's mission (for example "summarize
 ~/Downloads/invoice.pdf") is not trusted: reading it counts as untrusted
@@ -315,13 +315,13 @@ turns are always checked.
 Chat commands (owner only) change one chat for four hours:
 
 - `/readonly` makes the chat read-only, including work already running and
-  the helper agents it started: AIdaemon can look but not change anything.
+  the helper agents it started: AIDaemon can look but not change anything.
 - `/mode full | unrestricted | readonly` switches the chat's mode; `/mode` on
   its own shows the current one. `/mode full` ends a read-only or unrestricted
-  period early and returns the chat to AIdaemon's level.
+  period early and returns the chat to AIDaemon's level.
 
 To keep one message out of memory, send `/private` first (anyone can):
-AIdaemon still uses what it knows to answer, but learns nothing from that
+AIDaemon still uses what it knows to answer, but learns nothing from that
 message, now or later. `/private off` cancels. You can also just ask it not
 to remember something; the agent then marks that turn the same way.
 
@@ -330,20 +330,20 @@ to remember something; the agent then marks that turn the same way.
 <details>
 <summary><b>Approvals</b></summary>
 
-Some actions wait for your OK. AIdaemon sends you a card in the chat that
+Some actions wait for your OK. AIDaemon sends you a card in the chat that
 says what the agent wants to do, how risky it is, and anything worth
 knowing. You are asked when the agent wants to:
 
 - send a web request that changes something (anything other than a plain
   GET, HEAD or OPTIONS), including a live test of a new API connection;
-- run a terminal command that is not on your allowlist, unless AIdaemon's
+- run a terminal command that is not on your allowlist, unless AIDaemon's
   safety check looks at it and finds nothing risky. If the check flags it,
   fails, takes too long or is not set up, you are asked;
 - run a terminal command that needs a look whatever the allowlist says:
   reading sensitive files such as `~/.ssh`, starting a program that keeps
   running in the background, running a new command detached from the task,
   reaching outside the task's folders in a sandboxed terminal (`[terminal]
-  confinement = "sandbox"`), or raising AIdaemon to Full access;
+  confinement = "sandbox"`), or raising AIDaemon to Full access;
 - run any terminal command in a chat started by an automated trigger, such as
   an incoming email.
 
@@ -393,7 +393,7 @@ task, so you can change your mind and ask again.
 <details>
 <summary><b>Optional: your own tunnel</b></summary>
 
-You don't need a tunnel to reach AIdaemon: the apps connect over its encrypted peer-to-peer link and relay (see the phone app below). Use one only if you want the gateways at an address of your own.
+You don't need a tunnel to reach AIDaemon: the apps connect over its encrypted peer-to-peer link and relay (see the phone app below). Use one only if you want the gateways at an address of your own.
 
 The Client Gateway (`/client/v1`, for `aidaemon tui`, `aidaemon web` and paired phones) listens only on loopback; the apps reach it from elsewhere over iroh (see the phone app below). The Node Gateway (`/node/v1`) listens on loopback and, once Nodes are enabled, on this computer's local network over HTTPS (`[nodes.gateway.lan]`, port 8443, on by default), with a certificate from the daemon's own CA that Nodes learn over the channel they already use. To reach either from elsewhere through a tunnel instead, let the daemon run the tunnel itself: it starts with the daemon, stops with it, restarts with backoff when it drops, and feeds its address into pairing links and Node heartbeats. The tunnel only moves bytes; devices still pair with their own keys.
 
@@ -458,7 +458,7 @@ You are a research and project-management partner.
 - Explain technical subjects in plain language.
 ```
 
-Relative persona paths resolve next to `config.toml`; absolute paths are also supported. Restart AIdaemon after changing the name, persona path, or persona file. Persona instructions customize behavior without replacing AIdaemon's privacy, security, tool-use, or completion-honesty rules.
+Relative persona paths resolve next to `config.toml`; absolute paths are also supported. Restart AIDaemon after changing the name, persona path, or persona file. Persona instructions customize behavior without replacing AIDaemon's privacy, security, tool-use, or completion-honesty rules.
 
 The built-in policy profiles `cheap`, `balanced`, and `strong` are execution presets, not separate model tiers. They all use your configured default model; the differences are context budget, tool budget, verification depth, and approval behavior. The open-source default auto-routing now floors at `balanced` for better reliability, while `cheap` remains available as a lower-budget preset for custom forks and policy tweaks.
 
@@ -469,7 +469,7 @@ Model supervision is trust-tiered. By default (`trust_tier = "auto"` under `[pol
 <details>
 <summary><b>Using a ChatGPT subscription instead of an API key</b></summary>
 
-AIdaemon can run on a ChatGPT Go, Plus, Pro or Business plan rather than metered OpenAI
+AIDaemon can run on a ChatGPT Go, Plus, Pro or Business plan rather than metered OpenAI
 API billing. Sign in once:
 
 ```bash
@@ -518,7 +518,7 @@ still need a Platform API key.
 Secrets (API keys, bot tokens) are stored in your OS keychain by default — not in config files.
 
 If you prefer env-only secrets, set `AIDAEMON_NO_KEYCHAIN=1`. In that mode:
-- AIdaemon reads secrets from environment variables / `.env`
+- AIDaemon reads secrets from environment variables / `.env`
 - secret writes (including OAuth token refresh rotation) are persisted back to the env file
 - set `AIDAEMON_ENV_FILE=/absolute/path/.env` to control which env file is used (default: `.env` in working directory)
 
@@ -583,7 +583,7 @@ See [CLAUDE.md](CLAUDE.md) for architecture details, module map, and contributor
 
 ## Privacy
 
-AIdaemon runs on your own computer and keeps its data there. It sends data only to services you configure, such as your model provider, chat channels, MCP servers and the sites you ask it to use. In addition it contacts:
+AIDaemon runs on your own computer and keeps its data there. It sends data only to services you configure, such as your model provider, chat channels, MCP servers and the sites you ask it to use. In addition it contacts:
 
 - **GitHub Releases**, to check for updates (`[updates] mode = "disable"` turns this off).
 - **relay.aidaemon.ai and dns.aidaemon.ai**, for remote access from your phone and other devices. Traffic is end-to-end encrypted, and the relay sees only this computer's network address. Set your own relays under `[client_gateway.remote]`, or `enabled = false` to turn remote access off.

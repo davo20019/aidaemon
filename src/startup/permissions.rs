@@ -1,4 +1,4 @@
-//! AIdaemon's permission level at start: the one-time conversions of older
+//! AIDaemon's permission level at start: the one-time conversions of older
 //! shapes into `config.toml`, and the daemon's live value
 //! ([`aidaemon_runtime::permissions::Permissions`]) every part shares.
 //!
@@ -68,7 +68,7 @@ pub(crate) async fn upgrade(config_path: &Path, pool: &SqlitePool) -> anyhow::Re
             level = moved.level.unwrap_or("unchanged"),
             agents = moved.agents,
             removed = ?moved.removed,
-            "Moved permission settings into config.toml (Settings: AIdaemon permissions)"
+            "Moved permission settings into config.toml (Settings: AIDaemon permissions)"
         );
     }
     // Only once the file holds them: a failed write keeps the old shapes
@@ -87,7 +87,7 @@ pub(crate) async fn upgrade(config_path: &Path, pool: &SqlitePool) -> anyhow::Re
     permissions.set_secrets(crate::config::secret_store().clone());
     info!(
         level = permissions.level().as_str(),
-        "AIdaemon's permission level"
+        "AIDaemon's permission level"
     );
     Ok(permissions)
 }
@@ -138,7 +138,7 @@ fn convert(
         Some("unrestricted") => {
             warn!(
                 "[authority] owner_default = \"unrestricted\" is now a chat's own \
-                 /mode unrestricted; AIdaemon's level becomes {}",
+                 /mode unrestricted; AIDaemon's level becomes {}",
                 if trust_all { "Full access" } else { "Standard" }
             );
             Some(if trust_all { "full_access" } else { "full" })

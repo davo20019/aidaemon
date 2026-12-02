@@ -865,7 +865,7 @@ jobs:
         run: |
           python3 ../../scripts/ci-nsh-pin.py  # the nsh pin, for .nsh/rust
           nsh package --target web
-          test -f .nsh/out/AIdaemon/index.html
+          test -f .nsh/out/AIDaemon/index.html
 
 
   # The phone apps, as nsh packages them: an Android APK (debug key) and an

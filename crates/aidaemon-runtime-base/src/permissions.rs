@@ -1,4 +1,4 @@
-//! AIdaemon's permission level and each coding agent's: the owner's choices,
+//! AIDaemon's permission level and each coding agent's: the owner's choices,
 //! kept in `config.toml` as `[authority] owner_default` and
 //! `[cli_agents.permissions]`. The model the owner chose for a coding agent
 //! (`[cli_agents.models]`) is kept and refreshed the same way.
@@ -9,13 +9,13 @@
 //! through [`Permissions::reload`]), so a change takes effect at once and
 //! nothing else keeps a copy.
 //!
-//! The level is the most anything AIdaemon runs may do:
+//! The level is the most anything AIDaemon runs may do:
 //! - its own turns, and every sub-agent and specialist they start, through
 //!   [`crate::authority`] (a child never gets more than its parent);
 //! - the terminal: [`OwnerLevel::FullAccess`] runs every command unasked
 //!   ([`Permissions::trust_all`]);
 //! - each coding agent, capped at [`agent_cap`]: an agent can follow the
-//!   level ("same as AIdaemon") or be stricter, never looser.
+//!   level ("same as AIDaemon") or be stricter, never looser.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -29,7 +29,7 @@ pub use crate::authority::OwnerLevel;
 /// What the owner chose for one coding agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentChoice {
-    /// The most AIdaemon's level lets it do.
+    /// The most AIDaemon's level lets it do.
     Same,
     /// This mode, or the most the level allows when it allows less.
     Mode(PermissionMode),
@@ -54,7 +54,7 @@ impl AgentChoice {
 }
 
 /// The most a coding agent may do under `level`: Read only lets it act
-/// only through AIdaemon's own checks of every step, Standard lets it work
+/// only through AIDaemon's own checks of every step, Standard lets it work
 /// in its sandbox, Full access lets it do anything.
 pub fn agent_cap(level: OwnerLevel) -> PermissionMode {
     match level {
@@ -246,7 +246,7 @@ impl Permissions {
         self.read().models.get(name).cloned()
     }
 
-    /// AIdaemon's level.
+    /// AIDaemon's level.
     pub fn level(&self) -> OwnerLevel {
         self.read().level
     }
@@ -295,8 +295,8 @@ impl Permissions {
         let level = self.level();
         if mode > agent_cap(level) {
             return Err(format!(
-                "AIdaemon itself is on {}, and no coding agent may do more than AIdaemon. \
-                 Raise AIdaemon's permission level first.",
+                "AIDaemon itself is on {}, and no coding agent may do more than AIDaemon. \
+                 Raise AIDaemon's permission level first.",
                 level.title()
             ));
         }
@@ -351,7 +351,7 @@ fn table_at<'d>(
     Ok(table)
 }
 
-/// Save AIdaemon's level to `config.toml` and take it.
+/// Save AIDaemon's level to `config.toml` and take it.
 pub async fn save_level(
     config: &ConfigFile,
     permissions: &Permissions,
@@ -475,7 +475,7 @@ mod tests {
         assert!(!Permissions::from_config(&unknown).trust_all());
     }
 
-    /// No coding agent runs above AIdaemon's level, whatever was picked;
+    /// No coding agent runs above AIDaemon's level, whatever was picked;
     /// "same" follows the level.
     #[test]
     fn an_agent_never_runs_above_aidaemons_level() {

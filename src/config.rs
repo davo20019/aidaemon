@@ -336,7 +336,7 @@ pub struct AppConfig {
 pub use aidaemon_runtime::settings::{DecisionMode, DecisionsConfig};
 
 impl AppConfig {
-    /// Whether a model of AIdaemon's own is configured: false for a config
+    /// Whether a model of AIDaemon's own is configured: false for a config
     /// with no `[provider]` table.
     pub fn has_model(&self) -> bool {
         self.provider.kind != ProviderKind::None

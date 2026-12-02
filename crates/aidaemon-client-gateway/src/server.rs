@@ -706,7 +706,7 @@ code { font-family: ui-monospace, monospace; font-size: 0.9em; background: #f0f1
 <p>This daemon serves the web app from <code>~/.aidaemon/app-web</code>, and nothing is there yet.</p>
 <p>To get it, re-run the install script, which installs the web app with each release:</p>
 <p><code>curl -sSfL https://get.aidaemon.ai | bash</code></p>
-<p>Or build it from a checkout: in <code>clients/app</code> run <code>nsh package --target web</code> and copy the contents of <code>.nsh/out/AIdaemon/</code> to <code>~/.aidaemon/app-web</code>.</p>
+<p>Or build it from a checkout: in <code>clients/app</code> run <code>nsh package --target web</code> and copy the contents of <code>.nsh/out/AIDaemon/</code> to <code>~/.aidaemon/app-web</code>.</p>
 <p>Then reload this page.</p>
 </body>
 </html>

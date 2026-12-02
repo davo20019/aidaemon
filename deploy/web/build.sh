@@ -11,7 +11,7 @@ export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-$llvm/bin/clang}"
 export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$llvm/bin/llvm-ar}"
 (cd "$app" && nsh package --target web)
 rm -rf "$here/dist"
-cp -R "$app/.nsh/out/AIdaemon" "$here/dist"
+cp -R "$app/.nsh/out/AIDaemon" "$here/dist"
 # Workers compress on their own; the precompressed copies are not needed.
 find "$here/dist" \( -name '*.br' -o -name '*.gz' \) -delete
 "$app/remote/build.sh" "$here/dist"

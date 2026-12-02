@@ -124,7 +124,7 @@ pub enum ServerFrame {
         /// daemon is set up.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setup: Option<SetupState>,
-        /// Whether a model of AIdaemon's own is connected (protocol 1.68).
+        /// Whether a model of AIDaemon's own is connected (protocol 1.68).
         /// `None`: an older daemon, which always has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_connected: Option<bool>,
@@ -1860,14 +1860,14 @@ pub struct Settings {
     /// it may do on its own (protocol 1.36).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coding_agents: Vec<CodingAgent>,
-    /// AIdaemon's own permission level: the most it, its sub-agents and
+    /// AIDaemon's own permission level: the most it, its sub-agents and
     /// every coding agent may do (protocol 1.43). `None`: a daemon from
     /// before levels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_level: Option<PermissionLevel>,
 }
 
-/// AIdaemon's permission level (protocol 1.43).
+/// AIDaemon's permission level (protocol 1.43).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionLevel {
@@ -1909,12 +1909,12 @@ pub struct CodingAgent {
     pub readiness_reason: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub readiness_fix: String,
-    /// The owner chose "same as AIdaemon": it follows the level
+    /// The owner chose "same as AIDaemon": it follows the level
     /// (protocol 1.43).
     #[serde(default)]
     pub same_as_aidaemon: bool,
-    /// The modes the owner may pick for it under AIdaemon's level, safest
-    /// first: never more than AIdaemon itself (protocol 1.43).
+    /// The modes the owner may pick for it under AIDaemon's level, safest
+    /// first: never more than AIDaemon itself (protocol 1.43).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub within_level: Vec<AgentMode>,
     /// The owner's pick is above the level, so it runs as `mode`, the most
@@ -1922,7 +1922,7 @@ pub struct CodingAgent {
     #[serde(default)]
     pub capped: bool,
     /// Whose account it works with, in plain words: its own sign-in,
-    /// never AIdaemon's providers (protocol 1.47).
+    /// never AIDaemon's providers (protocol 1.47).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
     /// It can be given a model to work with (protocol 1.47).
@@ -1985,7 +1985,7 @@ pub enum AgentSignIn {
     /// Its own saved sign-in, whatever it is.
     #[default]
     Own,
-    /// A Gemini API key the owner gave AIdaemon, handed to it at launch.
+    /// A Gemini API key the owner gave AIDaemon, handed to it at launch.
     GeminiApiKey,
     #[serde(other)]
     #[schemars(skip)]
@@ -2344,12 +2344,12 @@ pub enum SettingsChange {
     /// Ask every coding agent again whether it can do work now (protocol
     /// 1.38).
     CheckAgents,
-    /// Set AIdaemon's permission level (protocol 1.43). A wider level asks
+    /// Set AIDaemon's permission level (protocol 1.43). A wider level asks
     /// first.
     SetPermissionLevel {
         level: PermissionLevel,
     },
-    /// Have coding agent `agent` follow AIdaemon's level (protocol 1.43).
+    /// Have coding agent `agent` follow AIDaemon's level (protocol 1.43).
     AgentSameAsAidaemon {
         agent: String,
     },
@@ -4119,7 +4119,7 @@ pub struct Glance {
     pub pending_approvals: Vec<Approval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<LastReply>,
-    /// Whether a model of AIdaemon's own is connected (protocol 1.68), for
+    /// Whether a model of AIDaemon's own is connected (protocol 1.68), for
     /// a client that never gets a welcome (an e-ink reader polls this).
     /// `None`: an older daemon, which always has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4175,7 +4175,7 @@ pub enum ErrorCode {
     /// A project's folder does not exist (protocol 1.24). The same command
     /// with `create_folder` makes it.
     FolderMissing,
-    /// The send needs a model of AIdaemon's own and none is connected
+    /// The send needs a model of AIDaemon's own and none is connected
     /// (protocol 1.68). Nothing was stored: the draft is the client's. The
     /// message says so in a full sentence, for a client that knows no code.
     NoModel,

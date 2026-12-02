@@ -258,7 +258,7 @@ jobs:
           tar -czvf aidaemon-${{ matrix.name }}.tar.gz -C "$stage" .
           shasum -a 256 aidaemon-${{ matrix.name }}.tar.gz > aidaemon-${{ matrix.name }}.tar.gz.sha256
 
-      # The download for people who do not use a terminal: AIdaemon.app with
+      # The download for people who do not use a terminal: AIDaemon.app with
       # the daemon inside, in a disk image, signed and notarized.
       - name: Signing (macOS)
         if: runner.os == 'macOS' && matrix.app
@@ -423,7 +423,7 @@ jobs:
       - name: Package
         run: |
           set -euo pipefail
-          out=clients/app/.nsh/out/AIdaemon
+          out=clients/app/.nsh/out/AIDaemon
           test -f "$out/index.html"
           # Everything nsh wrote, including its precompressed .br/.gz files.
           tar -czvf aidaemon-app-web.tar.gz -C "$out" .
@@ -620,7 +620,7 @@ jobs:
           NSH_APP_STORE_APP_ID: ${{ secrets.APPSTORE_APP_ID }}
           NSH_APP_STORE_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
           NSH_APP_STORE_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
-        run: nsh publish ios .nsh/out/AIdaemon.ipa
+        run: nsh publish ios .nsh/out/AIDaemon.ipa
 
   publish-crates:
     name: Publish to crates.io

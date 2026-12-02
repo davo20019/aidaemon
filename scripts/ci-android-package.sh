@@ -40,8 +40,8 @@ args=(--keystore "$keystore" --key-alias "${ANDROID_KEY_ALIAS:-upload}"
 nsh package --target android "${args[@]}"
 nsh package --target android --format aab "${args[@]}"
 
-cp .nsh/out/AIdaemon.apk "$root/aidaemon-android.apk"
-cp .nsh/out/AIdaemon.aab "$root/aidaemon-android.aab"
+cp .nsh/out/AIDaemon.apk "$root/aidaemon-android.apk"
+cp .nsh/out/AIDaemon.aab "$root/aidaemon-android.aab"
 (cd "$root" && shasum -a 256 aidaemon-android.apk > aidaemon-android.apk.sha256)
 echo "Built $version ($build)"
 

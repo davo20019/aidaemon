@@ -4,7 +4,7 @@
 //! conversions and every read and write live here, so the state migrations
 //! and the terminal tool cannot disagree about them.
 //!
-//! Trust-all (every command allowed) is not an approval: it is AIdaemon's
+//! Trust-all (every command allowed) is not an approval: it is AIDaemon's
 //! permission level, Full access, kept in `config.toml`
 //! ([`crate::permissions`]). Older databases kept it here, as a `*` prefix
 //! and then as a `terminal_trust_all` row; [`ensure_schema`] gathers both

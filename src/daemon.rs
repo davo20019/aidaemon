@@ -197,7 +197,7 @@ fn install_macos_agent(working_dir: &std::path::Path) -> anyhow::Result<String> 
     let log_dir = format!("{home}/Library/Logs/aidaemon");
     std::fs::create_dir_all(&log_dir)?;
 
-    // From the signed download (AIdaemon.app's helper), the daemon runs where
+    // From the signed download (AIDaemon.app's helper), the daemon runs where
     // it is: it already has its bundle id and a lasting signature.
     let bundle_bin = match signed_helper(&exe) {
         Some(path) => path,
@@ -437,7 +437,7 @@ pub fn install_user_service(dir: &std::path::Path) -> anyhow::Result<()> {
         let created = run_quiet(
             "schtasks",
             &[
-                "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", "AIdaemon", "/TR",
+                "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", "AIDaemon", "/TR",
                 &command,
             ],
         )?;
@@ -446,7 +446,7 @@ pub fn install_user_service(dir: &std::path::Path) -> anyhow::Result<()> {
             "schtasks /Create failed: {}",
             String::from_utf8_lossy(&created.stderr).trim()
         );
-        let _ = run_quiet("schtasks", &["/Run", "/TN", "AIdaemon"])?;
+        let _ = run_quiet("schtasks", &["/Run", "/TN", "AIDaemon"])?;
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     anyhow::bail!("Running at login is not supported on this platform");
@@ -477,8 +477,8 @@ pub fn uninstall_user_service() -> anyhow::Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = run_quiet("schtasks", &["/End", "/TN", "AIdaemon"]);
-        let _ = run_quiet("schtasks", &["/Delete", "/F", "/TN", "AIdaemon"]);
+        let _ = run_quiet("schtasks", &["/End", "/TN", "AIDaemon"]);
+        let _ = run_quiet("schtasks", &["/Delete", "/F", "/TN", "AIDaemon"]);
     }
     Ok(())
 }

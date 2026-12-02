@@ -1,4 +1,4 @@
-//! `/trustall`: the owner's switch for AIdaemon's Full access level (every
+//! `/trustall`: the owner's switch for AIDaemon's Full access level (every
 //! terminal command runs unasked). It sets the same `[authority]
 //! owner_default` the Settings page does (`startup::permissions`), so the
 //! two can never disagree. It is an owner command, not a tool action, so no
@@ -48,10 +48,10 @@ impl SlashCommand for TrustAllCommand {
 
     async fn run(&self, _cmd: &str, args: &str, call: &SlashCall<'_>) -> String {
         if call.user_role != UserRole::Owner {
-            return "Only the owner can change AIdaemon's permission level.".to_string();
+            return "Only the owner can change AIDaemon's permission level.".to_string();
         }
         let Some((permissions, config)) = crate::startup::permissions::daemon() else {
-            return "AIdaemon's permission level is not available yet.".to_string();
+            return "AIDaemon's permission level is not available yet.".to_string();
         };
         // Exact command words.
         match args.trim().to_ascii_lowercase().as_str() {
@@ -75,7 +75,7 @@ async fn ask_to_raise(session_id: &str) -> String {
     // An app's `/trustall on` is Settings' change (the gateway routes it);
     // one reaching here from an app confirms nothing itself.
     if session_id.starts_with(aidaemon_client_gateway::APP_SESSION_PREFIX) {
-        return "Raise AIdaemon's permission level in Settings → AIdaemon permissions.".to_string();
+        return "Raise AIDaemon's permission level in Settings → AIDaemon permissions.".to_string();
     }
     let change = aidaemon_client_protocol::SettingsChange::SetPermissionLevel {
         level: aidaemon_client_protocol::PermissionLevel::FullAccess,
@@ -123,8 +123,8 @@ async fn run_with(permissions: &Permissions, config: &ConfigFile, args: &str) ->
                 "off: risky terminal commands ask you first"
             };
             return format!(
-                "Trust-all is {state} (AIdaemon's permission level: {}). Use /trustall on or \
-                 /trustall off, or Settings → AIdaemon permissions.",
+                "Trust-all is {state} (AIDaemon's permission level: {}). Use /trustall on or \
+                 /trustall off, or Settings → AIDaemon permissions.",
                 level.title()
             );
         }
@@ -135,12 +135,12 @@ async fn run_with(permissions: &Permissions, config: &ConfigFile, args: &str) ->
         return format!("Trust-all was not changed: {error}");
     }
     if target == OwnerLevel::FullAccess {
-        "Trust-all is on (AIdaemon's permission level: Full access): every terminal command, \
+        "Trust-all is on (AIDaemon's permission level: Full access): every terminal command, \
          including dangerous ones (rm, sudo), now runs without asking, until /trustall off."
             .to_string()
     } else {
         format!(
-            "Trust-all is off (AIdaemon's permission level: {}): risky terminal commands ask \
+            "Trust-all is off (AIDaemon's permission level: {}): risky terminal commands ask \
              you first.",
             target.title()
         )
@@ -151,7 +151,7 @@ async fn run_with(permissions: &Permissions, config: &ConfigFile, args: &str) ->
 mod tests {
     use super::*;
 
-    /// The owner's command sets AIdaemon's level in config.toml, reports it
+    /// The owner's command sets AIDaemon's level in config.toml, reports it
     /// with no argument, and a restart reads what it left.
     #[tokio::test]
     async fn the_owner_switches_trust_all_on_and_off() {

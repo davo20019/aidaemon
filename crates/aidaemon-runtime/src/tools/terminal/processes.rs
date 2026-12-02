@@ -244,7 +244,7 @@ impl TerminalTool {
         Ok(cleaned)
     }
 
-    /// Whether every command runs unasked: AIdaemon's level is Full access.
+    /// Whether every command runs unasked: AIDaemon's level is Full access.
     pub async fn trust_all_enabled(&self) -> bool {
         self.daemon_permissions
             .get()

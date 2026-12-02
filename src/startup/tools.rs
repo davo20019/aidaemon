@@ -80,7 +80,7 @@ pub struct ToolSetupDependencies {
     pub health_store: Option<Arc<HealthProbeStore>>,
     pub approval_capacity: usize,
     pub media_capacity: usize,
-    /// AIdaemon's permission level and the coding agents' choices, shared
+    /// AIDaemon's permission level and the coding agents' choices, shared
     /// with the engine and Settings.
     pub permissions: aidaemon_runtime::permissions::Permissions,
 }

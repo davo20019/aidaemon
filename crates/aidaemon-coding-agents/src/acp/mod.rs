@@ -49,7 +49,7 @@ pub struct AcpAgent {
     /// What a client draws for it ([`CodingAgent::mark`]).
     mark: Option<&'static str>,
     /// Whether this agent can authenticate with a Gemini API key supplied by
-    /// AIdaemon (`GEMINI_API_KEY`).
+    /// AIDaemon (`GEMINI_API_KEY`).
     supports_gemini_key: bool,
     /// When set, the agent keeps its Gemini-API-key settings in a dedicated
     /// folder under `~/.gemini` (`--app-data-dir`), apart from the owner's own
@@ -58,7 +58,7 @@ pub struct AcpAgent {
     /// Sign-in method used when the owner has not chosen one explicitly.
     default_sign_in: crate::SignInMethod,
     /// Whether the embedding agent may hand it work on its own sign-in
-    /// (its maker's terms); a key AIdaemon hands it is always allowed.
+    /// (its maker's terms); a key AIDaemon hands it is always allowed.
     own_delegation: crate::Delegation,
     /// Its own sign-in holds one per model provider (OpenCode): work handed
     /// to it runs without those on a subscription plan.
@@ -71,7 +71,7 @@ pub struct AcpAgent {
 /// plan's OAuth sign-in (a Claude plan's terms bar other tools from using
 /// it) is turned off when another agent hands it work.
 const OPENCODE_OWN_SIGN_INS: crate::SignInNote = crate::SignInNote {
-    text: "When another agent hands it work, AIdaemon turns off the providers it is signed in \
+    text: "When another agent hands it work, AIDaemon turns off the providers it is signed in \
            to with a subscription plan (their terms may not allow it), so that work runs only \
            on its API-key providers. Your own prompts to it use them all.",
     link: "https://opencode.ai/docs/providers/",
@@ -113,7 +113,7 @@ impl AcpAgent {
                 valued: &["--agent", "--model"],
                 subcommands: &["acp"],
             }),
-            account: "Its own Antigravity sign-in, or a Gemini API key you give AIdaemon.",
+            account: "Its own Antigravity sign-in, or a Gemini API key you give AIDaemon.",
             mark: Some("gemini"),
             supports_gemini_key: true,
             gemini_key_folder: Some(AGY_KEY_FOLDER),
@@ -144,7 +144,7 @@ impl AcpAgent {
                 valued: &["--model", "-m"],
                 subcommands: &[],
             }),
-            account: "Its own Gemini CLI sign-in (enterprise or API key), or a Gemini API key you give AIdaemon.",
+            account: "Its own Gemini CLI sign-in (enterprise or API key), or a Gemini API key you give AIDaemon.",
             mark: Some("gemini"),
             supports_gemini_key: true,
             ..Self::custom("Gemini CLI", "gemini", &["--acp"])
@@ -251,7 +251,7 @@ impl CodingAgent for AcpAgent {
     }
 
     /// Its own sign-in follows its maker's terms (`own_delegation`); a key
-    /// AIdaemon hands it is an API sign-in, which they allow.
+    /// AIDaemon hands it is an API sign-in, which they allow.
     fn delegation(&self, sign_in: crate::SignInMethod) -> crate::Delegation {
         match sign_in {
             crate::SignInMethod::Own => self.own_delegation,

@@ -764,7 +764,7 @@ async fn commit_leftovers(dir: &Path, why: &str) -> Result<(), String> {
             dir,
             &[
                 "-c",
-                "user.name=AIdaemon",
+                "user.name=AIDaemon",
                 "-c",
                 "user.email=aidaemon@localhost",
                 "commit",

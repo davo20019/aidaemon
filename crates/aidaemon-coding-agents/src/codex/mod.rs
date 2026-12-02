@@ -278,7 +278,7 @@ impl CodingAgent for Codex {
         match sign_in {
             crate::SignInMethod::Own => crate::Delegation::Warned(crate::SignInNote {
                 text: "On a ChatGPT sign-in, OpenAI recommends an API key for automated Codex use; \
-                       work AIdaemon hands it counts.",
+                       work AIDaemon hands it counts.",
                 link: "https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites",
             }),
             _ => crate::Delegation::Allowed,

@@ -1,7 +1,7 @@
 //! The owner's permission level, below the authority that resolves it so
 //! every layer can name it.
 
-/// How much the owner's turns may do: AIdaemon's permission level
+/// How much the owner's turns may do: AIDaemon's permission level
 /// (`[authority] owner_default`, kept live by [`crate::permissions`]), or a
 /// chat's `/mode`.
 ///

@@ -295,8 +295,8 @@ pub struct ChatWorkView {
 }
 
 /// What a chat channel answers, with no turn, when its conversation needs
-/// AIdaemon's model and none is connected.
-pub const NO_MODEL_LINE: &str = "No model is connected. Connect one in the AIdaemon app.";
+/// AIDaemon's model and none is connected.
+pub const NO_MODEL_LINE: &str = "No model is connected. Connect one in the AIDaemon app.";
 
 /// Agent administration surface used by shared channel commands.
 #[async_trait]

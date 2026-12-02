@@ -47,7 +47,7 @@ impl ConversationWorktree {
     /// What the agent is told before the owner's message.
     pub(super) fn note(&self) -> String {
         format!(
-            "[AIdaemon: this conversation works in its own git worktree of {root}, at {path}, \
+            "[AIDaemon: this conversation works in its own git worktree of {root}, at {path}, \
              on branch `{branch}`. Make your changes there and commit them to that branch; the \
              owner reviews and merges it into {root}. It is a fresh checkout: files git ignores \
              (installed dependencies, build output) are not there unless copied in, so install \

@@ -66,7 +66,7 @@ async fn ask_codex(command: &str, prefix: &[String]) -> Option<Value> {
     let stdout = child.stdout.take()?;
     for request in [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "clientInfo": {"name": "aidaemon", "title": "AIdaemon", "version": env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "aidaemon", "title": "AIDaemon", "version": env!("CARGO_PKG_VERSION")},
         }}),
         json!({"jsonrpc": "2.0", "method": "initialized"}),
         // The counts alone: the reset-credit details are a second lookup.

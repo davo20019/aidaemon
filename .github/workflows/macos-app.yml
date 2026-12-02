@@ -1,6 +1,6 @@
 name: macOS app (test build)
 
-# A test package of the macOS download, built on demand: AIdaemon.app with
+# A test package of the macOS download, built on demand: AIDaemon.app with
 # the daemon inside, in a disk image, signed and notarized when the signing
 # secrets are set (ad hoc signed otherwise). Releases build the same in
 # release.yml.
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   dmg:
-    name: AIdaemon.dmg (${{ matrix.name }})
+    name: AIDaemon.dmg (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:

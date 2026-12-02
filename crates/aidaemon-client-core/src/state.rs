@@ -233,7 +233,7 @@ impl State {
         self.setup = (setup.step != aidaemon_client_protocol::SetupStep::Done).then_some(setup);
     }
 
-    /// Whether a model of AIdaemon's own is connected; an older daemon,
+    /// Whether a model of AIDaemon's own is connected; an older daemon,
     /// which does not say, always has one.
     pub fn model_connected(&self) -> bool {
         !self.model_missing

@@ -324,7 +324,7 @@ fn ready(
                 ));
         }
         0 => return page.child(settings_general::general(store, &settings)),
-        // Grouped by who works: AIdaemon itself, the coding agents it
+        // Grouped by who works: AIDaemon itself, the coding agents it
         // hands work to, then what runs behind the scenes.
         1 => {
             let mut page = page
@@ -916,7 +916,7 @@ fn form_at(store: Store, form: ProviderForm, known: Known, at: usize) -> View {
 
 /// The providers the daemon uses, main first, each saying how it signs in.
 fn in_use(store: Store, settings: &Settings, form: ProviderForm, known: Known) -> View {
-    let mut section = view().gap_2().child(section_label("AIdaemon"));
+    let mut section = view().gap_2().child(section_label("AIDaemon"));
     // A daemon before protocol 1.8 sends no list.
     if settings.connected.is_empty() {
         return section

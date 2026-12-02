@@ -73,10 +73,10 @@ impl SessionModelSetting {
 }
 
 /// The one line a chat channel (Telegram and the like) answers with when its
-/// conversation needs AIdaemon's model and none is connected.
+/// conversation needs AIDaemon's model and none is connected.
 pub const NO_MODEL_CHAT_LINE: &str = aidaemon_channels::ports::NO_MODEL_LINE;
 
-/// Whether `session_id` answers with AIdaemon's own model: true unless the
+/// Whether `session_id` answers with AIDaemon's own model: true unless the
 /// conversation is set to a coding agent, which makes no model call.
 pub async fn needs_model(settings: &(impl SettingsStore + ?Sized), session_id: &str) -> bool {
     get(settings, session_id).await.agent.is_none()

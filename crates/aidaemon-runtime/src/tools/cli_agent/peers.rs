@@ -1,12 +1,12 @@
 //! Multi-CLI peer coordination for [`CliAgentTool`], built on
 //! [`aidaemon_coding_agents::peer`] and [`aidaemon_mcp::LocalMcpServer`].
 //!
-//! Works identically whether AIdaemon's LLM is in the loop or bypassed in
+//! Works identically whether AIDaemon's LLM is in the loop or bypassed in
 //! direct-agent mode (`SessionModelSetting::agent`): the daemon hosts a single
 //! loopback [`LocalMcpServer`] and injects a scoped MCP endpoint into each CLI
 //! run so CLIs can delegate subtasks (in git worktrees, read-only, or narrowed
 //! subpaths), exchange messages, resume finished peers, and coordinate through
-//! a shared tree board with zero AIdaemon LLM calls.
+//! a shared tree board with zero AIDaemon LLM calls.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

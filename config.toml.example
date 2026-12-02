@@ -70,7 +70,7 @@ max_file_bytes = 10485760    # files above 10 MiB are excluded
 max_paths = 50000
 snapshot_timeout_secs = 10
 
-# The model AIdaemon itself thinks with. Optional: with no [provider] table
+# The model AIDaemon itself thinks with. Optional: with no [provider] table
 # no model is connected, and terminals and coding agents still work; connect
 # one later from the app (a conversation's Connect a model, or Settings →
 # Models) or with `aidaemon setup`. A [provider] table with no `kind` is
@@ -227,8 +227,8 @@ working_memory_cap = 50
 # local-model-name = 16384
 
 # [authority]
-# AIdaemon's permission level (Settings: AIdaemon permissions; /trustall
-# switches Full access on and off). It is the most AIdaemon, its sub-agents
+# AIDaemon's permission level (Settings: AIDaemon permissions; /trustall
+# switches Full access on and off). It is the most AIDaemon, its sub-agents
 # and every coding agent may do:
 #   read_only   - only tools that read; anything else is refused
 #   full        - Standard: every tool, risky terminal commands asked first
@@ -236,7 +236,7 @@ working_memory_cap = 50
 # owner_default = "full"        # read_only, full (Standard) or full_access
 
 [terminal]
-# Commands that run without asking. For every command, use AIdaemon's Full
+# Commands that run without asking. For every command, use AIDaemon's Full
 # access level instead ([authority] owner_default = "full_access").
 allowed_prefixes = ["ls", "cat", "head", "tail", "echo", "date", "whoami", "pwd", "find", "wc", "grep", "tree", "file", "stat", "uname", "df", "du", "ps", "which", "env", "printenv"]
 # Telegram /terminal Mini App URL (must be HTTPS).
@@ -479,10 +479,10 @@ health_port = 8080
 # args = ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox"]
 #
 # # How much each coding agent may do on its own (Settings: Coding agent
-# # permissions), never more than AIdaemon's level allows. An agent not
+# # permissions), never more than AIDaemon's level allows. An agent not
 # # listed runs checked when it can be.
 # [cli_agents.permissions]
-# claude = "same"              # same (as AIdaemon), checked, every_command or full_access
+# claude = "same"              # same (as AIDaemon), checked, every_command or full_access
 
 # [mcp.filesystem]
 # command = "npx"

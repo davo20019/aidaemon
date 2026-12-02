@@ -103,9 +103,9 @@ impl CliAgentTool {
                 {
                     format!(
                         "Blocked: {program} (`{tool_name}`) may not run delegated work: none of \
-                         its permission modes fits under AIdaemon's own level ({}), and no \
-                         coding agent may do more than AIdaemon. The owner can raise the level \
-                         in Settings (AIdaemon permissions).",
+                         its permission modes fits under AIDaemon's own level ({}), and no \
+                         coding agent may do more than AIDaemon. The owner can raise the level \
+                         in Settings (AIDaemon permissions).",
                         level.title()
                     )
                 } else {

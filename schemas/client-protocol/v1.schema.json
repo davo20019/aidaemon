@@ -133,7 +133,7 @@
         },
         {
           "const": "gemini_api_key",
-          "description": "A Gemini API key the owner gave AIdaemon, handed to it at launch.",
+          "description": "A Gemini API key the owner gave AIDaemon, handed to it at launch.",
           "type": "string"
         }
       ]
@@ -1290,7 +1290,7 @@
       "description": "A coding agent the daemon can hand work to (Claude Code, Codex, ...)\nand its permission mode (protocol 1.36).",
       "properties": {
         "account": {
-          "description": "Whose account it works with, in plain words: its own sign-in,\nnever AIdaemon's providers (protocol 1.47).",
+          "description": "Whose account it works with, in plain words: its own sign-in,\nnever AIDaemon's providers (protocol 1.47).",
           "type": "string"
         },
         "capped": {
@@ -1363,7 +1363,7 @@
         },
         "same_as_aidaemon": {
           "default": false,
-          "description": "The owner chose \"same as AIdaemon\": it follows the level\n(protocol 1.43).",
+          "description": "The owner chose \"same as AIDaemon\": it follows the level\n(protocol 1.43).",
           "type": "boolean"
         },
         "sign_in": {
@@ -1405,7 +1405,7 @@
           "type": "array"
         },
         "within_level": {
-          "description": "The modes the owner may pick for it under AIdaemon's level, safest\nfirst: never more than AIdaemon itself (protocol 1.43).",
+          "description": "The modes the owner may pick for it under AIDaemon's level, safest\nfirst: never more than AIDaemon itself (protocol 1.43).",
           "items": {
             "$ref": "#/$defs/AgentMode"
           },
@@ -4284,7 +4284,7 @@
         },
         {
           "const": "no_model",
-          "description": "The send needs a model of AIdaemon's own and none is connected\n(protocol 1.68). Nothing was stored: the draft is the client's. The\nmessage says so in a full sentence, for a client that knows no code.",
+          "description": "The send needs a model of AIDaemon's own and none is connected\n(protocol 1.68). Nothing was stored: the draft is the client's. The\nmessage says so in a full sentence, for a client that knows no code.",
           "type": "string"
         }
       ]
@@ -5088,7 +5088,7 @@
           ]
         },
         "model_connected": {
-          "description": "Whether a model of AIdaemon's own is connected (protocol 1.68), for\na client that never gets a welcome (an e-ink reader polls this).\n`None`: an older daemon, which always has one.",
+          "description": "Whether a model of AIDaemon's own is connected (protocol 1.68), for\na client that never gets a welcome (an e-ink reader polls this).\n`None`: an older daemon, which always has one.",
           "type": [
             "boolean",
             "null"
@@ -6171,7 +6171,7 @@
       "type": "string"
     },
     "PermissionLevel": {
-      "description": "AIdaemon's permission level (protocol 1.43).",
+      "description": "AIDaemon's permission level (protocol 1.43).",
       "oneOf": [
         {
           "const": "read_only",
@@ -7670,7 +7670,7 @@
               ]
             },
             "model_connected": {
-              "description": "Whether a model of AIdaemon's own is connected (protocol 1.68).\n`None`: an older daemon, which always has one.",
+              "description": "Whether a model of AIDaemon's own is connected (protocol 1.68).\n`None`: an older daemon, which always has one.",
               "type": [
                 "boolean",
                 "null"
@@ -8127,7 +8127,7 @@
               "type": "null"
             }
           ],
-          "description": "AIdaemon's own permission level: the most it, its sub-agents and\nevery coding agent may do (protocol 1.43). `None`: a daemon from\nbefore levels."
+          "description": "AIDaemon's own permission level: the most it, its sub-agents and\nevery coding agent may do (protocol 1.43). `None`: a daemon from\nbefore levels."
         },
         "providers": {
           "description": "The providers a failover entry can name (protocol 1.6), so the\nclient offers a list rather than a preset id typed by hand.",
@@ -8518,7 +8518,7 @@
           "type": "object"
         },
         {
-          "description": "Set AIdaemon's permission level (protocol 1.43). A wider level asks\nfirst.",
+          "description": "Set AIDaemon's permission level (protocol 1.43). A wider level asks\nfirst.",
           "properties": {
             "kind": {
               "const": "set_permission_level",
@@ -8535,7 +8535,7 @@
           "type": "object"
         },
         {
-          "description": "Have coding agent `agent` follow AIdaemon's level (protocol 1.43).",
+          "description": "Have coding agent `agent` follow AIDaemon's level (protocol 1.43).",
           "properties": {
             "agent": {
               "type": "string"

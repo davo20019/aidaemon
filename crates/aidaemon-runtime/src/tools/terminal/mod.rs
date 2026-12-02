@@ -88,7 +88,7 @@ pub struct TerminalTool {
     /// Elevated capabilities granted for one chat session only:
     /// (grant session, command key, capability).
     session_capability_grants: Arc<RwLock<HashSet<(String, String, String)>>>,
-    /// AIdaemon's permission level: at Full access every command is
+    /// AIDaemon's permission level: at Full access every command is
     /// allowed (the owner's `/trustall`). The daemon's shared value once
     /// [`Self::set_permissions`] wires it; until then this terminal's own.
     permissions: crate::permissions::Permissions,

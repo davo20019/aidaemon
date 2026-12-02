@@ -159,15 +159,15 @@ pub const READ_ONLY_MODE_NOTE: &str = "The owner put this chat in read-only mode
      the owner to run commands or make the change by hand. Tell them in plain words what you \
      could not do and that sending /mode full lets you do it.";
 
-/// The note for a refusal while AIdaemon's permission level is Read only.
-pub const READ_ONLY_LEVEL_NOTE: &str = "AIdaemon's permission level is Read only, so it can \
+/// The note for a refusal while AIDaemon's permission level is Read only.
+pub const READ_ONLY_LEVEL_NOTE: &str = "AIDaemon's permission level is Read only, so it can \
      only read. Do not ask the owner to run commands or make the change by hand. Tell them in \
-     plain words what you could not do and that they can raise the level in Settings (AIdaemon \
+     plain words what you could not do and that they can raise the level in Settings (AIDaemon \
      permissions), or send /mode full to lift it for this chat.";
 
 /// The note for a refusal by `resolved`'s own authority, when what limits it
 /// is something the owner can lift: an owner's turn is read-only because of
-/// the chat's mode or AIdaemon's level.
+/// the chat's mode or AIDaemon's level.
 pub fn own_limit_note(resolved: &ResolvedAuthority) -> Option<&'static str> {
     if resolved.authority.level != aidaemon_core::AccessLevel::ReadOnly {
         return None;

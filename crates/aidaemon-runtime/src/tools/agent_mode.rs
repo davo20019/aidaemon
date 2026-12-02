@@ -1,7 +1,7 @@
 //! The daemon's side of the coding agents it hands work to
 //! ([`aidaemon_coding_agents`]): which agents the Settings page lists, and
 //! how a hosted agent's request is judged. Each agent's permission mode is
-//! the owner's choice in `config.toml`, capped by AIdaemon's level
+//! the owner's choice in `config.toml`, capped by AIDaemon's level
 //! ([`crate::permissions`]).
 //!
 //! A request is judged as a call of the daemon's own tool for that action

@@ -1820,7 +1820,7 @@ impl Client {
 
     // ----- Connecting a model on the running daemon (protocol 1.68) -------
 
-    /// Whether a model of AIdaemon's own is connected (an older daemon
+    /// Whether a model of AIDaemon's own is connected (an older daemon
     /// always has one).
     pub fn model_connected(&self) -> bool {
         self.state.model_connected()
@@ -1855,7 +1855,7 @@ impl Client {
     }
 
     /// Whether a message written in `session` (`None`: a new conversation)
-    /// needs AIdaemon's model and none is connected: it is not set to a
+    /// needs AIDaemon's model and none is connected: it is not set to a
     /// coding agent, and the composer does not address one.
     pub fn needs_model(&self, session: Option<&str>) -> bool {
         if self.model_connected() {
@@ -2160,7 +2160,7 @@ impl Client {
         });
     }
 
-    /// Set AIdaemon's permission level. Nothing is sent when it is already
+    /// Set AIDaemon's permission level. Nothing is sent when it is already
     /// that level or the daemon predates levels (its settings carry none);
     /// a wider level is asked first by the daemon.
     pub fn set_permission_level(&mut self, level: PermissionLevel) {
@@ -2175,8 +2175,8 @@ impl Client {
         self.change_settings(SettingsChange::SetPermissionLevel { level });
     }
 
-    /// Have coding agent `agent` follow AIdaemon's level ("same as
-    /// AIdaemon"). Nothing is sent to a daemon that predates levels.
+    /// Have coding agent `agent` follow AIDaemon's level ("same as
+    /// AIDaemon"). Nothing is sent to a daemon that predates levels.
     pub fn set_agent_same(&mut self, agent: &str) {
         let Read::Ready(settings) = &self.settings else {
             return;
@@ -6261,7 +6261,7 @@ mod tests {
             request_id: Some(id.into()),
             error: aidaemon_client_protocol::ProtocolError::new(
                 ErrorCode::NoModel,
-                "AIdaemon needs a model to answer here.",
+                "AIDaemon needs a model to answer here.",
             ),
         })
     }

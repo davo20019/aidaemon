@@ -380,7 +380,7 @@ impl CodingAgent for ClaudeCode {
         match sign_in {
             crate::SignInMethod::Own => crate::Delegation::Warned(crate::SignInNote {
                 text: "On a Claude subscription, Anthropic's terms limit automated use; work \
-                       AIdaemon hands it counts. An Anthropic API key is the clear path for heavy \
+                       AIDaemon hands it counts. An Anthropic API key is the clear path for heavy \
                        delegation.",
                 link: "https://code.claude.com/docs/en/legal-and-compliance",
             }),

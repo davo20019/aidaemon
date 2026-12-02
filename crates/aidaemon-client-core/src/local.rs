@@ -386,7 +386,7 @@ pub fn daemon_binary() -> Option<PathBuf> {
         // The macOS download carries it as a helper app; elsewhere it sits
         // beside this one.
         [
-            dir.join("../Helpers/AIdaemon Daemon.app/Contents/MacOS")
+            dir.join("../Helpers/AIDaemon Daemon.app/Contents/MacOS")
                 .join(name),
             dir.join(name),
         ]

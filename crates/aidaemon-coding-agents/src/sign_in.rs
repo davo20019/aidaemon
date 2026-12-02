@@ -1,6 +1,6 @@
 //! How a coding agent signs in to its own service when the owner can
 //! choose: its own saved sign-in (the default), or credentials the owner
-//! gave AIdaemon to hand it at launch.
+//! gave AIDaemon to hand it at launch.
 //!
 //! An agent offers its choices ([`CodingAgent::sign_ins`]) and turns the
 //! chosen one into what its launch adds ([`CodingAgent::signed_in`]):
@@ -16,7 +16,7 @@ pub enum SignInMethod {
     /// Its own saved sign-in, whatever it is.
     #[default]
     Own,
-    /// A Gemini API key AIdaemon holds and hands it.
+    /// A Gemini API key AIDaemon holds and hands it.
     GeminiApiKey,
 }
 
@@ -136,7 +136,7 @@ impl Delegation {
 
 /// The Google credential variables a Gemini-based agent reads besides
 /// `GEMINI_API_KEY` (which a key sign-in sets; a removal wins over a set):
-/// removed so the key AIdaemon hands it is the only credential it sees.
+/// removed so the key AIDaemon hands it is the only credential it sees.
 pub(crate) const GOOGLE_CREDENTIAL_VARS: &[&str] = &[
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",

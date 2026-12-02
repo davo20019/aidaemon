@@ -396,7 +396,7 @@ fn choices(store: Store, (model, effort): (ModelChoice, Effort)) -> Vec<ui::Pick
                 Some((model, provider)) => (model.to_owned(), provider.to_owned()),
                 None if value == "auto" => (
                     "Auto".to_owned(),
-                    "AIdaemon picks its hard-work or quick-jobs model for each message".to_owned(),
+                    "AIDaemon picks its hard-work or quick-jobs model for each message".to_owned(),
                 ),
                 None => (title, String::new()),
             };

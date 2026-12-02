@@ -187,7 +187,7 @@ impl ClientHost for Host {
     async fn settings_gate(&self, change: &SettingsChange) -> Result<SettingsGate, String> {
         match change {
             SettingsChange::SetPermissionLevel { .. } => Ok(SettingsGate::Ask {
-                summary: "Give AIdaemon full access".into(),
+                summary: "Give AIDaemon full access".into(),
                 warnings: Vec::new(),
                 risk: Risk::High,
                 other_device: true,
@@ -197,7 +197,7 @@ impl ClientHost for Host {
     }
     async fn change_settings(&self, _: SettingsChange, _: bool) -> Result<SettingsDone, String> {
         Ok(SettingsDone {
-            message: "AIdaemon's permission level is now Full access.".into(),
+            message: "AIDaemon's permission level is now Full access.".into(),
             applies: Some(Applies::Now),
         })
     }
@@ -4118,7 +4118,7 @@ async fn trust_all_on_from_a_chat_asks_the_paired_devices() {
         .await
         .expect("a paired device is asked")
         .unwrap();
-    assert!(asked.contains("Approve it in the AIdaemon app"), "{asked}");
+    assert!(asked.contains("Approve it in the AIDaemon app"), "{asked}");
 }
 
 /// Pairs any code it is given, as the bridge connector would once the
@@ -4641,7 +4641,7 @@ fn send_to(
     }
 }
 
-/// No model: a send AIdaemon's model would answer is refused before
+/// No model: a send AIDaemon's model would answer is refused before
 /// anything starts, in a sentence an older app (which shows only the text)
 /// can act on (Review Focus 5); no conversation is made and no turn runs.
 #[tokio::test]
@@ -4655,13 +4655,13 @@ async fn send_with_no_model_is_refused_and_nothing_is_stored() {
             assert_eq!(error.code, ErrorCode::NoModel);
             assert_eq!(
                 error.message,
-                "AIdaemon needs a model to answer here. Connect one in Settings, or set this \
+                "AIDaemon needs a model to answer here. Connect one in Settings, or set this \
                  conversation to a coding agent."
             );
         }
         other => panic!("not refused: {other:?}"),
     }
-    // A pinned model of AIdaemon's is no way around it.
+    // A pinned model of AIDaemon's is no way around it.
     let pinned = f
         .post(
             &[],

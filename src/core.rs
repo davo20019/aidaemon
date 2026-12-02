@@ -75,7 +75,7 @@ pub async fn run(
     )
     .await?;
 
-    // AIdaemon's permission level and the coding agents' choices: older
+    // AIDaemon's permission level and the coding agents' choices: older
     // shapes moved into config.toml once, then one live value for all.
     let permissions = crate::startup::permissions::upgrade(&config_path, &pool).await?;
     crate::startup::permissions::publish(

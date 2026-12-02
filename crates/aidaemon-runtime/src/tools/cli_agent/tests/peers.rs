@@ -291,7 +291,7 @@ async fn enable_peer_coordination_and_run_child_peer_in_direct_agent_session() {
     .await
     .unwrap();
 
-    // Pin the session to a direct coding agent (AIdaemon LLM bypassed).
+    // Pin the session to a direct coding agent (AIDaemon LLM bypassed).
     crate::session_model::set(
         tool.state.as_ref(),
         "app:direct-peer-test",

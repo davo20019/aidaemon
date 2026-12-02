@@ -206,7 +206,7 @@ fn applies_of(key: &str) -> Applies {
     if key.starts_with("client_gateway.eink") || key.starts_with(SSH_KEY) {
         return Applies::Now;
     }
-    // AIdaemon's level and the coding agents' choices are live
+    // AIDaemon's level and the coding agents' choices are live
     // (`aidaemon_runtime::permissions`): every write takes them again.
     if key == "authority.owner_default"
         || key.starts_with("cli_agents.permissions")
@@ -450,7 +450,7 @@ pub(crate) struct SettingsHost {
     pub trial: Option<Arc<Trial>>,
     /// A ChatGPT sign-in or key check under way from the Providers tab.
     pub flow: ProviderFlow,
-    /// AIdaemon's permission level and the coding agents' choices, live.
+    /// AIDaemon's permission level and the coding agents' choices, live.
     pub permissions: Permissions,
 }
 
@@ -884,7 +884,7 @@ impl SettingsHost {
             SettingsChange::SetAgentMode { agent, mode } => {
                 let coding_agent = aidaemon_runtime::tools::agent_mode::agent_named(agent)
                     .ok_or_else(|| format!("There is no coding agent named `{agent}`"))?;
-                // Never looser than AIdaemon itself.
+                // Never looser than AIDaemon itself.
                 self.permissions
                     .may_pick(&*coding_agent, agent_mode(*mode)?)?;
                 match agent_mode(*mode)? {
@@ -908,7 +908,7 @@ impl SettingsHost {
                 } else if next >= OwnerLevel::FullAccess {
                     // As raising `[authority]` from the Advanced tab.
                     ask(
-                        "Give AIdaemon full access: every terminal command, including \
+                        "Give AIDaemon full access: every terminal command, including \
                          dangerous ones (rm, sudo), runs without asking, and coding agents may \
                          be given full access too."
                             .to_string(),
@@ -917,7 +917,7 @@ impl SettingsHost {
                 } else {
                     ask(
                         format!(
-                            "Raise AIdaemon's permission level from {} to {}",
+                            "Raise AIDaemon's permission level from {} to {}",
                             now.title(),
                             next.title()
                         ),
@@ -935,7 +935,7 @@ impl SettingsHost {
                 if runs == Some(aidaemon_runtime::tools::agent_mode::PermissionMode::FullAccess) {
                     ask(
                         format!(
-                            "Give {} full access, as AIdaemon has: it runs on this machine with \
+                            "Give {} full access, as AIDaemon has: it runs on this machine with \
                              nothing asked, and your rules don't see what it does.",
                             coding_agent.name()
                         ),
@@ -1413,7 +1413,7 @@ impl SettingsHost {
                 .await
                 .map_err(|error| format!("The level could not be saved: {error}"))?;
                 Ok(SettingsDone {
-                    message: format!("AIdaemon's permission level is now {}.", level.title()),
+                    message: format!("AIDaemon's permission level is now {}.", level.title()),
                     applies: Some(Applies::Now),
                 })
             }
@@ -1429,7 +1429,7 @@ impl SettingsHost {
                 .await
                 .map_err(|error| format!("The mode could not be saved: {error}"))?;
                 Ok(SettingsDone {
-                    message: format!("{} now follows AIdaemon's level.", coding_agent.name()),
+                    message: format!("{} now follows AIDaemon's level.", coding_agent.name()),
                     applies: Some(Applies::Now),
                 })
             }
@@ -1792,7 +1792,7 @@ async fn coding_agents(permissions: &Permissions) -> Vec<aidaemon_client_protoco
             readiness_reason,
             readiness_fix,
             program: agent.name().to_string(),
-            // What it runs at now: the owner's choice under AIdaemon's level.
+            // What it runs at now: the owner's choice under AIDaemon's level.
             mode: permissions.agent_mode(&info.name, &**agent).map(wire),
             same_as_aidaemon: permissions.choice(&info.name) == Some(AgentChoice::Same),
             within_level: agent_mode::modes_within(&**agent, cap)
@@ -2217,7 +2217,7 @@ allowed_user_ids = [1]
         assert_eq!(other.modes, vec![AgentMode::FullAccess]);
         assert!(!other.note.is_empty());
 
-        // Standard: full access is above AIdaemon's own level, refused with
+        // Standard: full access is above AIDaemon's own level, refused with
         // why, and not offered.
         assert_eq!(
             codex.within_level,
@@ -2229,7 +2229,7 @@ allowed_user_ids = [1]
             mode: AgentMode::FullAccess,
         };
         assert!(host.gate(&full).await.unwrap_err().contains("Standard"));
-        // Raising AIdaemon to full access asks (on another device), then
+        // Raising AIDaemon to full access asks (on another device), then
         // offers it, and full access for the agent asks too.
         let raise = SettingsChange::SetPermissionLevel {
             level: aidaemon_client_protocol::PermissionLevel::FullAccess,
