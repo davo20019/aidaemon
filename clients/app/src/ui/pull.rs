@@ -3,15 +3,12 @@
 //! frame): a round chip travels in with the finger, grows and fades in, its
 //! ring winds up as the pull nears the point where letting go refreshes,
 //! and pops a little when it gets there. While the refresh runs the ring
-//! turns and its centre breathes; when it ends the list settles back and
-//! the chip leaves with it.
+//! turns and the AIDaemon mark inside it breathes; when it ends the list
+//! settles back and the chip leaves with it.
 //!
 //! A long conversation is read from its bottom, where a pull down cannot
 //! reach the top: [`refreshable_at_end`] also refreshes when it is pulled
 //! up past its end, with the same chip rising from the bottom.
-//!
-//! [`mark`] is the one part with a character: a mascot can take its place
-//! later without touching the chip's motion.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -219,16 +216,17 @@ fn indicator_at(pull: AnimatedValue, refreshing: Memo<bool>, edge: Edge) -> View
         )
 }
 
-/// What the chip holds: a ring that winds up with the pull and turns while
-/// refreshing, around a dot that fills as the pull arms and breathes while
-/// it works. Reduced motion keeps it still while refreshing.
+/// What the chip holds: the AIDaemon mark (head in ink, cradle in teal) that
+/// grows in as the pull arms and breathes while refreshing, inside a ring
+/// that winds up with the pull and turns while refreshing. Reduced motion
+/// keeps it still while refreshing.
 pub fn mark(pull: AnimatedValue, refreshing: Memo<bool>) -> View {
     let h = PULL_HEIGHT;
     let turn = animated_value(0.0);
     let breath = animated_value(1.0);
     let spin = Animation::timing(&turn, 360.0, Timing::new(850.0, Easing::Linear)).looped(None);
     let breathe = Animation::sequence([
-        Animation::timing(&breath, 0.55, Timing::new(420.0, Easing::EaseInOut)),
+        Animation::timing(&breath, 0.88, Timing::new(420.0, Easing::EaseInOut)),
         Animation::timing(&breath, 1.0, Timing::new(420.0, Easing::EaseInOut)),
     ])
     .looped(None);
@@ -250,29 +248,48 @@ pub fn mark(pull: AnimatedValue, refreshing: Memo<bool>) -> View {
         breathe.stop();
     });
     let ring = svg(nsh_core::element::ImageSrc::svg_markup(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22" fill="none" stroke-width="2.25" stroke-linecap="round"><circle cx="11" cy="11" r="8.5" stroke="currentColor" stroke-opacity="0.18"/><path d="M11 2.5a8.5 8.5 0 1 1-8.5 8.5" stroke="currentColor"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke-width="2" stroke-linecap="round"><circle cx="14" cy="14" r="12.5" stroke="currentColor" stroke-opacity="0.18"/><path d="M14 1.5a12.5 12.5 0 1 1-12.5 12.5" stroke="currentColor"/></svg>"#,
     ))
-    .w(px(22.0))
-    .h(px(22.0))
+    .w(px(28.0))
+    .h(px(28.0))
+    .text_color(colors::ACCENT);
+    // The brand's 16px micro mark (assets/brand/svg/mark-micro-16.svg), in
+    // two layers so the head follows the text color and the cradle the accent.
+    let head = svg(nsh_core::element::ImageSrc::svg_markup(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M4.0 5.0 C3.7 3.7 3.9 2.1 4.8 1.5 C5.5 1.1 6.4 1.4 6.7 2.1 C6.9 2.6 7.2 2.9 7.5 2.9 Z M12.0 5.0 C12.3 3.7 12.1 2.1 11.2 1.5 C10.5 1.1 9.6 1.4 9.3 2.1 C9.1 2.6 8.8 2.9 8.5 2.9 Z"/><path fill="currentColor" fill-rule="evenodd" d="M3.7 6.4 a4.3 4.3 0 1 0 8.6 0 a4.3 4.3 0 1 0 -8.6 0 Z M5 5 h2 v2 h-2 Z M9 5 h2 v2 h-2 Z"/></svg>"#,
+    ))
+    .w(px(18.0))
+    .h(px(18.0))
+    .text_color(colors::TEXT);
+    let cradle = svg(nsh_core::element::ImageSrc::svg_markup(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M0.6 7.6 A7.4 7.4 0 0 0 15.4 7.6 A1.0 1.0 0 0 0 13.4 7.6 A5.55 5.55 0 0 1 2.6 7.6 A1.0 1.0 0 0 0 0.6 7.6 Z"/></svg>"#,
+    ))
+    .w(px(18.0))
+    .h(px(18.0))
     .text_color(colors::ACCENT);
     view()
-        .size(px(22.0))
+        .size(px(28.0))
         .items_center()
         .justify_center()
-        // Winds up with the pull…
-        .bind_rotate(&pull.interpolate(&[0.0, h], &[-120.0, 200.0]))
-        .child(view().absolute().bind_rotate(&turn).child(ring))
-        // …around a dot that fills as it arms.
+        // The ring winds up with the pull and turns while refreshing.
         .child(
             view()
                 .absolute()
-                .bind_scale(&pull.interpolate(&[h * 0.4, ARMED], &[0.0, 1.0]))
+                .bind_rotate(&pull.interpolate(&[0.0, h], &[-120.0, 200.0]))
+                .child(view().bind_rotate(&turn).child(ring)),
+        )
+        // The mark grows in as the pull arms, and breathes while it works.
+        .child(
+            view()
+                .absolute()
+                .size(px(18.0))
+                .bind_scale(&pull.interpolate(&[h * 0.2, ARMED], &[0.6, 1.0]))
                 .child(
                     view()
-                        .size(px(7.0))
-                        .rounded_full()
-                        .bg(colors::ACCENT)
-                        .bind_scale(&breath),
+                        .size(px(18.0))
+                        .bind_scale(&breath)
+                        .child(view().absolute().child(cradle))
+                        .child(view().absolute().child(head)),
                 ),
         )
 }

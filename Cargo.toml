@@ -10,7 +10,7 @@ documentation = "https://docs.aidaemon.ai/"
 readme = "README.md"
 keywords = ["ai-agent", "assistant", "llm", "mcp", "self-hosted"]
 categories = ["command-line-utilities"]
-exclude = [".github/", "*.db", "*.db-shm", "*.db-wal", ".env", "config.toml", "lcov.info", "*.profraw", "docs/", "task-75498c01f980/"]
+exclude = [".github/", "assets/", "*.db", "*.db-shm", "*.db-wal", ".env", "config.toml", "lcov.info", "*.profraw", "docs/", "task-75498c01f980/"]
 
 [workspace.package]
 # One shared version for every SDK crate (crates/aidaemon-*), separate from the

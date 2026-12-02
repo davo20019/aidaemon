@@ -34,18 +34,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$helper/Contents/MacOS
 cp "$app_bin" "$app/Contents/MacOS/AIDaemon"
 cp "$daemon_bin" "$helper/Contents/MacOS/aidaemon"
 
-# The icon, from the mascot.
-icon_src="$here/aidaemon-art/aidaemon_mascot_v3_1771684480903.png"
-if [ -f "$icon_src" ]; then
-  iconset="$stage/AIDaemon.iconset"
-  mkdir -p "$iconset"
-  for size in 16 32 128 256 512; do
-    sips -s format png -z "$size" "$size" "$icon_src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    double=$((size * 2))
-    sips -s format png -z "$double" "$double" "$icon_src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-  done
-  iconutil -c icns "$iconset" -o "$app/Contents/Resources/AIDaemon.icns"
-fi
+# The icon: the brand's macOS icon (generated in assets/brand/, tracked).
+cp "$here/assets/brand/macos/AIDaemon.icns" "$app/Contents/Resources/AIDaemon.icns"
 
 cat >"$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

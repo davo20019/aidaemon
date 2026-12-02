@@ -7,6 +7,18 @@
   "root": "App",
   "theme": "theme.json",
   "appearance": "system",
+  "icon": {
+    "macos": "../../assets/brand/masters/macos-icon-1024.png",
+    "windows": "../../assets/brand/masters/boxed-icon-1024.png",
+    "linux": "../../assets/brand/masters/boxed-icon-1024.png",
+    "ios": "../../assets/brand/masters/app-icon-1024.png",
+    "web": "../../assets/brand/masters/app-icon-1024.png",
+    "android": {
+      "foreground": "../../assets/brand/masters/android-foreground-1080.png",
+      "background": "#0f1012",
+      "monochrome": "../../assets/brand/masters/android-monochrome-1080.png"
+    }
+  },
   "schemes": [
     "aidaemon-pair"
   ],

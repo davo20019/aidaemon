@@ -1,4 +1,9 @@
-# AIDaemon
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/svg/logo-horizontal-dark.svg">
+    <img alt="AIDaemon" src="assets/brand/svg/logo-horizontal-light.svg" height="64">
+  </picture>
+</h1>
 
 [![CI](https://github.com/davo20019/aidaemon/actions/workflows/ci.yml/badge.svg)](https://github.com/davo20019/aidaemon/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/aidaemon)](https://crates.io/crates/aidaemon)
