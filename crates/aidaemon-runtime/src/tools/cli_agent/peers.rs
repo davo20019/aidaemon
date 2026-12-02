@@ -984,14 +984,41 @@ impl PeerLauncher for RuntimePeerLauncher {
         let Ok(tool) = self.upgrade_tool() else {
             return Vec::new();
         };
+        // Each agent's usage, as of the last minute (bounded: a slow answer
+        // only leaves its note out).
+        let names: Vec<String> = tool
+            .tools
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        drop(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                futures::future::join_all(
+                    names
+                        .iter()
+                        .map(|name| crate::tools::agent_mode::usage_of(name)),
+                ),
+            )
+            .await,
+        );
         let entries: Vec<(String, String)> = {
             let map = tool.tools.read().unwrap_or_else(|e| e.into_inner());
             // An agent that said it cannot work (a dropped plan, a signed-out
-            // account) is not offered: a lead would only be refused.
+            // account) or whose plan is out of usage is not offered: a lead
+            // would only be refused. One running low says so.
             let mut list: Vec<(String, String)> = map
                 .iter()
-                .filter(|(name, _)| crate::tools::agent_mode::readiness_of(name).is_usable())
-                .map(|(name, entry)| (name.clone(), entry.description.clone()))
+                .filter(|(name, _)| crate::tools::agent_mode::can_take_work(name))
+                .map(|(name, entry)| {
+                    let description = match crate::tools::agent_mode::low_usage_note(name) {
+                        Some(note) => format!("{} {note}", entry.description),
+                        None => entry.description.clone(),
+                    };
+                    (name.clone(), description)
+                })
                 .collect();
             list.sort_by(|a, b| a.0.cmp(&b.0));
             list

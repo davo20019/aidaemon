@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **See how much of each coding agent's plan is left.** Settings → Models → Coding agents shows each window's remaining usage and when it resets under Antigravity CLI (its weekly and 5-hour limits per model group, from `agy usage`) and Codex (its plan's windows), with "Out of usage" when one is spent. Read when Settings opens, at most once a minute; nothing shows for an agent on an API key. Client protocol 1.71.
+- **Work goes around a coding agent whose plan is spent.** Before launching one, AIdaemon reads its usage (at most once a minute): when every group of its models has a window used up, it is not started until a window resets, and a lead agent is not offered it. One with a window under 20% is named to the lead as running low, to keep long work elsewhere. Antigravity CLI now gets the same check after a failed run that Codex had.
 
 ### Changed
 

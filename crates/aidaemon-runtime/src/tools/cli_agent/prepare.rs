@@ -117,8 +117,19 @@ impl CliAgentTool {
                 },
             ));
         };
-        // Its plan ran out (its own answer after a run of it failed): not
-        // started until the usage resets, so the work goes elsewhere.
+        // Its usage windows, read at most once a minute (bounded, so a slow
+        // answer never holds the launch): one spent in every group is
+        // marked out of usage until a window resets.
+        drop(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                crate::tools::agent_mode::usage_of(tool_name),
+            )
+            .await,
+        );
+        // Its plan ran out (its own answer after a run of it failed, or its
+        // usage windows): not started until the usage resets, so the work
+        // goes elsewhere.
         if let Some(until) = crate::tools::agent_mode::out_of_usage(tool_name) {
             mark_refused_before_launch(PrelaunchRefusal::Policy);
             return Ok(Err(format!(

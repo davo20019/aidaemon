@@ -316,19 +316,22 @@ pub fn out_of_usage(name: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 }
 
 /// Ask the agent named `name` whether its account is out of usage, when it
-/// can be asked ([`aidaemon_coding_agents::CodingAgent::usage_check`]):
-/// its name in plain words and when the usage resets. Remembered until
-/// then ([`out_of_usage`]).
+/// can be asked ([`aidaemon_coding_agents::CodingAgent::usage_check`], or
+/// its usage windows when it only reports those): its name in plain words
+/// and when the usage resets. Remembered until then ([`out_of_usage`]).
 pub async fn check_usage(name: &str) -> Option<(String, Option<chrono::DateTime<chrono::Utc>>)> {
     let info = agents()
         .into_iter()
         .find(|info| info.name == name && info.local)?;
-    let check = info.agent.usage_check()?;
+    let Some(check) = info.agent.usage_check() else {
+        // One that only reports its windows: read them afresh, and it is
+        // out when every group of them has one spent.
+        forget_usage(name);
+        let resets_at = spent_until(&usage_of(name).await)?;
+        return Some((info.agent.name().to_string(), Some(resets_at)));
+    };
     let limit = aidaemon_coding_agents::usage_limit(check, &info.command, &info.prefix).await?;
-    let resets_at = limit
-        .resets_at_ms
-        .and_then(|ms| i64::try_from(ms).ok())
-        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis);
+    let resets_at = ms_time(limit.resets_at_ms);
     if let Some(at) = resets_at {
         mark_out_of_usage(name, at);
     }
@@ -387,7 +390,100 @@ pub async fn usage_of(name: &str) -> Vec<aidaemon_coding_agents::UsageWindow> {
             },
         );
     }
+    // Spent in every group: no new work goes to it until a window resets.
+    if let Some(until) = spent_until(&windows) {
+        mark_out_of_usage(name, until);
+    }
     windows
+}
+
+fn forget_usage(name: &str) {
+    if let Ok(mut reads) = usage_reads().lock() {
+        reads.remove(name);
+    }
+}
+
+fn ms_time(ms: Option<u64>) -> Option<chrono::DateTime<chrono::Utc>> {
+    ms.and_then(|ms| i64::try_from(ms).ok())
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+}
+
+/// When an agent whose every group of models has a spent window can work
+/// again: the first group to come back, which comes back once its last
+/// spent window resets. `None`: some group has usage left, or a spent
+/// window did not say when it resets.
+fn spent_until(
+    windows: &[aidaemon_coding_agents::UsageWindow],
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut groups: Vec<&str> = windows.iter().map(|window| window.group.as_str()).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+        .into_iter()
+        .map(|group| {
+            let spent: Vec<_> = windows
+                .iter()
+                .filter(|window| window.group == group && window.remaining_percent == 0)
+                .collect();
+            if spent.is_empty() {
+                return None;
+            }
+            spent
+                .iter()
+                .map(|window| ms_time(window.resets_at_ms))
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .max()
+        })
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .min()
+}
+
+/// Below this share left, a window is named to a lead choosing an agent.
+const LOW_USAGE_PERCENT: u8 = 20;
+
+/// The agent named `name`'s windows that are running low, in words for a
+/// model choosing who to hand work to ("low usage: its Gemini Models
+/// 5-hour window has 8% left, until …"), as last read; `None` when none
+/// is low or none was read.
+pub fn low_usage_note(name: &str) -> Option<String> {
+    let windows = usage_reads()
+        .lock()
+        .ok()?
+        .get(name)
+        .map(|read| read.windows.clone())?;
+    let low: Vec<String> = windows
+        .iter()
+        .filter(|window| window.remaining_percent < LOW_USAGE_PERCENT)
+        .map(|window| {
+            let mut words = if window.group.is_empty() {
+                format!("{} window", window.window)
+            } else {
+                format!("{} {} window", window.group, window.window)
+            };
+            words.push_str(&format!(" has {}% left", window.remaining_percent));
+            if let Some(at) = ms_time(window.resets_at_ms) {
+                words.push_str(&format!(
+                    ", resets {}",
+                    aidaemon_work::schedule::owner_time(&at)
+                ));
+            }
+            words
+        })
+        .collect();
+    (!low.is_empty()).then(|| {
+        format!(
+            "Low usage on its plan: {}. Prefer another agent for long work.",
+            low.join("; ")
+        )
+    })
+}
+
+/// Whether the agent named `name` can take work now: it said it can, and
+/// its plan is not out of usage.
+pub fn can_take_work(name: &str) -> bool {
+    readiness_of(name).is_usable() && out_of_usage(name).is_none()
 }
 
 /// Judges a hosted agent's requests through the run's nested-call seam,
@@ -878,5 +974,45 @@ mod tests {
             0,
             "in_flight should return to 0 after abort"
         );
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use aidaemon_coding_agents::UsageWindow;
+
+    fn window(group: &str, left: u8, resets_at_ms: Option<u64>) -> UsageWindow {
+        UsageWindow {
+            group: group.into(),
+            window: "5-hour".into(),
+            remaining_percent: left,
+            resets_at_ms,
+        }
+    }
+
+    #[test]
+    fn an_agent_is_spent_only_when_every_group_has_a_spent_window() {
+        // One group spent, the other with usage left: it can still work.
+        assert_eq!(
+            spent_until(&[
+                window("Gemini", 0, Some(2_000)),
+                window("Claude", 100, None)
+            ]),
+            None
+        );
+        // Every group spent: back when the first group comes back, which
+        // is when its last spent window resets.
+        assert_eq!(
+            spent_until(&[
+                window("Gemini", 0, Some(2_000_000)),
+                window("Gemini", 0, Some(5_000_000)),
+                window("Claude", 0, Some(3_000_000)),
+            ]),
+            ms_time(Some(3_000_000))
+        );
+        // A spent window that does not say when it resets is not guessed.
+        assert_eq!(spent_until(&[window("", 0, None)]), None);
+        assert_eq!(spent_until(&[]), None);
     }
 }

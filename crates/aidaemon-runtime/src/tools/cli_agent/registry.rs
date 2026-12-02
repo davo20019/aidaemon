@@ -116,7 +116,7 @@ impl CliAgentTool {
         let Some(agent) = self.agent_named(name) else {
             return false;
         };
-        if !crate::tools::agent_mode::readiness_of(name).is_usable() {
+        if !crate::tools::agent_mode::can_take_work(name) {
             return false;
         }
         self.permissions()

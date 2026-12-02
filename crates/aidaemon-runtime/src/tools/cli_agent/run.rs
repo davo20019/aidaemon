@@ -631,13 +631,14 @@ impl CliAgentTool {
             self.peer_coord.get()
             && self.backend.kind() == aidaemon_tools::backend::BackendKind::Local
         {
-            // Only agents that can work are named to the lead.
+            // Only agents that can work (and have usage left) are named to
+            // the lead.
             let available: Vec<String> = self
                 .tool_names
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .filter(|name| crate::tools::agent_mode::readiness_of(name).is_usable())
+                .filter(|name| crate::tools::agent_mode::can_take_work(name))
                 .cloned()
                 .collect();
             // The lead's own mode: no peer it starts runs above it.
