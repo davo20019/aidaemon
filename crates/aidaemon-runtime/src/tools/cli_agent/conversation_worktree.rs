@@ -24,6 +24,23 @@ pub(super) struct ConversationWorktree {
     pub(super) port: u16,
 }
 
+/// What a fresh checkout of the repository at `git_root` lacks beyond its
+/// ignored files, for the agent's note: initialized submodules (a
+/// `.gitmodules`), and commit hooks a hook manager installs from untracked
+/// files (a `.husky` folder). File names git and that tool define: a
+/// machine format.
+fn setup_needs(git_root: &str) -> Vec<&'static str> {
+    let root = Path::new(git_root);
+    let mut needs = Vec::new();
+    if root.join(".gitmodules").is_file() {
+        needs.push("its submodules are not checked out: run `git submodule update --init --recursive` first");
+    }
+    if root.join(".husky").is_dir() {
+        needs.push("its commit hooks run only once its dependencies are installed (the install step sets them up)");
+    }
+    needs
+}
+
 impl ConversationWorktree {
     /// What the agent is told before the owner's message.
     pub(super) fn note(&self) -> String {
@@ -33,11 +50,15 @@ impl ConversationWorktree {
              owner reviews and merges it into {root}. It is a fresh checkout: files git ignores \
              (installed dependencies, build output) are not there unless copied in, so install \
              or build what the task needs. If you start a server, use port {port} (set \
-             PORT={port}) so it does not collide with another conversation's.]",
+             PORT={port}) so it does not collide with another conversation's.{needs}]",
             root = self.git_root,
             path = self.path,
             branch = self.branch,
             port = self.port,
+            needs = setup_needs(&self.git_root)
+                .iter()
+                .map(|need| format!(" In this repository {need}."))
+                .collect::<String>(),
         )
     }
 }
@@ -219,6 +240,8 @@ impl CliAgentTool {
         let start_from = crate::session_model::get(self.state.as_ref(), session_id)
             .await
             .start_from;
+        // Making one is when others left unused go.
+        self.release_idle_conversation_worktrees(IDLE_RELEASE).await;
         match peers::provision_peer_worktree_from(
             backend,
             &git_root,
@@ -480,6 +503,136 @@ async fn in_head(backend: &dyn ExecutionBackend, git_root: &str, branch: &str) -
     matches!((head_tree, merged_tree), (Ok(head), Ok(merged)) if !head.is_empty() && head == merged)
 }
 
+/// How long a conversation's worktree may go unused before its folder is
+/// released (its branch kept; the conversation's next message checks it
+/// out again at the same path).
+pub(super) const IDLE_RELEASE: std::time::Duration =
+    std::time::Duration::from_secs(3 * 24 * 60 * 60);
+
+impl CliAgentTool {
+    /// Release the conversations' worktrees unused for `idle` or longer:
+    /// what was left uncommitted committed to its branch, the folder
+    /// removed, the branch kept. Unused: no run of this daemon working in
+    /// it, and no git activity in it (its index, its branch) since. Users
+    /// of tools that keep a worktree per session report them piling up
+    /// unnoticed, each a full copy of the repository.
+    pub(super) async fn release_idle_conversation_worktrees(&self, idle: std::time::Duration) {
+        self.release_idle_conversation_worktrees_in(idle, None)
+            .await;
+    }
+
+    /// [`Self::release_idle_conversation_worktrees`], limited to the one at
+    /// `only` when given (a test must never touch the owner's own).
+    pub(super) async fn release_idle_conversation_worktrees_in(
+        &self,
+        idle: std::time::Duration,
+        only: Option<&Path>,
+    ) {
+        let root = peers::peer_worktrees_root().join(CONVERSATION_TREE);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return;
+        };
+        let busy: Vec<String> = self
+            .running
+            .lock()
+            .await
+            .values()
+            .filter(|agent| !agent.finished.load(Ordering::Acquire))
+            .filter_map(|agent| agent.claim_dir.clone())
+            .collect();
+        let backend = self.backend.as_ref();
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if only.is_some_and(|only| {
+                dunce::canonicalize(&path).ok().as_deref()
+                    != dunce::canonicalize(only).ok().as_deref()
+            }) {
+                continue;
+            }
+            let path_text = path.to_string_lossy().into_owned();
+            if busy.iter().any(|dir| Path::new(dir).starts_with(&path)) {
+                continue;
+            }
+            let Ok(git_dir) = peers::git_cmd(
+                backend,
+                &path_text,
+                vec!["rev-parse".into(), "--absolute-git-dir".into()],
+            )
+            .await
+            else {
+                continue;
+            };
+            let index = std::fs::metadata(Path::new(&git_dir).join("index"))
+                .and_then(|meta| meta.modified())
+                .ok();
+            let committed = peers::git_cmd(
+                backend,
+                &path_text,
+                vec!["log".into(), "-1".into(), "--format=%ct".into()],
+            )
+            .await
+            .ok()
+            .and_then(|secs| secs.trim().parse::<u64>().ok())
+            .map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+            let last = index.into_iter().chain(committed).max();
+            if last.is_some_and(|last| now.duration_since(last).unwrap_or_default() < idle) {
+                continue;
+            }
+            let (Ok(branch), Ok(common)) = (
+                peers::git_cmd(
+                    backend,
+                    &path_text,
+                    vec![
+                        "symbolic-ref".into(),
+                        "--short".into(),
+                        "-q".into(),
+                        "HEAD".into(),
+                    ],
+                )
+                .await,
+                peers::git_cmd(
+                    backend,
+                    &path_text,
+                    vec![
+                        "rev-parse".into(),
+                        "--path-format=absolute".into(),
+                        "--git-common-dir".into(),
+                    ],
+                )
+                .await,
+            ) else {
+                continue;
+            };
+            let Some(git_root) = Path::new(&common)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
+            let worktree = peers::PeerWorktree {
+                git_root,
+                path: path_text.clone(),
+                branch: branch.clone(),
+                // Unknown: the branch is always kept.
+                base: None,
+                peer_id: entry.file_name().to_string_lossy().into_owned(),
+            };
+            match peers::release_peer_worktree(backend, &worktree).await {
+                Ok(released) => info!(
+                    worktree = %path_text,
+                    %branch,
+                    committed = released.committed,
+                    "Released an unused conversation worktree; its branch stays"
+                ),
+                Err(why) => {
+                    warn!(worktree = %path_text, %why, "Could not release an unused conversation worktree")
+                }
+            }
+        }
+    }
+}
+
 /// Where `branch` is checked out, from `git worktree list --porcelain`
 /// (machine format: `worktree <path>` then `branch refs/heads/<name>`).
 fn checked_out_at(listing: &str, branch: &str) -> Option<String> {
@@ -538,6 +691,11 @@ mod tests {
             "the same conversation, the same port"
         );
         assert!(worktree.note().contains(&format!("PORT={port}")));
+        let repo = tempfile::tempdir().unwrap();
+        assert!(setup_needs(&repo.path().to_string_lossy()).is_empty());
+        std::fs::write(repo.path().join(".gitmodules"), "").unwrap();
+        std::fs::create_dir(repo.path().join(".husky")).unwrap();
+        assert_eq!(setup_needs(&repo.path().to_string_lossy()).len(), 2);
     }
 
     #[test]

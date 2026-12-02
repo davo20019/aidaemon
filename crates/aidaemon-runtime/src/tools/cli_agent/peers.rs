@@ -1964,7 +1964,7 @@ fn resumed_worktree_dir(
 /// The user's own cache directory, owner-only: a peer's checkout holds the
 /// repository's source, and a fixed name in the shared temp directory could
 /// be read, or made first, by another local user.
-fn peer_worktrees_root() -> PathBuf {
+pub(super) fn peer_worktrees_root() -> PathBuf {
     dirs::cache_dir()
         .map(|cache| cache.join("aidaemon").join("peer-worktrees"))
         .unwrap_or_else(|| std::env::temp_dir().join("aidaemon-peer-worktrees"))

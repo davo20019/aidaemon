@@ -475,6 +475,8 @@ impl CliAgentTool {
     pub async fn release_orphaned_peer_worktrees(&self) {
         if self.backend.kind() == aidaemon_tools::backend::BackendKind::Local {
             peers::sweep_orphaned_peer_worktrees(self.backend.as_ref()).await;
+            self.release_idle_conversation_worktrees(super::conversation_worktree::IDLE_RELEASE)
+                .await;
         }
     }
 

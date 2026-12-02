@@ -1355,3 +1355,68 @@ async fn a_conversation_works_where_it_chose_at_its_start() {
     );
     git(&["worktree", "remove", "--force", &worktree.path]);
 }
+
+/// A conversation's worktree unused for a while is released (its work
+/// committed to its branch, the folder removed, the branch kept), and the
+/// conversation's next run checks it out again at the same path.
+#[tokio::test]
+async fn an_unused_conversation_worktree_is_released_and_comes_back() {
+    let (mut tool, _runs, _watcher, _db) = one_slot_tool().await;
+    tool.conversation_worktrees = true;
+    let repo = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(repo.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let git = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&root, &["init", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "synthetic repo\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-m", "initial"]);
+    let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let session = format!("app:synthetic{unique}");
+    let worktree = tool
+        .conversation_place(&session, &root)
+        .await
+        .unwrap()
+        .worktree
+        .unwrap();
+    std::fs::write(
+        std::path::Path::new(&worktree.path).join("left.md"),
+        "left\n",
+    )
+    .unwrap();
+
+    // Not yet idle: kept.
+    // Only this test's worktree: never the owner's own.
+    let mine = std::path::Path::new(&worktree.path).to_path_buf();
+    tool.release_idle_conversation_worktrees_in(std::time::Duration::from_secs(3600), Some(&mine))
+        .await;
+    assert!(std::path::Path::new(&worktree.path).exists());
+    // Idle: released, its left-over work on the kept branch.
+    tool.release_idle_conversation_worktrees_in(std::time::Duration::ZERO, Some(&mine))
+        .await;
+    assert!(!std::path::Path::new(&worktree.path).exists());
+    assert!(git(&root, &["ls-tree", "--name-only", &worktree.branch]).contains("left.md"));
+
+    let back = tool.conversation_place(&session, &root).await.unwrap();
+    let back = back.worktree.expect("checked out again");
+    assert_eq!(
+        (back.path.as_str(), back.branch.as_str()),
+        (worktree.path.as_str(), worktree.branch.as_str())
+    );
+    git(&root, &["worktree", "remove", "--force", &back.path]);
+}
