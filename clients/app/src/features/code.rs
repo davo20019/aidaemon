@@ -174,8 +174,10 @@ fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, Strin
         .gap_2()
         .child(
             text(name)
-                .flex_1()
-                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                // The project's name stays readable; a long branch badge
+                // beside it is what gives way.
+                .min_w(px(96.0))
                 .number_of_lines(1)
                 .role(AccessibilityRole::Header)
                 .text_size(px(ui::fit::body()))
@@ -186,7 +188,17 @@ fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, Strin
         }));
     // A worktree's branch is its conversation's: its bar says so.
     if let Some(branch) = repo.branch.as_ref().filter(|_| repo.worktree.is_none()) {
-        header = header.child(ui::badge(branch.clone(), Tone::Neutral));
+        header = header.child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                // A single line of text keeps its width: what doesn't fit
+                // is cut at the pane's edge, not drawn past it.
+                .overflow_hidden()
+                .rounded(px(ui::radius::SMALL))
+                .child(ui::badge(branch.clone(), Tone::Neutral)),
+        );
     }
     let files = repo.files.clone();
     let commits = repo.commits.clone();
