@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[cfg(any(test, feature = "testing"))]
 use aidaemon_decisions::DecisionResponse;
-use aidaemon_decisions::{Decider, DecisionRequest, ProviderDecider};
+use aidaemon_decisions::{ConfidenceSource, Decider, DecisionRequest, ProviderDecider};
 use serde_json::json;
 use tokio::time::Instant;
 
@@ -28,14 +28,27 @@ enum Backend {
     Decider(Arc<dyn Decider>),
 }
 
+impl Backend {
+    /// Whether the backend declares calibrated confidence. A chat model's
+    /// own confidence is self-reported.
+    fn calibrated(&self) -> bool {
+        match self {
+            Self::Provider { .. } => false,
+            Self::Decider(decider) => {
+                decider.capabilities().confidence_source == ConfidenceSource::Calibrated
+            }
+        }
+    }
+}
+
 /// The configured decision backend and each decision's mode.
 #[derive(Clone)]
 pub struct DecisionLayer {
     backend: Backend,
     modes: DecisionModes,
-    /// The backend is one whose answers were measured for decisions that
-    /// clear a check ([`super::decisions::DecisionEffect::ClearCheck`]):
-    /// their thresholds hold only for that model.
+    /// The backend declares calibrated confidence, which decisions that
+    /// clear a check ([`super::decisions::DecisionEffect::ClearCheck`])
+    /// require: their thresholds are probabilities, not a model's own guess.
     clears_checks: bool,
 }
 
@@ -101,14 +114,11 @@ impl DecisionLayer {
                 Backend::Decider(Arc::new(decider))
             }
         };
-        // Measured 2026-11-20: Gemini's default decision model on 117
-        // labelled egress calls. Another backend or a pinned model has no
-        // measured threshold, so it never clears a check.
-        let clears_checks = config.backend == DecisionBackendKind::Gemini
-            && matches!(
-                config.model.trim(),
-                "" | aidaemon_decisions::GeminiDecider::DEFAULT_MODEL
-            );
+        // Any backend whose confidence is calibrated, by its declared
+        // capabilities; never one named here. The 0.9 threshold was first
+        // measured on Gemini's decision model (2026-11-20, 117 labelled
+        // egress calls).
+        let clears_checks = backend.calibrated();
         Some(Self {
             backend,
             modes: config.mode,
@@ -119,10 +129,11 @@ impl DecisionLayer {
     /// A layer over a ready backend, for tests.
     #[cfg(any(test, feature = "testing"))]
     pub fn with_decider(decider: Arc<dyn Decider>, modes: DecisionModes) -> Self {
+        let backend = Backend::Decider(decider);
         Self {
-            backend: Backend::Decider(decider),
+            clears_checks: backend.calibrated(),
+            backend,
             modes,
-            clears_checks: true,
         }
     }
 }
@@ -593,25 +604,21 @@ mod tests {
         assert!(recorded, "the decision point was not recorded");
     }
 
-    /// Only the backend and model whose answers were measured may clear a
-    /// check; any other keeps the full check, and the other decisions keep
-    /// their modes.
+    /// Any backend that declares calibrated confidence may clear a check,
+    /// whatever its vendor or model; a chat model's self-reported confidence
+    /// never does, and the other decisions keep their modes.
     #[tokio::test]
-    async fn only_the_measured_backend_clears_a_check() {
+    async fn any_calibrated_backend_clears_a_check() {
         use crate::settings::{DecisionBackendKind, DecisionsConfig};
         let cases = [
             (DecisionBackendKind::Gemini, "", DecisionMode::On),
             (
                 DecisionBackendKind::Gemini,
-                "gemini-decision-1",
+                "gemini-decision-2",
                 DecisionMode::On,
             ),
-            (
-                DecisionBackendKind::Gemini,
-                "gemini-decision-2",
-                DecisionMode::Off,
-            ),
-            (DecisionBackendKind::Typesafe, "", DecisionMode::Off),
+            (DecisionBackendKind::Typesafe, "", DecisionMode::On),
+            (DecisionBackendKind::Subq, "", DecisionMode::On),
             (
                 DecisionBackendKind::Provider,
                 "cheap-model",
@@ -637,6 +644,16 @@ mod tests {
                 "{backend:?} {model:?}"
             );
         }
+        let self_reported = DecisionLayer::with_decider(
+            Arc::new(ScriptedDecider::new(ConfidenceSource::SelfReported)),
+            DecisionModes::default(),
+        );
+        let (gateway, _events) = gateway_with(provider_answering("unused")).await;
+        gateway.set_decisions(Some(self_reported));
+        assert_eq!(
+            gateway.decision_mode(Decision::UntrustedEgressClear),
+            DecisionMode::Off
+        );
     }
 
     #[tokio::test]

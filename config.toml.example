@@ -755,5 +755,6 @@ timeout_seconds = 20
 # model_route = "off"
 # command_risk_second = "off"
 # # A confident answer clears a call after untrusted content without the full
-# # check (never refuses one). Only with Gemini's default decision model.
+# # check (never refuses one). Only with a backend whose confidence is
+# # calibrated (gemini, typesafe, subq), never the provider backend.
 # untrusted_egress_clear = "on"
