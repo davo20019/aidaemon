@@ -58,6 +58,16 @@ pub fn mark_owner_follow_up(call_id: &str) {
         .insert(call_id.to_string());
 }
 
+/// Whether call `call_id` is one the daemon wrote from an owner's follow-up
+/// and the tool has not taken yet (read without taking it): the untrusted
+/// content rule does not hold such a call, which no model proposed.
+pub fn is_pending_owner_follow_up(call_id: &str) -> bool {
+    OWNER_FOLLOW_UPS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(call_id)
+}
+
 /// Whether call `call_id` passes on the owner's own follow-up; taken once.
 pub fn is_owner_follow_up(call_id: &str) -> bool {
     OWNER_FOLLOW_UPS

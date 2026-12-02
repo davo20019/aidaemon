@@ -47,11 +47,24 @@ pub enum UntrustedMode {
 pub struct UntrustedHook {
     mode: UntrustedMode,
     mark: fn(tool: &str, content: &str) -> String,
+    host_written: Option<fn(call_id: &str) -> bool>,
 }
 
 impl UntrustedHook {
     pub fn new(mode: UntrustedMode, mark: fn(tool: &str, content: &str) -> String) -> Self {
-        Self { mode, mark }
+        Self {
+            mode,
+            mark,
+            host_written: None,
+        }
+    }
+
+    /// Calls the host wrote itself, by call id, from the user's own
+    /// message and its typed state (not proposed by the model): no
+    /// untrusted content shaped them, so they are not interrupted.
+    pub fn host_written(mut self, check: fn(call_id: &str) -> bool) -> Self {
+        self.host_written = Some(check);
+        self
     }
 }
 
@@ -130,7 +143,8 @@ impl Hook for UntrustedHook {
                 .iter()
                 .all(|string| typed_by_user(ctx.messages, string)),
         };
-        if self.mode == UntrustedMode::Enforce && ctx.untrusted_seen && leaves {
+        let host_written = self.host_written.is_some_and(|written| written(&call.id));
+        if self.mode == UntrustedMode::Enforce && ctx.untrusted_seen && leaves && !host_written {
             return ToolDecision::Interrupt {
                 reason: format!(
                     "{UNTRUSTED_EGRESS_INTERRUPT} `{}` acts outside the workspace after this run \
@@ -221,6 +235,51 @@ mod tests {
             agent(mode, replies, sent.clone(), Arc::new(AtomicUsize::new(0))),
             sent,
         )
+    }
+
+    /// A call the host wrote itself from the user's message runs after
+    /// untrusted content; a model's call of the same tool is still checked.
+    #[tokio::test]
+    async fn a_host_written_call_is_not_interrupted() {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let agent = |id: &'static str, sent: Arc<AtomicUsize>| {
+            Agent::builder("a")
+                .model("m")
+                .provider(ScriptedProvider::new(vec![
+                    tool_calls([call("c1", "fetch", json!({}))]),
+                    tool_calls([call(id, "send", json!({}))]),
+                    text("done"),
+                ]))
+                .tool(fetch())
+                .tool(counting("send", SEND, sent))
+                .hook(AuthorityHook::new(Authority::full()))
+                .hook(
+                    UntrustedHook::new(UntrustedMode::Enforce, mark)
+                        .host_written(|id| id == "host-written-1"),
+                )
+                .attest(Safeguard::Scope)
+                .attest(Safeguard::Approval)
+                .attest(Safeguard::Egress)
+                .build()
+                .unwrap()
+        };
+        let out = agent("host-written-1", sent.clone())
+            .run("s", "go")
+            .await
+            .unwrap();
+        assert!(
+            matches!(out.status, RunStatus::Completed { .. }),
+            "{:?}",
+            out.status
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        let out = agent("c2", sent.clone()).run("s", "go").await.unwrap();
+        assert!(
+            matches!(out.status, RunStatus::Interrupted { .. }),
+            "{:?}",
+            out.status
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

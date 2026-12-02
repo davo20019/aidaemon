@@ -1175,7 +1175,10 @@ impl TurnEngine<'_> {
                 // The result boundary (`tool_result_fit`) already marked it,
                 // for the stored history as well as the model.
                 |_tool: &str, content: &str| content.to_string(),
-            ),
+            )
+            // The owner's follow-up in a run's thread: the daemon wrote its
+            // call from the owner's message and the run's record.
+            .host_written(crate::helper_run::is_pending_owner_follow_up),
             approval,
             text_only: TextOnlyNext {
                 flag: text_only_next_call.clone(),

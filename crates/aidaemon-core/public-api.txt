@@ -1227,6 +1227,7 @@ pub aidaemon_core::ToolSurfacing::deferred: alloc::vec::Vec<aidaemon_core::ToolS
 pub aidaemon_core::ToolSurfacing::loads: alloc::vec::Vec<aidaemon_core::ToolLoad>
 pub struct aidaemon_core::UntrustedHook
 impl aidaemon_core::UntrustedHook
+pub fn aidaemon_core::UntrustedHook::host_written(self, fn(&str) -> bool) -> Self
 pub fn aidaemon_core::UntrustedHook::new(aidaemon_core::UntrustedMode, fn(&str, &str) -> alloc::string::String) -> Self
 impl aidaemon_core::Hook for aidaemon_core::UntrustedHook
 pub fn aidaemon_core::UntrustedHook::after_model<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 aidaemon_core::HookContext<'life2>, &'life3 mut aidaemon_core::ModelResponse) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = aidaemon_core::ModelDecision> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
