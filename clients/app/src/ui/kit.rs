@@ -2578,6 +2578,7 @@ fn live_dialog(screen: std::rc::Rc<LiveScreen>) -> View {
     // and hovers, presses and drags are the mouse's own, the wheel scrolls,
     // a right click is a right click.
     let mouse = screen.mouse;
+    let pad_focus = element_ref();
     let mouse_pad = {
         let frac = move |x: f32, y: f32| {
             let (w, h) = fitted();
@@ -2597,7 +2598,13 @@ fn live_dialog(screen: std::rc::Rc<LiveScreen>) -> View {
             controlling.clone(),
             controlling.clone(),
         );
+        // Taking keyboard focus on click (and whenever control starts) moves
+        // focus off the dialog's header buttons (nsh 0.8.0 focuses a modal's
+        // first control on open), so Space and Enter reach `desktop_keys`
+        // instead of pressing "Hide the live view".
         view()
+            .element_ref(&pad_focus)
+            .focusable(true)
             .absolute()
             .inset_0()
             .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
@@ -2733,6 +2740,10 @@ fn live_dialog(screen: std::rc::Rc<LiveScreen>) -> View {
         let key = screen.key.clone();
         nsh_base::input()
             .element_ref(&keys)
+            // Keep modal auto-focus (nsh 0.8.0) and Tab off this hidden field:
+            // mobile raises the keyboard only when the user taps the screen or
+            // presses "Keyboard" (`keys.focus()`).
+            .focusable(false)
             .value(move || typed.get())
             .on_change(on_typed)
             .masked(password)
@@ -2851,7 +2862,14 @@ fn live_dialog(screen: std::rc::Rc<LiveScreen>) -> View {
                 let c = controlling.clone();
                 move || mouse && c()
             },
-            move || mouse_pad.clone(),
+            move || {
+                // Defer past reconciliation so `pad_focus` has attached to
+                // `mouse_pad`'s node ID before queuing `Command::Focus`.
+                spawn(async move {
+                    pad_focus.focus();
+                });
+                mouse_pad.clone()
+            },
         ))
         .child(when(
             {

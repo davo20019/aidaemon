@@ -16,9 +16,9 @@ env:
   CODEX_CLI_VERSION: "0.151.0"
   # The app (clients/app) toolchain: the web bundle needs the nsh CLI and the
   # wasm-bindgen CLI matching the app's wasm-bindgen crate.
-  NSH_VERSION: "0.7.2"
-  NSH_LINUX_SHA256: "cb087e1e6afeb4ce4c2e70d8f803ccffe376b0a73d48605e492ec50fbbd45bec"
-  NSH_MACOS_SHA256: "cac434767b137f0ba98e4bf609bcffa3daaa87f858c0036235a4be4a36986a42"
+  NSH_VERSION: "0.8.0"
+  NSH_LINUX_SHA256: "fe6790b05448eae72c31638d998022c11053e5eeca8d01f3a846088e8d266f8c"
+  NSH_MACOS_SHA256: "b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9"
   WASM_BINDGEN_CLI_VERSION: "0.2.129"
   # Debug-profile async state machines on the agent loop are deep; libtest's
   # default 2 MiB test-thread stack sits within a few percent of what the

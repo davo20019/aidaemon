@@ -152,30 +152,19 @@ pub fn output(
 /// On a phone each letter goes to the program as it is typed, though the
 /// keyboard is still composing the word (autocorrect rewrites go as
 /// backspaces and the new text): another screen on the session shows the
-/// typing as it happens, not a word at a time. Needs an nsh with the
-/// terminal's `send_composing` (`build.rs`); without one the words go as
-/// the keyboard commits them.
+/// typing as it happens, not a word at a time.
 fn live_typing(terminal: nsh_base::TerminalElement, on: bool) -> nsh_base::TerminalElement {
-    #[cfg(nsh_send_composing)]
-    return terminal.send_composing(on);
-    #[cfg(not(nsh_send_composing))]
-    {
-        let _ = on;
-        terminal
-    }
+    terminal.send_composing(on)
 }
 
 /// Forgets what was typed into `term`'s hidden input, as its own Enter
 /// does, after the app sent Enter itself (the key bar): a phone's keyboard
 /// then composes only the next line, not every line typed before run
-/// together. Needs the nsh of [`live_typing`]; without it, nothing.
+/// together.
 pub fn clear_typed(term: nsh_core::element::ComponentRef<nsh_base::Terminal>) {
-    #[cfg(nsh_send_composing)]
     if let Some(api) = term.api::<nsh_base::TerminalApi>() {
         api.clear_input();
     }
-    #[cfg(not(nsh_send_composing))]
-    let _ = term;
 }
 
 /// How long a blinking terminal cursor stays on, and then off.

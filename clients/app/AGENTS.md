@@ -1,12 +1,10 @@
 # clients/app: agent guide
 
-The AIDaemon app: one Rust crate on Native Shell (nsh 0.7.2, its crates
-patched to an upstream Git commit with fixes 0.7.2 lacks until 0.7.3:
-`Cargo.toml` `[patch.crates-io]`, carried into `nsh package`'s workspace by
-`scripts/ci-nsh-pin.py`; CI and releases pin the matching nsh CLI and build
-nsh's Android Java runtime from that commit, `scripts/ci-nsh-runtime.sh`,
-which sets `NSH_RUNTIME`: the CLI's prebuilt one must match the Rust) for
-desktop, web, terminal, iOS and Android. `CLAUDE.md` is a symlink to this file.
+The AIDaemon app: one Rust crate on Native Shell (nsh 0.8.0 from crates.io,
+with the matching nsh CLI in CI and releases; `scripts/ci-nsh-pin.py` and
+`scripts/ci-nsh-runtime.sh` stay ready to carry any future `[patch.crates-io]`
+pin into `nsh package` and its Android Java runtime) for desktop, web,
+terminal, iOS and Android. `CLAUDE.md` is a symlink to this file.
 It is its own Cargo workspace; the root workspace excludes it, so the
 root's `cargo test`/clippy never build it. Run its checks here.
 
@@ -80,7 +78,7 @@ projects, so the empty first screen (terminal, coding agent, chat) shows.
 ## Invariants
 
 - Read the nsh guides before writing UI (nsh repo `skills/nsh`, tag
-  v0.6.0): components run once, only bindings rerun; never invent an API,
+  v0.8.0): components run once, only bindings rerun; never invent an API,
   look it up in the resolved crate source.
 - Features build only from `src/ui/` (tokens, motion, styled controls). No
   raw colours, radii or font sizes in `src/features/`; a missing look is a

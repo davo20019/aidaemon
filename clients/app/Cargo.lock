@@ -84,7 +84,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41ac571010bd60765c56085a4f1d412012a9be2663b1a2f2b19b49318653fd0d"
 dependencies = [
  "aes 0.9.4",
- "const-oid 0.10.3",
+ "const-oid",
 ]
 
 [[package]]
@@ -120,7 +120,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
@@ -149,7 +149,7 @@ dependencies = [
  "hyper-util",
  "iroh",
  "n0-future",
- "sha2 0.11.1",
+ "sha2",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
@@ -908,12 +908,6 @@ dependencies = [
 
 [[package]]
 name = "const-oid"
-version = "0.9.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
-
-[[package]]
-name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
@@ -1188,22 +1182,6 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "4.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "curve25519-dalek-derive",
- "digest 0.10.7",
- "fiat-crypto 0.2.9",
- "rustc_version",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "curve25519-dalek"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
@@ -1212,7 +1190,7 @@ dependencies = [
  "cpufeatures 0.3.1",
  "curve25519-dalek-derive",
  "digest 0.11.3",
- "fiat-crypto 0.3.0",
+ "fiat-crypto",
  "rand_core 0.10.1",
  "rustc_version",
  "serde",
@@ -1299,21 +1277,11 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "der"
-version = "0.7.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
-dependencies = [
- "const-oid 0.9.6",
- "zeroize",
-]
-
-[[package]]
-name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
 dependencies = [
- "const-oid 0.10.3",
+ "const-oid",
  "der_derive",
  "pem-rfc7468",
  "zeroize",
@@ -1382,7 +1350,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
- "const-oid 0.10.3",
+ "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -1478,23 +1446,13 @@ version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
 dependencies = [
- "der 0.8.3",
+ "der",
  "digest 0.11.3",
  "elliptic-curve",
  "rfc6979",
- "signature 3.0.0",
- "spki 0.8.1",
+ "signature",
+ "spki",
  "zeroize",
-]
-
-[[package]]
-name = "ed25519"
-version = "2.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
-dependencies = [
- "pkcs8 0.10.2",
- "signature 2.2.0",
 ]
 
 [[package]]
@@ -1503,23 +1461,9 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
- "pkcs8 0.11.0",
+ "pkcs8",
  "serdect",
- "signature 3.0.0",
-]
-
-[[package]]
-name = "ed25519-dalek"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
-dependencies = [
- "curve25519-dalek 4.1.3",
- "ed25519 2.2.3",
- "serde",
- "sha2 0.10.9",
- "subtle",
- "zeroize",
+ "signature",
 ]
 
 [[package]]
@@ -1528,12 +1472,12 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
- "ed25519 3.0.0",
+ "curve25519-dalek",
+ "ed25519",
  "rand_core 0.10.1",
  "serde",
- "sha2 0.11.1",
- "signature 3.0.0",
+ "sha2",
+ "signature",
  "subtle",
  "zeroize",
 ]
@@ -1559,7 +1503,7 @@ dependencies = [
  "hkdf",
  "hybrid-array",
  "pem-rfc7468",
- "pkcs8 0.11.0",
+ "pkcs8",
  "rand_core 0.10.1",
  "sec1",
  "subtle",
@@ -1731,12 +1675,6 @@ dependencies = [
  "rand_core 0.10.1",
  "subtle",
 ]
-
-[[package]]
-name = "fiat-crypto"
-version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "fiat-crypto"
@@ -3059,7 +2997,7 @@ dependencies = [
  "ctutils",
  "data-encoding",
  "derive_more",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
  "http",
@@ -3102,11 +3040,11 @@ version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eff8f9146946feac461ef2e5fcf7b4b795eff44958ef6faa85cba3cecea62ab3"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek",
  "data-encoding",
  "data-encoding-macro",
  "derive_more",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "getrandom 0.4.3",
  "n0-error",
  "rand 0.10.4",
@@ -4076,8 +4014,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-base"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b10a3d1c9d55fb34516d7d7d32d0c5b97f4c6822501d53a165f905c691a6631"
 dependencies = [
  "chrono",
  "html5ever",
@@ -4107,8 +4046,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-core"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b66be38948f3ac337e4caef469810de9eb0b61e58baf2caaf1f4aa5b19ddd3b"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -4132,7 +4072,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "simplecss",
  "skrifa",
  "slab",
@@ -4149,8 +4089,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-dev"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1f46d4ed61925943b562ec64d630ec0359b667fa8d1ecaacd607c01cbb0cf45"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -4162,8 +4103,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-engine"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b836b8d08c986b5ca47093517d2e28268d94335acebe87b11f81fc830c73b94"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -4192,8 +4134,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-extra"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd474cb7e7fb78e7d804e5baffd45adbcd182d69eac736152861625c58a3b8cb"
 dependencies = [
  "block2",
  "dispatch2",
@@ -4219,8 +4162,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-gpu"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff0caf51f1cb5ba79bf9f732e6984d9672fc68abdce1133bac7f64e4c27f6f16"
 dependencies = [
  "nsh-core",
  "serde_json",
@@ -4229,13 +4173,15 @@ dependencies = [
 
 [[package]]
 name = "nsh-i18n"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94bf07f9b2908f4e053721268a7c7b9693a3c3d59958568b08af894f7c799ab1"
 
 [[package]]
 name = "nsh-js"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a3b7b942440784cbbb92d20eaff9a501f3b184226a4607b4d42ce44823e742b"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -4259,8 +4205,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-macros"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68312f401ea066b383fcd86095106f219128a182419ea3123b6b74265b180f03"
 dependencies = [
  "imagesize",
  "proc-macro2",
@@ -4272,22 +4219,24 @@ dependencies = [
 
 [[package]]
 name = "nsh-package"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af6e8562bec8a6151953f234f4cc289fa678ac503035b42c73c03c228a3bc01e"
 dependencies = [
  "base64 0.22.1",
- "ed25519-dalek 2.2.0",
+ "ed25519-dalek",
  "getrandom 0.3.4",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "nsh-platform-android"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "966ad8d4dc57904f46f2a0e08e54a73656d391cc99aad081226c0d14e1d4ab64"
 dependencies = [
  "jni 0.21.1",
  "libc",
@@ -4304,8 +4253,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-apple"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83ce76b7900d0ed22324a4f4eb5c015fe624bc17548f12138d3be819fed7f7c7"
 dependencies = [
  "block2",
  "cc",
@@ -4329,8 +4279,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-ios"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0e10afa1a2d7cf285adb8e4fdcf4bab1408979bfd38a7559b7564d4570581f2"
 dependencies = [
  "block2",
  "dispatch2",
@@ -4357,8 +4308,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-linux"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d658a379dfa454bc599a261cc84dd3ee6f3df9f4c8c1efc5c79c55cff1899d45"
 dependencies = [
  "crossbeam-channel",
  "gtk4",
@@ -4376,8 +4328,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-macos"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b216d5cda484c4898a8ff5a0ef6c735840fcece7d53e0b23574c15f56dc54606"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -4405,8 +4358,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-tui"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56e6b903d0aa532ba8edb8c724705ceb18e1752f9f66c5f3ecf0b95c77b71e78"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -4427,8 +4381,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-windows"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59ff20e33641dd6af6b9f413d2f8a3e5bec670bcec61f9da3b9a51558be0fb81"
 dependencies = [
  "crossbeam-channel",
  "image",
@@ -4447,8 +4402,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-testing"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86357683f238fa2a953603c1e5683248b1f8c81dac15fd7080ec6c8bbb012242"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -4465,8 +4421,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-tui-host"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11ac7bb673a923290a7f982011cb58ba8c36d7ef3a27e149cf61e4b95cce5db4"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -4483,16 +4440,17 @@ dependencies = [
 
 [[package]]
 name = "nsh-updater"
-version = "0.7.2"
-source = "git+https://github.com/longbridge/nsh?rev=59ff16721bfaf1addce648f81072b7eee21833d8#59ff16721bfaf1addce648f81072b7eee21833d8"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3cfca07f5ceb6b15eb13fb0c545523ed1f9e2b11ad6f9805bd49d0b7c474fc7"
 dependencies = [
  "base64 0.22.1",
- "ed25519-dalek 2.2.0",
+ "ed25519-dalek",
  "flate2",
  "semver",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tar",
  "thiserror 2.0.21",
  "zip",
@@ -4835,7 +4793,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.1",
+ "sha2",
 ]
 
 [[package]]
@@ -4846,10 +4804,10 @@ checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
 dependencies = [
  "ecdsa",
  "elliptic-curve",
- "fiat-crypto 0.3.0",
+ "fiat-crypto",
  "primefield",
  "primeorder",
- "sha2 0.11.1",
+ "sha2",
 ]
 
 [[package]]
@@ -4863,7 +4821,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.1",
+ "sha2",
 ]
 
 [[package]]
@@ -5181,18 +5139,8 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
 dependencies = [
- "der 0.8.3",
- "spki 0.8.1",
-]
-
-[[package]]
-name = "pkcs8"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
-dependencies = [
- "der 0.7.10",
- "spki 0.7.3",
+ "der",
+ "spki",
 ]
 
 [[package]]
@@ -5201,8 +5149,8 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
- "der 0.8.3",
- "spki 0.8.1",
+ "der",
+ "spki",
 ]
 
 [[package]]
@@ -5528,15 +5476,15 @@ dependencies = [
  "brotli",
  "cbc",
  "chacha20poly1305",
- "const-oid 0.10.3",
+ "const-oid",
  "crc32c",
  "crc32fast",
  "cshake",
  "ctr 0.10.1",
  "ctutils",
- "der 0.8.3",
+ "der",
  "ecdsa",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "elliptic-curve",
  "flate2",
  "half",
@@ -5554,7 +5502,7 @@ dependencies = [
  "p521",
  "pbkdf2",
  "phf 0.14.0",
- "pkcs8 0.11.0",
+ "pkcs8",
  "quickjs-jit",
  "rand 0.10.4",
  "rsa",
@@ -5564,7 +5512,7 @@ dependencies = [
  "shake",
  "simd-json",
  "simdutf8",
- "spki 0.8.1",
+ "spki",
  "sponge-cursor",
  "tokio",
  "tracing",
@@ -5707,9 +5655,6 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
-dependencies = [
- "getrandom 0.2.17",
-]
 
 [[package]]
 name = "rand_core"
@@ -6095,16 +6040,16 @@ version = "0.10.0-rc.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33405e321e16ef941ca66e254f6904c3aafd3c7ff001fb88bf11c73eb75c2b85"
 dependencies = [
- "const-oid 0.10.3",
+ "const-oid",
  "crypto-bigint",
  "crypto-primes",
  "digest 0.11.3",
  "pkcs1",
- "pkcs8 0.11.0",
+ "pkcs8",
  "rand_core 0.10.1",
- "sha2 0.11.1",
- "signature 3.0.0",
- "spki 0.8.1",
+ "sha2",
+ "signature",
+ "spki",
  "zeroize",
 ]
 
@@ -6352,7 +6297,7 @@ checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
 dependencies = [
  "base16ct",
  "ctutils",
- "der 0.8.3",
+ "der",
  "hybrid-array",
  "subtle",
  "zeroize",
@@ -6538,17 +6483,6 @@ checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 
 [[package]]
 name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
@@ -6630,15 +6564,6 @@ checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
-]
-
-[[package]]
-name = "signature"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
-dependencies = [
- "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -6784,22 +6709,12 @@ dependencies = [
 
 [[package]]
 name = "spki"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d"
-dependencies = [
- "base64ct",
- "der 0.7.10",
-]
-
-[[package]]
-name = "spki"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
- "der 0.8.3",
+ "der",
 ]
 
 [[package]]
@@ -8718,7 +8633,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek",
  "rand_core 0.10.1",
  "zeroize",
 ]

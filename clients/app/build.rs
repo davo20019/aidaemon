@@ -20,18 +20,4 @@ fn main() {
         .unwrap_or_default();
     println!("cargo:rustc-env=AIDAEMON_APP_VERSION={version}");
     println!("cargo:rustc-env=AIDAEMON_APP_BUILD={build}");
-
-    // The pinned nsh (`Cargo.toml` `[patch.crates-io]`) has the terminal's
-    // `send_composing`; `AIDAEMON_NSH_SEND_COMPOSING=0` builds against one
-    // without it (plain crates.io 0.7.2). Once a release has it, the cfg
-    // goes and the call stays.
-    println!("cargo::rustc-check-cfg=cfg(nsh_send_composing)");
-    println!("cargo:rerun-if-env-changed=AIDAEMON_NSH_SEND_COMPOSING");
-    if from_env("AIDAEMON_NSH_SEND_COMPOSING")
-        .as_deref()
-        .map(str::trim)
-        != Some("0")
-    {
-        println!("cargo:rustc-cfg=nsh_send_composing");
-    }
 }

@@ -426,9 +426,7 @@ pub fn page(store: Store) -> View {
     // The terminal takes the keys when it opens, since typing is what it
     // was opened for: on a phone its keyboard comes up, at a computer the
     // next key goes to it (opened from the list, the focus was left on the
-    // page). (On Android a tap on the terminal does not reach it yet: its
-    // selectable rows keep the tap, longbridge/nsh#3632; the key bar's
-    // keyboard key raises it again.)
+    // page).
     set_timeout(std::time::Duration::from_millis(300), move || {
         if let Some(api) = term.api::<nsh_base::TerminalApi>() {
             api.focus();
@@ -564,8 +562,7 @@ pub fn page(store: Store) -> View {
 }
 
 /// The keys a phone keyboard lacks, over it in two rows: the keyboard
-/// itself (into `term`: on Android a tap on the terminal does not reach
-/// it), Esc, Tab,
+/// itself (into `term`), Esc, Tab,
 /// Shift+Tab (a coding agent's mode switch), Ctrl (held for the next
 /// letter), Ctrl+C; the arrows, Backspace and Enter.
 pub(crate) fn key_bar(

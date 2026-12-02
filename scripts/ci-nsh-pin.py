@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Carry the app's nsh pin into `nsh package`'s own workspace.
 
-clients/app/Cargo.toml pins nsh's crates to a Git revision with
-`[patch.crates-io]` (until a crates.io release has the fixes it needs).
+When clients/app/Cargo.toml pins nsh's crates to a Git revision with
+`[patch.crates-io]` (until a crates.io release has the fixes it needs),
 `nsh package` builds through a workspace it generates (clients/app/.nsh/rust),
 whose root manifest has no such table, so the pin would not reach the web,
 Android and iOS builds. Cargo also reads `[patch]` from `.cargo/config.toml`
@@ -11,8 +11,9 @@ clients/app/.cargo/config.toml with the same revision for every nsh crate a
 generated workspace can use (the hosts and the web platform as well), and
 CI runs `nsh package` from clients/app.
 
-An existing clients/app/.cargo/config.toml (a developer's local patch to a
-checkout by path) is left alone. With no pin in Cargo.toml it does nothing.
+An existing hand-written clients/app/.cargo/config.toml (a developer's local
+patch to a checkout by path) is left alone. With no pin in Cargo.toml it
+removes any stale file this script previously wrote and otherwise does nothing.
 `--print` writes nothing and prints the pin as `<git url> <rev>` (nothing
 without one), for scripts/ci-nsh-runtime.sh.
 
@@ -60,24 +61,36 @@ def pin():
     return patches, next(iter(pins))
 
 
+GENERATED_HEADER = (
+    "# Written by scripts/ci-nsh-pin.py from clients/app/Cargo.toml's [patch.crates-io]."
+)
+
+
 def main():
     patches, found = pin()
     if sys.argv[1:] == ["--print"]:
         if found:
             print(*found)
         return
+    config = os.path.join(APP, ".cargo", "config.toml")
     if not found:
+        if os.path.exists(config):
+            with open(config) as f:
+                first_line = f.readline().strip()
+            if first_line == GENERATED_HEADER:
+                os.remove(config)
+                print(f"ci-nsh-pin: removed stale generated {config} (no nsh pin in Cargo.toml)")
+                return
         print("ci-nsh-pin: clients/app/Cargo.toml pins no nsh revision")
         return
     git, rev = found
-    config = os.path.join(APP, ".cargo", "config.toml")
     if os.path.exists(config):
         print(f"ci-nsh-pin: {config} exists; leaving it as it is")
         return
     names = sorted({n for n in patches if n.startswith("nsh-")} | set(GENERATED))
     width = max(map(len, names))
     lines = [
-        "# Written by scripts/ci-nsh-pin.py from clients/app/Cargo.toml's [patch.crates-io].",
+        GENERATED_HEADER,
         "[patch.crates-io]",
         *(f'{n.ljust(width)} = {{ git = "{git}", rev = "{rev}" }}' for n in names),
     ]

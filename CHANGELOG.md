@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The app is on Native Shell 0.8.0 from crates.io,** dropping the temporary upstream Git pin (`[patch.crates-io]` and the `nsh_send_composing` build flag), with CI and releases using the matching `nsh` 0.8.0 CLI and prebuilt runtimes.
+
 ## [0.27.2] - 2026-11-30
 
 ### Changed
