@@ -1457,8 +1457,26 @@ impl PeerLauncher for RuntimePeerLauncher {
         // What the run may read: its folders and its peers' worktrees. A file
         // elsewhere in a temp folder is staged through the inbox; anything
         // else, and secrets anywhere, is refused (`prepare_delivery`).
-        let mut roots = self.run_roots();
-        roots.extend(self.made_by_run_roots(caller_peer_id, std::slice::from_ref(&requested)));
+        let roots = self.run_roots();
+        // A file the run made outside its folders (an agent's scratch
+        // space) is sent as a copy of it now, so a later change to it never
+        // alters this message.
+        let in_folders = dunce::canonicalize(&requested)
+            .is_ok_and(|file| roots.iter().any(|root| file.starts_with(root)));
+        let requested = match self
+            .made_by_run_roots(caller_peer_id, std::slice::from_ref(&requested))
+            .first()
+        {
+            Some(made) if !in_folders && !aidaemon_tools::file_delivery::is_path_blocked(made) => {
+                aidaemon_tools::file_delivery::recover_into_inbox(made, &inbox)
+                    .map_err(|error| {
+                        format!("could not stage `{requested}` for delivery: {error}")
+                    })?
+                    .to_string_lossy()
+                    .into_owned()
+            }
+            _ => requested,
+        };
         let cwd = caller_dir.map(PathBuf::from).unwrap_or_default();
         use aidaemon_tools::file_delivery::{DeliveryError, prepare_delivery};
         let ready = prepare_delivery(&requested, &cwd, &inbox, &roots).map_err(|error| match error {

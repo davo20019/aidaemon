@@ -6,6 +6,7 @@
 //! `core.rs` from becoming a second implementation of every subsystem.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,12 +25,32 @@ use crate::triggers;
 use sqlx::SqlitePool;
 
 fn cleanup_inbox(dir: &str, retention: Duration) {
+    let cutoff = std::time::SystemTime::now() - retention;
+    remove_expired_files(Path::new(dir), cutoff);
+    // Files sent as copies, one folder each
+    // (`aidaemon_tools::file_delivery::recover_into_inbox`): the expired
+    // ones go, then any folder left empty.
+    let sent = Path::new(dir).join("sent");
+    let Ok(folders) = std::fs::read_dir(&sent) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        if folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_expired_files(&folder.path(), cutoff);
+            // Fails, and keeps it, while anything is left in it.
+            let _ = std::fs::remove_dir(folder.path());
+        }
+    }
+}
+
+/// Remove the files directly in `dir` last changed before `cutoff`.
+fn remove_expired_files(dir: &Path, cutoff: std::time::SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let cutoff = std::time::SystemTime::now() - retention;
     for entry in entries.flatten() {
         if let Ok(meta) = entry.metadata()
+            && meta.is_file()
             && let Ok(modified) = meta.modified()
             && modified < cutoff
         {
@@ -1007,4 +1028,34 @@ pub(crate) fn spawn_trigger_event_listener(dependencies: TriggerListenerDependen
             }
         }
     });
+}
+
+#[cfg(test)]
+mod inbox_cleanup_tests {
+    use super::cleanup_inbox;
+    use std::time::Duration;
+
+    /// Expired copies sent from a run's scratch space go, with their emptied
+    /// folders; other folders in the inbox are left as they are.
+    #[test]
+    fn expired_sent_copies_and_their_folders_go() {
+        let inbox = tempfile::tempdir().unwrap();
+        let sent = inbox.path().join("sent").join("abc123");
+        std::fs::create_dir_all(&sent).unwrap();
+        std::fs::write(sent.join("shot.png"), b"png").unwrap();
+        std::fs::write(inbox.path().join("upload.txt"), b"up").unwrap();
+        let kept = inbox.path().join("other");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("keep.txt"), b"k").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+
+        // Nothing has expired yet.
+        cleanup_inbox(&inbox.path().to_string_lossy(), Duration::from_secs(3600));
+        assert!(sent.join("shot.png").exists());
+
+        cleanup_inbox(&inbox.path().to_string_lossy(), Duration::ZERO);
+        assert!(!sent.exists(), "an emptied folder goes too");
+        assert!(!inbox.path().join("upload.txt").exists());
+        assert!(kept.join("keep.txt").exists(), "only `sent` is walked");
+    }
 }

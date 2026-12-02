@@ -183,15 +183,22 @@ pub fn is_recoverable_source(canonical: &Path) -> bool {
 
 // ── Recovery into inbox ────────────────────────────────────────────────────
 
-/// Copy a readable file from a recoverable temp root into the inbox so it can
-/// be delivered. Returns the canonical path of the copy. Caller must have
-/// already run the blocked-pattern and `is_recoverable_source` checks on `src`.
+/// Copy a readable file from outside the delivery folders into the inbox so
+/// it can be delivered: a copy as it is now, in a folder of its own, so a
+/// later file of the same name (or the same file changed) never alters what
+/// an earlier message shows. Returns the canonical path of the copy, which
+/// keeps the file's name. Caller must have already run the blocked-pattern
+/// check, and decided `src` may be sent (a temp root, `is_recoverable_source`,
+/// or a file its run made).
 pub fn recover_into_inbox(src: &Path, inbox_dir: &Path) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(inbox_dir)?;
     let filename = src
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("file"));
-    let dest = inbox_dir.join(filename);
+    let folder = inbox_dir
+        .join("sent")
+        .join(&uuid::Uuid::new_v4().simple().to_string()[..12]);
+    std::fs::create_dir_all(&folder)?;
+    let dest = folder.join(filename);
     std::fs::copy(src, &dest)?;
     dunce::canonicalize(&dest)
 }
@@ -220,6 +227,21 @@ mod tests {
                 .starts_with(dunce::canonicalize(&inbox).unwrap())
         );
         let _ = std::fs::remove_file(&src);
+    }
+
+    #[test]
+    fn each_recovered_copy_keeps_what_it_was_when_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inbox = tmp.path().join("inbox");
+        let src = tmp.path().join("shot.png");
+        std::fs::write(&src, b"first").unwrap();
+        let first = recover_into_inbox(&src, &inbox).unwrap();
+        std::fs::write(&src, b"second").unwrap();
+        let second = recover_into_inbox(&src, &inbox).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.file_name(), second.file_name());
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
     }
 
     #[test]
