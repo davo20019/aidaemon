@@ -1252,3 +1252,57 @@ async fn every_conversation_gets_a_worktree_with_its_included_files() {
     );
     git(&root, &["worktree", "remove", "--force", &worktree.path]);
 }
+
+/// A conversation whose branch was checked out into the checkout (Check
+/// out locally) works there on its branch: no new worktree, and the
+/// checkout is never taken for a worktree to remove.
+#[tokio::test]
+async fn a_branch_checked_out_into_the_checkout_keeps_the_conversation_there() {
+    let (mut tool, _runs, _watcher, _db) = one_slot_tool().await;
+    tool.conversation_worktrees = true;
+    let repo = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(repo.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let git = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&root, &["init", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "synthetic repo\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-m", "initial"]);
+    let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let session = format!("app:synthetic{unique}");
+    let worktree = tool
+        .conversation_place(&session, &root)
+        .await
+        .unwrap()
+        .worktree
+        .unwrap();
+    std::fs::write(std::path::Path::new(&worktree.path).join("b.md"), "b\n").unwrap();
+    git(&worktree.path, &["add", "b.md"]);
+    git(&worktree.path, &["commit", "-m", "b"]);
+    // Check out locally: the worktree goes, the checkout takes the branch.
+    git(&root, &["worktree", "remove", &worktree.path]);
+    git(&root, &["switch", &worktree.branch]);
+
+    let place = tool.conversation_place(&session, &root).await.unwrap();
+    assert_eq!(
+        (place.dir.as_str(), place.worktree.as_ref()),
+        (root.as_str(), None)
+    );
+    assert!(std::path::Path::new(&root).join("b.md").is_file());
+    assert_eq!(git(&root, &["branch", "--show-current"]), worktree.branch);
+}

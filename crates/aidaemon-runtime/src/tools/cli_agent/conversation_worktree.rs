@@ -179,6 +179,23 @@ impl CliAgentTool {
         .ok()
         .and_then(|list| list.lines().next().map(str::to_string));
         if let Some(branch) = kept {
+            // Checked out into the checkout (`check_out_worktree`): the
+            // conversation works there, on its branch.
+            let checked_out = peers::git_cmd(
+                backend,
+                &git_root,
+                vec![
+                    "symbolic-ref".into(),
+                    "--short".into(),
+                    "-q".into(),
+                    "HEAD".into(),
+                ],
+            )
+            .await
+            .is_ok_and(|current| current == branch);
+            if checked_out {
+                return None;
+            }
             if self.merged_and_done(&git_root, &branch).await {
                 info!(%session_id, %branch, "A conversation's worktree branch was merged; it works in its checkout again");
             } else {
@@ -288,7 +305,10 @@ impl CliAgentTool {
         )
         .await
         .unwrap_or_default();
-        if let Some(path) = checked_out_at(&listed, branch) {
+        // The checkout's own folder is never a worktree to remove.
+        if let Some(path) = checked_out_at(&listed, branch).filter(|path| {
+            dunce::canonicalize(path).map_or(true, |path| path != Path::new(git_root))
+        }) {
             if Path::new(&path).is_dir() {
                 let dirty =
                     peers::git_cmd(backend, &path, vec!["status".into(), "--porcelain".into()])
