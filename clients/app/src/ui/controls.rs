@@ -798,15 +798,12 @@ pub fn badge(label: impl IntoReactive<SharedString>, tone: Tone) -> View {
     view()
         .flex_row()
         .items_center()
-        // Squeezed, it ends in "…" rather than pushing its row's text out.
-        .min_w(px(0.0))
         .h(px(18.0))
         .px(px(6.0))
         .rounded(px(radius::SMALL))
         .bg(tone.tint())
         .child(
             text(label)
-                .min_w(px(0.0))
                 .text_size(px(type_scale::XS))
                 // Counts keep their width as they change.
                 .tabular_nums()
