@@ -2027,10 +2027,14 @@ fn code_start(store: Store) -> View {
 /// checked-out one: that one by default, another conversation's to build on
 /// its work. Nothing for a folder outside git.
 fn start_from(store: Store) -> View {
-    // Read whenever the project shown changes, the remembered one included.
+    // Read whenever the project shown changes, the remembered one included;
+    // the conversation is sent with where it works, as last chosen here.
     effect(move || {
         if let Some(project) = store.current_project() {
-            untracked(|| store.refresh_branches(&project));
+            untracked(|| {
+                store.refresh_branches(&project);
+                store.set_new_worktree(store.new_worktree());
+            });
         }
     });
     let branches = computed(move || {
@@ -2039,12 +2043,27 @@ fn start_from(store: Store) -> View {
             .map(|project| store.branches(&project))
             .unwrap_or_default()
     });
-    view()
+    // Where it works: the project's folder, or a worktree of its own (a
+    // git project only). Only its own one can start from another branch.
+    let git = computed(move || branches.with(|all| !all.is_empty()));
+    let own = computed(move || store.new_worktree());
+    let where_it_works = view().w_full().items_center().child(when(
+        move || git.get(),
+        move || {
+            ui::segmented(
+                "Where it works",
+                &["This folder", "Own worktree"],
+                move || usize::from(own.get()),
+                move |at| store.set_new_worktree(at == 1),
+            )
+        },
+    ));
+    let picker = view()
         .w_full()
         .max_w(px(420.0))
         .pt_2()
         .child(dynamic(move || {
-            if branches.with(|all| all.len() < 2) {
+            if !own.get() || branches.with(|all| all.len() < 2) {
                 return Some(view());
             }
             Some(untracked(move || {
@@ -2111,7 +2130,15 @@ fn start_from(store: Store) -> View {
                     false,
                 )
             }))
-        }))
+        }));
+    view()
+        .w_full()
+        .max_w(px(420.0))
+        .items_center()
+        .gap_2()
+        .pt_2()
+        .child(where_it_works)
+        .child(picker)
 }
 
 /// How a branch reads in Start from: a conversation's own worktree branch

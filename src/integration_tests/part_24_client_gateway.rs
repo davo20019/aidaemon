@@ -280,6 +280,7 @@ mod client_gateway {
                 in_run: None,
                 fresh_agent_session: false,
                 start_from: None,
+                worktree: None,
             },
         )
         .await;

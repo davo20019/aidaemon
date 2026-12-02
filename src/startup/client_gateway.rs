@@ -974,13 +974,19 @@ impl ClientHost for DaemonClientHost {
         super::client_changes::branches(&self.system.pool, project_id).await
     }
 
-    async fn set_session_start(&self, session_id: &str, branch: &str) -> Result<(), String> {
+    async fn set_session_workspace(
+        &self,
+        session_id: &str,
+        worktree: Option<bool>,
+        start_from: Option<&str>,
+    ) -> Result<(), String> {
         let mut setting =
             aidaemon_runtime::session_model::get(self.state.as_ref(), session_id).await;
-        setting.start_from = Some(branch.to_string());
+        setting.worktree = worktree;
+        setting.start_from = start_from.map(str::to_string);
         aidaemon_runtime::session_model::set(self.state.as_ref(), session_id, &setting)
             .await
-            .map_err(|error| format!("Could not save where the conversation starts from: {error}"))
+            .map_err(|error| format!("Could not save where the conversation works: {error}"))
     }
 
     fn is_secret_path(&self, path: &std::path::Path) -> bool {

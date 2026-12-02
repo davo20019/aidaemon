@@ -1306,3 +1306,52 @@ async fn a_branch_checked_out_into_the_checkout_keeps_the_conversation_there() {
     assert!(std::path::Path::new(&root).join("b.md").is_file());
     assert_eq!(git(&root, &["branch", "--show-current"]), worktree.branch);
 }
+
+/// With the daemon's default off, a conversation works in its own worktree
+/// when it chose to at its start, and in the folder when it did not.
+#[tokio::test]
+async fn a_conversation_works_where_it_chose_at_its_start() {
+    let (tool, _runs, _watcher, _db) = one_slot_tool().await;
+    assert!(!tool.conversation_worktrees);
+    let repo = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(repo.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    git(&["init"]);
+    std::fs::write(repo.path().join("README.md"), "synthetic repo\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-m", "initial"]);
+    let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let (chose, folder) = (
+        format!("app:synthetic{unique}a"),
+        format!("app:synthetic{unique}b"),
+    );
+    let mut setting = crate::session_model::get(tool.state.as_ref(), &chose).await;
+    setting.worktree = Some(true);
+    crate::session_model::set(tool.state.as_ref(), &chose, &setting)
+        .await
+        .unwrap();
+
+    let own = tool.conversation_place(&chose, &root).await.unwrap();
+    let worktree = own.worktree.expect("it chose its own worktree");
+    let here = tool.conversation_place(&folder, &root).await.unwrap();
+    assert_eq!(
+        (here.dir.as_str(), here.worktree.as_ref()),
+        (root.as_str(), None)
+    );
+    git(&["worktree", "remove", "--force", &worktree.path]);
+}

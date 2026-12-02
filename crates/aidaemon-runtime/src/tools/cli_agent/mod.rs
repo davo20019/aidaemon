@@ -110,11 +110,12 @@ pub struct CliAgentsConfig {
     /// [`crate::permissions`]; never more than AIdaemon's level allows.
     #[serde(default)]
     pub permissions: HashMap<String, String>,
-    /// Each coding-agent conversation (the app's Code tab) that changes a
-    /// git checkout works in a git worktree of its own, on a branch named
-    /// for it, until that branch is merged; off: it works in the checkout,
-    /// and only while another conversation's run holds the folder does it
-    /// get a worktree.
+    /// Whether a coding-agent conversation (the app's Code tab) that changes
+    /// a git checkout works in a git worktree of its own, on a branch named
+    /// for it, until that branch is merged, when it did not choose (each
+    /// conversation may: `send_message` `worktree`). Off, the default: it
+    /// works in the checkout, and gets a worktree only while another
+    /// conversation's run holds the folder.
     #[serde(default = "default_conversation_worktrees")]
     pub conversation_worktrees: bool,
 }
@@ -136,7 +137,7 @@ impl Default for CliAgentsConfig {
 }
 
 fn default_conversation_worktrees() -> bool {
-    true
+    false
 }
 
 fn default_cli_agents_enabled() -> bool {

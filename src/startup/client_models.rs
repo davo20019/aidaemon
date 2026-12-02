@@ -380,6 +380,7 @@ pub(crate) async fn set(
             setting = SessionModelSetting {
                 agent: Some(agent),
                 start_from: setting.start_from.take(),
+                worktree: setting.worktree.take(),
                 ..SessionModelSetting::default()
             };
             session_model::set(settings, session_id, &setting)

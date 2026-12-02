@@ -247,12 +247,16 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
         .items_center()
         .gap_2()
         .child(
-            ui::icon(if of.merged { Glyph::Check } else { Glyph::Changes })
-                .text_color(if of.merged {
-                    Tone::Success.color()
-                } else {
-                    colors::MUTED
-                }),
+            ui::icon(if of.merged {
+                Glyph::Check
+            } else {
+                Glyph::Changes
+            })
+            .text_color(if of.merged {
+                Tone::Success.color()
+            } else {
+                colors::MUTED
+            }),
         )
         .child(line);
     let bar = view()

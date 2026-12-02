@@ -202,7 +202,12 @@ impl CliAgentTool {
                 return self.reopen(&git_root, &tag, &branch).await;
             }
         }
-        if !self.conversation_worktrees
+        // The conversation's own choice, else the daemon's default.
+        let wants = crate::session_model::get(self.state.as_ref(), session_id)
+            .await
+            .worktree
+            .unwrap_or(self.conversation_worktrees);
+        if !wants
             && !self
                 .held_by_another_conversation(session_id, working_dir)
                 .await

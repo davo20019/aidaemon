@@ -468,6 +468,7 @@ fn send(text: &str) -> Command {
         in_run: None,
         fresh_agent_session: false,
         start_from: None,
+        worktree: None,
     }
 }
 
@@ -845,6 +846,7 @@ async fn http_mode_runs_a_turn_and_long_polls_its_events() {
                     in_run: None,
                     fresh_agent_session: false,
                     start_from: None,
+                    worktree: None,
                 },
             ),
         )
@@ -2700,6 +2702,7 @@ async fn a_view_action_reaches_only_the_capable_sender() {
                     in_run: None,
                     fresh_agent_session: false,
                     start_from: None,
+                    worktree: None,
                 },
             ),
         )
@@ -2876,6 +2879,7 @@ async fn a_marked_up_picture_tells_the_agent_where_the_unmarked_one_is() {
                     in_run: None,
                     fresh_agent_session: false,
                     start_from: None,
+                    worktree: None,
                 },
             ),
         )
@@ -2986,6 +2990,7 @@ async fn an_uploaded_picture_goes_to_the_agent_and_back_to_clients() {
                     in_run: None,
                     fresh_agent_session: false,
                     start_from: None,
+                    worktree: None,
                 },
             ),
         )
@@ -3049,6 +3054,7 @@ async fn an_uploaded_picture_goes_to_the_agent_and_back_to_clients() {
                     in_run: None,
                     fresh_agent_session: false,
                     start_from: None,
+                    worktree: None,
                 },
             ),
         )
@@ -3138,6 +3144,7 @@ async fn only_app_conversations_take_a_model() {
                     in_run: None,
                     fresh_agent_session: false,
                     start_from: None,
+                    worktree: None,
                 },
             ),
         )
@@ -4630,6 +4637,7 @@ fn send_to(
         in_run: None,
         fresh_agent_session: false,
         start_from: None,
+        worktree: None,
     }
 }
 

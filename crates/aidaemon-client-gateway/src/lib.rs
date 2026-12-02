@@ -280,9 +280,16 @@ pub trait ClientHost: Send + Sync {
         Err("This daemon does not list branches".to_string())
     }
 
-    /// The branch new coding-agent conversation `session_id` starts its own
-    /// worktree from (protocol 1.69); a host without worktrees ignores it.
-    async fn set_session_start(&self, _session_id: &str, _branch: &str) -> Result<(), String> {
+    /// Where new coding-agent conversation `session_id` works (protocol
+    /// 1.69): in a git worktree of its own or in the project's folder
+    /// (`None`: the daemon's default), and the branch its worktree starts
+    /// from. A host without worktrees ignores it.
+    async fn set_session_workspace(
+        &self,
+        _session_id: &str,
+        _worktree: Option<bool>,
+        _start_from: Option<&str>,
+    ) -> Result<(), String> {
         Ok(())
     }
 
@@ -1273,6 +1280,7 @@ impl ClientGateway {
                 in_run,
                 fresh_agent_session,
                 start_from,
+                worktree,
             } => {
                 let placement = match mid_run {
                     Some(MidRun::Steer) => Some(MidRunPlacement::Steer),
@@ -1289,7 +1297,7 @@ impl ClientGateway {
                     project_id,
                     (model, effort),
                     in_run,
-                    (fresh_agent_session, start_from),
+                    (fresh_agent_session, start_from, worktree),
                     crate::eink::sender_ceiling(&caller.principal),
                 )
                 .await
@@ -2013,7 +2021,7 @@ impl ClientGateway {
                     None,
                     (None, None),
                     None,
-                    (false, None),
+                    (false, None, None),
                     crate::eink::sender_ceiling(&caller.principal),
                 )
                 .await
@@ -2816,7 +2824,7 @@ impl ClientGateway {
             Option<aidaemon_client_protocol::Effort>,
         ),
         in_run: Option<String>,
-        (fresh_agent_session, start_from): (bool, Option<String>),
+        (fresh_agent_session, start_from, worktree): (bool, Option<String>, Option<bool>),
         sender_ceiling: Option<aidaemon_channels::context::SenderCeiling>,
     ) -> Result<CommandResult, ProtocolError> {
         let files = self.message_files(&attachments)?;
@@ -2890,11 +2898,18 @@ impl ClientGateway {
             },
             None => None,
         };
-        // The branch a new coding-agent conversation's worktree starts
-        // from, stored before its first turn makes the worktree.
-        if new_session && let Some(branch) = start_from.filter(|b| !b.trim().is_empty()) {
+        // Where a new coding-agent conversation works, and the branch its
+        // worktree starts from, stored before its first turn: a branch to
+        // start from is a worktree's.
+        let start_from = start_from.filter(|b| !b.trim().is_empty());
+        let worktree = if start_from.is_some() {
+            Some(true)
+        } else {
+            worktree
+        };
+        if new_session && (worktree.is_some() || start_from.is_some()) {
             self.host
-                .set_session_start(&session_id, &branch)
+                .set_session_workspace(&session_id, worktree, start_from.as_deref())
                 .await
                 .map_err(|why| ProtocolError::new(ErrorCode::Invalid, why))?;
         }

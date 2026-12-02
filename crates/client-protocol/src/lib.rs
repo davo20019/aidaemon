@@ -303,6 +303,12 @@ pub enum Command {
         /// continuing a session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start_from: Option<String>,
+        /// Whether a new coding-agent conversation works in a git worktree
+        /// of its own, on its own branch, rather than in the project's
+        /// folder (protocol 1.69); absent: the daemon's default. Ignored
+        /// when continuing a session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<bool>,
     },
     /// Stop everything the session has running (`/cancel all`).
     StopTurn { session_id: String },

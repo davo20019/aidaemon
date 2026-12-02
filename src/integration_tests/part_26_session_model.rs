@@ -25,6 +25,7 @@ async fn a_pinned_conversation_answers_with_its_model_and_effort() {
             effort: Some("high".into()),
             agent: None,
             start_from: None,
+            worktree: None,
         },
     )
     .await
@@ -73,6 +74,7 @@ async fn a_pin_the_runtime_lost_answers_automatically() {
             effort: None,
             agent: None,
             start_from: None,
+            worktree: None,
         },
     )
     .await
@@ -117,6 +119,7 @@ async fn a_pin_beats_a_daemon_wide_model() {
             effort: None,
             agent: None,
             start_from: None,
+            worktree: None,
         },
     )
     .await

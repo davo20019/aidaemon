@@ -239,6 +239,9 @@ pub enum SidebarView {
 const NO_DETAILS: &str = "Each reply lists the tools it used under it";
 
 const LAST_PROJECT_KEY: &str = "aidaemon.last_project";
+/// Whether new Code conversations work in a worktree of their own, as last
+/// chosen on this device.
+const NEW_WORKTREE_KEY: &str = "aidaemon.new_worktree";
 /// Who did the work in this device's last code conversation: `auto`
 /// (AIDaemon) or a coding agent's id. A new code conversation starts with
 /// it.
@@ -3967,6 +3970,30 @@ impl Store {
 
     pub fn set_start_from(&self, branch: Option<String>) {
         self.act(|c| c.set_start_from(branch));
+    }
+
+    /// Whether the new Code conversation on screen works in a git worktree
+    /// of its own (protocol 1.69): as chosen for it, else as last chosen on
+    /// this device; the project's folder by default.
+    pub fn new_worktree(&self) -> bool {
+        self.read(|c| c.new_worktree()).unwrap_or_else(|| {
+            nsh_core::storage::Storage::get_item(NEW_WORKTREE_KEY).as_deref() == Some("1")
+        })
+    }
+
+    /// Choose where the new Code conversation on screen works; remembered
+    /// for the next one. Its own worktree only can start from a branch.
+    pub fn set_new_worktree(&self, worktree: bool) {
+        let _ = nsh_core::storage::Storage::set_item(
+            NEW_WORKTREE_KEY,
+            if worktree { "1" } else { "0" }.to_owned(),
+        );
+        self.act(|c| {
+            c.set_new_worktree(Some(worktree));
+            if !worktree {
+                c.set_start_from(None);
+            }
+        });
     }
 
     /// The messages waiting for `session`'s running work, oldest first.

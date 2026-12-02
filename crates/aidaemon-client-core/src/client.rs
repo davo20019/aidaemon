@@ -608,6 +608,9 @@ pub struct Client {
     /// The branch the next new coding-agent conversation starts from
     /// (protocol 1.69), chosen before its first message.
     start_from: Option<String>,
+    /// Whether the next new coding-agent conversation works in a worktree
+    /// of its own (protocol 1.69); `None`: the daemon's default.
+    new_worktree: Option<bool>,
     /// Each project's branches, as `list_branches` last gave them.
     branches: BTreeMap<String, Vec<aidaemon_client_protocol::BranchInfo>>,
     /// A project delete in flight, and the project's name.
@@ -3577,10 +3580,10 @@ impl Client {
                 let queueing = effective_mid_run.is_some() && in_run.is_none();
                 // One that waits shows in the waiting list instead.
                 let echo = (!queueing).then(|| (text.clone(), attachments.clone(), in_run.clone()));
-                let start_from = if session.is_none() {
-                    self.start_from.take()
+                let (start_from, worktree) = if session.is_none() {
+                    (self.start_from.take(), self.new_worktree.take())
                 } else {
-                    None
+                    (None, None)
                 };
                 let id = self.send(Command::SendMessage {
                     session_id: session.map(str::to_owned),
@@ -3592,9 +3595,10 @@ impl Client {
                     effort,
                     in_run,
                     fresh_agent_session,
-                    // The branch a new coding-agent conversation starts
-                    // from, chosen before its first message.
+                    // Where a new coding-agent conversation works, and the
+                    // branch it starts from, chosen before its first message.
                     start_from,
+                    worktree,
                 });
                 if queueing {
                     self.queue_sends.insert(id.clone());
@@ -3670,6 +3674,7 @@ impl Client {
             in_run: Some(run_id.to_owned()),
             fresh_agent_session: false,
             start_from: None,
+            worktree: None,
         });
         if self.is_turn_running(session) {
             self.queue_sends.insert(id);
@@ -3697,6 +3702,7 @@ impl Client {
             in_run: None,
             fresh_agent_session: false,
             start_from: None,
+            worktree: None,
         });
         self.echo(session, &id, (text, Vec::new()), None);
     }
@@ -3884,6 +3890,7 @@ impl Client {
                     in_run: None,
                     fresh_agent_session: false,
                     start_from: None,
+                    worktree: None,
                 });
             }
         }
@@ -4095,6 +4102,16 @@ impl Client {
 
     pub fn start_from(&self) -> Option<&str> {
         self.start_from.as_deref()
+    }
+
+    /// Whether the next new coding-agent conversation works in a worktree
+    /// of its own; `None`: the daemon's default (its project's folder).
+    pub fn set_new_worktree(&mut self, worktree: Option<bool>) {
+        self.new_worktree = worktree;
+    }
+
+    pub fn new_worktree(&self) -> Option<bool> {
+        self.new_worktree
     }
 
     /// Read `session`'s waiting messages again.
@@ -7104,6 +7121,7 @@ mod tests {
                 in_run: None,
                 fresh_agent_session: true,
                 start_from: None,
+                worktree: None,
                 model: Some(ModelChoice::Agent { agent }),
                 ..
             })] if agent == "codex"
