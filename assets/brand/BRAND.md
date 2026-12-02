@@ -68,25 +68,16 @@ on line 3) with `#45d2bf` teal while keeping the head in foreground ink; every
 character uses a single foreground color and degrades cleanly under `NO_COLOR`.
 No emoji dependency.
 
-## Repository integration checklist (not applied by this build)
+## Where it is used
 
-- [ ] Track this directory and its source artwork in Git.
-- [ ] In `clients/app/nsh.json`, configure all six platform icon entries using
-  the platform map supported by the pinned nsh revision: macOS master PNG,
-  Windows master PNG, Linux master PNG, iOS opaque master PNG, web opaque
-  master PNG, Android foreground/background/monochrome layer PNGs. Paths must
-  be relative to that configuration file; verify the pinned nsh schema.
-- [ ] Replace `scripts/package-macos-dmg.sh`'s untracked legacy art input with
-  `assets/brand/macos/AIDaemon.icns`; ensure clean-checkout packaging includes it.
-- [ ] Add Windows resource embedding in the app build pipeline using
-  `assets/brand/windows/AIDaemon.ico` (cargo build alone does not apply nsh icons).
-- [ ] Replace the 22px mark in `clients/app/src/ui/pull.rs:225` using the
-  currentColor path geometry; retain reduced-motion behavior and animation cleanup.
-- [ ] Package `web/` icons with the web release and link SVG/ICO, apple-touch-icon
-  and `site.webmanifest`; merge purpose=any/maskable entries into nsh's manifest.
-- [ ] Rebuild existing `.br` and `.gz` files after any web packaging postprocess.
-- [ ] Add `.ico` and `.webmanifest` MIME mappings in the gateway asset server;
-  verify `/client/v1/next/` relative paths and existing no-cache behavior.
-- [ ] Install Linux sizes into hicolor size directories and SVG into scalable/apps.
-- [ ] Use opaque masters for store uploads; use transparent mascot PNGs for docs.
-- [ ] Verify real 16px browser tabs, Retina app icons, and 1-bit Kindle display.
+- `clients/app/nsh.json` `icon`: `masters/` (macOS inset tile, Windows and Linux
+  rounded tile, iOS and web opaque square, Android adaptive layers); nsh
+  generates every platform size and the web favicon and manifest from them.
+- `scripts/package-macos-dmg.sh`: `macos/AIDaemon.icns`.
+- `clients/app/src/ui/pull.rs`: the 16px micro mark, head and cradle as two
+  currentColor layers.
+- `README.md`: `svg/logo-horizontal-{dark,light}.svg`.
+- `deploy/relay/index.html`: `svg/favicon.svg` as a data URI (its CSP allows
+  only data: images).
+- Websites (aidaemon.ai, docs, blog, terminal): `web/`, `svg/`, and the
+  og-image from the brand repo's `social/`.
