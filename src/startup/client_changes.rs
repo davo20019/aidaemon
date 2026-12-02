@@ -911,7 +911,7 @@ pub(crate) async fn release_worktree(worktree: &Path, checkout: &Path, why: &str
         if unused || merged_into(checkout, &branch).await {
             let _ = git(checkout, &["branch", "-D", &branch]).await;
         }
-        tracing::info!(%branch, deleted_branch = unused, "Released a {why} conversation's worktree");
+        tracing::info!(%branch, deleted_branch = unused, "Released a conversation's worktree ({why})");
     }
 }
 
