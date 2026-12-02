@@ -147,11 +147,16 @@ fn refresh(store: Store) -> View {
 }
 
 fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, String)>>) -> View {
-    let name = repo
-        .root
+    // A conversation's own worktree goes by its checkout's name: its own
+    // folder's is a generated one.
+    let shown_root = repo
+        .worktree
+        .as_ref()
+        .map_or(repo.root.as_str(), |of| of.checkout.as_str());
+    let name = shown_root
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
-        .unwrap_or(repo.root.as_str())
+        .unwrap_or(shown_root)
         .to_string();
     let (added, removed) = repo
         .files
@@ -179,7 +184,8 @@ fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, Strin
         .child(ui::icon_btn(Glyph::Retry, "Refresh", Size::Sm, move || {
             store.refresh_changes()
         }));
-    if let Some(branch) = &repo.branch {
+    // A worktree's branch is its conversation's: its bar says so.
+    if let Some(branch) = repo.branch.as_ref().filter(|_| repo.worktree.is_none()) {
         header = header.child(ui::badge(branch.clone(), Tone::Neutral));
     }
     let files = repo.files.clone();
@@ -229,35 +235,33 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
     let line = text(if of.merged {
         format!("Its own worktree of {checkout}: merged into {into}")
     } else {
-        format!("Its own worktree of {checkout}, on its own branch")
+        format!("Works in its own worktree of {checkout}, on branch {branch}")
     })
     .flex_1()
     .min_w(px(0.0))
-    .number_of_lines(2)
+    .number_of_lines(3)
     .text_size(px(type_scale::XS))
     .text_color(colors::MUTED);
-    let mut bar = view()
+    let says = view()
         .flex_row()
-        .flex_wrap()
         .items_center()
+        .gap_2()
+        .child(
+            ui::icon(if of.merged { Glyph::Check } else { Glyph::Changes })
+                .text_color(if of.merged {
+                    Tone::Success.color()
+                } else {
+                    colors::MUTED
+                }),
+        )
+        .child(line);
+    let bar = view()
         .gap_2()
         .px_2()
         .py_2()
         .rounded(px(radius::SMALL))
         .bg(colors::INSET)
-        .child(
-            ui::icon(if of.merged {
-                Glyph::Check
-            } else {
-                Glyph::Changes
-            })
-            .text_color(if of.merged {
-                Tone::Success.color()
-            } else {
-                colors::MUTED
-            }),
-        )
-        .child(line);
+        .child(says);
     if of.merged {
         return bar;
     }
@@ -269,23 +273,27 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
     };
     let (merge_root, merge_into) = (root.clone(), into.clone());
     let (out_root, out_branch) = (root, branch);
-    bar = bar
-        .child(
-            ui::btn(
-                format!("Merge into {into}"),
-                Variant::Primary,
-                Size::Sm,
-                move || store.merge_worktree(&merge_root, &merge_into),
+    bar.child(
+        view()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                ui::btn(
+                    format!("Merge into {into}"),
+                    Variant::Primary,
+                    Size::Sm,
+                    move || store.merge_worktree(&merge_root, &merge_into),
+                )
+                .disabled(move || !idle()),
             )
-            .disabled(move || !idle()),
-        )
-        .child(
-            ui::btn("Check out locally", Variant::Outline, Size::Sm, move || {
-                store.check_out_worktree(&out_root, &out_branch)
-            })
-            .disabled(move || !idle()),
-        );
-    bar
+            .child(
+                ui::btn("Check out locally", Variant::Outline, Size::Sm, move || {
+                    store.check_out_worktree(&out_root, &out_branch)
+                })
+                .disabled(move || !idle()),
+            ),
+    )
 }
 
 /// The commits made since the conversation began working in the
