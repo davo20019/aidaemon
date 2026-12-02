@@ -33,17 +33,35 @@ impl ConversationWorktree {
             branch = self.branch,
         )
     }
+}
 
-    /// `path` (inside the checkout) as the same place in the worktree.
-    pub(super) fn map(&self, path: &str) -> String {
-        match Path::new(path).strip_prefix(&self.git_root) {
-            Ok(rest) if rest.as_os_str().is_empty() => self.path.clone(),
-            Ok(rest) => Path::new(&self.path)
-                .join(rest)
-                .to_string_lossy()
-                .into_owned(),
-            Err(_) => path.to_string(),
-        }
+/// Where a conversation's run works now, from the folder it would use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ConversationPlace {
+    /// The run's working folder: in its worktree, or in the checkout.
+    pub(super) dir: String,
+    /// The top of the checkout or worktree the folder it would use is in.
+    pub(super) from_root: String,
+    /// The top of where it works now.
+    pub(super) to_root: String,
+    /// Its own worktree, when it works in one.
+    pub(super) worktree: Option<ConversationWorktree>,
+}
+
+impl ConversationPlace {
+    /// `path` under the top it would have used, as the same place where
+    /// it works now; any other path as it is.
+    pub(super) fn rebase(&self, path: &str) -> String {
+        rebase(path, &self.from_root, &self.to_root)
+    }
+}
+
+/// `path` under `from` as the same place under `to`; any other as it is.
+pub(super) fn rebase(path: &str, from: &str, to: &str) -> String {
+    match Path::new(path).strip_prefix(from) {
+        Ok(rest) if rest.as_os_str().is_empty() => to.to_string(),
+        Ok(rest) => Path::new(to).join(rest).to_string_lossy().into_owned(),
+        Err(_) => path.to_string(),
     }
 }
 
@@ -58,24 +76,69 @@ pub(super) fn conversation_tag(session_id: &str) -> String {
 }
 
 impl CliAgentTool {
-    /// Where conversation `session_id`'s run that changes `working_dir`
-    /// works: its own worktree when it already has one whose branch is not
-    /// yet merged, or when a run of another conversation holds the folder
-    /// now; `None` for the folder itself (also when it is not in git, or a
-    /// worktree could not be made: the run then waits for the folder).
-    pub(super) async fn conversation_worktree(
+    /// Where conversation `session_id`'s run that would change `dir` (in a
+    /// checkout, or in the conversation's own worktree of it) works now:
+    /// its own worktree while it has one whose branch is not yet merged, or
+    /// when a run of another conversation holds the folder; else the
+    /// checkout. `None` when `dir` is not in git.
+    pub(super) async fn conversation_place(
         &self,
         session_id: &str,
-        working_dir: &str,
-    ) -> Option<ConversationWorktree> {
+        dir: &str,
+    ) -> Option<ConversationPlace> {
         let backend = self.backend.as_ref();
-        let git_root = peers::git_cmd(
+        let canonical = |path: &str| {
+            dunce::canonicalize(path)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| path.to_string())
+        };
+        let from_root = canonical(
+            &peers::git_cmd(
+                backend,
+                dir,
+                vec!["rev-parse".into(), "--show-toplevel".into()],
+            )
+            .await
+            .ok()?,
+        );
+        // The checkout a worktree belongs to: where its shared git folder is.
+        let common = peers::git_cmd(
             backend,
-            working_dir,
-            vec!["rev-parse".into(), "--show-toplevel".into()],
+            dir,
+            vec![
+                "rev-parse".into(),
+                "--path-format=absolute".into(),
+                "--git-common-dir".into(),
+            ],
         )
         .await
         .ok()?;
+        let git_root = canonical(&Path::new(&common).parent()?.to_string_lossy());
+        let in_checkout = rebase(&canonical(dir), &from_root, &git_root);
+        let worktree = self
+            .conversation_worktree(session_id, &git_root, &in_checkout)
+            .await;
+        let to_root = worktree
+            .as_ref()
+            .map_or_else(|| git_root.clone(), |worktree| worktree.path.clone());
+        Some(ConversationPlace {
+            dir: rebase(&in_checkout, &git_root, &to_root),
+            from_root,
+            to_root,
+            worktree,
+        })
+    }
+
+    /// The conversation's own worktree of checkout `git_root`, where it
+    /// should work on `working_dir` (in that checkout) now, if anywhere.
+    async fn conversation_worktree(
+        &self,
+        session_id: &str,
+        git_root: &str,
+        working_dir: &str,
+    ) -> Option<ConversationWorktree> {
+        let backend = self.backend.as_ref();
+        let git_root = git_root.to_string();
         let tag = conversation_tag(session_id);
         if tag.is_empty() {
             return None;
@@ -270,18 +333,25 @@ mod tests {
     }
 
     #[test]
-    fn a_path_in_the_checkout_maps_to_the_same_place_in_the_worktree() {
+    fn a_path_moves_to_the_same_place_under_another_top() {
+        assert_eq!(
+            rebase("/w/repo", "/w/repo", "/cache/conv/abc"),
+            "/cache/conv/abc"
+        );
+        assert_eq!(
+            rebase("/w/repo/src/lib.rs", "/w/repo", "/cache/conv/abc"),
+            "/cache/conv/abc/src/lib.rs"
+        );
+        assert_eq!(
+            rebase("/elsewhere", "/w/repo", "/cache/conv/abc"),
+            "/elsewhere"
+        );
+        assert_eq!(rebase("/w/repo2", "/w/repo", "/cache/conv/abc"), "/w/repo2");
         let worktree = ConversationWorktree {
             path: "/cache/conv/abc".into(),
             branch: "aidaemon/peer-conv-abc-123456".into(),
             git_root: "/w/repo".into(),
         };
-        assert_eq!(worktree.map("/w/repo"), "/cache/conv/abc");
-        assert_eq!(
-            worktree.map("/w/repo/src/lib.rs"),
-            "/cache/conv/abc/src/lib.rs"
-        );
-        assert_eq!(worktree.map("/elsewhere"), "/elsewhere");
         assert!(worktree.note().contains("aidaemon/peer-conv-abc-123456"));
     }
 

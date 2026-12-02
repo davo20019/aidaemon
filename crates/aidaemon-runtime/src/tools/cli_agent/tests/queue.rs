@@ -972,7 +972,11 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
 
     // Nobody holds the folder and the conversation has no worktree: its run
     // works in the folder itself.
-    assert_eq!(tool.conversation_worktree(&second, &root).await, None);
+    let place = tool.conversation_place(&second, &root).await.unwrap();
+    assert_eq!(
+        (place.dir.as_str(), place.worktree.as_ref()),
+        (root.as_str(), None)
+    );
 
     // Another conversation's run holds it.
     let holder_call = RunCall {
@@ -1019,15 +1023,21 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
             state: ClaimState::Active,
         });
     // Its own run in the folder is not "another conversation".
-    assert_eq!(
-        tool.conversation_worktree("app:synthetic-holder", &root)
-            .await,
-        None
-    );
-    let worktree = tool
-        .conversation_worktree(&second, &root)
+    let own = tool
+        .conversation_place("app:synthetic-holder", &root)
         .await
+        .unwrap();
+    assert_eq!(own.worktree, None);
+    let place = tool.conversation_place(&second, &root).await.unwrap();
+    let worktree = place
+        .worktree
+        .clone()
         .expect("a worktree while another conversation holds the folder");
+    assert_eq!(place.dir, worktree.path);
+    assert_eq!(
+        place.rebase(&format!("{root}/src")),
+        format!("{}/src", worktree.path)
+    );
     assert!(
         std::path::Path::new(&worktree.path)
             .join("README.md")
@@ -1040,7 +1050,8 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
         worktree.branch
     );
 
-    // The folder frees; the conversation's next run stays on its branch.
+    // The folder frees; the conversation's next run stays on its branch,
+    // whether it would start in the checkout or in the worktree.
     tool.running.lock().await.remove("holder");
     lock_claims(&tool.working_dir_claims).clear();
     std::fs::write(
@@ -1050,12 +1061,24 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
     .unwrap();
     git(&worktree.path, &["add", "NOTES.md"]);
     git(&worktree.path, &["commit", "-m", "notes"]);
-    let again = tool.conversation_worktree(&second, &root).await;
-    assert_eq!(again.as_ref(), Some(&worktree));
+    for from in [&root, &worktree.path] {
+        let again = tool.conversation_place(&second, from).await.unwrap();
+        assert_eq!(again.worktree.as_ref(), Some(&worktree), "from {from}");
+        assert_eq!(again.dir, worktree.path);
+    }
 
-    // Merged into the checkout: back in the folder, its branch gone.
+    // Merged into the checkout: a follow-up that would go on in the
+    // worktree works in the checkout again, and the branch is gone.
     git(&root, &["merge", "--ff-only", &worktree.branch]);
-    assert_eq!(tool.conversation_worktree(&second, &root).await, None);
+    let back = tool
+        .conversation_place(&second, &worktree.path)
+        .await
+        .unwrap();
+    assert_eq!(
+        (back.dir.as_str(), back.worktree.as_ref()),
+        (root.as_str(), None)
+    );
+    assert_eq!(back.rebase(&worktree.path), root);
     assert!(!std::path::Path::new(&worktree.path).exists());
     assert_eq!(git(&root, &["branch", "--list", &worktree.branch]), "");
 }

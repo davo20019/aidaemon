@@ -795,24 +795,6 @@ impl CliAgentTool {
                         .agent
                         .as_deref()
                         == args.tool.as_deref();
-                // A conversation whose folder another conversation's run is
-                // changing (or that already has its own worktree) works in
-                // its own git worktree instead of waiting for the folder.
-                let conversation_worktree = match args.working_dir.clone() {
-                    Some(dir)
-                        if direct_agent_conversation
-                            && args.continue_run.is_none()
-                            && !args.write_paths.is_empty() =>
-                    {
-                        self.conversation_worktree(&session_id, &dir).await
-                    }
-                    _ => None,
-                };
-                if let Some(worktree) = &conversation_worktree {
-                    args.working_dir = args.working_dir.as_deref().map(|dir| worktree.map(dir));
-                    args.write_paths = args.write_paths.iter().map(|p| worktree.map(p)).collect();
-                    args.read_paths = args.read_paths.iter().map(|p| worktree.map(p)).collect();
-                }
                 if args.continue_run.is_none()
                     && !args.fresh_session
                     && direct_agent_conversation
@@ -824,17 +806,6 @@ impl CliAgentTool {
                         .await
                     {
                         Ok(Some(run)) => match self.earlier_run(&run, &session_id).await {
-                            // An agent's session is kept for the folder it
-                            // ran in: one that moved (into or out of its own
-                            // worktree) starts a new session, with the
-                            // conversation so far before its prompt.
-                            Ok(earlier)
-                                if earlier.working_dir.is_some()
-                                    && args.working_dir.is_some()
-                                    && earlier.working_dir != args.working_dir =>
-                            {
-                                info!(%session_id, %agent, %run, "Coding agent conversation: a new session (it works in another folder now)");
-                            }
                             Ok(_) => {
                                 info!(%session_id, %agent, %run, "Coding agent conversation: going on from the agent's last session");
                                 args.continue_run = Some(run);
@@ -867,7 +838,9 @@ impl CliAgentTool {
                     .is_some_and(crate::helper_run::is_owner_follow_up);
                 let mut unfinished = None;
                 let mut thread_wait: Option<ThreadWait> = None;
-                let continues = match args
+                // The folder the session it goes on in ran in.
+                let mut continued_in: Option<String> = None;
+                let mut continues = match args
                     .continue_run
                     .as_deref()
                     .map(str::trim)
@@ -1013,6 +986,7 @@ impl CliAgentTool {
                             match self.earlier_run(&latest_run, &session_id).await {
                                 Ok(earlier) => {
                                     args.tool = Some(earlier.agent);
+                                    continued_in.clone_from(&earlier.working_dir);
                                     if args.working_dir.is_none() {
                                         args.working_dir = earlier.working_dir;
                                     }
@@ -1159,6 +1133,36 @@ impl CliAgentTool {
                         }
                     }
                 };
+                // A coding-agent conversation works in its own git worktree
+                // while another conversation's run holds its folder, and
+                // keeps working there until its branch is merged.
+                let place = match args.working_dir.clone() {
+                    Some(dir)
+                        if direct_agent_conversation && !read_only_run && thread_wait.is_none() =>
+                    {
+                        self.conversation_place(&session_id, &dir).await
+                    }
+                    _ => None,
+                };
+                if let Some(place) = &place {
+                    args.working_dir = Some(place.dir.clone());
+                    args.write_paths = args.write_paths.iter().map(|p| place.rebase(p)).collect();
+                    args.read_paths = args.read_paths.iter().map(|p| place.rebase(p)).collect();
+                    // An agent's session is kept for the folder it ran in: a
+                    // run in another folder now (into or out of its worktree)
+                    // starts a new one, with the conversation so far before
+                    // its prompt.
+                    if continues.is_some()
+                        && continued_in
+                            .as_deref()
+                            .is_some_and(|before| before != place.dir)
+                    {
+                        info!(%session_id, dir = %place.dir, "Coding agent conversation: a new session (it works in another folder now)");
+                        continues = None;
+                        unfinished = None;
+                    }
+                }
+                let conversation_worktree = place.and_then(|place| place.worktree);
                 let spec = crate::helper_run::HelperSpec {
                     title: args
                         .title
