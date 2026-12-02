@@ -362,6 +362,22 @@ pub const CATALOG: &[CatalogEntry] = &[
         gateway_token: false,
     },
     CatalogEntry {
+        id: "subq",
+        aliases: &["subqai"],
+        display_name: "SubQ",
+        kind: ProviderKind::OpenaiCompatible,
+        base_url: "https://api.subq.ai/v1",
+        models: same("subq-savant-1.4"),
+        offered: OfferedModels::Listed(&["subq-savant-1.4"]),
+        credential: Credential::ApiKey {
+            env: &["SUBQ_API_KEY"],
+            key_url: "https://console.subq.ai/",
+        },
+        billing: Billing::PerToken,
+        custom_base_url: false,
+        gateway_token: false,
+    },
+    CatalogEntry {
         id: "custom_openai_compatible",
         aliases: &["custom", "openaicompatible"],
         display_name: "Another OpenAI-compatible service",

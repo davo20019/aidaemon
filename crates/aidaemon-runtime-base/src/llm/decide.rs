@@ -74,17 +74,22 @@ impl DecisionLayer {
                 }
                 Backend::Decider(Arc::new(decider))
             }
-            DecisionBackendKind::Typesafe => {
+            DecisionBackendKind::Typesafe | DecisionBackendKind::Subq => {
                 // Only `[decisions] api_key`: a provider's key is never sent
-                // to TypeSafe.
+                // to another service.
                 let key = config.api_key.trim();
                 if key.is_empty() {
                     tracing::warn!(
-                        "decisions backend is typesafe but no api_key is set; decision layer off"
+                        backend = ?config.backend,
+                        "decisions backend has no api_key set; decision layer off"
                     );
                     return None;
                 }
-                let mut decider = aidaemon_decisions::TypesafeDecider::new(key);
+                let mut decider = if config.backend == DecisionBackendKind::Subq {
+                    aidaemon_decisions::TypesafeDecider::subq(key)
+                } else {
+                    aidaemon_decisions::TypesafeDecider::new(key)
+                };
                 if !config.model.trim().is_empty() {
                     decider = decider.with_model(config.model.trim());
                 }

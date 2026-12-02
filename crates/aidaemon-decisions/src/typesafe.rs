@@ -22,6 +22,12 @@
 //!   the most likely level's for a score, `max(p, 1 - p)` for a noul (which
 //!   carries no confidence of its own). Thresholds then mean the same as
 //!   with the Gemini backend.
+//!
+//! SubQ serves the same API (`POST /v1/systemone`, bearer key, the same
+//! request, answer and `{"detail": ...}` error JSON) at `https://api.subq.ai`
+//! with its Snap models, and caps a request at 128 questions
+//! (<https://docs.subq.ai/endpoints/decisions-api/>, read 2026-12-02);
+//! [`TypesafeDecider::subq`] calls it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -42,6 +48,11 @@ const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai";
 /// Score questions take at most this many levels (`ScoreQuestion.criteria`
 /// `maxItems` in the OpenAPI spec).
 const MAX_SCORE_LEVELS: usize = 10;
+/// SubQ's alias for its newest decision model.
+const SUBQ_DEFAULT_MODEL: &str = "subq-snap-latest";
+const SUBQ_BASE_URL: &str = "https://api.subq.ai";
+/// "1–128 named noul, choice, or score questions" per SubQ request.
+const SUBQ_MAX_QUESTIONS: usize = 128;
 
 /// Calls TypeSafe's System One API. Its confidence is
 /// [`ConfidenceSource::Calibrated`].
@@ -50,6 +61,9 @@ pub struct TypesafeDecider {
     model: String,
     base_url: String,
     name: String,
+    /// The service's name in names and errors (`typesafe`, `subq`).
+    service: &'static str,
+    max_questions: usize,
     client: reqwest::Client,
 }
 
@@ -74,19 +88,44 @@ impl TypesafeDecider {
             model: DEFAULT_MODEL.into(),
             base_url: DEFAULT_BASE_URL.into(),
             name: format!("typesafe:{DEFAULT_MODEL}"),
+            service: "typesafe",
+            // The API sets no limit on the number of questions, only on
+            // context length; this bound keeps one request reasonable.
+            max_questions: 1000,
             client,
+        }
+    }
+
+    /// SubQ's Decisions API, answered by its Snap models.
+    pub fn subq(api_key: impl Into<String>) -> Self {
+        Self {
+            model: SUBQ_DEFAULT_MODEL.into(),
+            base_url: SUBQ_BASE_URL.into(),
+            name: format!("subq:{SUBQ_DEFAULT_MODEL}"),
+            service: "subq",
+            max_questions: SUBQ_MAX_QUESTIONS,
+            ..Self::new(api_key)
         }
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
-        self.name = format!("typesafe:{}", self.model);
+        self.name = format!("{}:{}", self.service, self.model);
         self
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
         self
+    }
+}
+
+impl TypesafeDecider {
+    fn api_name(&self) -> &'static str {
+        match self.service {
+            "subq" => "SubQ API",
+            _ => "TypeSafe API",
+        }
     }
 }
 
@@ -97,9 +136,7 @@ impl Decider for TypesafeDecider {
     }
 
     fn capabilities(&self) -> DeciderCapabilities {
-        // The API sets no limit on the number of questions, only on context
-        // length; this bound keeps one request reasonable.
-        DeciderCapabilities::new(1000, ConfidenceSource::Calibrated)
+        DeciderCapabilities::new(self.max_questions, ConfidenceSource::Calibrated)
     }
 
     async fn decide(&self, request: &DecisionRequest) -> Result<DecisionResponse, DecisionError> {
@@ -128,12 +165,12 @@ impl Decider for TypesafeDecider {
             .json(&request_body(&self.model, request))
             .send()
             .await
-            .map_err(|error| DecisionError::Transient(network_error("TypeSafe API", &error)))?;
+            .map_err(|error| DecisionError::Transient(network_error(self.api_name(), &error)))?;
         let status = reply.status();
         let body = reply
             .text()
             .await
-            .map_err(|error| DecisionError::Transient(network_error("TypeSafe API", &error)))?;
+            .map_err(|error| DecisionError::Transient(network_error(self.api_name(), &error)))?;
         if !status.is_success() {
             return Err(status_error(status.as_u16(), &body));
         }
@@ -567,6 +604,38 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("Field required"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn subq_sends_its_model_and_caps_questions_at_128() {
+        let (base, seen) = serve(Arc::new(answering_with(0.9))).await;
+        let decider = TypesafeDecider::subq(KEY).with_base_url(base);
+        assert_eq!(decider.name(), "subq:subq-snap-latest");
+        assert_eq!(decider.capabilities().max_questions, 128);
+        decider.decide(&request()).await.unwrap();
+        let seen_now = seen.lock().unwrap().clone();
+        assert!(
+            seen_now[0]
+                .head
+                .to_ascii_lowercase()
+                .starts_with("post /v1/systemone ")
+        );
+        assert_eq!(seen_now[0].body["model"], "subq-snap-latest");
+
+        let too_many = (0..129).fold(DecisionRequest::new("hi"), |request, i| {
+            request.ask(format!("q{i}"), Question::yes_no("Is it?"))
+        });
+        assert!(matches!(
+            decider.decide(&too_many).await,
+            Err(DecisionError::InvalidRequest(_))
+        ));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            TypesafeDecider::subq(KEY)
+                .with_model("subq-snap-1.2")
+                .name(),
+            "subq:subq-snap-1.2"
+        );
     }
 
     #[tokio::test]

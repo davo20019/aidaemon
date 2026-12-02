@@ -33,6 +33,32 @@ pub struct OpenAiCompatible {
     headers: HeaderMap,
     timeout: Duration,
     defaults: Defaults,
+    dialect: Dialect,
+}
+
+/// Where a server departs from OpenAI's Chat Completions parameters.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Dialect {
+    #[default]
+    Standard,
+    /// SubQ (`api.subq.ai`): `tool_choice` takes only `auto` or `none`
+    /// (a 400 otherwise), and reasoning is the top-level `reasoning_effort`,
+    /// which cannot be turned off.
+    Subq,
+}
+
+impl Dialect {
+    /// The dialect of the server at `base_url`. Matches the URL's host, a
+    /// machine format.
+    fn of(base_url: &str) -> Self {
+        let host = reqwest::Url::parse(base_url.trim())
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+        match host.as_deref() {
+            Some("api.subq.ai") => Self::Subq,
+            _ => Self::Standard,
+        }
+    }
 }
 
 /// What a request that sets none of its own gets.
@@ -49,7 +75,7 @@ impl OpenAiCompatible {
 
     /// The JSON body this provider would send for `request`.
     pub fn request_body(&self, request: &ModelRequest) -> Value {
-        build_body(request, &self.defaults)
+        build_body(request, &self.defaults, self.dialect)
     }
 }
 
@@ -123,8 +149,8 @@ impl OpenAiCompatibleBuilder {
     }
 
     /// The reasoning effort for requests that set none, sent as
-    /// `reasoning: {effort}` (OpenRouter and compatible servers); `off`
-    /// sends nothing.
+    /// `reasoning: {effort}` (OpenRouter and compatible servers; SubQ takes
+    /// `reasoning_effort`); `off` sends nothing.
     pub fn reasoning_effort(mut self, effort: impl Into<String>) -> Self {
         let effort = effort.into();
         self.defaults.reasoning_effort = (!effort.trim().is_empty()).then_some(effort);
@@ -141,6 +167,7 @@ impl OpenAiCompatibleBuilder {
             headers: header_map(&self.headers)?,
             timeout: self.timeout,
             defaults: self.defaults,
+            dialect: Dialect::of(&self.base_url),
         })
     }
 }
@@ -165,7 +192,7 @@ impl Provider for OpenAiCompatible {
             .timeout(self.timeout)
             .headers(self.headers.clone())
             .header("accept", "text/event-stream")
-            .json(&build_body(request, &self.defaults));
+            .json(&build_body(request, &self.defaults, self.dialect));
         if let Some(key) = &self.api_key {
             http = http.bearer_auth(&key.0);
         }
@@ -173,7 +200,7 @@ impl Provider for OpenAiCompatible {
     }
 }
 
-fn build_body(request: &ModelRequest, defaults: &Defaults) -> Value {
+fn build_body(request: &ModelRequest, defaults: &Defaults, dialect: Dialect) -> Value {
     let mut body = json!({
         "model": request.model,
         "messages": wire_messages(&request.messages),
@@ -181,16 +208,27 @@ fn build_body(request: &ModelRequest, defaults: &Defaults) -> Value {
         "stream_options": {"include_usage": true},
     });
     if !request.tools.is_empty() {
+        // A server that cannot force a call gets `auto`; a forced call to one
+        // tool offers only that tool, so the model can still only call it.
+        let only = match (&request.tool_choice, dialect) {
+            (ToolChoice::Specific(name), Dialect::Subq)
+                if request.tools.iter().any(|spec| spec.name == *name) =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        };
         body["tools"] = request
             .tools
             .iter()
+            .filter(|spec| only.is_none_or(|name| spec.name == name))
             .map(|spec| json!({"type": "function", "function": spec}))
             .collect();
-        body["tool_choice"] = match &request.tool_choice {
-            ToolChoice::Auto => json!("auto"),
-            ToolChoice::None => json!("none"),
-            ToolChoice::Required => json!("required"),
-            ToolChoice::Specific(name) => {
+        body["tool_choice"] = match (&request.tool_choice, dialect) {
+            (ToolChoice::None, _) => json!("none"),
+            (ToolChoice::Auto, _) | (_, Dialect::Subq) => json!("auto"),
+            (ToolChoice::Required, Dialect::Standard) => json!("required"),
+            (ToolChoice::Specific(name), Dialect::Standard) => {
                 json!({"type": "function", "function": {"name": name}})
             }
         };
@@ -208,8 +246,13 @@ fn build_body(request: &ModelRequest, defaults: &Defaults) -> Value {
         .reasoning_effort
         .as_deref()
         .or(defaults.reasoning_effort.as_deref());
-    if let Some(effort) = effort.filter(|effort| *effort != "off") {
-        body["reasoning"] = json!({"effort": effort});
+    match (effort.filter(|effort| *effort != "off"), dialect) {
+        (Some(effort), Dialect::Standard) => body["reasoning"] = json!({"effort": effort}),
+        // SubQ rejects `none`; `off` and `none` leave its default.
+        (Some(effort), Dialect::Subq) if effort != "none" => {
+            body["reasoning_effort"] = json!(effort);
+        }
+        _ => {}
     }
     match &request.options.response_format {
         ResponseFormat::Text => {}

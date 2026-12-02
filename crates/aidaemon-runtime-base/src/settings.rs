@@ -23,14 +23,15 @@ pub struct DecisionsConfig {
     /// configured cheap (fast-tier) model. For `backend = "gemini"`: the
     /// decision model; empty means `gemini-decision-1`. For
     /// `backend = "typesafe"`: the Jev model id or alias; empty means
-    /// `jev-latest`.
+    /// `jev-latest`. For `backend = "subq"`: the Snap model id or alias;
+    /// empty means `subq-snap-latest`.
     #[serde(default)]
     pub model: String,
     /// For `backend = "gemini"`: the API key, or `"keychain"` to read
     /// `decisions_api_key` from the OS credential store. Empty means the key
     /// of the first `google_genai` provider in `[provider]`, if any. For
-    /// `backend = "typesafe"`: the TypeSafe API key, or `"keychain"` as
-    /// above; empty turns the layer off.
+    /// `backend = "typesafe"` or `"subq"`: that service's API key, or
+    /// `"keychain"` as above; empty turns the layer off.
     #[serde(default)]
     pub api_key: String,
     /// Per decision: `off`, `shadow` (ask and record, never act) or `on`.
@@ -69,6 +70,8 @@ pub enum DecisionBackendKind {
     Gemini,
     /// TypeSafe's System One API, answered by Jev (calibrated confidence).
     Typesafe,
+    /// SubQ's Decisions API, answered by Snap (calibrated confidence).
+    Subq,
 }
 
 /// Whether a decision runs, and whether it may act.
@@ -285,6 +288,8 @@ const KNOWN_CONTEXT_WINDOWS: &[(&str, usize)] = &[
     ("claude-", 200_000),
     ("gemini-", 1_000_000),
     ("grok-4", 256_000),
+    // Serves 4M; 1M for the same reason as Claude's 200K.
+    ("subq-savant", 1_000_000),
 ];
 
 /// Budgets learned this process from providers rejecting a request as too
@@ -615,6 +620,7 @@ fn default_vision_model_patterns() -> Vec<String> {
         "vision".to_string(),
         "pixtral".to_string(),
         "mistral-large".to_string(),
+        "subq-savant".to_string(),
     ]
 }
 fn default_audio_enabled() -> bool {

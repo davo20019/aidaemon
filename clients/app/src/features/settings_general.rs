@@ -918,6 +918,7 @@ const BACKENDS: &[(&str, &str)] = &[
     ("provider", "Your chat model"),
     ("gemini", "Google Gemini decisions"),
     ("typesafe", "TypeSafe Jev"),
+    ("subq", "SubQ Snap"),
 ];
 
 const MODES: &[(&str, &str)] = &[("off", "Off"), ("shadow", "Watch only"), ("on", "On")];
@@ -963,6 +964,10 @@ fn backend_words(backend: &str) -> &'static str {
         "typesafe" => {
             "TypeSafe's Jev, a System One model: typed answers with calibrated probabilities \
              in well under a second. What it decides on is sent to TypeSafe (early access)."
+        }
+        "subq" => {
+            "SubQ's Snap decision model: typed answers with calibrated probabilities, billed \
+             for input only. What it decides on is sent to SubQ."
         }
         _ => "The assistant decides these itself, as it would without a decision model.",
     }
@@ -1016,6 +1021,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
             let placeholder = match chosen.as_str() {
                 "gemini" => "gemini-decision-1",
                 "typesafe" => "jev-latest",
+                "subq" => "subq-snap-latest",
                 _ => "Your fast model",
             };
             let saved = model_now.clone();
@@ -1071,6 +1077,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                 );
                 let url = match chosen.as_str() {
                     "gemini" => "https://aistudio.google.com/apikey",
+                    "subq" => "https://console.subq.ai/",
                     _ => "https://console.typesafe.ai/",
                 };
                 keys = keys.child(ui::btn("Get a key", Variant::Ghost, Size::Sm, move || {
