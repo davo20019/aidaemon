@@ -1994,28 +1994,144 @@ fn code_start(store: Store) -> View {
             }
             // One card names the project and its folder; a press opens the
             // projects (recent first) with New project last.
-            view().w_full().max_w(px(420.0)).child(ui::pick_list(
-                ui::Picker {
-                    title: "Choose a project",
-                    items: move || {
-                        super::sidebar::project_choices(store, store.current_project(), None)
+            view()
+                .w_full()
+                .max_w(px(420.0))
+                .child(ui::pick_list(
+                    ui::Picker {
+                        title: "Choose a project",
+                        items: move || {
+                            super::sidebar::project_choices(store, store.current_project(), None)
+                        },
+                        pick: move |id| store.set_new_project(Some(id)),
+                        action: Some(ui::PickAction {
+                            label: "New project",
+                            glyph: Glyph::Plus,
+                            run: std::rc::Rc::new(move || new_project_form(store)),
+                        }),
                     },
-                    pick: move |id| store.set_new_project(Some(id)),
-                    action: Some(ui::PickAction {
-                        label: "New project",
-                        glyph: Glyph::Plus,
-                        run: std::rc::Rc::new(move || new_project_form(store)),
-                    }),
-                },
-                move || match store.current_project().and_then(|id| store.project(&id)) {
-                    Some(p) => format!("Project: {}, change", p.name),
-                    None => "Choose a project".to_owned(),
-                },
-                project_card(store),
-                true,
-            ))
+                    move || match store.current_project().and_then(|id| store.project(&id)) {
+                        Some(p) => format!("Project: {}, change", p.name),
+                        None => "Choose a project".to_owned(),
+                    },
+                    project_card(store),
+                    true,
+                ))
+                .child(start_from(store))
         }))
     }))
+}
+
+/// Code: the branch the new conversation's own worktree starts from
+/// (protocol 1.69), when the project's repository has more than its
+/// checked-out one: that one by default, another conversation's to build on
+/// its work. Nothing for a folder outside git.
+fn start_from(store: Store) -> View {
+    // Read whenever the project shown changes, the remembered one included.
+    effect(move || {
+        if let Some(project) = store.current_project() {
+            untracked(|| store.refresh_branches(&project));
+        }
+    });
+    let branches = computed(move || {
+        store
+            .current_project()
+            .map(|project| store.branches(&project))
+            .unwrap_or_default()
+    });
+    view()
+        .w_full()
+        .max_w(px(420.0))
+        .pt_2()
+        .child(dynamic(move || {
+            if branches.with(|all| all.len() < 2) {
+                return Some(view());
+            }
+            Some(untracked(move || {
+                let label = move || {
+                    let all = branches.get();
+                    let chosen = store.start_from();
+                    let shown = match chosen.as_deref() {
+                        Some(name) => {
+                            branch_title(store, all.iter().find(|b| b.name == name), name)
+                        }
+                        None => all
+                            .iter()
+                            .find(|b| b.current)
+                            .map_or_else(|| "its checkout".to_owned(), |b| b.name.clone()),
+                    };
+                    format!("Start from: {shown}")
+                };
+                ui::pick_list(
+                    ui::Picker {
+                        title: "Start from",
+                        items: move || {
+                            let chosen = store.start_from();
+                            branches
+                                .get()
+                                .into_iter()
+                                .map(|branch| {
+                                    // The checked-out branch is the default: no
+                                    // choice to send.
+                                    let id = if branch.current {
+                                        String::new()
+                                    } else {
+                                        branch.name.clone()
+                                    };
+                                    let checked = match &chosen {
+                                        Some(name) => *name == branch.name,
+                                        None => branch.current,
+                                    };
+                                    let detail = if branch.current {
+                                        "What the checkout has out".to_owned()
+                                    } else if branch.session_id.is_some() {
+                                        branch.name.clone()
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui::PickItem::new(
+                                        id,
+                                        branch_title(store, Some(&branch), &branch.name),
+                                    )
+                                    .detail(detail)
+                                    .checked(checked)
+                                })
+                                .collect()
+                        },
+                        pick: move |id: String| {
+                            store.set_start_from((!id.is_empty()).then_some(id));
+                        },
+                        action: None,
+                    },
+                    label,
+                    text(label)
+                        .number_of_lines(1)
+                        .text_size(px(type_scale::XS))
+                        .text_color(colors::MUTED),
+                    false,
+                )
+            }))
+        }))
+}
+
+/// How a branch reads in Start from: a conversation's own worktree branch
+/// by its conversation ("Contact form's work"), any other by its name.
+fn branch_title(
+    store: Store,
+    branch: Option<&aidaemon_client_protocol::BranchInfo>,
+    name: &str,
+) -> String {
+    match branch.and_then(|b| b.session_id.as_deref()) {
+        Some(session) => {
+            let title = store.title(session);
+            if title.trim().is_empty() {
+                "Another conversation's work".to_owned()
+            } else {
+                format!("“{}”", title.trim())
+            }
+        }
+        None => name.to_owned(),
+    }
 }
 
 /// What the Code page's card shows: the chosen project and its folder, or

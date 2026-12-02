@@ -2297,6 +2297,12 @@ impl Store {
         if let Some(id) = &project {
             let _ = nsh_core::storage::Storage::set_item(LAST_PROJECT_KEY, id.clone());
         }
+        // Another project has other branches: the new conversation starts
+        // from its checkout until one is chosen.
+        self.act(|c| c.set_start_from(None));
+        if let Some(id) = &project {
+            self.refresh_branches(id);
+        }
         self.new_project.set(project);
         self.focus_composer();
     }
@@ -3921,6 +3927,46 @@ impl Store {
 
     pub fn reverting(&self) -> bool {
         self.read(Client::reverting)
+    }
+
+    /// Merge the open conversation's own worktree `root` into its checkout's
+    /// branch `into` (protocol 1.69).
+    pub fn merge_worktree(&self, root: &str, into: &str) {
+        if let Some(session) = self.selected.get_untracked() {
+            self.act(|c| c.merge_worktree(&session, root, into));
+        }
+    }
+
+    /// Take the open conversation's worktree `branch` into its checkout.
+    pub fn check_out_worktree(&self, root: &str, branch: &str) {
+        if let Some(session) = self.selected.get_untracked() {
+            self.act(|c| c.check_out_worktree(&session, root, branch));
+        }
+    }
+
+    /// A worktree merge or check-out is in flight.
+    pub fn worktree_busy(&self) -> bool {
+        self.read(Client::worktree_busy)
+    }
+
+    /// `project`'s branches as last read, the checked-out one first.
+    pub fn branches(&self, project: &str) -> Vec<aidaemon_client_protocol::BranchInfo> {
+        self.read(|c| c.branches(project).to_vec())
+    }
+
+    /// Read `project`'s branches again.
+    pub fn refresh_branches(&self, project: &str) {
+        self.act(|c| c.refresh_branches(project));
+    }
+
+    /// The branch the new conversation on screen starts from; `None`: the
+    /// checkout's own.
+    pub fn start_from(&self) -> Option<String> {
+        self.read(|c| c.start_from().map(str::to_owned))
+    }
+
+    pub fn set_start_from(&self, branch: Option<String>) {
+        self.act(|c| c.set_start_from(branch));
     }
 
     /// The messages waiting for `session`'s running work, oldest first.

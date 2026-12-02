@@ -7,7 +7,9 @@
 //! diff, so a change an agent committed can still be seen. Read when the
 //! tab opens, on Refresh, and after a tool that can change files finishes.
 
-use aidaemon_client_protocol::{CheckRun, FileChange, FileStatus, RepoChanges, RepoCommit};
+use aidaemon_client_protocol::{
+    CheckRun, FileChange, FileStatus, RepoChanges, RepoCommit, WorktreeOf,
+};
 use nsh_core::prelude::*;
 
 use crate::store::{ChangesRead, Store};
@@ -183,9 +185,14 @@ fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, Strin
     let files = repo.files.clone();
     let commits = repo.commits.clone();
     let commits_root = root.clone();
+    let worktree = match (repo.worktree.clone(), repo.branch.clone()) {
+        (Some(of), Some(branch)) => worktree_bar(store, root.clone(), branch, of),
+        _ => view(),
+    };
     view()
         .gap_1()
         .child(header)
+        .child(worktree)
         .child(
             text(summary)
                 .text_size(px(type_scale::XS))
@@ -202,6 +209,83 @@ fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, Strin
         ))
         .child(file_list(root, files, open))
         .child(commit_list(commits_root, commits, open))
+}
+
+/// The conversation's own worktree (protocol 1.69): which checkout it
+/// belongs to, and merging its branch there or checking it out there; once
+/// everything it changed is in the checkout, that it is merged. Offered
+/// while the conversation is not working, one action at a time.
+fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> View {
+    let checkout = of
+        .checkout
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(of.checkout.as_str())
+        .to_string();
+    let into = of
+        .checkout_branch
+        .clone()
+        .unwrap_or_else(|| checkout.clone());
+    let line = text(if of.merged {
+        format!("Its own worktree of {checkout}: merged into {into}")
+    } else {
+        format!("Its own worktree of {checkout}, on its own branch")
+    })
+    .flex_1()
+    .min_w(px(0.0))
+    .number_of_lines(2)
+    .text_size(px(type_scale::XS))
+    .text_color(colors::MUTED);
+    let mut bar = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_2()
+        .rounded(px(radius::SMALL))
+        .bg(colors::INSET)
+        .child(
+            ui::icon(if of.merged {
+                Glyph::Check
+            } else {
+                Glyph::Changes
+            })
+            .text_color(if of.merged {
+                Tone::Success.color()
+            } else {
+                colors::MUTED
+            }),
+        )
+        .child(line);
+    if of.merged {
+        return bar;
+    }
+    let idle = move || {
+        !store.worktree_busy()
+            && !store
+                .selected()
+                .is_some_and(|session| store.is_working(&session))
+    };
+    let (merge_root, merge_into) = (root.clone(), into.clone());
+    let (out_root, out_branch) = (root, branch);
+    bar = bar
+        .child(
+            ui::btn(
+                format!("Merge into {into}"),
+                Variant::Primary,
+                Size::Sm,
+                move || store.merge_worktree(&merge_root, &merge_into),
+            )
+            .disabled(move || !idle()),
+        )
+        .child(
+            ui::btn("Check out locally", Variant::Outline, Size::Sm, move || {
+                store.check_out_worktree(&out_root, &out_branch)
+            })
+            .disabled(move || !idle()),
+        );
+    bar
 }
 
 /// The commits made since the conversation began working in the
