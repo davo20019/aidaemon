@@ -70,6 +70,15 @@ CREATE TABLE channel_approvals (
 CREATE INDEX idx_channel_approvals_session ON channel_approvals (session_id);
 "#,
     },
+    Migration {
+        version: 3,
+        name: "run_states_updated_at",
+        sql: r#"
+-- Runs checkpointed since a mark (`unfinished_runs_since`, read at every
+-- start to resume what a stop cut off) without a scan of every run kept.
+CREATE INDEX idx_run_states_updated ON run_states (updated_at);
+"#,
+    },
 ];
 
 /// The newest schema version this build understands.
