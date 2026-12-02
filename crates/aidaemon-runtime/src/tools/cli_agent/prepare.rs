@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// How much of a run's task its short summary keeps (claims, waits).
+pub(super) const SHORT_SUMMARY_CHARS: usize = 50;
+
 impl CliAgentTool {
     /// Make a launch ready up to its process start: its agent in the
     /// owner's mode, its arguments, its prompt, and its claim on its
@@ -345,7 +348,7 @@ impl CliAgentTool {
         plan_env.extend(signed.env.iter().cloned());
         plan_env_remove.extend(signed.env_remove.iter().cloned());
         let writes = WriteScope::of(workspace_mode, &canonical_write_paths);
-        let short_summary: String = task_prompt.chars().take(50).collect();
+        let short_summary: String = task_prompt.chars().take(SHORT_SUMMARY_CHARS).collect();
 
         // Claim the working directory (or the first explicit write path when
         // working_dir was omitted) and perform conflict checks.

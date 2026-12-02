@@ -767,7 +767,10 @@ impl CliAgentTool {
             goal_id: goal_id.map(str::to_string),
             delegated_task_id: delegated_task_id.map(str::to_string),
             label: spec.label(&format!("{tool_name} coding agent")),
-            short_summary: task_prompt.chars().take(50).collect(),
+            short_summary: task_prompt
+                .chars()
+                .take(super::prepare::SHORT_SUMMARY_CHARS)
+                .collect(),
             async_mode,
             status_tx: status_tx.clone(),
             grant_session: grant_session.to_string(),
@@ -1289,7 +1292,11 @@ impl CliAgentTool {
             goal_id: None,
             delegated_task_id: None,
             label: spec.spec.label(&format!("{} peer agent", spec.tool_name)),
-            short_summary: spec.task_prompt.chars().take(50).collect(),
+            short_summary: spec
+                .task_prompt
+                .chars()
+                .take(super::prepare::SHORT_SUMMARY_CHARS)
+                .collect(),
             async_mode: true,
             status_tx: spec.status_tx.clone(),
             grant_session: spec.grant_session,

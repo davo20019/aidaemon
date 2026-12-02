@@ -9,15 +9,19 @@ use super::*;
 const FOLDER_POLL_FALLBACK: Duration = Duration::from_secs(5);
 
 /// What a run waiting for its folder reads on its row.
-/// What a run waiting for its folder shows: who holds it, and what that
-/// run was asked when it works for another conversation.
+/// What a run waiting for its folder shows: who holds it, and, when that
+/// run works for another conversation, what it was asked (its short
+/// summary, marked when cut).
 fn waiting_for_folder(agent: &str, elsewhere: Option<&str>) -> String {
     match elsewhere {
-        Some(task) => format!(
-            "Waiting for {agent} to finish in this folder: another conversation asked it \
-             \"{}\"",
-            task.trim()
-        ),
+        Some(task) => {
+            let cut = task.chars().count() >= super::prepare::SHORT_SUMMARY_CHARS;
+            format!(
+                "Waiting for another conversation ({agent}): \"{}{}\"",
+                task.trim(),
+                if cut { "…" } else { "" }
+            )
+        }
         None => format!("Waiting for {agent} to finish in this folder"),
     }
 }
@@ -369,17 +373,27 @@ impl CliAgentTool {
             if super::run::adopt_conversation_tree(&mut call, &prep)
                 == peers::Adoption::LeadTookMessage
             {
+                let note = format!(
+                    "{} read this message while it was still working and answered it in \
+                     that run, so it did not run again.",
+                    display(&call.tool_name)
+                );
+                // The run's card shows this as its reply.
+                handles.runs.result(
+                    &cli_run_id(&call.task_id),
+                    aidaemon_channels::turns::RunResult {
+                        text: note.clone(),
+                        claims: None,
+                        mismatches: Vec::new(),
+                    },
+                );
                 end_unstarted(
                     &handles,
                     &call,
                     &shared,
                     claim_dir_for_cleanup.as_deref(),
                     crate::run_state::RunEnd::Succeeded,
-                    &format!(
-                        "{} read this message while it was still working and answered it in \
-                         that run, so it did not run again.",
-                        call.tool_name
-                    ),
+                    &note,
                     false,
                     prep.max_output,
                 )
@@ -778,8 +792,9 @@ mod waiting_text_tests {
         );
         assert_eq!(
             waiting_for_folder("Codex", Some("Render the launch video ")),
-            "Waiting for Codex to finish in this folder: another conversation asked it \
-             \"Render the launch video\""
+            "Waiting for another conversation (Codex): \"Render the launch video\""
         );
+        let cut: String = "x".repeat(super::super::prepare::SHORT_SUMMARY_CHARS);
+        assert!(waiting_for_folder("Codex", Some(&cut)).ends_with("…\""));
     }
 }
