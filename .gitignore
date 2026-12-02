@@ -68,6 +68,12 @@ vite-cloudflare-app/
 menu_section.tsx
 *.mvg
 *.svg
+# The brand's shipped images (generated in the private brand repo) and the
+# bundled fonts' licences.
+!assets/brand/**/*.png
+!assets/brand/**/*.svg
+!clients/app/assets/fonts/*.txt
+!deploy/eink/public/fonts/*.txt
 
 # Root-level markdown (reports, plans, etc.) — whitelist codebase ones
 /*.md

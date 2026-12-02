@@ -864,7 +864,7 @@
         if (tasks.length) {
           sawWork = true;
           quietChecks = 0;
-          workStatus('Working \u00b7 ' + (tasks[0].description || 'aidaemon') + ' \u00b7 ' + since(tasks[0].started_at_ms));
+          workStatus('Working \u00b7 ' + (tasks[0].description || 'AIDaemon') + ' \u00b7 ' + since(tasks[0].started_at_ms));
           return;
         }
         // aidaemon's own turn is over (handing work to a coding agent ends it
@@ -1037,8 +1037,8 @@
       }
       var m = item.message;
       var d = el('div', m.role === 'user' ? 'msg msg-you' : 'msg');
-      d.appendChild(el('div', 'msg-from', m.role === 'user' ? 'You' : 'aidaemon'));
-      messageBody(d, m.text, m.role === 'user' ? 'You' : 'aidaemon',
+      d.appendChild(el('div', 'msg-from', m.role === 'user' ? 'You' : 'AIDaemon'));
+      messageBody(d, m.text, m.role === 'user' ? 'You' : 'AIDaemon',
         m.role === 'user' || !m.text ? null : { view: 'convo', session_id: current.session.id });
       (m.attachments || []).forEach(function (a) {
         if (!a.url || !/^image\//.test(a.mime || '')) {
@@ -2159,7 +2159,7 @@
       b.type = 'button';
       b.appendChild(el('span', 'title', s.title || 'Untitled'));
       var task = working[s.id];
-      b.appendChild(el('span', 'meta', (s.agent || 'aidaemon') + ' · ' + whenOf(s.last_activity_ms)));
+      b.appendChild(el('span', 'meta', (s.agent || 'AIDaemon') + ' · ' + whenOf(s.last_activity_ms)));
       if (task && task.description) b.appendChild(el('span', 'meta', 'Working: ' + task.description));
       b.addEventListener('click', function () { openChat(s, 'code'); });
       li.appendChild(b);
@@ -2171,7 +2171,7 @@
   // The run screen's line under its title: who, where it is, when, and
   // from its record (`detail`, once loaded) the model and the folder.
   function runMeta(r, detail) {
-    var parts = [r.agent || 'aidaemon'];
+    var parts = [r.agent || 'AIDaemon'];
     // A hand-off's run opened from its step has no phase until it is known.
     if (r.phase && r.phase !== 'unknown') parts.push(PHASE_WORD[r.phase] || plainWord(r.phase));
     if (r.took) parts.push(r.took);

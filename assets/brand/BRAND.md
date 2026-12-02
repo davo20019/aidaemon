@@ -13,8 +13,8 @@ then copied into `aidaemon/assets/brand/` by `scripts/sync-to-aidaemon.sh`.
 Do not edit the copies in `aidaemon` by hand.
 
 Dependencies: Python 3, Pillow, CairoSVG, fontTools with WOFF2 support, macOS
-`iconutil`. Input font: `clients/app/assets/fonts/Inter-600SemiBold.woff2` in the aidaemon repo
-(Inter Semibold; retain the repository's Inter OFL license when distributing it).
+`iconutil`. Input fonts: `fonts/Figtree[wght].ttf` (wordmark, from google/fonts,
+OFL) and, from the aidaemon repo, Inter and JetBrains Mono for the review sheets.
 Every file, the hero PNGs included, is generated from the vector geometry.
 The script writes only here. `validation.json` records output checks and hashes.
 
@@ -28,9 +28,10 @@ The script writes only here. `validation.json` records output checks and hashes.
 | Cradle | #45d2bf | #0b7a6e |
 | Dark border | #2a2c31 | — |
 
-Inter Semibold, −0.015 em tracking with font GPOS kerning (`a–e` adds 0.01 em).
-Uppercase **AID** (`AIDaemon`) keeps native Inter sans geometry unambiguous
-without extra serifs. All distributed logo lettering is SVG paths. Horizontal mark
+Wordmark: Figtree 600 with ss02 (capital I with serifs), −0.015 em tracking with
+the font's GPOS kerning (`a–e` adds 0.01 em). In plain sans faces capital I and
+lowercase l are one stroke, so AIDaemon would read AlDaemon; the serifed I fixes
+it. All distributed logo lettering is SVG paths. Horizontal mark
 painted height = 1.35× cap height, optically lowered 4 units.
 Stacked mark width is 39% of the wordmark width. Preview platform marks occupy
 62% of the tile, or 66% of Android/PWA safe-circle diameter; the preview guide
@@ -52,6 +53,22 @@ with every browser theme. Adaptive SVG uses the browser color-scheme preference.
 Android foreground and monochrome fit the 66/108 safe circle; maskable PWA fits
 80%. iOS, Android backgrounds and touch icons are opaque, unmasked squares.
 macOS alone uses an inset rounded tile. Do not use a macOS tile as an iOS master.
+
+## Type system
+
+From the fonts research (aidaemon-brand `reports/AIDaemon font system.md`,
+2026-12-02): one job per face, all SIL OFL 1.1 with no Reserved Font Name.
+
+| Job | Face | Notes |
+|---|---|---|
+| Wordmark, brand headings, social images | Figtree 600–700 | ss02 serifed I; 28 px and up only |
+| Website body (aidaemon.ai, docs, blog) | Inter, opsz 14 | cv05 tailed l, cv08 serifed I; tabular numbers in tables |
+| App UI text (desktop, web app, Kindle) | Inter | bundled; Kindle one weight heavier |
+| Mobile app body text | System (SF Pro, Roboto) | follows the user's text size |
+| Code, terminal, TUI | JetBrains Mono | ligatures off |
+
+Websites self-host the kit in `fonts/web/` (`web_fonts.py`): latin and latin-ext
+files per family, metric-matched fallbacks, about 64 KB on a first visit.
 
 ## Terminal
 

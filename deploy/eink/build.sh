@@ -64,9 +64,13 @@ for name, text in assets.items():
     (dist / hashed).write_text(text)
     html = html.replace(f'./{name}', f'./{hashed}')
 (dist / 'index.html').write_text(html)
+# Static Inter for e-ink (500 body, 700 bold; WOFF 1.0, from the brand
+# repo's app_fonts.py), served as is under fonts/.
+import shutil
+shutil.copytree(public / 'fonts', dist / 'fonts')
 
 origin = re.match(r'^(wss?://[^/]+)', bridge).group(1)
-policy = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
+policy = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; "
           f"connect-src {origin}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 (dist / '_headers').write_text(f"""/*
   Content-Security-Policy: {policy}
