@@ -43,6 +43,11 @@ use crate::{ActionJudge, AgentAction, AgentHost, HostAnswers, HostStarter, Verdi
 const INITIALIZE_ID: u64 = 1;
 const SESSION_NEW_ID: u64 = 2;
 const PROMPT_ID: u64 = 3;
+/// How long a refused `session/new` waits before it is asked once more.
+#[cfg(not(test))]
+const NEW_SESSION_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(test)]
+const NEW_SESSION_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1);
 const SET_MODEL_ID: u64 = 4;
 const SESSION_LOAD_ID: u64 = 5;
 
@@ -274,6 +279,10 @@ struct HostState {
     answers: HostAnswers,
     /// Its turn ended, and how: `Some(true)` with `end_turn`.
     completed: Option<bool>,
+    /// `session/new` was refused once and asked again: a refused start
+    /// did no work, so one more try is safe (Antigravity refused about
+    /// 0.5% of starts, 2026-11/12, and the next start worked).
+    new_session_retried: bool,
 }
 
 /// Starts an [`AcpHost`].
@@ -491,6 +500,16 @@ impl AcpHost {
         ]
     }
 
+    /// What `session/new` (and `session/load`, with the session's id) is
+    /// sent: the run's folder and the host's MCP servers.
+    fn new_session_params(&self) -> Value {
+        let mut params = json!({"mcpServers": acp_mcp_servers_json(&self.mcp_servers)});
+        if let Some(dir) = self.working_dir.as_deref() {
+            params["cwd"] = json!(dir);
+        }
+        params
+    }
+
     fn end(&self, completed: bool) -> String {
         let Ok(mut state) = self.state.lock() else {
             return String::new();
@@ -520,6 +539,27 @@ impl AcpHost {
                         self.resume.as_deref().unwrap_or_default()
                     );
                 }
+                Some(SESSION_NEW_ID) => {
+                    let retry = match self.state.lock() {
+                        Ok(mut state) if !state.new_session_retried => {
+                            state.new_session_retried = true;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if retry {
+                        tracing::info!(agent = %self.agent, reason = %text, "A coding agent refused to start a session; asking once more");
+                        tokio::time::sleep(NEW_SESSION_RETRY_DELAY).await;
+                        self.stdin
+                            .write(&request_line(
+                                SESSION_NEW_ID,
+                                "session/new",
+                                self.new_session_params(),
+                            ))
+                            .await;
+                        return Vec::new();
+                    }
+                }
                 _ => {}
             }
             return self.fail(text).await;
@@ -531,10 +571,7 @@ impl AcpHost {
                     .pointer("/agentCapabilities/loadSession")
                     .and_then(Value::as_bool)
                     == Some(true);
-                let mut params = json!({"mcpServers": acp_mcp_servers_json(&self.mcp_servers)});
-                if let Some(dir) = self.working_dir.as_deref() {
-                    params["cwd"] = json!(dir);
-                }
+                let mut params = self.new_session_params();
                 let Some(resume) = self.resume.as_deref() else {
                     if let Ok(mut state) = self.state.lock() {
                         state.loads_sessions = loads_sessions;
@@ -1293,6 +1330,40 @@ mod tests {
             "Synthetic Agent could not load its earlier session (synthetic-missing): Session not found: synthetic-missing"
         );
         assert!(sent.next_line().await.unwrap().is_none());
+    }
+
+    /// A refused `session/new` is asked once more (a refused start did no
+    /// work); a second refusal ends the run with its reason.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_session_start_is_asked_once_more() {
+        const REFUSED: &str = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"synthetic start failure"}}"#;
+        let (_child, host, mut sent) = hosted(None);
+        host.on_line(LOADS).await;
+        let first: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(first["method"], "session/new");
+        assert!(host.on_line(REFUSED).await.is_empty());
+        let again: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(again["method"], "session/new");
+        assert_eq!(again["params"], first["params"]);
+        let failed = host.on_line(REFUSED).await;
+        let failed: Value = serde_json::from_str(&failed[0]).unwrap();
+        assert_eq!(failed["type"], "error");
+        assert_eq!(failed["message"], "synthetic start failure");
+        assert!(sent.next_line().await.unwrap().is_none());
+
+        // Asked again, it opens: the task is sent as usual.
+        let (_child, host, mut sent) = hosted(None);
+        host.on_line(LOADS).await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/new
+        assert!(host.on_line(REFUSED).await.is_empty());
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/new again
+        host.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"synthetic-acp-9"}}"#)
+            .await;
+        let prompt: Value =
+            serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(prompt["method"], "session/prompt");
+        host.close().await;
     }
 
     #[cfg(unix)]
