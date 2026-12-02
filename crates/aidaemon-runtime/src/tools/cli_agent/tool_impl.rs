@@ -1144,6 +1144,28 @@ impl CliAgentTool {
                         .agent;
                 let in_agent_conversation = conversation_agent.is_some()
                     && conversation_agent.as_deref() == args.tool.as_deref();
+                // A follow-up goes on in its earlier run's folder; when that
+                // folder is gone (its worktree checked out into the checkout,
+                // or removed), it works in the conversation's project folder.
+                if in_agent_conversation
+                    && let Some(gone) = args
+                        .working_dir
+                        .clone()
+                        .filter(|dir| !std::path::Path::new(dir).exists())
+                    && let Some(root) = facts.project.as_ref().and_then(|p| p.root.as_ref())
+                {
+                    let root = root.display().to_string();
+                    info!(%session_id, %gone, folder = %root, "Coding agent conversation: its earlier folder is gone; it works in the project's folder");
+                    args.write_paths = args
+                        .write_paths
+                        .iter()
+                        .map(|p| super::conversation_worktree::rebase(p, &gone, &root))
+                        .collect();
+                    if args.write_paths.is_empty() && !read_only_run {
+                        args.write_paths = vec![root.clone()];
+                    }
+                    args.working_dir = Some(root);
+                }
                 let place = match args.working_dir.clone() {
                     Some(dir)
                         if in_agent_conversation && !read_only_run && thread_wait.is_none() =>
