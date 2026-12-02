@@ -1542,16 +1542,18 @@ fn notices(store: Store) -> View {
 fn header(store: Store, session: Option<String>) -> View {
     // A conversation in a project folder: its changes say whether it works
     // in its own worktree, which its line shows.
+    // Once per conversation shown: the read changes the client, which an
+    // effect reading the project would see and run again for.
     if session.is_some() {
-        effect(move || {
-            let in_folder = store
+        let in_folder = untracked(|| {
+            store
                 .current_project()
                 .and_then(|id| store.project(&id))
-                .is_some_and(|p| p.path.is_some());
-            if in_folder {
-                untracked(|| store.refresh_changes_if_stale());
-            }
+                .is_some_and(|p| p.path.is_some())
         });
+        if in_folder {
+            untracked(|| store.refresh_changes_if_stale());
+        }
     }
     let title = session.clone();
     let chat = session
@@ -2059,12 +2061,19 @@ fn code_start(store: Store) -> View {
 fn start_from(store: Store) -> View {
     // Read whenever the project shown changes, the remembered one included;
     // the conversation is sent with where it works, as last chosen here.
+    // Only when the project shown is another one: reading the branches
+    // changes the client, which the project lookup reads too.
+    let shown = std::cell::RefCell::new(None::<String>);
     effect(move || {
-        if let Some(project) = store.current_project() {
-            untracked(|| {
-                store.refresh_branches(&project);
-                store.set_new_worktree(store.new_worktree());
-            });
+        let project = store.current_project();
+        if project.is_some() && *shown.borrow() != project {
+            shown.replace(project.clone());
+            if let Some(project) = project {
+                untracked(|| {
+                    store.refresh_branches(&project);
+                    store.set_new_worktree(store.new_worktree());
+                });
+            }
         }
     });
     let branches = computed(move || {
