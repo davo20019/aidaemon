@@ -380,6 +380,37 @@ impl AppConfig {
         }
         find(&self.provider)
     }
+
+    /// The API key of the first SubQ (`api.subq.ai`) provider in the
+    /// provider chain, so one SubQ key serves both Savant and Snap.
+    pub fn subq_provider_api_key(&self) -> Option<String> {
+        fn find(provider: &ProviderConfig) -> Option<String> {
+            // The base URL's host: a machine format.
+            let is_subq = reqwest::Url::parse(provider.base_url.trim())
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+                .is_some_and(|host| host == "api.subq.ai");
+            if provider.kind == ProviderKind::OpenaiCompatible
+                && is_subq
+                && !provider.api_key.trim().is_empty()
+            {
+                return Some(provider.api_key.trim().to_string());
+            }
+            provider.fallbacks.iter().find_map(find)
+        }
+        find(&self.provider)
+    }
+
+    /// The key a decision backend with none of its own may use: that
+    /// service's own chat provider's key, never another service's.
+    pub fn decisions_provider_api_key(&self) -> Option<String> {
+        use aidaemon_runtime::settings::DecisionBackendKind;
+        match self.decisions.backend {
+            DecisionBackendKind::Gemini => self.gemini_provider_api_key(),
+            DecisionBackendKind::Subq => self.subq_provider_api_key(),
+            _ => None,
+        }
+    }
 }
 
 pub use aidaemon_runtime::authority::OwnerLevel;
@@ -3388,6 +3419,35 @@ primary = "grok-4"
 "#;
         let cfg: AppConfig = toml::from_str(toml).expect("parse app config");
         assert_eq!(cfg.provider.kind, ProviderKind::XaiNative);
+    }
+
+    #[test]
+    fn a_decision_backend_shares_only_its_own_services_provider_key() {
+        let toml = r#"
+[provider]
+kind = "openai_compatible"
+base_url = "https://api.subq.ai/v1"
+api_key = "synthetic-subq-key"
+
+[[provider.fallbacks]]
+kind = "google_genai"
+api_key = "synthetic-gemini-key"
+
+[decisions]
+backend = "subq"
+"#;
+        let mut cfg: AppConfig = toml::from_str(toml).expect("parse app config");
+        assert_eq!(
+            cfg.decisions_provider_api_key().as_deref(),
+            Some("synthetic-subq-key")
+        );
+        cfg.decisions.backend = aidaemon_runtime::settings::DecisionBackendKind::Gemini;
+        assert_eq!(
+            cfg.decisions_provider_api_key().as_deref(),
+            Some("synthetic-gemini-key")
+        );
+        cfg.decisions.backend = aidaemon_runtime::settings::DecisionBackendKind::Typesafe;
+        assert_eq!(cfg.decisions_provider_api_key(), None);
     }
 
     #[test]

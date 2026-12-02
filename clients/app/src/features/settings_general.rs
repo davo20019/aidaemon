@@ -967,7 +967,8 @@ fn backend_words(backend: &str) -> &'static str {
         }
         "subq" => {
             "SubQ's Snap decision model: typed answers with calibrated probabilities, billed \
-             for input only. What it decides on is sent to SubQ."
+             for input only. What it decides on is sent to SubQ. Empty key: your SubQ \
+             provider's key."
         }
         _ => "The assistant decides these itself, as it would without a decision model.",
     }
@@ -1058,6 +1059,8 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                     ui::status("Key in the keychain", Tone::Success)
                 } else if chosen == "gemini" {
                     ui::status("Uses your Google Gemini provider's key", Tone::Neutral)
+                } else if chosen == "subq" {
+                    ui::status("Uses your SubQ provider's key", Tone::Neutral)
                 } else {
                     ui::status("No key: it cannot answer", Tone::Danger)
                 };

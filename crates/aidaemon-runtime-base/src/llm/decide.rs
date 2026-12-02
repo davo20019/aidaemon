@@ -47,8 +47,9 @@ impl DecisionLayer {
         Self::from_config_with_key(config, None)
     }
 
-    /// Like `from_config`; `provider_key` is used for
-    /// the Gemini backend when `[decisions]` sets no key of its own.
+    /// Like `from_config`; `provider_key` is used for the Gemini or SubQ
+    /// backend when `[decisions]` sets no key of its own. The host passes
+    /// the key of that same service's chat provider, never another's.
     pub fn from_config_with_key(
         config: &DecisionsConfig,
         provider_key: Option<&str>,
@@ -75,16 +76,20 @@ impl DecisionLayer {
                 Backend::Decider(Arc::new(decider))
             }
             DecisionBackendKind::Typesafe | DecisionBackendKind::Subq => {
-                // Only `[decisions] api_key`: a provider's key is never sent
-                // to another service.
-                let key = config.api_key.trim();
-                if key.is_empty() {
+                // TypeSafe: only `[decisions] api_key`. SubQ may also use
+                // `provider_key`, which the host takes from a SubQ chat
+                // provider: the key goes back to the service that issued it.
+                let own = Some(config.api_key.trim()).filter(|key| !key.is_empty());
+                let shared = (config.backend == DecisionBackendKind::Subq)
+                    .then(|| provider_key.map(str::trim).filter(|key| !key.is_empty()))
+                    .flatten();
+                let Some(key) = own.or(shared) else {
                     tracing::warn!(
                         backend = ?config.backend,
                         "decisions backend has no api_key set; decision layer off"
                     );
                     return None;
-                }
+                };
                 let mut decider = if config.backend == DecisionBackendKind::Subq {
                     aidaemon_decisions::TypesafeDecider::subq(key)
                 } else {
@@ -737,6 +742,17 @@ mod tests {
         };
         assert!(DecisionLayer::from_config(&config).is_none());
         assert!(DecisionLayer::from_config(&Default::default()).is_none());
+    }
+
+    #[test]
+    fn a_subq_backend_reuses_the_subq_provider_key() {
+        let config = crate::settings::DecisionsConfig {
+            backend: crate::settings::DecisionBackendKind::Subq,
+            ..Default::default()
+        };
+        assert!(DecisionLayer::from_config_with_key(&config, Some("synthetic-key")).is_some());
+        assert!(DecisionLayer::from_config_with_key(&config, Some("  ")).is_none());
+        assert!(DecisionLayer::from_config(&config).is_none());
     }
 
     #[test]

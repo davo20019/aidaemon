@@ -30,7 +30,7 @@ pub(in crate::agent) async fn reload_provider(
             fallback_model,
             decisions: crate::llm_runtime::decide::DecisionLayer::from_config_with_key(
                 &config.decisions,
-                config.gemini_provider_api_key().as_deref(),
+                config.decisions_provider_api_key().as_deref(),
             ),
         })
         .await
