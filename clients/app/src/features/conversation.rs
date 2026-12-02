@@ -1540,6 +1540,19 @@ fn notices(store: Store) -> View {
 }
 
 fn header(store: Store, session: Option<String>) -> View {
+    // A conversation in a project folder: its changes say whether it works
+    // in its own worktree, which its line shows.
+    if session.is_some() {
+        effect(move || {
+            let in_folder = store
+                .current_project()
+                .and_then(|id| store.project(&id))
+                .is_some_and(|p| p.path.is_some());
+            if in_folder {
+                untracked(|| store.refresh_changes_if_stale());
+            }
+        });
+    }
     let title = session.clone();
     let chat = session
         .clone()
@@ -1649,6 +1662,23 @@ fn header(store: Store, session: Option<String>) -> View {
                                         .split_once(" · ")
                                         .map_or(place.clone(), |(_, rest)| rest.to_owned()),
                                     None => place,
+                                }
+                            });
+                            // Where it works, when that is its own worktree
+                            // (its Changes say so).
+                            let own = match store.changes() {
+                                crate::store::ChangesRead::Ready(changes) => {
+                                    changes.repos.iter().any(|repo| {
+                                        repo.worktree.as_ref().is_some_and(|of| !of.merged)
+                                    })
+                                }
+                                _ => false,
+                            };
+                            let project = project.map(|project| {
+                                if own {
+                                    format!("{project} · its own worktree")
+                                } else {
+                                    project
                                 }
                             });
                             match (place, project) {

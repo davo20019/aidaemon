@@ -296,7 +296,31 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
                     store.check_out_worktree(&out_root, &out_branch)
                 })
                 .disabled(move || !idle()),
-            ),
+            )
+            // When its checkout moved on (another branch merged first) or a
+            // merge conflicts: the agent brings the checkout's branch into its
+            // own and settles the conflicts, as merging one branch at a time
+            // asks.
+            .child({
+                let update_into = into.clone();
+                ui::btn(
+                    format!("Update from {into}"),
+                    Variant::Ghost,
+                    Size::Sm,
+                    move || {
+                        if let Some(session) = store.selected() {
+                            store.ask(
+                                &session,
+                                format!(
+                                    "Merge `{update_into}` into your branch, resolve any \
+                                     conflicts, run the checks, and commit the result."
+                                ),
+                            );
+                        }
+                    },
+                )
+                .disabled(move || !idle())
+            }),
     )
 }
 
