@@ -359,6 +359,13 @@ pub trait AgentHost: Send + Sync {
         false
     }
 
+    /// The error the agent's protocol answered with when it refused a
+    /// request the host made (ACP: an `error` reply, such as a session it
+    /// could not start), in the agent's own words: why its run failed.
+    fn protocol_error(&self) -> Option<String> {
+        None
+    }
+
     /// Whether this live host can accept mid-run notes while the agent works
     /// (for example Codex `turn/steer` or Claude Code `stream-json` user
     /// messages on stdin). `false` for agents whose protocol only takes a

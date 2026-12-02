@@ -422,6 +422,9 @@ pub(super) async fn watch_run(
             turn_completed: agent_host_for_task
                 .as_ref()
                 .is_some_and(|host| host.completed()),
+            protocol_error: agent_host_for_task
+                .as_ref()
+                .and_then(|host| host.protocol_error()),
             timed_out,
             expects_change,
             changed_something,

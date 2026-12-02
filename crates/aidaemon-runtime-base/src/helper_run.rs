@@ -239,6 +239,10 @@ pub struct ProgramEnd {
     /// Its agent's account was out of usage when the run failed, as the
     /// agent answered when asked: its name and when the usage resets.
     pub out_of_usage: Option<(String, Option<chrono::DateTime<chrono::Utc>>)>,
+    /// The error its agent's protocol answered with when it refused the
+    /// run (a session it could not start), in the agent's words: an error
+    /// exit with one failed for that reason, not for an exit status.
+    pub protocol_error: Option<String>,
 }
 
 /// How a CLI agent's run ended: an error exit failed, a stop by the runtime
@@ -277,6 +281,20 @@ pub fn program_phase(end: &ProgramEnd) -> (RunEnd, RunEvidence) {
     if end.stopped {
         return (
             RunEnd::Failed(RunFailure::Exited { code: None }),
+            RunEvidence::default(),
+        );
+    }
+    if end.exit_code != Some(0)
+        && !(end.turn_completed && end.exit_code.is_some())
+        && let Some(error) = end
+            .protocol_error
+            .as_deref()
+            .filter(|e| !e.trim().is_empty())
+    {
+        return (
+            RunEnd::Failed(RunFailure::Errored {
+                error: error.to_string(),
+            }),
             RunEvidence::default(),
         );
     }
@@ -552,6 +570,7 @@ mod tests {
             refused: Vec::new(),
             declined: Vec::new(),
             out_of_usage: None,
+            protocol_error: None,
         };
         let (end, _) = program_phase(&refused);
         assert!(matches!(
@@ -577,6 +596,18 @@ mod tests {
         };
         let (end, _) = program_phase(&errored);
         assert_eq!(end, RunEnd::Failed(RunFailure::Exited { code: Some(2) }));
+        // Its agent refused the run (a session it could not start): that
+        // reason, in its words, not the exit status.
+        let refused_start = ProgramEnd {
+            protocol_error: Some("Failed to start the synthetic conversation".into()),
+            ..errored.clone()
+        };
+        assert_eq!(
+            program_phase(&refused_start).0,
+            RunEnd::Failed(RunFailure::Errored {
+                error: "Failed to start the synthetic conversation".into()
+            })
+        );
         // Its turn ended finished (ACP's end_turn) before its program
         // exited with an error: judged by its work, as an exit 0's is.
         let finished_then_exited = ProgramEnd {

@@ -274,6 +274,8 @@ struct HostState {
     answers: HostAnswers,
     /// Its turn ended, and how: `Some(true)` with `end_turn`.
     completed: Option<bool>,
+    /// The error reply that ended the run (see `AgentHost::protocol_error`).
+    protocol_error: Option<String>,
 }
 
 /// Starts an [`AcpHost`].
@@ -452,6 +454,9 @@ impl AcpHost {
     /// agent exits.
     async fn fail(&self, text: String) -> Vec<String> {
         self.end(false);
+        if let Ok(mut state) = self.state.lock() {
+            state.protocol_error = Some(text.clone());
+        }
         self.stdin.close().await;
         vec![json!({"type": "error", "message": text}).to_string()]
     }
@@ -781,6 +786,13 @@ impl AgentHost for AcpHost {
 
     fn unfinished(&self) -> bool {
         !self.completed()
+    }
+
+    fn protocol_error(&self) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.protocol_error.clone())
     }
 
     fn completed(&self) -> bool {
@@ -1292,6 +1304,7 @@ mod tests {
             failed["message"],
             "Synthetic Agent could not load its earlier session (synthetic-missing): Session not found: synthetic-missing"
         );
+        assert_eq!(host.protocol_error().as_deref(), failed["message"].as_str());
         assert!(sent.next_line().await.unwrap().is_none());
     }
 
