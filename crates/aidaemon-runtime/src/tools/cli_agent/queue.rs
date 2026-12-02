@@ -9,8 +9,17 @@ use super::*;
 const FOLDER_POLL_FALLBACK: Duration = Duration::from_secs(5);
 
 /// What a run waiting for its folder reads on its row.
-fn waiting_for_folder(agent: &str) -> String {
-    format!("Waiting for {agent} to finish in this folder")
+/// What a run waiting for its folder shows: who holds it, and what that
+/// run was asked when it works for another conversation.
+fn waiting_for_folder(agent: &str, elsewhere: Option<&str>) -> String {
+    match elsewhere {
+        Some(task) => format!(
+            "Waiting for {agent} to finish in this folder: another conversation asked it \
+             \"{}\"",
+            task.trim()
+        ),
+        None => format!("Waiting for {agent} to finish in this folder"),
+    }
 }
 
 fn lock_folder_wait(on: &FolderWaitOn) -> std::sync::MutexGuard<'_, Option<String>> {
@@ -71,16 +80,19 @@ impl CliAgentTool {
             .collect();
         let display =
             move |tool: &str| names.get(tool).cloned().unwrap_or_else(|| tool.to_string());
-        let behind = folder_wait.as_ref().map(|wait| display(&wait.behind));
+        let behind = folder_wait.as_ref().map(|wait| display(&wait.behind.tool));
         *lock_folder_wait(&shared.folder_wait) = behind.clone();
         let initial_activity = if let Some(tw) = &thread_wait {
             format!("Waiting for {} to finish", tw.behind_agent)
         } else {
-            behind
-                .as_deref()
-                .map_or_else(|| WAITING_FOR_SLOT.to_string(), waiting_for_folder)
+            match (&behind, folder_wait.as_ref()) {
+                (Some(name), Some(wait)) => {
+                    waiting_for_folder(name, wait.behind.elsewhere.as_deref())
+                }
+                _ => WAITING_FOR_SLOT.to_string(),
+            }
         };
-        handles.runs.activity(&run_id, initial_activity);
+        handles.runs.activity(&run_id, initial_activity.clone());
         if let Some(ref tx) = call.status_tx {
             let _ = tx.try_send(StatusUpdate::ToolCancellable {
                 name: call.tool_name.clone(),
@@ -123,7 +135,9 @@ impl CliAgentTool {
         let dir = folder_wait.as_ref().map(|wait| wait.dir.clone());
         let thread_behind = thread_wait.as_ref().map(|tw| tw.behind_agent.clone());
         let waited_for_folder = folder_wait.is_some() || thread_wait.is_some();
-        let mut shown = behind.clone();
+        // The activity line last shown, so a waiter re-shows it only when
+        // the holder changes.
+        let mut shown = behind.is_some().then_some(initial_activity);
         let limiter = self.concurrency_limiter.clone();
         let running = self.running.clone();
         let claims = self.working_dir_claims.clone();
@@ -225,7 +239,7 @@ impl CliAgentTool {
                         dir,
                         writes: prep.write_scope.clone(),
                         prompt_summary: call.short_summary.clone(),
-                        behind: tw.behind_agent.clone(),
+                        behind: FolderHolder::here(tw.behind_agent.clone()),
                     });
                 }
             }
@@ -270,14 +284,14 @@ impl CliAgentTool {
                             break;
                         }
                         FolderTurn::Waits(Some(holder)) => {
-                            let holder = display(&holder);
-                            if shown.as_deref() != Some(holder.as_str()) {
-                                handles.runs.activity(
-                                    &cli_run_id(&call.task_id),
-                                    waiting_for_folder(&holder),
-                                );
-                                *lock_folder_wait(&shared.folder_wait) = Some(holder.clone());
-                                shown = Some(holder);
+                            let name = display(&holder.tool);
+                            let activity = waiting_for_folder(&name, holder.elsewhere.as_deref());
+                            if shown.as_deref() != Some(activity.as_str()) {
+                                handles
+                                    .runs
+                                    .activity(&cli_run_id(&call.task_id), activity.clone());
+                                *lock_folder_wait(&shared.folder_wait) = Some(name);
+                                shown = Some(activity);
                             }
                         }
                         FolderTurn::Waits(None) => {}
@@ -352,7 +366,26 @@ impl CliAgentTool {
             };
             info!(task_id = %call.task_id, tool = %call.tool_name, "A queued CLI agent got a free slot");
             handles.runs.clear_activity(&cli_run_id(&call.task_id));
-            super::run::adopt_conversation_tree(&mut call, &prep);
+            if super::run::adopt_conversation_tree(&mut call, &prep)
+                == peers::Adoption::LeadTookMessage
+            {
+                end_unstarted(
+                    &handles,
+                    &call,
+                    &shared,
+                    claim_dir_for_cleanup.as_deref(),
+                    crate::run_state::RunEnd::Succeeded,
+                    &format!(
+                        "{} read this message while it was still working and answered it in \
+                         that run, so it did not run again.",
+                        call.tool_name
+                    ),
+                    false,
+                    prep.max_output,
+                )
+                .await;
+                return;
+            }
             let started = match handles.start_process(&call, &mut prep, &shared).await {
                 Ok(started) => started,
                 Err(error) => {
@@ -704,8 +737,9 @@ async fn end_unstarted(
         BUFFER_CAP,
     );
     forget_background(&handles.state, call).await;
+    let success = matches!(phase, crate::run_state::RunEnd::Succeeded);
     let _ = shared.verdict.set(RunVerdict {
-        success: false,
+        success,
         text: report.to_string(),
     });
     // Finished before its chat hears of it, as a run that ran is.
@@ -719,7 +753,7 @@ async fn end_unstarted(
         EndDelivery {
             phase: &phase,
             evidence: &evidence,
-            success: false,
+            success,
             report,
             persisted_output: report,
             left: &left_running::LeftRunning::default(),
@@ -730,4 +764,22 @@ async fn end_unstarted(
     )
     .await;
     settle_run(handles, call, shared, phase, evidence);
+}
+
+#[cfg(test)]
+mod waiting_text_tests {
+    use super::waiting_for_folder;
+
+    #[test]
+    fn a_holder_in_another_conversation_says_what_it_was_asked() {
+        assert_eq!(
+            waiting_for_folder("Codex", None),
+            "Waiting for Codex to finish in this folder"
+        );
+        assert_eq!(
+            waiting_for_folder("Codex", Some("Render the launch video ")),
+            "Waiting for Codex to finish in this folder: another conversation asked it \
+             \"Render the launch video\""
+        );
+    }
 }

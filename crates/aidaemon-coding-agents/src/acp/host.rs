@@ -726,15 +726,21 @@ impl AcpHost {
         if let Ok(mut state) = self.state.lock() {
             match verdict {
                 Verdict::Allow => {}
-                Verdict::Declined { .. } => state.answers.declined.push(label),
-                _ => state.answers.refused.push(label),
+                Verdict::Declined { .. } => state.answers.declined.push(label.clone()),
+                _ => state.answers.refused.push(label.clone()),
             }
         }
-        tracing::info!(
-            request = %method,
-            allowed = verdict.is_allowed(),
-            "Answered a coding agent's permission prompt"
-        );
+        // An agent asks before every action, so an allowed answer is routine
+        // (hundreds a run); a refusal is what's worth reading.
+        if verdict.is_allowed() {
+            tracing::debug!(request = %method, "Allowed a coding agent's permission prompt");
+        } else {
+            tracing::info!(
+                request = %method,
+                %label,
+                "Refused a coding agent's permission prompt"
+            );
+        }
         self.stdin
             .write(&reply_line(id, outcome(&options, verdict.is_allowed())))
             .await;

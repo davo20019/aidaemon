@@ -762,6 +762,15 @@ impl PeerTree {
         Ok(entry)
     }
 
+    /// The sequence number of the last owner message the root was shown
+    /// ([`Self::take_owner_messages`]); 0 when none.
+    pub fn owner_seen(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .owner_seen
+    }
+
     /// The owner's messages to the root it has not been shown yet, marked
     /// shown.
     pub fn take_owner_messages(&self) -> Vec<BoardMessage> {
@@ -2255,6 +2264,7 @@ mod tests {
         assert!(tree.take_owner_messages().is_empty());
         tree.post_owner_message("Also read design.md").unwrap();
         let shown = tree.take_owner_messages();
+        assert_eq!(tree.owner_seen(), shown.last().map_or(0, |m| m.seq));
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].body, "Also read design.md");
         assert!(!shown[0].untrusted);

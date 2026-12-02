@@ -930,6 +930,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_provider_known_to_be_out_is_skipped_while_another_answers() {
+        // The primary's account cannot pay; its guard remembers that after
+        // the first refusal. Later calls go straight to the failover and
+        // record no refused attempt.
+        let refused = provider_failing_with(sdk::ProviderError::Billing {
+            message: "credit balance too low".to_string(),
+            affordable_tokens: None,
+        });
+        let (counting, primary_calls) = {
+            struct Counting(ModelBackend, Arc<std::sync::atomic::AtomicUsize>);
+            #[async_trait::async_trait]
+            impl sdk::Provider for Counting {
+                fn name(&self) -> &str {
+                    "counting"
+                }
+                async fn complete(
+                    &self,
+                    request: &sdk::ModelRequest,
+                ) -> Result<sdk::ModelResponse, sdk::ProviderError> {
+                    self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.0.complete(request).await
+                }
+            }
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            (
+                Arc::new(Counting(refused, calls.clone())) as ModelBackend,
+                calls,
+            )
+        };
+        let guarded: ModelBackend = Arc::new(aidaemon_core::QuotaGuard::from_arc(counting));
+        let (gateway, events) =
+            gateway_with_targets(vec![guarded, provider_answering("fine")]).await;
+        let messages = user("hello");
+        let options = Default::default();
+        let ask = || {
+            gateway.ask(
+                SideCall::BackgroundInterpretation,
+                &messages,
+                &options,
+                None,
+            )
+        };
+        assert_eq!(ask().await.unwrap().text, "fine");
+        let refusals_after_first = failed_calls(&events, "background_interpretation").await;
+        assert_eq!(ask().await.unwrap().text, "fine");
+        assert_eq!(ask().await.unwrap().text, "fine");
+        assert_eq!(
+            primary_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the refused account is asked once"
+        );
+        assert_eq!(
+            failed_calls(&events, "background_interpretation").await,
+            refusals_after_first,
+            "a known refusal is not tried or recorded again"
+        );
+    }
+
+    #[tokio::test]
     async fn a_hanging_provider_ends_at_the_total_deadline() {
         // Two failover targets, both hang forever.
         let (gateway, events) =

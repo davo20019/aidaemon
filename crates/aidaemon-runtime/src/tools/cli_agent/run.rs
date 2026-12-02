@@ -189,18 +189,19 @@ impl PreparedRun {
 
 /// A lead run about to start: onto its conversation's tree when it was
 /// queued behind that tree's lead ([`peers::ActivePeerBinding::adopt_conversation_tree`]).
-pub(super) fn adopt_conversation_tree(call: &mut RunCall, prep: &PreparedRun) {
+/// What it did ([`peers::Adoption`]).
+pub(super) fn adopt_conversation_tree(call: &mut RunCall, prep: &PreparedRun) -> peers::Adoption {
     let Some(binding) = call.peer_binding.as_mut() else {
-        return;
+        return peers::Adoption::Stayed;
     };
     let Some(scoped) = prep
         .mcp_guard
         .as_ref()
         .and_then(|guard| guard.downcast_ref::<aidaemon_mcp::ScopedEndpoint>())
     else {
-        return;
+        return peers::Adoption::Stayed;
     };
-    binding.adopt_conversation_tree(scoped);
+    binding.adopt_conversation_tree(scoped)
 }
 
 impl PreparedRun {
@@ -630,11 +631,15 @@ impl CliAgentTool {
             self.peer_coord.get()
             && self.backend.kind() == aidaemon_tools::backend::BackendKind::Local
         {
+            // Only agents that can work are named to the lead.
             let available: Vec<String> = self
                 .tool_names
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+                .iter()
+                .filter(|name| crate::tools::agent_mode::readiness_of(name).is_usable())
+                .cloned()
+                .collect();
             // The lead's own mode: no peer it starts runs above it.
             let lead_mode = self
                 .tools

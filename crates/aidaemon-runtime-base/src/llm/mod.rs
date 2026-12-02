@@ -237,15 +237,32 @@ impl LlmRuntimeSnapshot {
                 .into_iter()
                 .filter(|model| model != first_model),
         );
-        let mut steps: Vec<FailoverStep> = primary_models
+        let mut candidates: Vec<(ModelBackend, String)> = primary_models
             .into_iter()
-            .map(|model| FailoverStep::from_arc(wrap(self.provider.clone())).model(model))
+            .map(|model| (self.provider.clone(), model))
             .collect();
         for target in &self.failover_targets {
             for model in target.models_cheap_first() {
-                steps.push(FailoverStep::from_arc(wrap(target.provider())).model(model));
+                candidates.push((target.provider(), model));
             }
         }
+        // Models whose account is known to be out (no credit, a used-up
+        // quota, a rejected key: `QuotaGuard`) are left out while another
+        // can answer, so a background call neither tries nor records a
+        // refusal it already knows. When all are out, all are kept and the
+        // call fails at once with the reason.
+        let now = std::time::SystemTime::now();
+        let (out, available): (Vec<_>, Vec<_>) =
+            candidates.into_iter().partition(|(provider, model)| {
+                provider
+                    .unavailable_until(model)
+                    .is_some_and(|until| until > now)
+            });
+        let chosen = if available.is_empty() { out } else { available };
+        let steps: Vec<FailoverStep> = chosen
+            .into_iter()
+            .map(|(provider, model)| FailoverStep::from_arc(wrap(provider)).model(model))
+            .collect();
         aidaemon_core::Failover::new(steps)
     }
 

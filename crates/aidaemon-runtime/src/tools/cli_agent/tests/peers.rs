@@ -471,6 +471,13 @@ async fn a_peer_shares_files_into_the_recipients_folder() {
     tool.enable_peer_file_delivery(inbox.path());
     let lead_str = lead_dir.to_string_lossy().into_owned();
     let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    // A file outside every folder the run may read, made before it started.
+    let home = dirs::home_dir().unwrap();
+    let outside = tempfile::Builder::new()
+        .prefix("aidaemon-share-test")
+        .tempfile_in(&home)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
     let session = coord.start_root_tree(
         "bash-agent",
         "Lead",
@@ -549,12 +556,8 @@ async fn a_peer_shares_files_into_the_recipients_folder() {
         .await
         .unwrap_err();
     assert!(unknown.contains("unknown peer"), "{unknown}");
-    // Neither the tree's folders, the inbox nor a temp folder.
-    let home = dirs::home_dir().unwrap();
-    let outside = tempfile::Builder::new()
-        .prefix("aidaemon-share-test")
-        .tempfile_in(&home)
-        .unwrap();
+    // Neither the tree's folders, the inbox nor a temp folder, and made
+    // before the run started.
     let refused = session
         .launcher
         .share_files(
@@ -669,12 +672,18 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
     };
     // Still running at start: it stays on its own tree.
     let mut early = binding.clone();
-    assert!(!early.adopt_conversation_tree(&queued.scoped));
+    assert_eq!(
+        early.adopt_conversation_tree(&queued.scoped),
+        peer_mod::Adoption::Stayed
+    );
     assert_eq!(early.tree.id(), queued.tree.id());
     // Once the first run ended, starting takes the conversation's tree,
     // and the endpoint the agent was given reaches it.
     end(&first.tree);
-    assert!(binding.adopt_conversation_tree(&queued.scoped));
+    assert_eq!(
+        binding.adopt_conversation_tree(&queued.scoped),
+        peer_mod::Adoption::Moved
+    );
     assert_eq!(binding.tree.id(), first.tree.id());
     assert_eq!(
         binding.tree.peer("peer-root").unwrap().run_id.as_deref(),
@@ -685,7 +694,7 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         "HERON note"
     );
     assert!(
-        !binding.adopt_conversation_tree(&queued.scoped),
+        binding.adopt_conversation_tree(&queued.scoped) == peer_mod::Adoption::Stayed,
         "only once"
     );
     end(&binding.tree);
@@ -770,7 +779,10 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         conversation: None,
     };
     end(&in_a.tree);
-    assert!(!elsewhere_binding.adopt_conversation_tree(&elsewhere.scoped));
+    assert_eq!(
+        elsewhere_binding.adopt_conversation_tree(&elsewhere.scoped),
+        peer_mod::Adoption::Stayed
+    );
     end(&elsewhere.tree);
     let next = coord.start_root_tree(
         "bash-agent",
@@ -835,7 +847,10 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
             resumable: None,
         },
     );
-    assert!(follow_binding.adopt_conversation_tree(&follow.scoped));
+    assert_eq!(
+        follow_binding.adopt_conversation_tree(&follow.scoped),
+        peer_mod::Adoption::Moved
+    );
     ending_binding.cleanup_children("run-7").await;
     let root_now = follow_binding.tree.peer("peer-root").unwrap();
     assert_eq!(
@@ -1118,4 +1133,147 @@ async fn peers_of_a_direct_agent_lead_writing_one_file_never_escalate() {
         )),
         "{entries:?}"
     );
+}
+
+/// The owner wrote to a running lead: the message reached it, and a run
+/// was queued behind it in case it did not. When the lead was shown the
+/// message and finished, the queued run is not needed; when it failed, or
+/// never saw the message, the queued run goes on.
+#[tokio::test]
+async fn a_lead_that_took_the_owners_message_makes_its_queued_run_unneeded() {
+    use aidaemon_coding_agents::peer::{PeerState, PeerUpdate};
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits("echo", vec![], PeerLimits::default())
+        .await
+        .unwrap();
+    let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    let root = |session: &str, owner_message: Option<&str>| peer_mod::PeerRootContext {
+        lead_mode: Some(aidaemon_coding_agents::PermissionMode::FullAccess),
+        session_id: session.into(),
+        grant_session: session.into(),
+        working_dir: Some("/w/a".into()),
+        read_paths: vec!["/w/a".into()],
+        write_paths: Vec::new(),
+        enforce_native_access: false,
+        project: None,
+        detached_judge: None,
+        spawn_family: None,
+        status_tx: None,
+        may_send_files: false,
+        lead_task: owner_message.map(str::to_string),
+        owner_watches: owner_message.is_some(),
+    };
+    let continuity = |session: &str, run: &str| {
+        Some(peer_mod::TreeContinuity {
+            lead: peer_mod::ConversationLead {
+                session_id: session.into(),
+                agent: "bash-agent".into(),
+            },
+            fresh: false,
+            run_id: run.into(),
+        })
+    };
+    let end = |tree: &aidaemon_coding_agents::peer::PeerTree, state: PeerState| {
+        tree.update_peer(
+            "peer-root",
+            PeerUpdate {
+                state,
+                run_id: None,
+                working_dir: None,
+                branch: None,
+                output: None,
+                resumable: None,
+            },
+        );
+    };
+    let start = |session: &str, owner_message: Option<&str>, run: &str| {
+        coord.start_root_tree(
+            "bash-agent",
+            "Lead",
+            root(session, owner_message),
+            &[],
+            continuity(session, run),
+        )
+    };
+    let binding = |session: &peer_mod::RootPeerSession| peer_mod::ActivePeerBinding {
+        tree: session.tree.clone(),
+        peer_id: "peer-root".into(),
+        permit_slots: session.permit_slots.clone(),
+        is_root: true,
+        launcher: Some(session.launcher.clone()),
+        branch: None,
+        rebind: session.rebind.clone(),
+        conversation: None,
+    };
+
+    // Shown and finished: not needed.
+    let lead = start("app:synthetic-took", None, "run-1");
+    let follow = start("app:synthetic-took", Some("Also check the README"), "run-2");
+    assert_eq!(lead.tree.take_owner_messages().len(), 1);
+    end(&lead.tree, PeerState::Completed);
+    assert_eq!(
+        binding(&follow).adopt_conversation_tree(&follow.scoped),
+        peer_mod::Adoption::LeadTookMessage
+    );
+
+    // Shown, but the lead failed: the queued run goes on.
+    let lead = start("app:synthetic-failed", None, "run-1");
+    let follow = start(
+        "app:synthetic-failed",
+        Some("Also check the README"),
+        "run-2",
+    );
+    assert_eq!(lead.tree.take_owner_messages().len(), 1);
+    end(&lead.tree, PeerState::Failed);
+    assert_eq!(
+        binding(&follow).adopt_conversation_tree(&follow.scoped),
+        peer_mod::Adoption::Moved
+    );
+
+    // Never shown: the queued run goes on.
+    let lead = start("app:synthetic-unseen", None, "run-1");
+    let follow = start(
+        "app:synthetic-unseen",
+        Some("Also check the README"),
+        "run-2",
+    );
+    end(&lead.tree, PeerState::Completed);
+    assert_eq!(
+        binding(&follow).adopt_conversation_tree(&follow.scoped),
+        peer_mod::Adoption::Moved
+    );
+}
+
+/// A file a run made outside its folders (an agent's own scratch space) may
+/// be sent: it was created after the run started. One that already existed
+/// is not, even next to it, and the root admits only that one file.
+#[test]
+fn only_files_created_since_the_run_started_count_as_its_own() {
+    let scratch = tempfile::tempdir().unwrap();
+    let old = scratch.path().join("old.txt");
+    std::fs::write(&old, "before").unwrap();
+    let before_new = std::time::SystemTime::now();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let made = scratch.path().join("shot.png");
+    std::fs::write(&made, "png").unwrap();
+    let paths = |names: &[&str]| -> Vec<String> {
+        names
+            .iter()
+            .map(|name| scratch.path().join(name).to_string_lossy().into_owned())
+            .collect()
+    };
+
+    let roots = peer_mod::created_since(&paths(&["shot.png", "old.txt"]), None, before_new);
+    assert_eq!(roots, vec![dunce::canonicalize(&made).unwrap()]);
+    // Relative to the caller's folder; a missing file is no root.
+    let relative = peer_mod::created_since(
+        &["shot.png".to_string(), "gone.png".to_string()],
+        Some(scratch.path()),
+        before_new,
+    );
+    assert_eq!(relative, vec![dunce::canonicalize(&made).unwrap()]);
+    // Made before the run started: not the run's.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    assert!(peer_mod::created_since(&paths(&["shot.png"]), None, later).is_empty());
 }

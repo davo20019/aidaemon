@@ -581,7 +581,7 @@ async fn folder_waiter_blocks_subfolder_waiter_but_allows_disjoint_write_paths()
         dir: "/w/synthetic/src".to_string(),
         writes: WriteScope::Whole,
         prompt_summary: "sub".to_string(),
-        behind: "bash-agent".to_string(),
+        behind: FolderHolder::here("bash-agent"),
     };
     assert!(
         matches!(
@@ -618,7 +618,7 @@ async fn folder_waiter_blocks_subfolder_waiter_but_allows_disjoint_write_paths()
         dir: "/w/synthetic".to_string(),
         writes: WriteScope::Paths(vec!["/w/synthetic/b.md".to_string()]),
         prompt_summary: "disjoint".to_string(),
-        behind: "bash-agent".to_string(),
+        behind: FolderHolder::here("bash-agent"),
     };
     let turn = try_take_folder(
         &tool.running,

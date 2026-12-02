@@ -157,9 +157,47 @@ pub(super) struct FolderWait {
     pub(super) dir: String,
     pub(super) writes: WriteScope,
     pub(super) prompt_summary: String,
-    /// The tool name of the run that holds the folder, from the conflicting
-    /// claim.
-    pub(super) behind: String,
+    /// The run that holds the folder, from the conflicting claim.
+    pub(super) behind: FolderHolder,
+}
+
+/// The run that holds a folder another waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FolderHolder {
+    /// Its tool name.
+    pub(super) tool: String,
+    /// What it was asked, when it works for another conversation than the
+    /// waiter's: the owner sees why their run waits.
+    pub(super) elsewhere: Option<String>,
+}
+
+impl FolderHolder {
+    /// A holder in the waiter's own conversation (or not known).
+    pub(super) fn here(tool: impl Into<String>) -> Self {
+        Self {
+            tool: tool.into(),
+            elsewhere: None,
+        }
+    }
+
+    /// The holder of `claim`, as seen by a waiter working for `session_id`.
+    pub(super) fn of(
+        running: &HashMap<String, RunningCliAgent>,
+        claim: &WorkingDirClaim,
+        session_id: Option<&str>,
+    ) -> Self {
+        let holder_session = running
+            .get(&claim.task_id)
+            .map(|agent| agent.session_id.as_str());
+        let elsewhere = match (holder_session, session_id) {
+            (Some(theirs), Some(mine)) if theirs != mine => Some(claim.prompt_summary.clone()),
+            _ => None,
+        };
+        Self {
+            tool: claim.tool_name.clone(),
+            elsewhere,
+        }
+    }
 }
 
 /// What a folder waiter found when it looked again.
@@ -167,9 +205,9 @@ pub(super) enum FolderTurn {
     /// It holds its claim now, released on drop until its run is tracked
     /// as started.
     Taken(WorkingDirClaimGuard),
-    /// Still held by a run of this tool (`Some`), or an earlier waiter on
-    /// the same folder goes first (`None`).
-    Waits(Option<String>),
+    /// Still held by a run (`Some`), or an earlier waiter on the same
+    /// folder goes first (`None`).
+    Waits(Option<FolderHolder>),
 }
 
 /// Take `wait`'s claim for `task_id` if no live claim on its folder would
@@ -192,6 +230,7 @@ pub(super) async fn try_take_folder(
             .is_some_and(|agent| agent.finished.load(Ordering::Acquire))
     };
     let mine = running.get(task_id).map(|agent| agent.accepted_at);
+    let my_session = running.get(task_id).map(|agent| agent.session_id.as_str());
     let earlier_waiter = mine.is_some_and(|accepted| {
         running.iter().any(|(id, agent)| {
             id != task_id
@@ -211,7 +250,7 @@ pub(super) async fn try_take_folder(
     let blocker = conflicting(&claims, &wait.dir, &wait.writes, |id| {
         id == task_id || finished(id)
     })
-    .map(|(_, claim)| claim.tool_name.clone());
+    .map(|(_, claim)| FolderHolder::of(&running, claim, my_session));
     if let Some(blocker) = blocker {
         return FolderTurn::Waits(Some(blocker));
     }

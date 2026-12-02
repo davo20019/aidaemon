@@ -215,6 +215,7 @@ impl PeerCoordinator {
                         fresh: false,
                         run_id: c.run_id.clone(),
                     },
+                    owner_post_seq: std::sync::OnceLock::new(),
                 })
             });
         if let Some(continuity) = continuity {
@@ -237,11 +238,16 @@ impl PeerCoordinator {
                     && let Some(running) = kept.get(&continuity.lead)
                 {
                     match running.post_owner_message(message) {
-                        Ok(posted) => info!(
-                            tree_id = %running.id(),
-                            seq = posted.seq,
-                            "The owner's message reached its conversation's running lead"
-                        ),
+                        Ok(posted) => {
+                            if let Some(rebind) = rebind.as_ref() {
+                                let _ = rebind.owner_post_seq.set(posted.seq);
+                            }
+                            info!(
+                                tree_id = %running.id(),
+                                seq = posted.seq,
+                                "The owner's message reached its conversation's running lead"
+                            )
+                        }
                         Err(why) => {
                             warn!(%why, "The owner's message could not reach the running lead")
                         }
@@ -419,6 +425,7 @@ impl PeerCoordinator {
             worktrees: StdMutex::new(Vec::new()),
             files_sent: AtomicUsize::new(0),
             sent_files: StdMutex::new(Vec::new()),
+            started: std::time::SystemTime::now(),
         });
         let handler: Arc<dyn McpToolHandler> = PeerMcpHandler::new(
             tree.clone(),
@@ -437,6 +444,21 @@ pub(super) struct RootRebind {
     coord: Arc<PeerCoordinator>,
     root_ctx: PeerRootContext,
     continuity: TreeContinuity,
+    /// The owner's message, as posted to the running lead while this run
+    /// waited: its board sequence number.
+    owner_post_seq: std::sync::OnceLock<u64>,
+}
+
+/// What a queued lead run does as it starts ([`ActivePeerBinding::adopt_conversation_tree`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Adoption {
+    /// It continues its conversation's tree.
+    Moved,
+    /// It runs on its own tree.
+    Stayed,
+    /// The lead it waited behind was shown the owner's message while it
+    /// worked and finished: that run answered it, so this one need not run.
+    LeadTookMessage,
 }
 
 /// Authority and routing context captured from a root CLI run and inherited
@@ -530,12 +552,12 @@ impl ActivePeerBinding {
     /// (it was queued behind it) and that tree can now go on. `scoped` is
     /// the endpoint the run's agent connects with: it now reaches the
     /// conversation's tree. Whether it moved.
-    pub(super) fn adopt_conversation_tree(&mut self, scoped: &ScopedEndpoint) -> bool {
+    pub(super) fn adopt_conversation_tree(&mut self, scoped: &ScopedEndpoint) -> Adoption {
         let Some(plan) = self.rebind.take() else {
-            return false;
+            return Adoption::Stayed;
         };
         if !self.is_root || self.tree.acted() {
-            return false;
+            return Adoption::Stayed;
         }
         let kept = plan
             .coord
@@ -545,8 +567,23 @@ impl ActivePeerBinding {
             .get(&plan.continuity.lead)
             .cloned();
         let Some(kept) = kept.filter(|kept| !Arc::ptr_eq(kept, &self.tree)) else {
-            return false;
+            return Adoption::Stayed;
         };
+        // The lead was shown the owner's message mid-run (a coordination
+        // result carried it) and then finished: its answer covers it. A
+        // lead that failed or stopped did not, so this run goes on.
+        let lead_completed = kept
+            .peer("peer-root")
+            .is_some_and(|root| root.state == aidaemon_coding_agents::peer::PeerState::Completed);
+        if lead_completed
+            && plan
+                .owner_post_seq
+                .get()
+                .is_some_and(|seq| kept.owner_seen() >= *seq)
+        {
+            info!(tree_id = %kept.id(), "The running lead took the owner's message; its queued run is not needed");
+            return Adoption::LeadTookMessage;
+        }
         let same_folder = kept
             .peer("peer-root")
             .is_some_and(|root| root.working_dir == plan.root_ctx.working_dir);
@@ -567,7 +604,7 @@ impl ActivePeerBinding {
                     self.tree.clone(),
                 );
             }
-            return false;
+            return Adoption::Stayed;
         }
         let (launcher, handler, permit_slots) = plan.coord.lead_on(&kept, plan.root_ctx.clone());
         scoped.rebind(handler);
@@ -586,7 +623,7 @@ impl ActivePeerBinding {
         self.tree = kept;
         self.launcher = Some(launcher);
         self.permit_slots = permit_slots;
-        true
+        Adoption::Moved
     }
 
     /// The tree's record for a lead run's result (every peer and board
@@ -728,6 +765,33 @@ async fn folder_in_use(tool: &CliAgentTool, folder: &str) -> bool {
     })
 }
 
+/// Those of `paths` (relative ones under `cwd`), as canonical files, that
+/// were created at or after `since`: each is a root that admits only itself, what a run made outside its folders, an
+/// agent's own scratch space (`agy`'s session folder, a temp file). Matched by
+/// creation time, so a long-lived file a run only changed (shell history, a
+/// browser profile) is not one; a system that does not record creation times
+/// matches none. Secrets are refused later wherever they are.
+pub(super) fn created_since(
+    paths: &[String],
+    cwd: Option<&Path>,
+    since: std::time::SystemTime,
+) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|requested| {
+            let expanded = PathBuf::from(shellexpand::tilde(requested.trim()).as_ref());
+            let path = match (expanded.is_absolute(), cwd) {
+                (false, Some(dir)) => dir.join(expanded),
+                _ => expanded,
+            };
+            let canonical = dunce::canonicalize(&path).ok()?;
+            let metadata = std::fs::metadata(&canonical).ok()?;
+            let created = metadata.created().ok()?;
+            (metadata.is_file() && created >= since).then_some(canonical)
+        })
+        .collect()
+}
+
 /// Host [`PeerLauncher`] implementation bridging [`PeerMcpHandler`] directly
 /// onto [`CliAgentTool`].
 pub(super) struct RuntimePeerLauncher {
@@ -741,6 +805,8 @@ pub(super) struct RuntimePeerLauncher {
     files_sent: AtomicUsize,
     /// Each file sent: the peer, the file's name and its caption.
     sent_files: StdMutex<Vec<(String, String, String)>>,
+    /// When the lead run began: files created since are the run's own.
+    started: std::time::SystemTime,
 }
 
 impl RuntimePeerLauncher {
@@ -795,6 +861,13 @@ impl RuntimePeerLauncher {
             .peer(peer_id)
             .and_then(|peer| peer.working_dir)
             .or_else(|| self.root.working_dir.clone())
+    }
+
+    /// Those of `paths` created since this lead run started ([`created_since`]): files the run made, wherever its agents
+    /// keep their scratch files, may be sent or shared like its own.
+    fn made_by_run_roots(&self, caller_peer_id: &str, paths: &[String]) -> Vec<PathBuf> {
+        let cwd = self.peer_dir(caller_peer_id).map(PathBuf::from);
+        created_since(paths, cwd.as_deref(), self.started)
     }
 
     /// What this tree's runs may read: the root run's folders and its
@@ -882,6 +955,7 @@ impl RuntimePeerLauncher {
         recipients: Vec<shared_files::Recipient>,
     ) -> Result<String, String> {
         let mut roots = self.run_roots();
+        roots.extend(self.made_by_run_roots(caller_peer_id, paths));
         if let Some(inbox) = self
             .upgrade_tool()?
             .peer_coord
@@ -912,8 +986,11 @@ impl PeerLauncher for RuntimePeerLauncher {
         };
         let entries: Vec<(String, String)> = {
             let map = tool.tools.read().unwrap_or_else(|e| e.into_inner());
+            // An agent that said it cannot work (a dropped plan, a signed-out
+            // account) is not offered: a lead would only be refused.
             let mut list: Vec<(String, String)> = map
                 .iter()
+                .filter(|(name, _)| crate::tools::agent_mode::readiness_of(name).is_usable())
                 .map(|(name, entry)| (name.clone(), entry.description.clone()))
                 .collect();
             list.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1380,7 +1457,8 @@ impl PeerLauncher for RuntimePeerLauncher {
         // What the run may read: its folders and its peers' worktrees. A file
         // elsewhere in a temp folder is staged through the inbox; anything
         // else, and secrets anywhere, is refused (`prepare_delivery`).
-        let roots = self.run_roots();
+        let mut roots = self.run_roots();
+        roots.extend(self.made_by_run_roots(caller_peer_id, std::slice::from_ref(&requested)));
         let cwd = caller_dir.map(PathBuf::from).unwrap_or_default();
         use aidaemon_tools::file_delivery::{DeliveryError, prepare_delivery};
         let ready = prepare_delivery(&requested, &cwd, &inbox, &roots).map_err(|error| match error {

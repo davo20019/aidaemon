@@ -369,7 +369,10 @@ impl CliAgentTool {
                             .is_some_and(|agent| agent.finished.load(Ordering::Acquire))
                 };
                 let conflict = conflicting(&claims, dir, &writes, gone).map(|(held_dir, claim)| {
-                    (conflict_message(held_dir, claim), claim.tool_name.clone())
+                    (
+                        conflict_message(held_dir, claim),
+                        FolderHolder::of(&running, claim, Some(session_id)),
+                    )
                 });
                 if let Some((message, behind)) = conflict {
                     if waits_for_folder {
