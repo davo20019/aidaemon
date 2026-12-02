@@ -420,6 +420,7 @@ pub fn page(store: Store) -> View {
         ended,
         dropped,
         shell,
+        bracketed,
         reattach,
         on_event,
     } = live;
@@ -557,18 +558,21 @@ pub fn page(store: Store) -> View {
         .child(when(ui::touch, move || {
             // Typing goes into the terminal itself (tapping it raises the
             // keyboard); the bar has the keys a phone keyboard lacks.
-            key_bar(store, ctrl, term)
+            key_bar(store, ctrl, term, bracketed)
         }))
 }
 
 /// The keys a phone keyboard lacks, over it in two rows: the keyboard
 /// itself (into `term`), Esc, Tab,
 /// Shift+Tab (a coding agent's mode switch), Ctrl (held for the next
-/// letter), Ctrl+C; the arrows, Backspace and Enter.
+/// letter), Ctrl+C; the arrows, Paste, Backspace and Enter. Paste is
+/// here because a phone's own paste menu does not reach the terminal's
+/// hidden input.
 pub(crate) fn key_bar(
     store: Store,
     ctrl: Signal<bool>,
     term: nsh_core::element::ComponentRef<nsh_base::Terminal>,
+    bracketed: Signal<bool>,
 ) -> View {
     let key = move |label: &'static str, name: &'static str, send: &'static str| {
         btn(label, Variant::Secondary, Size::Sm, move || {
@@ -621,6 +625,21 @@ pub(crate) fn key_bar(
         .child(key("↑", "Up", "\x1b[A"))
         .child(key("↓", "Down", "\x1b[B"))
         .child(key("→", "Right", "\x1b[C"))
+        .child(
+            btn("paste", Variant::Secondary, Size::Sm, move || {
+                spawn(async move {
+                    let pasted = clipboard_string().await;
+                    if pasted.is_empty() {
+                        store.say("The clipboard is empty, or the browser didn't allow reading it");
+                        return;
+                    }
+                    let bracketed = bracketed.get_untracked();
+                    store.shell_input(&super::terminal::paste_input(&pasted, bracketed));
+                });
+            })
+            .flex_1()
+            .accessibility_label("Paste"),
+        )
         .child(key("⌫", "Backspace", "\u{7f}"))
         .child(key("⏎", "Enter", "\r"));
     view()

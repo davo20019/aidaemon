@@ -51,6 +51,7 @@ fn shell_view(store: Store, session: String) -> View {
         ended,
         dropped,
         shell,
+        bracketed,
         reattach,
         on_event,
     } = live;
@@ -138,7 +139,7 @@ fn shell_view(store: Store, session: String) -> View {
             "The conversation's terminal",
         ))
         .child(when(ui::touch, move || {
-            super::terminals::key_bar(store, ctrl, term)
+            super::terminals::key_bar(store, ctrl, term, bracketed)
         }))
 }
 
@@ -164,6 +165,9 @@ pub(crate) struct LiveTerminal {
     /// The shell's size in cells as the daemon last told it (protocol
     /// 1.68): when another screen holds it, this one draws it scaled.
     pub shell: Signal<Option<(u16, u16)>>,
+    /// The program asked for bracketed pastes (mode 2004), so a paste goes
+    /// to it between `ESC [ 200~` and `ESC [ 201~`.
+    pub bracketed: Signal<bool>,
     /// Clear the emulator and attach again.
     pub reattach: Rc<dyn Fn()>,
     pub on_event: Rc<dyn Fn(&TerminalEvent)>,
@@ -183,6 +187,8 @@ pub(crate) fn live_terminal(
     let ended = signal(None::<Option<u32>>);
     let dropped = signal(None::<String>);
     let shell = signal(None::<(u16, u16)>);
+    let bracketed = signal(false);
+    let modes = Rc::new(std::cell::RefCell::new(PasteMode::default()));
     let attached = Rc::new(Cell::new(false));
     let size = Rc::new(Cell::new((0u32, 0u32)));
 
@@ -201,12 +207,17 @@ pub(crate) fn live_terminal(
                 }
             }
             ShellEvent::Output(data) => {
+                if let Some(on) = modes.borrow_mut().scan(&data) {
+                    bracketed.set(on);
+                }
                 if let Some(api) = api {
                     api.write(data);
                 }
                 wrote.update(|n| *n += 1);
             }
             ShellEvent::Reset => {
+                *modes.borrow_mut() = PasteMode::default();
+                bracketed.set(false);
                 if let Some(api) = api {
                     api.reset();
                 }
@@ -268,8 +279,53 @@ pub(crate) fn live_terminal(
         ended,
         dropped,
         shell,
+        bracketed,
         reattach,
         on_event,
+    }
+}
+
+/// Follows the program's bracketed-paste mode in its output: the last
+/// `ESC [ ? 2004 h` (on) or `l` (off), across chunks that split one.
+#[derive(Default)]
+pub(crate) struct PasteMode {
+    /// The end of the last chunk, which may start a sequence the next ends.
+    tail: String,
+}
+
+impl PasteMode {
+    // Machine format: the DEC private-mode escape sequences for mode 2004.
+    const ON: &'static str = "\x1b[?2004h";
+    const OFF: &'static str = "\x1b[?2004l";
+
+    /// The mode `data` leaves set, when it sets one.
+    pub(crate) fn scan(&mut self, data: &str) -> Option<bool> {
+        let text = std::mem::take(&mut self.tail) + data;
+        let on = text.rfind(Self::ON);
+        let off = text.rfind(Self::OFF);
+        let keep = Self::ON.len() - 1;
+        let mut cut = text.len().saturating_sub(keep);
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        self.tail = text[cut..].to_owned();
+        match (on, off) {
+            (Some(a), Some(b)) => Some(a > b),
+            (Some(_), None) => Some(true),
+            (None, Some(_)) => Some(false),
+            (None, None) => None,
+        }
+    }
+}
+
+/// `text` as a paste: line ends as Enter, between the bracketed-paste
+/// markers when the program asked for them.
+pub(crate) fn paste_input(text: &str, bracketed: bool) -> String {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed {
+        format!("\x1b[200~{text}\x1b[201~")
+    } else {
+        text
     }
 }
 
@@ -287,7 +343,25 @@ pub(crate) fn control_key(data: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::control_key;
+    use super::{PasteMode, control_key, paste_input};
+
+    #[test]
+    fn the_paste_mode_follows_the_last_switch_even_split_across_chunks() {
+        let mut m = PasteMode::default();
+        assert_eq!(m.scan("hello"), None);
+        assert_eq!(m.scan("\x1b[?2004h% "), Some(true));
+        assert_eq!(m.scan("x\x1b[?20"), None);
+        assert_eq!(m.scan("04l"), Some(false));
+        assert_eq!(m.scan("\x1b[?2004l\x1b[?2004h"), Some(true));
+        // A chunk boundary inside a multibyte character.
+        assert_eq!(m.scan("é→"), None);
+    }
+
+    #[test]
+    fn a_paste_is_bracketed_only_when_asked() {
+        assert_eq!(paste_input("a\nb\r\nc", false), "a\rb\rc");
+        assert_eq!(paste_input("ls", true), "\x1b[200~ls\x1b[201~");
+    }
 
     #[test]
     fn a_letter_with_ctrl_is_its_control_key() {
