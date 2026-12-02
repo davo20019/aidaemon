@@ -312,6 +312,7 @@ async fn setup_echo_tool() -> (CliAgentTool, tempfile::NamedTempFile) {
     );
 
     let tool = CliAgentTool {
+        conversation_worktrees: false,
         context_facts: None,
         project_notes: None,
         backend: aidaemon_tools::testing::active_execution_backend(),
@@ -360,6 +361,7 @@ async fn setup_bash_tool() -> (CliAgentTool, tempfile::NamedTempFile) {
     );
 
     let tool = CliAgentTool {
+        conversation_worktrees: false,
         context_facts: None,
         project_notes: None,
         backend: aidaemon_tools::testing::active_execution_backend(),

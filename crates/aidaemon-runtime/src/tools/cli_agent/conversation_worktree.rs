@@ -20,18 +20,24 @@ pub(super) struct ConversationWorktree {
     pub(super) branch: String,
     /// The checkout it was made from.
     pub(super) git_root: String,
+    /// The port its servers use, so conversations' servers don't collide.
+    pub(super) port: u16,
 }
 
 impl ConversationWorktree {
     /// What the agent is told before the owner's message.
     pub(super) fn note(&self) -> String {
         format!(
-            "[AIdaemon: another conversation is changing {root}, so you are working in a git \
-             worktree of it at {path}, on branch `{branch}`. Make your changes there and commit \
-             them to that branch; the owner merges it into {root}.]",
+            "[AIdaemon: this conversation works in its own git worktree of {root}, at {path}, \
+             on branch `{branch}`. Make your changes there and commit them to that branch; the \
+             owner reviews and merges it into {root}. It is a fresh checkout: files git ignores \
+             (installed dependencies, build output) are not there unless copied in, so install \
+             or build what the task needs. If you start a server, use port {port} (set \
+             PORT={port}) so it does not collide with another conversation's.]",
             root = self.git_root,
             path = self.path,
             branch = self.branch,
+            port = self.port,
         )
     }
 }
@@ -165,19 +171,22 @@ impl CliAgentTool {
                 return self.reopen(&git_root, &tag, &branch).await;
             }
         }
-        if !self
-            .held_by_another_conversation(session_id, working_dir)
-            .await
+        if !self.conversation_worktrees
+            && !self
+                .held_by_another_conversation(session_id, working_dir)
+                .await
         {
             return None;
         }
         match peers::provision_peer_worktree(backend, &git_root, CONVERSATION_TREE, &tag).await {
             Ok(worktree) => {
-                info!(%session_id, branch = %worktree.branch, "Another conversation holds the folder; this one works in its own worktree");
+                info!(%session_id, branch = %worktree.branch, "A conversation works in its own worktree");
+                copy_included(backend, &git_root, &worktree.path).await;
                 Some(ConversationWorktree {
                     path: worktree.path,
                     branch: worktree.branch,
                     git_root,
+                    port: conversation_port(&tag),
                 })
             }
             Err(why) => {
@@ -216,7 +225,10 @@ impl CliAgentTool {
                 )
                 .await
                 {
-                    Ok(worktree) => worktree.path,
+                    Ok(worktree) => {
+                        copy_included(backend, git_root, &worktree.path).await;
+                        worktree.path
+                    }
                     Err(why) => {
                         warn!(%branch, %why, "Could not check out the conversation's worktree again");
                         return None;
@@ -228,6 +240,7 @@ impl CliAgentTool {
             path,
             branch: branch.to_string(),
             git_root: git_root.to_string(),
+            port: conversation_port(tag),
         })
     }
 
@@ -294,6 +307,66 @@ impl CliAgentTool {
             })
         })
     }
+}
+
+/// The port a conversation's servers use: one of 4100-4999, fixed by its tag.
+pub(super) fn conversation_port(tag: &str) -> u16 {
+    // FNV-1a: stable across builds, unlike the std hasher.
+    let hash = tag.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    4100 + (hash % 900) as u16
+}
+
+/// The most files `.worktreeinclude` copies into one worktree.
+const MAX_INCLUDED_FILES: usize = 500;
+
+/// Copy into worktree `to` the files of checkout `from` that its
+/// `.worktreeinclude` names (gitignore syntax; files git does not track,
+/// such as `.env`): a worktree holds only tracked files. Nothing the
+/// worktree already has is replaced; nothing runs.
+async fn copy_included(backend: &dyn ExecutionBackend, from: &str, to: &str) {
+    let list = Path::new(from).join(".worktreeinclude");
+    if !list.is_file() {
+        return;
+    }
+    // Machine format: `git ls-files` prints one path per line.
+    let Ok(names) = peers::git_cmd(
+        backend,
+        from,
+        vec![
+            "ls-files".into(),
+            "--others".into(),
+            "--ignored".into(),
+            "--exclude-from".into(),
+            list.to_string_lossy().into_owned(),
+        ],
+    )
+    .await
+    else {
+        return;
+    };
+    let (from_dir, to_dir) = (from.to_string(), to.to_string());
+    let copied = tokio::task::spawn_blocking(move || {
+        let mut copied = 0usize;
+        for name in names.lines().take(MAX_INCLUDED_FILES) {
+            let source = Path::new(&from_dir).join(name);
+            let target = Path::new(&to_dir).join(name);
+            if target.exists() || !source.is_file() || Path::new(name).is_absolute() {
+                continue;
+            }
+            if let Some(parent) = target.parent()
+                && std::fs::create_dir_all(parent).is_ok()
+                && std::fs::copy(&source, &target).is_ok()
+            {
+                copied += 1;
+            }
+        }
+        copied
+    })
+    .await
+    .unwrap_or_default();
+    info!(worktree = %to, copied, "Copied the files .worktreeinclude names into a conversation's worktree");
 }
 
 /// Whether `branch` moved since it was made (its reflog has more than its
@@ -402,8 +475,17 @@ mod tests {
             path: "/cache/conv/abc".into(),
             branch: "aidaemon/peer-conv-abc-123456".into(),
             git_root: "/w/repo".into(),
+            port: conversation_port("abc"),
         };
         assert!(worktree.note().contains("aidaemon/peer-conv-abc-123456"));
+        let port = conversation_port("abc");
+        assert!((4100..5000).contains(&port));
+        assert_eq!(
+            port,
+            conversation_port("abc"),
+            "the same conversation, the same port"
+        );
+        assert!(worktree.note().contains(&format!("PORT={port}")));
     }
 
     #[test]

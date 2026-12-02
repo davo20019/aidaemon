@@ -109,6 +109,13 @@ pub struct CliAgentsConfig {
     /// [`crate::permissions`]; never more than AIdaemon's level allows.
     #[serde(default)]
     pub permissions: HashMap<String, String>,
+    /// Each coding-agent conversation (the app's Code tab) that changes a
+    /// git checkout works in a git worktree of its own, on a branch named
+    /// for it, until that branch is merged; off: it works in the checkout,
+    /// and only while another conversation's run holds the folder does it
+    /// get a worktree.
+    #[serde(default = "default_conversation_worktrees")]
+    pub conversation_worktrees: bool,
 }
 
 impl Default for CliAgentsConfig {
@@ -122,8 +129,13 @@ impl Default for CliAgentsConfig {
             idle_timeout_secs: default_cli_agents_idle_timeout_secs(),
             tools: HashMap::new(),
             permissions: HashMap::new(),
+            conversation_worktrees: default_conversation_worktrees(),
         }
     }
+}
+
+fn default_conversation_worktrees() -> bool {
+    true
 }
 
 fn default_cli_agents_enabled() -> bool {
@@ -314,6 +326,8 @@ pub struct CliAgentTool {
     idle_timeout: Duration,
     default_max_output: usize,
     max_concurrent: usize,
+    /// [`CliAgentsConfig::conversation_worktrees`].
+    conversation_worktrees: bool,
     concurrency_limiter: Arc<Semaphore>,
     hub: OnceLock<Weak<dyn OutboundRouter>>,
     /// The runtime's run records: an agent left running in the background is

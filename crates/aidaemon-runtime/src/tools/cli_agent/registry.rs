@@ -324,6 +324,7 @@ impl CliAgentTool {
             idle_timeout,
             default_max_output,
             max_concurrent,
+            conversation_worktrees: config.conversation_worktrees,
             concurrency_limiter: Arc::new(Semaphore::new(max_concurrent)),
             hub: OnceLock::new(),
             runs: OnceLock::new(),

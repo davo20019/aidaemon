@@ -115,6 +115,7 @@ async fn test_run_logs_invocation() {
     );
 
     let tool = CliAgentTool {
+        conversation_worktrees: false,
         context_facts: None,
         project_notes: None,
         backend: aidaemon_tools::testing::active_execution_backend(),
@@ -184,6 +185,7 @@ async fn test_timeout_run_still_logs_completion() {
     );
 
     let tool = CliAgentTool {
+        conversation_worktrees: false,
         context_facts: None,
         project_notes: None,
         backend: aidaemon_tools::testing::active_execution_backend(),
@@ -346,6 +348,7 @@ async fn test_background_cli_check_returns_result_after_reap() {
     );
 
     let tool = CliAgentTool {
+        conversation_worktrees: false,
         context_facts: None,
         project_notes: None,
         backend: aidaemon_tools::testing::active_execution_backend(),

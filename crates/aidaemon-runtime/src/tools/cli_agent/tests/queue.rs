@@ -1200,3 +1200,55 @@ async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
     assert_eq!(kept.worktree.as_ref(), Some(&unused_tree));
     git(&root, &["worktree", "remove", "--force", &unused_tree.path]);
 }
+
+/// With `conversation_worktrees` on, a conversation works in its own
+/// worktree even when nobody else holds the folder, and the ignored files
+/// `.worktreeinclude` names (an `.env`) are copied in; others are not.
+#[tokio::test]
+async fn every_conversation_gets_a_worktree_with_its_included_files() {
+    let (mut tool, _runs, _watcher, _db) = one_slot_tool().await;
+    tool.conversation_worktrees = true;
+    let repo = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(repo.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let git = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    git(&root, &["init"]);
+    std::fs::write(repo.path().join(".gitignore"), ".env\nbuild/\n").unwrap();
+    std::fs::write(repo.path().join(".worktreeinclude"), ".env\n").unwrap();
+    git(&root, &["add", ".gitignore", ".worktreeinclude"]);
+    git(&root, &["commit", "-m", "initial"]);
+    std::fs::write(repo.path().join(".env"), "API_URL=http://localhost\n").unwrap();
+    std::fs::create_dir_all(repo.path().join("build")).unwrap();
+    std::fs::write(repo.path().join("build/out.bin"), "x").unwrap();
+
+    let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let session = format!("app:synthetic{unique}");
+    let place = tool.conversation_place(&session, &root).await.unwrap();
+    let worktree = place
+        .worktree
+        .expect("its own worktree with the setting on");
+    let path = std::path::Path::new(&worktree.path);
+    assert_eq!(
+        std::fs::read_to_string(path.join(".env")).unwrap(),
+        "API_URL=http://localhost\n"
+    );
+    assert!(
+        !path.join("build/out.bin").exists(),
+        "only what .worktreeinclude names"
+    );
+    git(&root, &["worktree", "remove", "--force", &worktree.path]);
+}
