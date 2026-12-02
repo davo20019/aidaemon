@@ -49,6 +49,15 @@ fi
 git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r tree; do
   for target in "$tree/target" "$tree/clients/app/target"; do
     [ -f "$target/CACHEDIR.TAG" ] || continue
+    # In use: a compiler, rustdoc or test binary names a path inside it on
+    # its command line (machine format: paths). A build or test run can
+    # still need units older than any age window, and pruning under it
+    # fails the run (doc tests lost their dependencies, 2026-12-02).
+    # (ps read first: under pipefail, grep -q's early exit fails a pipe.)
+    if grep -qF "$target/" <<<"$(ps -axo command=)"; then
+      echo "$(date '+%F %T') $target: in use by a running build or test; skipping"
+      continue
+    fi
     printf '%s %s: ' "$(date '+%F %T')" "$target"
     python3 "$prune" --target "$target" --days "$days" --incremental-days "$inc_days" \
       --max-gb "$max_gb" --keep-recent-min "$recent_min" "$@" | tail -1
