@@ -845,6 +845,60 @@ async fn check_out_into(root: &str, branch: &str, of: &WorktreeOf) -> Result<(),
     Ok(())
 }
 
+/// Release conversation `session_id`'s own worktree of its project's
+/// folder, the conversation being deleted: its uncommitted work committed
+/// to its branch, the worktree removed, and the branch deleted when it
+/// holds nothing the checkout lacks (else kept, with the work). Nothing
+/// when it has none.
+pub(crate) async fn release_conversation_worktree(pool: &sqlx::SqlitePool, session_id: &str) {
+    let folder: Option<String> = sqlx::query_scalar(
+        "SELECT p.path FROM session_work_projects s \
+         JOIN work_projects p ON p.id = s.project_id \
+         WHERE s.session_id = ? AND p.path IS NOT NULL",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(folder) = folder.map(PathBuf::from) else {
+        return;
+    };
+    let Some(worktree) = conversation_worktree_dir(&folder, session_id).await else {
+        return;
+    };
+    let Some(checkout) = checkout_of(&worktree).await else {
+        return;
+    };
+    let branch = git(&worktree, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+        .filter(|branch| !branch.is_empty());
+    let _ = commit_leftovers(
+        &worktree,
+        "Work left uncommitted when its conversation was deleted",
+    )
+    .await;
+    let removed = git(
+        &checkout,
+        &["worktree", "remove", "--force", &worktree.to_string_lossy()],
+    )
+    .await
+    .is_some();
+    if let (true, Some(branch)) = (removed, branch) {
+        let unused = git(
+            &checkout,
+            &["rev-list", "--count", &format!("HEAD..{branch}")],
+        )
+        .await
+        .is_some_and(|out| String::from_utf8_lossy(&out).trim() == "0");
+        if unused || merged_into(&checkout, &branch).await {
+            let _ = git(&checkout, &["branch", "-D", &branch]).await;
+        }
+        tracing::info!(%session_id, %branch, deleted_branch = unused, "Released a deleted conversation's worktree");
+    }
+}
+
 /// Merge the branch of conversation `session_id`'s own worktree `root` into
 /// the branch its checkout has out, its uncommitted work committed first.
 /// A merge that conflicts is undone and refused, naming the files. The
@@ -1279,5 +1333,39 @@ mod tests {
             Some("/c/conv")
         );
         assert_eq!(worktree_for_branch(listing, |b| b == "other"), None);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_conversations_worktree_goes_and_its_unmerged_branch_stays() {
+        let (_dir, checkout, worktree, branch) = repo_with_conversation_worktree();
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        for sql in [
+            "CREATE TABLE work_projects (id TEXT PRIMARY KEY, path TEXT)",
+            "CREATE TABLE session_work_projects (session_id TEXT, project_id TEXT)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO work_projects VALUES ('p1', ?)")
+            .bind(checkout.to_string_lossy().into_owned())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The branch is named for this session (its id's last twelve).
+        sqlx::query("INSERT INTO session_work_projects VALUES ('app:synthetic5a8e1c2b3d4f', 'p1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        std::fs::write(worktree.join("left.md"), "uncommitted\n").unwrap();
+        release_conversation_worktree(&pool, "app:synthetic5a8e1c2b3d4f").await;
+        assert!(!worktree.exists());
+        // Its commit and its left-over file are kept on the branch.
+        let files = git(&checkout, &["ls-tree", "--name-only", &branch])
+            .await
+            .unwrap();
+        let files = String::from_utf8_lossy(&files);
+        assert!(
+            files.contains("form.rs") && files.contains("left.md"),
+            "{files}"
+        );
     }
 }

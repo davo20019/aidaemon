@@ -2108,6 +2108,11 @@ pub(super) async fn sweep_orphaned_peer_worktrees(backend: &dyn ExecutionBackend
         return;
     };
     for tree in trees.flatten() {
+        // A conversation's own worktrees are where it works, not an ended
+        // run's leftovers: they stay until their branch is merged.
+        if tree.file_name() == super::conversation_worktree::CONVERSATION_TREE {
+            continue;
+        }
         let Ok(peers) = std::fs::read_dir(tree.path()) else {
             continue;
         };

@@ -931,6 +931,9 @@ impl ClientHost for DaemonClientHost {
     }
 
     async fn delete_session(&self, session_id: &str) -> Result<(), String> {
+        // Its own worktree goes first (its project is still known), its
+        // unmerged work kept on its branch.
+        super::client_changes::release_conversation_worktree(&self.system.pool, session_id).await;
         // The same erase a confirmed `/wipe` makes; the app asked first.
         self.commands
             .erase_session(session_id)

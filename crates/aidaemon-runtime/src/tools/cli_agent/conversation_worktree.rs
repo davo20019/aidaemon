@@ -10,7 +10,7 @@ use aidaemon_tools::ExecutionBackend;
 use std::path::Path;
 
 /// The `tree_id` conversation worktrees are made under, beside the peers'.
-const CONVERSATION_TREE: &str = "conv";
+pub(super) const CONVERSATION_TREE: &str = "conv";
 
 /// Where a conversation's run works when it is not the folder it asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
