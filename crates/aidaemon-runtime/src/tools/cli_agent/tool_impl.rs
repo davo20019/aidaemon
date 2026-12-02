@@ -1136,9 +1136,17 @@ impl CliAgentTool {
                 // A coding-agent conversation works in its own git worktree
                 // while another conversation's run holds its folder, and
                 // keeps working there until its branch is merged.
+                // Asked again now: a follow-up to one of its runs names its
+                // agent only once that run is found (above).
+                let conversation_agent =
+                    crate::session_model::get(self.state.as_ref(), &session_id)
+                        .await
+                        .agent;
+                let in_agent_conversation = conversation_agent.is_some()
+                    && conversation_agent.as_deref() == args.tool.as_deref();
                 let place = match args.working_dir.clone() {
                     Some(dir)
-                        if direct_agent_conversation && !read_only_run && thread_wait.is_none() =>
+                        if in_agent_conversation && !read_only_run && thread_wait.is_none() =>
                     {
                         self.conversation_place(&session_id, &dir).await
                     }
