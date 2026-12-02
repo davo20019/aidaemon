@@ -201,6 +201,68 @@ async fn a_coding_agent_conversation_takes_the_message_with_no_model_call() {
     assert!(launched, "the message should go to codex as it is: {history:?}");
 }
 
+/// A later message in a coding-agent conversation goes to the agent the
+/// same way: the conversation's history (whose turns can start with the
+/// agent's own reply) is never built into a model transcript, since no
+/// model reads one.
+#[tokio::test]
+async fn a_coding_agent_conversations_next_message_goes_to_the_agent_too() {
+    use aidaemon_runtime::session_model::{self, SessionModelSetting};
+    let provider = MockProvider::with_responses(vec![]);
+    let extra_tools = vec![
+        Arc::new(MockTool::new("cli_agent", "delegation tool", "Codex did it."))
+            as Arc<dyn crate::traits::Tool>,
+    ];
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(provider, extra_tools, None)
+        .await
+        .unwrap();
+    session_model::set(
+        harness.state.as_ref(),
+        "app:direct-next",
+        &SessionModelSetting {
+            agent: Some("codex".into()),
+            ..SessionModelSetting::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    for message in ["Add a README", "Now add a license file"] {
+        let reply = harness
+            .agent
+            .handle_message(
+                "app:direct-next",
+                message,
+                None,
+                UserRole::Owner,
+                ChannelContext::private("app"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply, "Codex did it.");
+    }
+    let calls = harness.provider.call_log.lock().await.clone();
+    assert!(calls.is_empty(), "no model call expected: {calls:?}");
+    let history = harness.state.get_history("app:direct-next", 40).await.unwrap();
+    let prompts: Vec<String> = history
+        .iter()
+        .filter_map(|message| message.tool_calls_json.as_deref())
+        .filter_map(|calls| serde_json::from_str::<serde_json::Value>(calls).ok())
+        .flat_map(|calls| calls.as_array().cloned().unwrap_or_default())
+        .filter(|call| call.get("name").and_then(|n| n.as_str()) == Some("cli_agent"))
+        .filter_map(|call| {
+            let args = call.get("arguments")?;
+            let args = match args.as_str() {
+                Some(text) => serde_json::from_str::<serde_json::Value>(text).ok()?,
+                None => args.clone(),
+            };
+            args["prompt"].as_str().map(str::to_string)
+        })
+        .collect();
+    assert_eq!(prompts, vec!["Add a README", "Now add a license file"]);
+}
+
 /// The owner's message to a coding agent is the owner's: its turn may be
 /// remembered (episodes, facts) though nothing plans it, and it skips memory
 /// recall, which no model would read.

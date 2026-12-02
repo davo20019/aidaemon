@@ -413,6 +413,24 @@ pub fn kernel_tool_name(name: &str) -> bool {
 }
 
 impl TurnEngine<'_> {
+    /// The coding agent a conversation is set to, when this turn goes to
+    /// it: no model runs, and the owner's message goes to that agent as
+    /// written. Only the owner's own top-level request does (not a
+    /// continuation, a sub-agent, or a message inside a run's thread).
+    pub async fn direct_agent(
+        &self,
+        session_id: &str,
+        internal_continuation: bool,
+        channel_ctx: &ChannelContext,
+    ) -> Option<String> {
+        if self.host.depth() != 0 || internal_continuation || channel_ctx.in_run.is_some() {
+            return None;
+        }
+        crate::session_model::get(self.host.settings(), session_id)
+            .await
+            .agent
+    }
+
     pub async fn record_kernel_notice(&self, scope: &TurnScope<'_>, notice: KernelNotice) {
         match notice {
             KernelNotice::Refusal(receipt) => self.record_kernel_refusal(scope, receipt).await,
@@ -744,16 +762,9 @@ impl TurnEngine<'_> {
         let memory_persistence_allowed = learning_ctx.memory_persistence_allowed;
         let learning = Arc::new(std::sync::Mutex::new(learning_ctx));
         let verdict = Arc::new(TurnVerdict::default());
-        // A conversation set to a coding agent: no model runs, the owner's
-        // message goes to that agent as written.
-        let direct_agent =
-            if self.host.depth() == 0 && !internal_continuation && channel_ctx.in_run.is_none() {
-                crate::session_model::get(self.host.settings(), session_id)
-                    .await
-                    .agent
-            } else {
-                None
-            };
+        let direct_agent = self
+            .direct_agent(session_id, internal_continuation, &channel_ctx)
+            .await;
         if direct_agent.is_some() {
             verdict.direct_agent.store(true, Ordering::Relaxed);
         }

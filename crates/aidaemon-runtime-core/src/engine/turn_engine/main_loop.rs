@@ -1138,13 +1138,29 @@ impl TurnEngine<'_> {
             // archived turns (new-request isolation, shared-channel redaction,
             // summary cursor, task boundary), the volatile tail, pending
             // directives and the current user message with its media.
+            // A turn that goes to the conversation's coding agent reads no
+            // transcript (no model runs), so none is built: the run starts
+            // from the owner's message alone.
+            let direct_agent = self
+                .direct_agent(session_id, internal_continuation, &channel_ctx)
+                .await
+                .is_some();
             let MessageBuildData {
                 messages: prefix,
                 tool_defs: offered_tool_defs,
                 projected_source_message_ids,
                 projected_source_turn_ids,
                 user_message_turns,
-            } = crate::turn::message_build::build_turn_messages(
+            } = if direct_agent {
+                MessageBuildData {
+                    messages: Vec::new(),
+                    tool_defs: tool_defs.clone(),
+                    projected_source_message_ids: Vec::new(),
+                    projected_source_turn_ids: Vec::new(),
+                    user_message_turns: Vec::new(),
+                }
+            } else {
+                crate::turn::message_build::build_turn_messages(
                 self.host,
                 &mut MessageBuildCtx {
                     session_id,
@@ -1179,7 +1195,8 @@ impl TurnEngine<'_> {
                     status_tx: &status_tx,
                 },
             )
-            .await?;
+            .await?
+            };
             let offered_tools = offered_tool_defs
                 .iter()
                 .filter_map(|definition| {
