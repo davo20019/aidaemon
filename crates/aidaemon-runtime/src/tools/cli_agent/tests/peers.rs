@@ -182,7 +182,8 @@ async fn worktree_provisioning_creates_isolated_branch_and_directory() {
         released,
         peer_mod::ReleasedWorktree {
             kept_branch: None,
-            committed: false
+            committed: false,
+            left_out: None,
         }
     );
     let branches = std::process::Command::new("git")
@@ -270,6 +271,79 @@ async fn a_released_peer_worktree_is_restored_from_its_branch() {
             .is_file()
     );
     peer_mod::release_peer_worktree(backend.as_ref(), &fresh)
+        .await
+        .unwrap();
+}
+
+/// A released peer's branch takes its changes to tracked files and the new
+/// files its agent wrote, not what a build or test left (which the lead
+/// would merge); those are kept apart, and a resume brings them back.
+#[tokio::test]
+async fn a_released_peer_branch_holds_only_what_its_agents_wrote() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().to_string_lossy().into_owned();
+    let backend = aidaemon_tools::testing::active_execution_backend();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Alice Rivera")
+            .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+            .env("GIT_COMMITTER_NAME", "Alice Rivera")
+            .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init"]);
+    std::fs::write(repo.path().join("store.py"), "v1\n").unwrap();
+    git(&["add", "store.py"]);
+    git(&["commit", "-m", "initial"]);
+    let tree_id = format!("t{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let worktree = peer_mod::provision_peer_worktree(backend.as_ref(), &root, &tree_id, "peer-1")
+        .await
+        .unwrap();
+    let dir = std::path::Path::new(&worktree.path);
+    std::fs::write(dir.join("store.py"), "v2\n").unwrap();
+    std::fs::write(dir.join("report.py"), "new work\n").unwrap();
+    std::fs::create_dir(dir.join("__pycache__")).unwrap();
+    std::fs::write(dir.join("__pycache__/store.pyc"), "bytecode").unwrap();
+    let wrote = vec![dir.join("report.py").to_string_lossy().into_owned()];
+
+    let released =
+        peer_mod::release_peer_worktree_keeping(backend.as_ref(), &worktree, Some(&wrote))
+            .await
+            .unwrap();
+    assert!(released.committed);
+    let branch = &worktree.branch;
+    let files = git(&["ls-tree", "-r", "--name-only", branch]);
+    assert_eq!(files.lines().collect::<Vec<_>>(), ["report.py", "store.py"]);
+    assert_eq!(git(&["show", &format!("{branch}:store.py")]), "v2");
+    let kept = released.left_out.expect("the build's output is kept apart");
+    assert_eq!(
+        git(&["show", &format!("{kept}:__pycache__/store.pyc")]),
+        "bytecode"
+    );
+
+    let restored =
+        peer_mod::restore_peer_worktree(backend.as_ref(), &root, &tree_id, "peer-1", branch)
+            .await
+            .unwrap();
+    let back = std::path::Path::new(&restored.path).join("__pycache__/store.pyc");
+    assert_eq!(std::fs::read_to_string(back).unwrap(), "bytecode");
+    let status = std::process::Command::new("git")
+        .args(["-C", &restored.path, "status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout).trim(),
+        "?? __pycache__/",
+        "back untracked, as it was"
+    );
+    assert!(git(&["for-each-ref", &kept]).is_empty(), "its ref is gone");
+    peer_mod::release_peer_worktree(backend.as_ref(), &restored)
         .await
         .unwrap();
 }

@@ -1054,15 +1054,29 @@ impl RuntimePeerLauncher {
                             () = tokio::time::sleep(Duration::from_secs(10)) => {}
                         }
                     }
-                    if let Err(error) =
-                        release_peer_worktree(tool.backend.as_ref(), &worktree).await
+                    let wrote = tool
+                        .run_handles()
+                        .runs
+                        .wrote_under(Path::new(&worktree.path));
+                    if let Err(error) = release_peer_worktree_keeping(
+                        tool.backend.as_ref(),
+                        &worktree,
+                        Some(&wrote),
+                    )
+                    .await
                     {
                         tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
                     }
                 });
                 continue;
             }
-            if let Err(error) = release_peer_worktree(tool.backend.as_ref(), &worktree).await {
+            let wrote = tool
+                .run_handles()
+                .runs
+                .wrote_under(Path::new(&worktree.path));
+            if let Err(error) =
+                release_peer_worktree_keeping(tool.backend.as_ref(), &worktree, Some(&wrote)).await
+            {
                 tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
             }
         }
@@ -2188,6 +2202,7 @@ pub(super) async fn restore_peer_worktree(
         ],
     )
     .await?;
+    bring_back_left_out(backend, &worktree_path, branch).await;
     info!(
         tree_id = %safe_tree,
         peer_id = %safe_peer,
@@ -2202,6 +2217,46 @@ pub(super) async fn restore_peer_worktree(
         base: Some(head),
         peer_id: peer_id.to_string(),
     })
+}
+
+/// Put back in `dir` (a fresh checkout of `branch`) the files its last
+/// release kept apart ([`keep_apart`]), untracked as they were, and drop the
+/// ref. Best effort: a resumed peer works on without them.
+async fn bring_back_left_out(backend: &dyn ExecutionBackend, dir: &str, branch: &str) {
+    let name = left_out_ref(branch);
+    let Ok(files) = git_cmd(
+        backend,
+        dir,
+        vec![
+            "diff".into(),
+            "--name-only".into(),
+            "--diff-filter=A".into(),
+            "-z".into(),
+            "HEAD".into(),
+            name.clone(),
+        ],
+    )
+    .await
+    else {
+        return;
+    };
+    let files: Vec<String> = files
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
+        .collect();
+    if !files.is_empty() {
+        let mut checkout = vec!["checkout".into(), name.clone(), "--".into()];
+        checkout.extend(files.iter().cloned());
+        if let Err(error) = git_cmd(backend, dir, checkout).await {
+            warn!(%error, "Could not bring back a resumed peer's left-out files");
+            return;
+        }
+        let mut unstage = vec!["reset".into(), "-q".into(), "--".into()];
+        unstage.extend(files);
+        let _ = git_cmd(backend, dir, unstage).await;
+    }
+    let _ = git_cmd(backend, dir, vec!["update-ref".into(), "-d".into(), name]).await;
 }
 
 /// The folder a kept peer branch was checked out in, under `parent`:
@@ -2251,16 +2306,42 @@ pub(super) struct ReleasedWorktree {
     pub(super) kept_branch: Option<String>,
     /// Whether uncommitted changes were committed to the branch first.
     pub(super) committed: bool,
+    /// Where files it left that no agent wrote (what a build or test
+    /// made) were kept apart from its branch: a ref a resume brings them
+    /// back from ([`restore_peer_worktree`]). `None` when there were none.
+    pub(super) left_out: Option<String>,
+}
+
+/// The ref that keeps what a peer's worktree on `branch` left that no agent
+/// wrote, out of the branch the lead merges.
+fn left_out_ref(branch: &str) -> String {
+    format!("refs/aidaemon/left-out/{branch}")
 }
 
 /// Release a peer worktree: commit what the peer left uncommitted to its own
 /// branch (its work is never discarded), remove the worktree, and delete the
-/// branch when it holds nothing beyond the commit it started from.
+/// branch when it holds nothing beyond the commit it started from. Every
+/// change goes on the branch: for a worktree whose agents' writes are not
+/// known ([`release_peer_worktree_keeping`] when they are).
 pub(super) async fn release_peer_worktree(
     backend: &dyn ExecutionBackend,
     worktree: &PeerWorktree,
 ) -> Result<ReleasedWorktree, String> {
+    release_peer_worktree_keeping(backend, worktree, None).await
+}
+
+/// [`release_peer_worktree`], knowing the files its agents `wrote` (with
+/// their own edit steps): the branch takes the tracked files' changes and
+/// the new files they wrote, and a new file none of them wrote (a build's
+/// or a test's output) goes to [`left_out_ref`] instead, kept but not
+/// merged with the branch. `None`: everything goes on the branch.
+pub(super) async fn release_peer_worktree_keeping(
+    backend: &dyn ExecutionBackend,
+    worktree: &PeerWorktree,
+    wrote: Option<&[String]>,
+) -> Result<ReleasedWorktree, String> {
     let mut committed = false;
+    let mut left_out = None;
     if Path::new(&worktree.path).is_dir() {
         let dirty = git_cmd(
             backend,
@@ -2269,11 +2350,24 @@ pub(super) async fn release_peer_worktree(
         )
         .await?;
         if !dirty.is_empty() {
-            git_cmd(backend, &worktree.path, vec!["add".into(), "-A".into()]).await?;
             let message = format!(
                 "aidaemon peer {}: work left uncommitted when its run ended",
                 worktree.peer_id
             );
+            let leftover = match wrote {
+                None => {
+                    git_cmd(backend, &worktree.path, vec!["add".into(), "-A".into()]).await?;
+                    Vec::new()
+                }
+                Some(wrote) => stage_written(backend, &worktree.path, wrote).await?,
+            };
+            let staged = !git_cmd(
+                backend,
+                &worktree.path,
+                vec!["diff".into(), "--cached".into(), "--name-only".into()],
+            )
+            .await?
+            .is_empty();
             let commit = |identity: bool| {
                 let mut args: Vec<String> = Vec::new();
                 if identity {
@@ -2294,13 +2388,18 @@ pub(super) async fn release_peer_worktree(
                 ]);
                 args
             };
-            if git_cmd(backend, &worktree.path, commit(false))
-                .await
-                .is_err()
-            {
-                git_cmd(backend, &worktree.path, commit(true)).await?;
+            if staged {
+                if git_cmd(backend, &worktree.path, commit(false))
+                    .await
+                    .is_err()
+                {
+                    git_cmd(backend, &worktree.path, commit(true)).await?;
+                }
+                committed = true;
             }
-            committed = true;
+            if !leftover.is_empty() {
+                left_out = Some(keep_apart(backend, worktree, &leftover).await?);
+            }
         }
         git_cmd(
             backend,
@@ -2354,12 +2453,97 @@ pub(super) async fn release_peer_worktree(
         branch = %worktree.branch,
         committed,
         kept = !empty,
+        left_out = left_out.as_deref().unwrap_or(""),
         "Released peer worktree"
     );
     Ok(ReleasedWorktree {
         kept_branch: (!empty).then(|| worktree.branch.clone()),
         committed,
+        left_out,
     })
+}
+
+/// Stage in `dir` every change to a tracked file and each new file an
+/// agent wrote (`wrote`, absolute or relative to `dir`); the new files
+/// that were left unstaged, relative to `dir`.
+async fn stage_written(
+    backend: &dyn ExecutionBackend,
+    dir: &str,
+    wrote: &[String],
+) -> Result<Vec<String>, String> {
+    git_cmd(backend, dir, vec!["add".into(), "-u".into()]).await?;
+    let untracked = git_cmd(
+        backend,
+        dir,
+        vec![
+            "ls-files".into(),
+            "--others".into(),
+            "--exclude-standard".into(),
+            "-z".into(),
+        ],
+    )
+    .await?;
+    let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let top = resolve(Path::new(dir));
+    let written: Vec<PathBuf> = wrote.iter().map(|path| resolve(&top.join(path))).collect();
+    let mut leftover = Vec::new();
+    for file in untracked.split('\0').filter(|f| !f.is_empty()) {
+        if written.contains(&resolve(&top.join(file))) {
+            git_cmd(
+                backend,
+                dir,
+                vec!["add".into(), "--".into(), file.to_string()],
+            )
+            .await?;
+        } else {
+            leftover.push(file.to_string());
+        }
+    }
+    Ok(leftover)
+}
+
+/// Keep `files` (new, unstaged, relative to the worktree) on a commit off
+/// the worktree's `HEAD` that only [`left_out_ref`] names, then unstage
+/// them: the branch the lead merges never holds them, and nothing is lost.
+async fn keep_apart(
+    backend: &dyn ExecutionBackend,
+    worktree: &PeerWorktree,
+    files: &[String],
+) -> Result<String, String> {
+    let dir = &worktree.path;
+    let mut add = vec!["add".into(), "-f".into(), "--".into()];
+    add.extend(files.iter().cloned());
+    git_cmd(backend, dir, add).await?;
+    let tree = git_cmd(backend, dir, vec!["write-tree".into()]).await?;
+    let commit = git_cmd(
+        backend,
+        dir,
+        vec![
+            "-c".into(),
+            "user.name=aidaemon".into(),
+            "-c".into(),
+            "user.email=aidaemon@localhost".into(),
+            "commit-tree".into(),
+            tree,
+            "-p".into(),
+            "HEAD".into(),
+            "-m".into(),
+            format!(
+                "aidaemon peer {}: files its run left that no agent wrote",
+                worktree.peer_id
+            ),
+        ],
+    )
+    .await?;
+    let name = left_out_ref(&worktree.branch);
+    git_cmd(
+        backend,
+        dir,
+        vec!["update-ref".into(), name.clone(), commit],
+    )
+    .await?;
+    git_cmd(backend, dir, vec!["reset".into(), "-q".into()]).await?;
+    Ok(name)
 }
 
 /// Release worktrees an earlier daemon left behind (it ended before their
