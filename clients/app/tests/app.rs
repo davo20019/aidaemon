@@ -3547,3 +3547,26 @@ fn a_chat_on_a_phone_starts_no_shell_unseen() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// An agent's question asked while the owner looks at another conversation
+/// is said in the app, naming its conversation (a missed question is what
+/// most often stalls a team).
+#[test]
+fn an_agents_question_elsewhere_is_said_in_the_app() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"snapshot","seq":7,"state":{"sessions":[{"id":"app:synthetic-here","channel":"app","title":"Synthetic notes","writable":true},{"id":"app:synthetic-team-q","channel":"app","title":"Tidy the synthetic parser","writable":true}],"running_tasks":[],"pending_approvals":[]}}"#,
+        ),
+    ]);
+    settle(&mut app)?;
+    app.press("Synthetic notes >> nth=0")?;
+    feed([frame(
+        r#"{"type":"event","seq":8,"at_ms":2,"session_id":"app:synthetic-team-q","event":{"type":"team_updated","team":{"tree":"tree-q","session_id":"app:synthetic-team-q","lead_agent":"claude","posts":1,"members":[],"questions":[{"seq":1,"from":"peer-root","question":"Tabs or spaces?","options":["Tabs","Spaces"],"lead_run":"cli-agent-q"}]}}}"#,
+    )]);
+    app.wait_for("text:An agent asks you in Tidy the synthetic parser")?;
+    Ok(())
+}
