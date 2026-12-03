@@ -7656,6 +7656,13 @@
             "string",
             "null"
           ]
+        },
+        "wrote": {
+          "description": "The files it wrote (protocol 1.73): its own edits, and once it\nended the changed files its repository tracks; not what a build or\ntest it ran left behind, which `edited` also lists.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

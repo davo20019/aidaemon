@@ -179,6 +179,8 @@ pub struct ChatRun {
     pub seen_checks: Vec<crate::turns::SeenCheck>,
     /// Tokens its coding agent used so far.
     pub tokens: Option<u64>,
+    /// The files it wrote.
+    pub wrote: Vec<String>,
 }
 
 /// A chat's helper runs and its plan card, from the runtime's records.

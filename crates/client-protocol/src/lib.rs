@@ -3669,6 +3669,11 @@ pub struct RunSummary {
     /// (protocol 1.73).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// The files it wrote (protocol 1.73): its own edits, and once it
+    /// ended the changed files its repository tracks; not what a build or
+    /// test it ran left behind, which `edited` also lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrote: Vec<String>,
 }
 
 /// A build or test a run ran: a command that runs the project's own code,

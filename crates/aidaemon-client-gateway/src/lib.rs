@@ -3362,6 +3362,7 @@ impl ClientGateway {
                     team: run.team.as_ref(),
                     seen_checks: &run.seen_checks,
                     tokens: run.tokens,
+                    wrote: &run.wrote,
                 },
             ));
         }
@@ -3452,6 +3453,7 @@ impl ClientGateway {
                         team: run.team.as_ref(),
                         seen_checks: &run.seen_checks,
                         tokens: run.tokens,
+                        wrote: &run.wrote,
                     },
                 ));
             }

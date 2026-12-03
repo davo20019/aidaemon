@@ -396,6 +396,9 @@ pub struct RunChange {
     pub seen_checks: Vec<SeenCheck>,
     /// Tokens its coding agent used so far, as the agent counted them.
     pub tokens: Option<u64>,
+    /// The files it wrote: its own edits, and the changed files its
+    /// repository tracks.
+    pub wrote: Vec<String>,
 }
 
 /// A build or test a run ran (a command that runs the project's own code),
@@ -1841,6 +1844,7 @@ mod tests {
                         team: None,
                         seen_checks: Vec::new(),
                         tokens: None,
+                        wrote: Vec::new(),
                     })
                 })
                 .collect();

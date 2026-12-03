@@ -109,6 +109,9 @@ pub struct TeamView {
     pub notices: Vec<String>,
     /// Tokens the members used, when any counted them.
     pub tokens: Option<u64>,
+    /// The members whose run ended without counting its tokens (their
+    /// agent does not say): the total leaves them out.
+    pub uncounted: Vec<String>,
     /// What happened, in order: who joined for what, who ran again, each
     /// post, who ended and how.
     pub moments: Vec<Moment>,
@@ -154,8 +157,13 @@ pub enum MomentKind {
         to: String,
         post: BoardPost,
     },
-    /// `name` ended in `state`.
-    Ended { name: String, state: LaneState },
+    /// `name` ended in `state`; `outcome`: what it wrote and what its
+    /// builds and tests showed ("wrote tokens.py · pytest passed").
+    Ended {
+        name: String,
+        state: LaneState,
+        outcome: String,
+    },
 }
 
 impl TeamView {
@@ -248,6 +256,31 @@ pub fn asked_line(run: &RunSummary) -> String {
         .unwrap_or_else(|| run.label.clone())
 }
 
+/// What a run left, as typed records say: the files it wrote and its
+/// builds' and tests' latest outcomes ("wrote tokens.py · pytest
+/// passed"); empty when it left neither.
+pub fn outcome(run: &RunSummary) -> String {
+    let mut parts = Vec::new();
+    match run.wrote.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("wrote {}", file_name(one))),
+        many => parts.push(format!("wrote {} files", many.len())),
+    }
+    for check in &run.seen_checks {
+        match check.passed {
+            Some(true) => parts.push(format!("{} passed", check.command)),
+            Some(false) => parts.push(format!("{} failed", check.command)),
+            None => {}
+        }
+    }
+    parts.join(" · ")
+}
+
+/// A path's file name.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// What the lanes' builds and tests prove: a failing one first; else all
 /// passed; else, when files changed, that nothing checked them.
 fn verdict(lanes: &[Lane]) -> Option<Verdict> {
@@ -283,7 +316,7 @@ fn verdict(lanes: &[Lane]) -> Option<Verdict> {
         return Some(Verdict::Passed { checks, by });
     }
     runs.iter()
-        .any(|(_, run)| !run.edited.is_empty())
+        .any(|(_, run)| !run.wrote.is_empty())
         .then_some(Verdict::NotChecked)
 }
 
@@ -489,6 +522,15 @@ pub fn team_view(
         .filter_map(|lane| lane.run.as_ref()?.tokens)
         .collect();
     let tokens = (!counted.is_empty()).then(|| counted.iter().sum());
+    let uncounted = lanes
+        .iter()
+        .filter(|lane| {
+            lane.run
+                .as_ref()
+                .is_some_and(|run| run.tokens.is_none() && !run.phase.is_running())
+        })
+        .map(|lane| lane.name.clone())
+        .collect();
     let mut moments = Vec::new();
     for lane in &lanes {
         let Some(run) = &lane.run else {
@@ -523,6 +565,7 @@ pub fn team_view(
                 kind: MomentKind::Ended {
                     name: lane.name.clone(),
                     state: lane.state,
+                    outcome: outcome(run),
                 },
             });
         }
@@ -551,6 +594,7 @@ pub fn team_view(
         verdict,
         notices,
         tokens,
+        uncounted,
         moments,
     })
 }
@@ -939,7 +983,7 @@ mod tests {
             posts: 1,
         };
         let mut lead = run("lead", TEAM_LEAD, RunPhase::Running, "lead");
-        lead.edited = vec!["/w/a.py".into()];
+        lead.wrote = vec!["/w/a.py".into()];
         let mut helper = run("r1", "peer-1", RunPhase::Running, "lead");
         helper.started_at_ms = 3;
         helper.tokens = Some(1_000);

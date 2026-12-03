@@ -346,6 +346,23 @@ pub fn command_keys(command: &str) -> Vec<(String, Option<String>)> {
 /// The commands `command` runs (only the first unless `all`), and the first
 /// setup builtin it names.
 fn scan_command(command: &str, all: bool) -> (Vec<(String, Option<String>)>, Option<String>) {
+    // A line break separates commands as `;` does; a here-document's body
+    // is data, not commands (machine format: shell grammar).
+    if command.contains('\n') {
+        let mut keys = Vec::new();
+        let mut first = None;
+        for line in command_lines(command) {
+            let (line_keys, line_setup) = scan_command(&line, all);
+            if first.is_none() {
+                first = line_setup;
+            }
+            if !all && !line_keys.is_empty() {
+                return (line_keys, first);
+            }
+            keys.extend(line_keys);
+        }
+        return (keys, first);
+    }
     // Shell builtins that set up the next command rather than do the work
     // (a machine format: command words).
     const SETUP: &[&str] = &[
@@ -442,12 +459,65 @@ fn scan_command(command: &str, all: bool) -> (Vec<(String, Option<String>)>, Opt
     (keys, first.filter(|name| !name.is_empty()))
 }
 
+/// A program and the subcommand [`command_key`] read, as a person reads
+/// the command: "cargo test", "python3 -m pytest", "pytest".
+pub fn command_words(program: &str, subcommand: Option<&str>) -> String {
+    match subcommand {
+        Some(module) if program.starts_with("python") => format!("{program} -m {module}"),
+        Some(sub) => format!("{program} {sub}"),
+        None => program.to_string(),
+    }
+}
+
+/// A multi-line command line's lines that hold commands: each line, past
+/// the body of any here-document (`<<EOF`, `<<'EOF'`, `<<-EOF`) up to its
+/// closing word. Machine format: shell grammar.
+fn command_lines(command: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut closing: Option<String> = None;
+    for line in command.lines() {
+        if let Some(word) = &closing {
+            if line.trim() == word {
+                closing = None;
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        lines.push(line.to_string());
+        if let Some(at) = line.find("<<")
+            && !line[at..].starts_with("<<<")
+        {
+            let word: String = line[at + 2..]
+                .trim_start_matches('-')
+                .trim_start()
+                .trim_start_matches(['\'', '"'])
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !word.is_empty() {
+                closing = Some(word);
+            }
+        }
+    }
+    lines
+}
+
 /// Extract a safe subcommand word from the tokens following `program`, stopping
 /// at command separators. For package script runners (`npm`/`pnpm`/`yarn`/`bun`)
 /// followed by `run <script>`, returns the script word when safe.
 fn extract_subcommand(program: &str, rest: &[String]) -> Option<String> {
     let next = rest.first()?.as_str();
     let next = next.trim_end_matches([';', ')']);
+    // `python3 -m pytest`: the module it runs is what it does.
+    if next == "-m"
+        && program.starts_with("python")
+        && let Some(module) = rest.get(1).map(|s| s.trim_end_matches([';', ')']))
+        && is_safe_subcommand(module)
+    {
+        return Some(module.to_string());
+    }
     if matches!(next, "" | "&&" | "||" | ";" | "|" | "&") || next.starts_with('-') {
         return None;
     }
@@ -511,6 +581,23 @@ pub(crate) fn text(value: &Value, pointer: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_multi_line_command_runs_each_line_past_a_here_document() {
+        let command = "cat > tokens.py <<'EOF'\ndef tokenize(text):\n    return text.split()\nEOF\npython3 -m pytest -q 2>&1 | tail -5";
+        assert_eq!(
+            command_keys(command),
+            vec![
+                ("cat".to_string(), None),
+                ("python3".to_string(), Some("pytest".to_string())),
+                ("tail".to_string(), None),
+            ]
+        );
+        assert_eq!(
+            command_key("python3 -m pytest -q").1.as_deref(),
+            Some("pytest")
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -957,7 +957,7 @@ mod tests {
         }));
         let events = super::super::events::read_events(&line);
         assert!(matches!(&events[0], crate::AgentEvent::Step(step)
-            if step.tool == crate::StepTool::Run { program: Some("python3".into()), subcommand: None, also: Vec::new() }));
+            if step.tool == crate::StepTool::Run { program: Some("python3".into()), subcommand: Some("pytest".into()), also: Vec::new() }));
     }
 
     #[test]

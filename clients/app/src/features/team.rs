@@ -11,7 +11,7 @@
 //! `aidaemon_client_core::teams`; post bodies are agents' words, rendered
 //! as Markdown with HTML off.
 
-use aidaemon_client_core::teams::{Lane, LaneState, Moment, MomentKind, TeamView, Verdict};
+use aidaemon_client_core::teams::{self, Lane, LaneState, Moment, MomentKind, TeamView, Verdict};
 use aidaemon_client_protocol::{BoardPost, RunSummary};
 use nsh_base::button;
 use nsh_core::prelude::*;
@@ -273,14 +273,14 @@ fn heading_parts(team: &TeamView) -> Vec<String> {
             .lanes
             .iter()
             .filter_map(|lane| lane.run.as_ref())
-            .flat_map(|run| run.edited.iter().map(String::as_str))
+            .flat_map(|run| run.wrote.iter().map(|p| teams::file_name(p)))
             .collect();
         files.sort_unstable();
         files.dedup();
         match files.len() {
             0 => {}
-            1 => parts.push(format!("changed {}", super::files::file_name(files[0]))),
-            n => parts.push(format!("changed {n} files")),
+            1 => parts.push(format!("wrote {}", files[0])),
+            n => parts.push(format!("wrote {n} files")),
         }
         let runs = team.lanes.iter().filter_map(|lane| lane.run.as_ref());
         let start = runs.clone().map(|run| run.started_at_ms).min();
@@ -289,7 +289,15 @@ fn heading_parts(team: &TeamView) -> Vec<String> {
             parts.push(ui::time::span(end.saturating_sub(start) / 1000));
         }
         if let Some(tokens) = team.tokens {
-            parts.push(format!("{} tokens", tokens_words(tokens)));
+            // A total that leaves someone out says so.
+            parts.push(match team.uncounted.as_slice() {
+                [] => format!("{} tokens", tokens_words(tokens)),
+                names => format!(
+                    "{} tokens, not counting {}",
+                    tokens_words(tokens),
+                    names.join(", ")
+                ),
+            });
         }
     }
     match team.posts.len() {
@@ -374,18 +382,10 @@ fn lane_detail(lane: &Lane) -> String {
             Some(step) if !step.is_empty() => step.to_string(),
             _ => task(),
         },
-        LaneState::Finished => {
-            let edited = run.map(|run| run.edited.len()).unwrap_or(0);
-            match edited {
-                0 => task(),
-                1 => format!(
-                    "{} · changed {}",
-                    task(),
-                    super::files::file_name(&run.expect("a run edited").edited[0])
-                ),
-                n => format!("{} · changed {n} files", task()),
-            }
-        }
+        LaneState::Finished => match run.map(teams::outcome).filter(|o| !o.is_empty()) {
+            Some(outcome) => format!("{} · {outcome}", task()),
+            None => task(),
+        },
         LaneState::Failed => match run.and_then(|run| run.reason.clone()) {
             Some(why) => format!("Failed: {why}"),
             None => "Failed".to_string(),
@@ -664,7 +664,16 @@ fn moment_words(kind: &MomentKind) -> (Glyph, AdaptiveColor, String) {
             colors::MUTED,
             format!("{name} ran again: {task}"),
         ),
-        MomentKind::Ended { name, state } => match state {
+        MomentKind::Ended {
+            name,
+            state,
+            outcome,
+        } => match state {
+            LaneState::Finished if !outcome.is_empty() => (
+                Glyph::Check,
+                colors::SUCCESS,
+                format!("{name} finished · {outcome}"),
+            ),
             LaneState::Finished => (Glyph::Check, colors::SUCCESS, format!("{name} finished")),
             LaneState::Failed => (Glyph::Warning, colors::DANGER, format!("{name} failed")),
             LaneState::OutOfUsage => (

@@ -188,18 +188,22 @@ impl AgentEventRecorder {
                     .find(|run| run.id.as_deref() == Some(id))
                 {
                     run.failed = Some(*failed);
-                    // A build or test it ran, as the owner's proof of what
-                    // was checked: a command that runs the project's own
-                    // code (the command classifier, a machine format).
-                    if let Some(program) = run.program.as_deref() {
-                        let command = match run.subcommand.as_deref() {
-                            Some(sub) => format!("{program} {sub}"),
-                            None => program.to_string(),
-                        };
-                        if aidaemon_tools::command_effects::command_effects(&command)
+                    // The builds and tests it ran, as the owner's proof of
+                    // what was checked: each command of the line that runs
+                    // the project's own code (the command classifier, a
+                    // machine format). The line's outcome is theirs.
+                    let commands = run
+                        .program
+                        .iter()
+                        .map(|program| (program.clone(), run.subcommand.clone()))
+                        .chain(run.also.iter().cloned());
+                    for (program, subcommand) in commands {
+                        let words =
+                            aidaemon_coding_agents::command_words(&program, subcommand.as_deref());
+                        if aidaemon_tools::command_effects::command_effects(&words)
                             .runs_project_code
                         {
-                            self.runs.check_ran(&self.run_id, &command, Some(*failed));
+                            self.runs.check_ran(&self.run_id, &words, Some(*failed));
                         }
                     }
                 }

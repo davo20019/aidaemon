@@ -295,6 +295,7 @@ fn run() -> RunSummary {
             failures: 1,
         }],
         tokens: Some(48_200),
+        wrote: Vec::new(),
     }
 }
 

@@ -342,6 +342,32 @@ pub(super) fn note_overlaps(
     }
 }
 
+/// Of `paths`, those a git repository tracks (each asked in its own
+/// folder): changed files that are the work, not what a build left.
+pub(super) async fn tracked(paths: &[String]) -> Vec<String> {
+    let mut tracked = Vec::new();
+    for path in paths {
+        let path_ref = std::path::Path::new(path);
+        let (Some(dir), Some(name)) = (path_ref.parent(), path_ref.file_name()) else {
+            continue;
+        };
+        let known = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["ls-files", "--error-unmatch", "--"])
+            .arg(name)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|status| status.success());
+        if known {
+            tracked.push(path.clone());
+        }
+    }
+    tracked
+}
+
 /// The topic of the daemon's post about members writing the same file (a
 /// marker the daemon itself writes).
 pub(super) const OVERLAP_TOPIC: &str = "same file";

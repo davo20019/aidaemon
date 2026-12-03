@@ -358,6 +358,12 @@ pub(super) async fn watch_run(
     for path in &changed_files {
         handles.runs.edited(&cli_run_id(&call.task_id), path);
     }
+    // What it wrote, beyond its own edit steps: the changed files its
+    // repository tracks (a write through the shell), never what a build or
+    // test it ran left behind (caches git does not track).
+    for path in super::team::tracked(&changed_files).await {
+        handles.runs.wrote(&cli_run_id(&call.task_id), &path);
+    }
     if let Some(coordination) = coordination {
         coordination
             .finish(&backend_for_receipt, &changed_files)

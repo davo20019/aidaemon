@@ -994,6 +994,7 @@ impl RunStates {
             team: state.team.clone(),
             seen_checks: state.seen_checks.clone(),
             tokens: state.tokens,
+            wrote: state.wrote.clone(),
         });
     }
 
@@ -1049,13 +1050,18 @@ impl RunStates {
         }
     }
 
-    /// Run `id`'s coding agent wrote `path` with an edit step of its own.
-    /// Not reported: it shows through what the run changed.
+    /// Run `id`'s coding agent wrote `path` (an edit step of its own, or a
+    /// changed file its repository tracks).
     pub fn wrote(&self, id: &str, path: &str) {
-        if let Some(entry) = self.lock().get_mut(id)
-            && !entry.state.wrote.iter().any(|p| p == path)
-        {
-            entry.state.wrote.push(path.to_string());
+        let set = match self.lock().get_mut(id) {
+            Some(entry) if !entry.state.wrote.iter().any(|p| p == path) => {
+                entry.state.wrote.push(path.to_string());
+                true
+            }
+            _ => false,
+        };
+        if set {
+            self.report(id, false);
         }
     }
 

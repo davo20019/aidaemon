@@ -262,6 +262,7 @@ mod tests {
             team: None,
             seen_checks: Vec::new(),
             tokens: None,
+            wrote: Vec::new(),
         }
     }
 
