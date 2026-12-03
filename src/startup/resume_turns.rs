@@ -29,8 +29,18 @@
 //! Coding agents left running in the background (`cli_agent`) are on the
 //! same record. One that was still waiting for a free slot never ran, so
 //! it is started again once through its chat. One whose process had
-//! started is never started again: whatever it changed before the stop is
-//! unknown, so its chat is told and its invocation is closed.
+//! started is first looked for by the tag its processes carry: a stop the
+//! daemon did not see coming (a `SIGKILL`, a crash) can leave the agent
+//! working on its own, and what still carries the tag is stopped
+//! (`stop_tagged_orphan`). If any of it survives, or the system cannot
+//! tell, the agent is never started again (two agents in one folder would
+//! race) and its chat is told. Otherwise an agent that kept a session it
+//! can resume, and was not in the middle of a step that reaches outside
+//! the machine (or one whose kind is unknown), goes on from that session
+//! once through its chat (`continue_run`); a resumed agent cut off again
+//! is not resumed a second time. Any other is not started again: whatever
+//! it changed before the stop is unknown, so its chat is told. Its
+//! invocation is closed either way.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
@@ -60,6 +70,11 @@ struct BootRecord {
     /// the next boot knows it by.
     #[serde(default)]
     restarted_agents: Vec<(String, String)>,
+    /// The coding agents that boot resumed from their saved session, by
+    /// chat and thread (the first run of the agent's thread): a resumed
+    /// run continues that thread under a new id.
+    #[serde(default)]
+    resumed_agents: Vec<(String, String)>,
 }
 
 /// The previous boot's mark, the chats it continued and the chats whose
@@ -69,6 +84,33 @@ pub struct PreviousBoot {
     continued: Vec<String>,
     restarted_jobs: Vec<String>,
     restarted_agents: Vec<(String, String)>,
+    resumed_agents: Vec<(String, String)>,
+}
+
+/// Stops what is left of a coding agent's run from before the stop
+/// ([`aidaemon_runtime::tools::cli_agent::stop_tagged_orphan`]); a seam so
+/// the boot's decisions can be tested without real processes.
+#[async_trait::async_trait]
+pub trait OrphanGuard: Send + Sync {
+    async fn stop(
+        &self,
+        run_tag: String,
+        started_at: Option<String>,
+    ) -> aidaemon_runtime::tools::cli_agent::OrphanCleanup;
+}
+
+/// The real system's processes.
+pub struct SystemOrphanGuard;
+
+#[async_trait::async_trait]
+impl OrphanGuard for SystemOrphanGuard {
+    async fn stop(
+        &self,
+        run_tag: String,
+        started_at: Option<String>,
+    ) -> aidaemon_runtime::tools::cli_agent::OrphanCleanup {
+        aidaemon_runtime::tools::cli_agent::stop_tagged_orphan(run_tag, started_at.as_deref()).await
+    }
 }
 
 pub struct ResumeDeps {
@@ -87,6 +129,8 @@ pub struct ResumeDeps {
     /// Whether a model is connected. With none, a chat whose conversation
     /// needs AIDaemon's model is told so once instead of being continued.
     pub model_connected: bool,
+    /// Finds and stops a cut-off coding agent's processes left running.
+    pub orphans: Arc<dyn OrphanGuard>,
 }
 
 /// Reads the previous boot's record and writes this boot's mark. Called
@@ -124,6 +168,7 @@ pub async fn mark_boot(
         continued: record.continued,
         restarted_jobs: record.restarted_jobs,
         restarted_agents: record.restarted_agents,
+        resumed_agents: record.resumed_agents,
     })
 }
 
@@ -168,6 +213,7 @@ pub async fn resume_cut_off_turns(
         continued: continued_last_boot,
         restarted_jobs,
         restarted_agents,
+        resumed_agents,
     }) = previous
     else {
         for job in &jobs {
@@ -182,8 +228,11 @@ pub async fn resume_cut_off_turns(
     // The chats whose sub-agent jobs this boot starts again (a coding
     // agent's restart is recorded on its own).
     let restarted_job_chats: Vec<String> = job_notes.keys().cloned().collect();
-    let (agent_notes, agents_restarted) =
-        plan_agent_jobs(&deps, agent_jobs, &restarted_agents).await;
+    let AgentPlan {
+        notes: agent_notes,
+        restarted: agents_restarted,
+        resumed: agents_resumed,
+    } = plan_agent_jobs(&deps, agent_jobs, &restarted_agents, &resumed_agents).await;
     for (chat, note) in agent_notes {
         job_notes
             .entry(chat)
@@ -204,10 +253,12 @@ pub async fn resume_cut_off_turns(
     let Some(hub) = deps.hub.upgrade() else {
         return Vec::new();
     };
-    if !restarted_job_chats.is_empty() || !agents_restarted.is_empty() {
+    if !restarted_job_chats.is_empty() || !agents_restarted.is_empty() || !agents_resumed.is_empty()
+    {
         update_record(&*deps.state, |record| {
             record.restarted_jobs = restarted_job_chats;
             record.restarted_agents = agents_restarted;
+            record.resumed_agents = agents_resumed;
         })
         .await;
     }
@@ -386,6 +437,19 @@ enum JobFate {
     /// A coding agent started again last boot that again never got a slot
     /// before the restart: not started a third time.
     AgentNeverStartedAgain,
+    /// A coding agent whose process had started, nothing of it is left
+    /// running, and it kept a session it can resume: it goes on from that
+    /// session through its chat.
+    AgentResumed,
+    /// A coding agent resumed last boot that was cut off again: not
+    /// resumed a second time.
+    AgentResumedAgain,
+    /// A coding agent whose processes outlived the stop and could not be
+    /// stopped: not started again, so two never work in one folder.
+    AgentStillRunning(aidaemon_runtime::tools::cli_agent::LeftRunning),
+    /// A coding agent whose processes could not be looked for (the scan
+    /// failed, or the system cannot read them): not started again.
+    AgentUnverified(String),
 }
 
 /// Tell the job's chat what became of it, through the notification queue
@@ -426,10 +490,50 @@ async fn notify_job(deps: &ResumeDeps, job: &crate::traits::BackgroundSpawn, fat
              {mission}\n\nIt may have changed files before it stopped, so I did not start it \
              again. Check what it did, then say continue to pick it up."
         ),
+        JobFate::AgentResumed => format!(
+            "\u{26a0}\u{fe0f} A restart interrupted this coding agent while it was working: \
+             {mission}\n\nIt saved its session, so it is resuming from where it left off."
+        ),
+        JobFate::AgentResumedAgain => format!(
+            "\u{26a0}\u{fe0f} The daemon restarted again while this coding agent, resumed \
+             after the last restart, was working: {mission}\n\nI stopped resuming it. Check \
+             what it did, then say continue to pick it up."
+        ),
+        JobFate::AgentStillRunning(left) => {
+            let processes: Vec<String> = left
+                .processes
+                .iter()
+                .take(5)
+                .map(|process| format!("pid {} ({})", process.pid, shorten(&process.command)))
+                .collect();
+            let more = left.total.saturating_sub(processes.len());
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            format!(
+                "\u{26a0}\u{fe0f} The daemon restarted while this coding agent was working, \
+                 and its processes are still running: {mission}\n\nStill running: {}{more}. \
+                 They did not stop when asked, so I did not start it again: two copies would \
+                 work in the same folder. Let them finish or stop them (`kill <pid>`), then \
+                 say continue to pick it up.",
+                processes.join(", ")
+            )
+        }
+        JobFate::AgentUnverified(why) => format!(
+            "\u{26a0}\u{fe0f} A restart stopped this coding agent while it was working: \
+             {mission}\n\nI could not check whether its processes are still running ({why}), \
+             so I did not start it again. Check that it stopped and what it did, then say \
+             continue to pick it up."
+        ),
     };
     // An update for a job started again, a paused job for one the owner
     // has to pick up: never "Run failed".
-    let kind = if matches!(fate, JobFate::Restarted | JobFate::AgentNeverStarted) {
+    let kind = if matches!(
+        fate,
+        JobFate::Restarted | JobFate::AgentNeverStarted | JobFate::AgentResumed
+    ) {
         "progress"
     } else {
         "stalled"
@@ -553,75 +657,130 @@ async fn plan_jobs(
     notes
 }
 
-/// Each cut-off coding agent's fate (see the module docs), its chat told;
-/// returns the note that starts the ones that never ran again, per chat,
-/// and those agents by chat and label (for the next boot's
-/// [`BootRecord::restarted_agents`]). One this boot started again last
-/// time is not started a third time: known by its chat and label, a
-/// different agent in the same chat is never held back by it.
+/// What [`plan_agent_jobs`] decided: the note that starts or resumes the
+/// agents going on, per chat, and those agents for the next boot's
+/// [`BootRecord`].
+struct AgentPlan {
+    notes: std::collections::HashMap<String, String>,
+    /// Started again (they never ran), by chat and label.
+    restarted: Vec<(String, String)>,
+    /// Resumed from their session, by chat and thread.
+    resumed: Vec<(String, String)>,
+}
+
+/// Each cut-off coding agent's fate (see the module docs), its chat told.
+/// One this boot started again (or resumed) last time is not started (or
+/// resumed) again: known by its chat and label (or thread), a different
+/// agent in the same chat is never held back by it.
 async fn plan_agent_jobs(
     deps: &ResumeDeps,
     mut jobs: Vec<crate::traits::BackgroundSpawn>,
     restarted_last_boot: &[(String, String)],
-) -> (
-    std::collections::HashMap<String, String>,
-    Vec<(String, String)>,
-) {
-    let mut notes: std::collections::HashMap<String, String> = Default::default();
-    let mut restarted = Vec::new();
+    resumed_last_boot: &[(String, String)],
+) -> AgentPlan {
+    use aidaemon_runtime::tools::cli_agent::OrphanCleanup;
+    let mut plan = AgentPlan {
+        notes: Default::default(),
+        restarted: Vec::new(),
+        resumed: Vec::new(),
+    };
     jobs.sort_by(|a, b| a.started_at.cmp(&b.started_at));
     for job in jobs {
         // Its process started if it logged an invocation under its run id.
         let invocation = deps.state.cli_agent_run(&job.id).await.ok().flatten();
+        // What is left of it, looked for by the tag its processes carry
+        // (an invocation from before tags were kept has none).
+        let cleanup = match invocation.as_ref() {
+            Some(invocation) => match invocation.run_tag.clone() {
+                Some(tag) => {
+                    let cleanup = deps.orphans.stop(tag, invocation.started_at.clone()).await;
+                    match &cleanup {
+                        OrphanCleanup::Clear => {}
+                        OrphanCleanup::Stopped(stopped) => info!(
+                            run_id = %job.id,
+                            processes = stopped.total,
+                            "Stopped a coding agent's processes left from before the restart"
+                        ),
+                        other => warn!(
+                            run_id = %job.id,
+                            cleanup = ?other,
+                            "A coding agent's processes may still be running after the restart"
+                        ),
+                    }
+                    Some(cleanup)
+                }
+                None => None,
+            },
+            None => None,
+        };
+        let survived = matches!(cleanup, Some(OrphanCleanup::StillRunning(_)));
         if let Some(invocation) = invocation
             .as_ref()
             .filter(|invocation| invocation.output_summary.is_none())
-            && let Err(error) = deps
-                .state
-                .log_cli_agent_complete(
-                    invocation.invocation,
-                    None,
-                    aidaemon_runtime::tools::cli_agent::STOPPED_BY_RESTART,
-                    false,
-                    0.0,
-                )
-                .await
         {
-            warn!(%error, run_id = %job.id, "Could not close a coding agent's invocation");
+            // Survivors are marked apart: a follow-up on the run waits until
+            // they are gone (`cli_agent`'s `continue_run`).
+            let summary = if survived {
+                aidaemon_runtime::tools::cli_agent::LEFT_RUNNING_AT_RESTART
+            } else {
+                aidaemon_runtime::tools::cli_agent::STOPPED_BY_RESTART
+            };
+            if let Err(error) = deps
+                .state
+                .log_cli_agent_complete(invocation.invocation, None, summary, false, 0.0)
+                .await
+            {
+                warn!(%error, run_id = %job.id, "Could not close a coding agent's invocation");
+            }
         }
         let reachable = deps.sessions.read().await.contains_key(&job.session_id);
-        let fate = if !reachable {
-            JobFate::Lost
-        } else if invocation.is_some() {
-            JobFate::AgentStopped
-        } else if restarted_last_boot
+        // The first run of its thread: what a resumed run is known by.
+        let thread = invocation
+            .as_ref()
+            .and_then(|invocation| invocation.thread.clone())
+            .unwrap_or_else(|| job.id.clone());
+        let restarted_before = restarted_last_boot
             .iter()
-            .any(|(chat, label)| *chat == job.session_id && *label == job.mission)
-        {
-            JobFate::AgentNeverStartedAgain
-        } else {
-            JobFate::AgentNeverStarted
+            .any(|(chat, label)| *chat == job.session_id && *label == job.mission);
+        let resumed_before = resumed_last_boot
+            .iter()
+            .any(|(chat, key)| *chat == job.session_id && *key == thread);
+        let fate = match (&invocation, cleanup) {
+            (Some(_), Some(OrphanCleanup::StillRunning(left))) => JobFate::AgentStillRunning(left),
+            (_, _) if !reachable => JobFate::Lost,
+            (Some(_), Some(OrphanCleanup::ScanFailed(error))) => {
+                JobFate::AgentUnverified(format!("the process list could not be read: {error}"))
+            }
+            (Some(_), Some(OrphanCleanup::UnsupportedOs)) => JobFate::AgentUnverified(
+                "this system cannot show which processes are the agent's".to_string(),
+            ),
+            (Some(invocation), cleanup) => {
+                let clear = cleanup.as_ref().is_some_and(OrphanCleanup::is_clear);
+                if resumed_before {
+                    JobFate::AgentResumedAgain
+                } else if clear && !restarted_before && resumable(deps, invocation).await {
+                    JobFate::AgentResumed
+                } else {
+                    JobFate::AgentStopped
+                }
+            }
+            (None, _) if restarted_before => JobFate::AgentNeverStartedAgain,
+            (None, _) => JobFate::AgentNeverStarted,
         };
-        if matches!(fate, JobFate::AgentNeverStarted) {
-            restarted.push((job.session_id.clone(), job.mission.clone()));
-            // Its launch is found by the task id its result gave, never by
-            // its label alone: several launches in one chat can share one.
-            let launch = match aidaemon_runtime::tools::cli_agent::cli_agent_task_id(&job.id) {
-                Some(task_id) => format!(
-                    "Its launch is the `cli_agent` call above whose result said it was queued \
-                     with task_id={task_id}: repeat that call once with exactly the same \
-                     arguments (agent, prompt, working_dir, paths)."
-                ),
-                None => "Start it again once, the same way as its launch above.".to_string(),
-            };
-            let note = format!(
-                "The daemon restarted while a coding agent you started in this conversation \
-                 with `cli_agent` was waiting for a free slot, so it never ran: \"{}\". \
-                 {launch} The owner was already told it is being started again; reply only if \
-                 something needs their attention.",
-                job.mission.trim()
-            );
-            notes
+        let note = match &fate {
+            JobFate::AgentNeverStarted => {
+                plan.restarted
+                    .push((job.session_id.clone(), job.mission.clone()));
+                Some(never_started_note(&job))
+            }
+            JobFate::AgentResumed => {
+                plan.resumed.push((job.session_id.clone(), thread.clone()));
+                Some(resume_agent_note(&job))
+            }
+            _ => None,
+        };
+        if let Some(note) = note {
+            plan.notes
                 .entry(job.session_id.clone())
                 .and_modify(|existing| {
                     existing.push_str("\n\n");
@@ -631,7 +790,117 @@ async fn plan_agent_jobs(
         }
         notify_job(deps, &job, fate).await;
     }
-    (notes, restarted)
+    plan
+}
+
+/// Whether a stopped coding agent can safely go on from its saved
+/// session: its agent kept one, and the record of what it did shows no
+/// step that was cut off part way and reaches outside the machine.
+async fn resumable(deps: &ResumeDeps, invocation: &aidaemon_tools::services::CliAgentRun) -> bool {
+    if !invocation.keeps_session || invocation.agent_session.is_none() {
+        return false;
+    }
+    match deps.state.get_cli_agent_events(invocation.invocation).await {
+        Ok(events) => unsafe_steps_in_flight(&events).is_empty(),
+        // Unknown: not resumed.
+        Err(error) => {
+            warn!(%error, invocation = invocation.invocation, "Could not read a coding agent's events");
+            false
+        }
+    }
+}
+
+/// The steps a cut-off coding agent was in the middle of whose effects are
+/// not known to stay on this machine, by their recorded kind. Resuming its
+/// session can repeat the step it was in, so only steps the record types as
+/// local (reading, searching, editing a file, updating its plan) are safe:
+/// a command (`run`) may push, publish or deploy, a `fetch` reaches a host,
+/// and a helper (`delegate`) or a tool of no known kind (`other`) does
+/// anything. Read from the typed `step` / `step_ended` / `turn_ended`
+/// records the daemon writes ([`aidaemon_coding_agents::AgentEvent`]).
+fn unsafe_steps_in_flight(events: &[aidaemon_tools::services::CliAgentEvent]) -> Vec<String> {
+    const LOCAL_KINDS: [&str; 4] = ["read", "search", "edit", "plan"];
+    let mut open: Vec<(serde_json::Value, String)> = Vec::new();
+    for event in events {
+        let Ok(data) = serde_json::from_str::<serde_json::Value>(&event.data) else {
+            continue;
+        };
+        match event.kind.as_str() {
+            "step" => {
+                let id = data.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                let kind = data
+                    .pointer("/tool/kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("other")
+                    .to_string();
+                open.retain(|(open_id, _)| *open_id != id || id.is_null());
+                open.push((id, kind));
+            }
+            "step_ended" => {
+                let id = data.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                open.retain(|(open_id, _)| *open_id != id);
+            }
+            // Its turn ended: nothing of it was still in flight.
+            "turn_ended" => open.clear(),
+            _ => {}
+        }
+    }
+    open.into_iter()
+        .map(|(_, kind)| kind)
+        .filter(|kind| !LOCAL_KINDS.contains(&kind.as_str()))
+        .collect()
+}
+
+/// The internal message that starts a coding agent that never ran again.
+fn never_started_note(job: &crate::traits::BackgroundSpawn) -> String {
+    // Its launch is found by the task id its result gave, never by its
+    // label alone: several launches in one chat can share one.
+    let launch = match aidaemon_runtime::tools::cli_agent::cli_agent_task_id(&job.id) {
+        Some(task_id) => format!(
+            "Its launch is the `cli_agent` call above whose result said it was queued \
+             with task_id={task_id}: repeat that call once with exactly the same \
+             arguments (agent, prompt, working_dir, paths)."
+        ),
+        None => "Start it again once, the same way as its launch above.".to_string(),
+    };
+    format!(
+        "The daemon restarted while a coding agent you started in this conversation \
+         with `cli_agent` was waiting for a free slot, so it never ran: \"{}\". \
+         {launch} The owner was already told it is being started again; reply only if \
+         something needs their attention.",
+        job.mission.trim()
+    )
+}
+
+/// The internal message that resumes a stopped coding agent's session.
+fn resume_agent_note(job: &crate::traits::BackgroundSpawn) -> String {
+    let task = aidaemon_runtime::tools::cli_agent::cli_agent_task_id(&job.id)
+        .map(|task_id| format!(" (task_id={task_id})"))
+        .unwrap_or_default();
+    format!(
+        "The daemon restarted while a coding agent you started in this conversation with \
+         `cli_agent` was working, and the restart stopped it: \"{mission}\"{task}. Its agent \
+         saved its session, so resume it once: call `cli_agent` with action=\"run\", the same \
+         agent and working_dir as its launch above, and continue_run=\"{run}\". Tell it in the \
+         prompt that a daemon restart stopped it part way: it must first check what it already \
+         changed (files, commits, installs) and continue from there instead of redoing it. \
+         Programs it left going (servers, watchers) stopped with the restart. The owner was \
+         already told it is resuming; reply only if something needs their attention.",
+        mission = job.mission.trim(),
+        run = job.id,
+    )
+}
+
+/// A command line cut for the owner's notice.
+fn shorten(command: &str) -> String {
+    const MAX: usize = 60;
+    let command = command.trim();
+    if command.chars().count() <= MAX {
+        return command.to_string();
+    }
+    let mut cut: String = command.chars().take(MAX).collect();
+    cut.push('…');
+    cut
 }
 
 /// The internal message that starts a cut-off background job again in its
@@ -831,6 +1100,30 @@ mod tests {
         interrupted_jobs: Vec<crate::traits::BackgroundSpawn>,
         model_connected: bool,
     ) {
+        boot_with_orphans(
+            store,
+            state,
+            sessions,
+            agent,
+            hub,
+            interrupted_jobs,
+            model_connected,
+            Arc::new(SystemOrphanGuard),
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn boot_with_orphans(
+        store: &SqliteStore,
+        state: &Arc<SqliteStateStore>,
+        sessions: &SessionMap,
+        agent: &Arc<Answers>,
+        hub: &Arc<Sent>,
+        interrupted_jobs: Vec<crate::traits::BackgroundSpawn>,
+        model_connected: bool,
+        orphans: Arc<dyn OrphanGuard>,
+    ) {
         let dyn_state = state.clone() as Arc<dyn crate::traits::StateStore>;
         let previous = mark_boot(store, &*dyn_state).await;
         let router: Arc<dyn OutboundRouter> = hub.clone();
@@ -845,6 +1138,7 @@ mod tests {
                 interrupted_jobs,
                 tools: Vec::new(),
                 model_connected,
+                orphans,
             },
             previous,
         )
@@ -1280,6 +1574,270 @@ mod tests {
                     && entry.message.contains("Review the synthetic notes")
             ),
             "{notices:#?}"
+        );
+    }
+
+    struct FixedOrphanGuard(aidaemon_runtime::tools::cli_agent::OrphanCleanup);
+
+    #[async_trait]
+    impl OrphanGuard for FixedOrphanGuard {
+        async fn stop(
+            &self,
+            _run_tag: String,
+            _started_at: Option<String>,
+        ) -> aidaemon_runtime::tools::cli_agent::OrphanCleanup {
+            self.0.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_coding_agent_with_a_saved_session_resumes_once_when_clear() {
+        use aidaemon_runtime::tools::cli_agent::OrphanCleanup;
+        let store = SqliteStore::open_in_memory().await.unwrap();
+        let state = settings().await;
+        let chat = "app:synthetic-resume-agent";
+        let sessions: SessionMap = Arc::new(tokio::sync::RwLock::new(HashMap::from([(
+            chat.to_string(),
+            "app".to_string(),
+        )])));
+        let agent = Arc::new(Answers::default());
+        let hub = Arc::new(Sent::default());
+        boot(&store, &state, &sessions, &agent, &hub).await;
+
+        let inv = state
+            .log_cli_agent_start(Some("r1"), chat, "claude", "Refactor synthetic cache", None)
+            .await
+            .unwrap();
+        state
+            .note_cli_agent_run(inv, "cli-agent-r1", Some("checked"))
+            .await
+            .unwrap();
+        state.set_cli_agent_keeps_session(inv, true).await.unwrap();
+        state
+            .set_cli_agent_session(inv, "sess-synthetic-1")
+            .await
+            .unwrap();
+        state
+            .set_cli_agent_thread(inv, "cli-agent-r1")
+            .await
+            .unwrap();
+        state
+            .set_cli_agent_run_tag(inv, "tag-synthetic-r1")
+            .await
+            .unwrap();
+        // Verify run_tag and started_at round-trip through cli_agent_run.
+        let loaded = state.cli_agent_run("cli-agent-r1").await.unwrap().unwrap();
+        assert_eq!(loaded.run_tag.as_deref(), Some("tag-synthetic-r1"));
+        assert!(loaded.started_at.is_some());
+
+        // Safe local step in flight does not block auto-resume.
+        state
+            .record_cli_agent_event(inv, 1, "step", r#"{"id":"s1","tool":{"kind":"edit"}}"#)
+            .await
+            .unwrap();
+
+        let agent_job = |id: &str, minute: u32| crate::traits::BackgroundSpawn {
+            id: id.to_string(),
+            ..job(chat, "Refactor synthetic cache", minute)
+        };
+        boot_with_orphans(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![agent_job("cli-agent-r1", 1)],
+            true,
+            Arc::new(FixedOrphanGuard(OrphanCleanup::Clear)),
+        )
+        .await;
+        {
+            let answers = agent.0.lock().unwrap();
+            assert_eq!(answers.len(), 1, "saved session should auto-resume");
+            assert!(
+                answers[0]
+                    .followup
+                    .contains(r#"continue_run="cli-agent-r1""#),
+                "{}",
+                answers[0].followup
+            );
+        }
+
+        // If the resumed run in the same thread is cut off again, stop resuming.
+        let inv2 = state
+            .log_cli_agent_start(Some("r2"), chat, "claude", "Refactor synthetic cache", None)
+            .await
+            .unwrap();
+        state
+            .note_cli_agent_run(inv2, "cli-agent-r2", Some("checked"))
+            .await
+            .unwrap();
+        state.set_cli_agent_keeps_session(inv2, true).await.unwrap();
+        state
+            .set_cli_agent_session(inv2, "sess-synthetic-1")
+            .await
+            .unwrap();
+        state
+            .set_cli_agent_thread(inv2, "cli-agent-r1")
+            .await
+            .unwrap();
+        state
+            .set_cli_agent_run_tag(inv2, "tag-synthetic-r2")
+            .await
+            .unwrap();
+        boot_with_orphans(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![agent_job("cli-agent-r2", 2)],
+            true,
+            Arc::new(FixedOrphanGuard(OrphanCleanup::Clear)),
+        )
+        .await;
+        assert_eq!(
+            agent.0.lock().unwrap().len(),
+            1,
+            "resumed thread must not loop on a second restart"
+        );
+        let notices = state.get_pending_notifications(20).await.unwrap();
+        assert!(
+            notices
+                .iter()
+                .any(|entry| entry.message.contains("I stopped resuming it")),
+            "{notices:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_coding_agent_is_held_on_orphans_or_risky_steps() {
+        use aidaemon_runtime::tools::cli_agent::{
+            LEFT_RUNNING_AT_RESTART, LeftRunning, LeftRunningProcess, OrphanCleanup,
+        };
+        let store = SqliteStore::open_in_memory().await.unwrap();
+        let state = settings().await;
+        let chat_alive = "app:synthetic-still-alive";
+        let chat_unverified = "app:synthetic-unverified";
+        let chat_risky = "app:synthetic-risky-step";
+        let sessions: SessionMap = Arc::new(tokio::sync::RwLock::new(HashMap::from([
+            (chat_alive.to_string(), "app".to_string()),
+            (chat_unverified.to_string(), "app".to_string()),
+            (chat_risky.to_string(), "app".to_string()),
+        ])));
+        let agent = Arc::new(Answers::default());
+        let hub = Arc::new(Sent::default());
+        boot(&store, &state, &sessions, &agent, &hub).await;
+
+        let setup_inv = |chat: &str, task_id: &str, run_id: &str, tag: &str| {
+            let state = state.clone();
+            let chat = chat.to_string();
+            let task_id = task_id.to_string();
+            let run_id = run_id.to_string();
+            let tag = tag.to_string();
+            async move {
+                let inv = state
+                    .log_cli_agent_start(Some(&task_id), &chat, "claude", "Synthetic work", None)
+                    .await
+                    .unwrap();
+                state
+                    .note_cli_agent_run(inv, &run_id, Some("checked"))
+                    .await
+                    .unwrap();
+                state.set_cli_agent_keeps_session(inv, true).await.unwrap();
+                state
+                    .set_cli_agent_session(inv, "sess-synthetic")
+                    .await
+                    .unwrap();
+                state.set_cli_agent_run_tag(inv, &tag).await.unwrap();
+                inv
+            }
+        };
+
+        let _inv_alive = setup_inv(chat_alive, "a1", "cli-agent-a1", "tag-a1").await;
+        let surviving = LeftRunning {
+            processes: vec![LeftRunningProcess {
+                pid: 4242,
+                command: "claude --resume".into(),
+            }],
+            total: 1,
+        };
+        boot_with_orphans(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![crate::traits::BackgroundSpawn {
+                id: "cli-agent-a1".into(),
+                ..job(chat_alive, "Synthetic work", 1)
+            }],
+            true,
+            Arc::new(FixedOrphanGuard(OrphanCleanup::StillRunning(surviving))),
+        )
+        .await;
+        assert!(agent.0.lock().unwrap().is_empty());
+        let closed_alive = state.cli_agent_run("cli-agent-a1").await.unwrap().unwrap();
+        assert_eq!(
+            closed_alive.output_summary.as_deref(),
+            Some(LEFT_RUNNING_AT_RESTART)
+        );
+
+        let _inv_unv = setup_inv(chat_unverified, "u1", "cli-agent-u1", "tag-u1").await;
+        boot_with_orphans(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![crate::traits::BackgroundSpawn {
+                id: "cli-agent-u1".into(),
+                ..job(chat_unverified, "Synthetic work", 2)
+            }],
+            true,
+            Arc::new(FixedOrphanGuard(OrphanCleanup::UnsupportedOs)),
+        )
+        .await;
+        assert!(agent.0.lock().unwrap().is_empty());
+
+        let inv_risky = setup_inv(chat_risky, "k1", "cli-agent-k1", "tag-k1").await;
+        state
+            .record_cli_agent_event(inv_risky, 1, "step", r#"{"id":"s1","tool":{"kind":"run"}}"#)
+            .await
+            .unwrap();
+        boot_with_orphans(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![crate::traits::BackgroundSpawn {
+                id: "cli-agent-k1".into(),
+                ..job(chat_risky, "Synthetic work", 3)
+            }],
+            true,
+            Arc::new(FixedOrphanGuard(OrphanCleanup::Clear)),
+        )
+        .await;
+        assert!(
+            agent.0.lock().unwrap().is_empty(),
+            "in-flight run step must block auto-resume"
+        );
+        let notices = state.get_pending_notifications(20).await.unwrap();
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.session_id == chat_alive && n.message.contains("4242"))
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.session_id == chat_unverified && n.message.contains("could not check"))
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.session_id == chat_risky && n.message.contains("did not start it again"))
         );
     }
 }

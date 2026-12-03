@@ -602,3 +602,128 @@ impl CliAgentTool {
         Ok(lines.join("\n"))
     }
 }
+
+/// What [`CliAgentTool::shutdown_drain`] did with the runs it found.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    /// Runs whose process had started when the drain began.
+    pub running: usize,
+    /// Of those, the ones asked through their agent's protocol to stop
+    /// (an interrupt that lets the agent save its session).
+    pub interrupted: usize,
+    /// The ones whose process was terminated after the grace period.
+    pub terminated: usize,
+    /// The ones whose end was not recorded before the drain returned.
+    pub unrecorded: usize,
+}
+
+/// One started run the drain waits on.
+struct Draining {
+    task_id: String,
+    process: Arc<RunProcess>,
+    finished: Arc<AtomicBool>,
+    done_notify: Arc<tokio::sync::Notify>,
+}
+
+impl Draining {
+    async fn ended(&self) {
+        loop {
+            let notified = self.done_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.finished.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Wait for every one of `runs` to end, at most `limit`; returns the ones
+/// that have not.
+async fn wait_for_ends<'a>(runs: &'a [Draining], limit: Duration) -> Vec<&'a Draining> {
+    let all = futures::future::join_all(runs.iter().map(Draining::ended));
+    let _ = tokio::time::timeout(limit, all).await;
+    runs.iter()
+        .filter(|run| !run.finished.load(Ordering::Acquire))
+        .collect()
+}
+
+impl CliAgentTool {
+    /// Whether the daemon is shutting down ([`Self::begin_shutdown_drain`]).
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    /// From now on no run starts: a new launch is refused, and a queued
+    /// run that gets a slot is left for the next boot.
+    pub fn begin_shutdown_drain(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+    }
+
+    /// Ends the running coding agents before the daemon stops. Each is
+    /// asked through its agent's protocol to stop (so it saves its session
+    /// where the next boot can resume it) and given `grace` to end; one
+    /// still running then has its process group terminated, so a planned
+    /// restart leaves no agent working unseen. A run cut off this way keeps
+    /// its background record, which the next boot reads
+    /// (`resume_turns`). Queued runs never start.
+    pub async fn shutdown_drain(&self, grace: Duration) -> DrainReport {
+        self.begin_shutdown_drain();
+        let runs: Vec<Draining> = self
+            .running
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, agent)| {
+                !agent.finished.load(Ordering::Acquire) && agent.process.handle().is_some()
+            })
+            .map(|(task_id, agent)| Draining {
+                task_id: task_id.clone(),
+                process: agent.process.clone(),
+                finished: agent.finished.clone(),
+                done_notify: agent.done_notify.clone(),
+            })
+            .collect();
+        let mut report = DrainReport {
+            running: runs.len(),
+            ..DrainReport::default()
+        };
+        if runs.is_empty() {
+            return report;
+        }
+        info!(
+            runs = runs.len(),
+            "Stopping running coding agents for the shutdown"
+        );
+        let hosts: Vec<_> = runs
+            .iter()
+            .filter_map(|run| run.process.host().map(|host| (run.task_id.clone(), host)))
+            .collect();
+        report.interrupted = hosts.len();
+        // Each interrupt is bounded: a host that does not answer must not
+        // hold the shutdown.
+        futures::future::join_all(hosts.into_iter().map(|(task_id, host)| async move {
+            if tokio::time::timeout(grace, host.interrupt()).await.is_err() {
+                warn!(%task_id, "A coding agent's interrupt did not return during the shutdown");
+            }
+        }))
+        .await;
+        let left = wait_for_ends(&runs, grace).await;
+        report.terminated = left.len();
+        futures::future::join_all(left.iter().filter_map(|run| {
+            let handle = run.process.handle()?;
+            let backend = self.backend.clone();
+            let task_id = run.task_id.clone();
+            Some(async move {
+                info!(%task_id, "Terminating a coding agent still running at shutdown");
+                kill_process(&backend, &handle).await;
+            })
+        }))
+        .await;
+        // Its end (invocation, run record) is written as its output closes.
+        report.unrecorded = wait_for_ends(&runs, DRAIN_RECORD_WAIT).await.len();
+        info!(?report, "Coding agents drained for the shutdown");
+        report
+    }
+}

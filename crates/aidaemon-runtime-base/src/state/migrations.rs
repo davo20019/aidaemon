@@ -481,6 +481,10 @@ pub(crate) async fn migrate_state(pool: &SqlitePool) -> anyhow::Result<()> {
         "ALTER TABLE cli_agent_invocations ADD COLUMN task TEXT",
         "ALTER TABLE cli_agent_invocations ADD COLUMN keeps_session INTEGER",
         "ALTER TABLE cli_agent_invocations ADD COLUMN thread_id TEXT",
+        // The tag its processes carry in their environment
+        // (`AIDAEMON_CLI_RUN`): what finds them after a stop the daemon
+        // did not see coming (a `SIGKILL`, a crash).
+        "ALTER TABLE cli_agent_invocations ADD COLUMN run_tag TEXT",
     ] {
         aidaemon_tools::sqlite_schema::add_column_if_missing(pool, statement).await?;
     }

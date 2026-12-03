@@ -473,7 +473,13 @@ pub(super) async fn watch_run(
     if run_phase.phase() != crate::run_state::RunPhase::Succeeded {
         crate::helper_run::folders::release_new_folders(&folders_for_task);
     }
-    forget_background(&handles.state, &call).await;
+    // Ended while the daemon shuts down: the drain interrupted it, so its
+    // background record stays for the next boot to resume or report,
+    // unless it finished anyway (below).
+    let drained = handles.draining.load(Ordering::SeqCst);
+    if !drained {
+        forget_background(&handles.state, &call).await;
+    }
     {
         let duration = invocation_started_at.elapsed().as_secs_f64();
         let completion = if loop_detected {
@@ -584,6 +590,9 @@ pub(super) async fn watch_run(
                 )
                 .await;
         }
+        if drained && success {
+            forget_background(&handles.state, &call).await;
+        }
 
         if let Some(ref delegated_task_id) = delegated_task_id_for_completion {
             CliAgentTool::persist_delegated_cli_result_with_state(
@@ -644,10 +653,13 @@ pub(super) async fn watch_run(
         handles.claims_changed.notify_waiters();
 
         let ends_by = shared.ends_by();
-        if ends_by == EndsBy::Moved {
+        // Cut off by the shutdown: its chat hears of it from the next boot
+        // (`resume_turns`), not from a turn started while the daemon stops.
+        let held_for_boot = drained && !success;
+        if ends_by == EndsBy::Moved && !held_for_boot {
             shared.moved.notified().await;
         }
-        if ends_by != EndsBy::Caller {
+        if ends_by != EndsBy::Caller && !held_for_boot {
             deliver_end(
                 &handles,
                 &call,

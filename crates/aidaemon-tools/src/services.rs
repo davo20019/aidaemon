@@ -235,6 +235,12 @@ pub struct CliAgentRun {
     /// The first run of its thread, when it continues one
     /// ([`DynamicCliAgentStore::set_cli_agent_thread`]).
     pub thread: Option<String>,
+    /// The tag its processes carry in their environment, once its process
+    /// was spawned ([`DynamicCliAgentStore::set_cli_agent_run_tag`]).
+    pub run_tag: Option<String>,
+    /// When its invocation was logged, in UTC as the store keeps it
+    /// (`YYYY-MM-DD HH:MM:SS`).
+    pub started_at: Option<String>,
 }
 
 /// Runtime-managed CLI agents persistence + invocation logs.
@@ -308,6 +314,13 @@ pub trait DynamicCliAgentStore: Send + Sync {
     /// Whether invocation `id`'s agent keeps its session where a later run
     /// can continue it.
     async fn set_cli_agent_keeps_session(&self, _id: i64, _kept: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// The tag invocation `id`'s processes carry in their environment
+    /// (`AIDAEMON_CLI_RUN`), kept at its spawn: what finds them after a
+    /// stop the daemon did not see coming.
+    async fn set_cli_agent_run_tag(&self, _id: i64, _run_tag: &str) -> anyhow::Result<()> {
         Ok(())
     }
 

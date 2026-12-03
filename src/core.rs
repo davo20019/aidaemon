@@ -618,6 +618,7 @@ pub async fn run(
             interrupted_jobs,
             tools: aidaemon_runtime::host::TurnHost::tools(&*agent).to_vec(),
             model_connected: llm_runtime.has_model(),
+            orphans: Arc::new(crate::startup::resume_turns::SystemOrphanGuard),
         };
         let runner = aidaemon_channels::turns::TurnRunner::new(channel_deps.turn_deps());
         let registry = task_registry.clone();
@@ -671,6 +672,14 @@ pub async fn run(
 
     // Stop launching background work and let what is running finish.
     shutdown.cancel();
+    // Coding agents next, while their MCP servers still run: each is asked
+    // to stop (saving its session for the next boot to resume), and one
+    // still running after the grace period is terminated.
+    if let Some(cli_agent_tool) = &cli_agent_tool {
+        cli_agent_tool
+            .shutdown_drain(std::time::Duration::from_secs(10))
+            .await;
+    }
     if let Some(background) = background {
         let _ = background.await;
     }

@@ -142,6 +142,7 @@ async fn test_run_logs_invocation() {
         coding_agents: aidaemon_coding_agents::CodingAgents::builtin(),
         permissions: Arc::new(OnceLock::new()),
         peer_coord: OnceLock::new(),
+        draining: Arc::new(AtomicBool::new(false)),
     };
 
     // Run a command
@@ -214,6 +215,7 @@ async fn test_timeout_run_still_logs_completion() {
         coding_agents: aidaemon_coding_agents::CodingAgents::builtin(),
         permissions: Arc::new(OnceLock::new()),
         peer_coord: OnceLock::new(),
+        draining: Arc::new(AtomicBool::new(false)),
     };
 
     // Run a command that will exceed the short timeout and be moved to background,
@@ -379,6 +381,7 @@ async fn test_background_cli_check_returns_result_after_reap() {
         coding_agents: aidaemon_coding_agents::CodingAgents::builtin(),
         permissions: Arc::new(OnceLock::new()),
         peer_coord: OnceLock::new(),
+        draining: Arc::new(AtomicBool::new(false)),
     };
 
     let resp = tool
@@ -1367,4 +1370,57 @@ async fn read_write_cli_run_registers_in_spawn_family_coordination_ledger() {
         shared.iter().any(|path| path == &file_path),
         "file edited by both a sub-agent and cli_agent should be flagged as unverified_shared_files: {shared:?}"
     );
+}
+
+#[tokio::test]
+async fn shutdown_drain_refuses_new_launches_and_stops_running_agent() {
+    let (tool, _db_file) = setup_bash_tool().await;
+    let resp = tool
+        .call_with_status_under_contract(
+            r#"{"action":"run","tool":"bash-agent","prompt":"sleep 30","async":true}"#,
+            None,
+            false,
+            false,
+            &aidaemon_tools::testing::call_facts("sess-drain"),
+        )
+        .await
+        .unwrap();
+    let task_id = extract_task_id_from_background_message(&resp);
+    assert!(!task_id.is_empty(), "{resp}");
+
+    // Wait briefly for the process handle to be registered.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let running = tool.running.lock().await;
+        if running
+            .get(&task_id)
+            .is_some_and(|agent| agent.process.handle().is_some())
+        {
+            break;
+        }
+        drop(running);
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "background agent never registered its process handle"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let report = tool.shutdown_drain(Duration::from_millis(200)).await;
+    assert_eq!(report.running, 1, "{report:?}");
+    assert_eq!(report.terminated, 1, "{report:?}");
+    assert!(tool.is_draining());
+
+    // Subsequent launches are refused cleanly once draining.
+    let refused = tool
+        .call_with_status_under_contract(
+            r#"{"action":"run","tool":"bash-agent","prompt":"echo nope"}"#,
+            None,
+            false,
+            false,
+            &aidaemon_tools::testing::call_facts("sess-drain"),
+        )
+        .await
+        .unwrap();
+    assert!(refused.contains("shutting down"), "{refused}");
 }

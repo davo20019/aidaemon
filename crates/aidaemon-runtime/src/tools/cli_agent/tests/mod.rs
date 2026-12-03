@@ -35,6 +35,8 @@ struct TestStore {
     run_meta: std::sync::Mutex<HashMap<i64, RunMeta>>,
     /// Settings a test stored (a conversation set to a coding agent).
     settings: std::sync::Mutex<HashMap<String, String>>,
+    /// The tag each invocation's processes carry, as kept at its spawn.
+    run_tags: std::sync::Mutex<HashMap<i64, String>>,
 }
 
 /// A kept run's metadata: (run_id, mode, keeps_session, thread).
@@ -49,6 +51,7 @@ impl TestStore {
             sessions: Default::default(),
             run_meta: Default::default(),
             settings: Default::default(),
+            run_tags: Default::default(),
         }
     }
 }
@@ -97,6 +100,14 @@ impl aidaemon_events::stores::MessageStore for TestStore {
 
 #[async_trait]
 impl crate::tools::traits::DynamicCliAgentStore for TestStore {
+    async fn set_cli_agent_run_tag(&self, id: i64, run_tag: &str) -> anyhow::Result<()> {
+        self.run_tags
+            .lock()
+            .unwrap()
+            .insert(id, run_tag.to_string());
+        Ok(())
+    }
+
     async fn set_cli_agent_session(&self, id: i64, agent_session: &str) -> anyhow::Result<()> {
         self.sessions
             .lock()
@@ -253,6 +264,8 @@ impl crate::tools::traits::DynamicCliAgentStore for TestStore {
                 agent_session,
                 keeps_session: *keeps_session,
                 thread: thread.clone(),
+                run_tag: self.run_tags.lock().unwrap().get(&inv.id).cloned(),
+                started_at: Some(inv.started_at.clone()),
             }));
         }
         Ok(None)
@@ -339,6 +352,7 @@ async fn setup_echo_tool() -> (CliAgentTool, tempfile::NamedTempFile) {
         coding_agents: aidaemon_coding_agents::CodingAgents::builtin(),
         permissions: Arc::new(OnceLock::new()),
         peer_coord: OnceLock::new(),
+        draining: Arc::new(AtomicBool::new(false)),
     };
 
     (tool, db_file)
@@ -390,6 +404,7 @@ async fn setup_bash_tool() -> (CliAgentTool, tempfile::NamedTempFile) {
         coding_agents: aidaemon_coding_agents::CodingAgents::builtin(),
         permissions: Arc::new(OnceLock::new()),
         peer_coord: OnceLock::new(),
+        draining: Arc::new(AtomicBool::new(false)),
     };
 
     (tool, db_file)

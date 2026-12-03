@@ -65,7 +65,12 @@ mod tests;
 mod tool_impl;
 mod watch;
 
-pub use progress::{RunProgress, STOPPED_BY_RESTART, why_unfinished};
+pub use crate::tools::cli_agent_left_running::{
+    LeftRunning, LeftRunningProcess, OrphanCleanup, OrphanTimings, stop_tagged_orphan,
+    stop_tagged_orphan_timed, tagged_alive,
+};
+pub use background::DrainReport;
+pub use progress::{LEFT_RUNNING_AT_RESTART, RunProgress, STOPPED_BY_RESTART, why_unfinished};
 pub use state::{cli_agent_task_id, is_cli_agent_run};
 
 use args::*;
@@ -325,6 +330,14 @@ fn mark_background_settled() {
 /// What a delegated CLI agent's sandbox lets it do, as the adapters below
 /// enforce it (`apply_read_only_cli_adapter`, `apply_scoped_cli_adapter`:
 /// the network off, only `:minimal` plus the run's own paths reachable).
+/// Why a run is refused while the daemon shuts down.
+const SHUTTING_DOWN: &str = "The daemon is shutting down, so no coding agent starts now. \
+     Try again once it is back up.";
+
+/// How long a drained run's end gets to be recorded after its process was
+/// told to stop ([`CliAgentTool::shutdown_drain`]).
+const DRAIN_RECORD_WAIT: Duration = Duration::from_secs(3);
+
 pub const CLI_SANDBOX: crate::helper_run::CliSandbox = crate::helper_run::DELEGATED_CLI_SANDBOX;
 
 pub struct CliAgentTool {
@@ -373,4 +386,8 @@ pub struct CliAgentTool {
     /// Daemon-hosted MCP peer coordinator so CLI agents can delegate to and
     /// communicate with sibling CLIs (including in direct-agent mode).
     peer_coord: OnceLock<Arc<peers::PeerCoordinator>>,
+    /// The daemon is shutting down ([`CliAgentTool::shutdown_drain`]): no
+    /// run starts, and a run that ends cut off stays on record for the next
+    /// boot.
+    draining: Arc<AtomicBool>,
 }

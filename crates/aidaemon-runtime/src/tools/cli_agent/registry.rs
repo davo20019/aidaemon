@@ -346,6 +346,7 @@ impl CliAgentTool {
             coding_agents,
             permissions: Arc::new(OnceLock::new()),
             peer_coord: OnceLock::new(),
+            draining: Arc::new(AtomicBool::new(false)),
         };
 
         // Load dynamic agents from DB

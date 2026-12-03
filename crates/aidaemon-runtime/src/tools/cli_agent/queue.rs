@@ -368,6 +368,14 @@ impl CliAgentTool {
                     return;
                 }
             };
+            if handles.draining.load(Ordering::SeqCst) {
+                // The daemon is shutting down: it never starts, and its
+                // background record stays, so the next boot starts it
+                // again as one that never ran.
+                info!(task_id = %call.task_id, tool = %call.tool_name, "A queued CLI agent got a slot during shutdown; leaving it for the next boot");
+                drop(permit);
+                return;
+            }
             info!(task_id = %call.task_id, tool = %call.tool_name, "A queued CLI agent got a free slot");
             handles.runs.clear_activity(&cli_run_id(&call.task_id));
             if super::run::adopt_conversation_tree(&mut call, &prep)
@@ -402,6 +410,9 @@ impl CliAgentTool {
             }
             let started = match handles.start_process(&call, &mut prep, &shared).await {
                 Ok(started) => started,
+                // The shutdown began after the check above: left for the
+                // next boot the same way.
+                Err(_) if handles.draining.load(Ordering::SeqCst) => return,
                 Err(error) => {
                     end_unstarted(
                         &handles,

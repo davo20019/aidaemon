@@ -450,6 +450,8 @@ mod tests {
             output_summary: Some("Fixed one bug".into()),
             keeps_session: true,
             thread: None,
+            run_tag: None,
+            started_at: None,
         };
         let events = [
             event(
@@ -559,6 +561,8 @@ mod tests {
             success,
             keeps_session: false,
             thread: None,
+            run_tag: None,
+            started_at: None,
         };
         let events = [event(1, "session", r#"{"id":"t-1","model":null}"#)];
         // One that failed before reporting anything left its protocol's
@@ -643,6 +647,8 @@ mod tests {
             output_summary: None,
             keeps_session: true,
             thread: None,
+            run_tag: None,
+            started_at: None,
         };
         let events = [
             event(

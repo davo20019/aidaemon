@@ -398,6 +398,8 @@ pub(super) struct RunHandles {
     pub(super) hub: Option<Arc<dyn OutboundRouter>>,
     pub(super) agent: Option<Arc<dyn ConversationRuntime>>,
     pub(super) reengagements: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+    /// The daemon is shutting down ([`CliAgentTool::shutdown_drain`]).
+    pub(super) draining: Arc<AtomicBool>,
 }
 
 /// Registers a read-write CLI agent run in its request's [`SpawnFamily`]
@@ -579,6 +581,7 @@ impl CliAgentTool {
             hub: self.get_hub(),
             agent: self.get_agent(),
             reengagements: self.reengagements.clone(),
+            draining: self.draining.clone(),
         }
     }
 
@@ -1471,6 +1474,9 @@ impl RunHandles {
     ) -> anyhow::Result<StartedRun> {
         let tool_name = call.tool_name.as_str();
         let task_id = call.task_id.as_str();
+        if self.draining.load(Ordering::SeqCst) {
+            anyhow::bail!("{SHUTTING_DOWN}");
+        }
         shared.unchecked.store(
             prep.mode == aidaemon_coding_agents::PermissionMode::FullAccess,
             Ordering::SeqCst,
@@ -1614,6 +1620,17 @@ impl RunHandles {
         request
             .env
             .insert(left_running::RUN_TAG_VAR.to_string(), run_tag.clone());
+        // Kept before the spawn: a stop the daemon does not see coming (a
+        // `SIGKILL`, a crash) leaves the next boot only this to find the
+        // run's processes by ([`left_running::stop_tagged_orphan`]).
+        if invocation_id != 0
+            && let Err(error) = self
+                .state
+                .set_cli_agent_run_tag(invocation_id, &run_tag)
+                .await
+        {
+            warn!(%error, "Could not keep a coding agent's run tag on its invocation");
+        }
         if let Some(ref dir) = prep.working_dir {
             request.cwd = Some(BackendPath::new(dir));
         }

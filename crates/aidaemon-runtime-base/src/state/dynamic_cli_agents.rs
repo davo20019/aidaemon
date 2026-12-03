@@ -166,6 +166,15 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
         Ok(())
     }
 
+    async fn set_cli_agent_run_tag(&self, id: i64, run_tag: &str) -> anyhow::Result<()> {
+        sqlx::query("UPDATE cli_agent_invocations SET run_tag = ? WHERE id = ?")
+            .bind(run_tag)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn set_cli_agent_session(&self, id: i64, agent_session: &str) -> anyhow::Result<()> {
         sqlx::query("UPDATE cli_agent_invocations SET agent_session_id = ? WHERE id = ?")
             .bind(agent_session)
@@ -208,7 +217,8 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
         use sqlx::Row;
         let row = sqlx::query(
             "SELECT id, session_id, agent_name, agent_session_id, working_dir, prompt_summary, task,
-                    output_summary, success, COALESCE(keeps_session, 0) AS keeps_session, thread_id
+                    output_summary, success, COALESCE(keeps_session, 0) AS keeps_session, thread_id,
+                    run_tag, started_at
              FROM cli_agent_invocations WHERE run_id = ? ORDER BY id DESC LIMIT 1",
         )
         .bind(run_id)
@@ -228,6 +238,8 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
             success: row.get("success"),
             keeps_session: row.get::<i64, _>("keeps_session") != 0,
             thread: row.get("thread_id"),
+            run_tag: row.get("run_tag"),
+            started_at: row.get("started_at"),
         }))
     }
 

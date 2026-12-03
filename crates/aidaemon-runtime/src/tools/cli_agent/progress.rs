@@ -16,6 +16,12 @@ use serde_json::Value;
 /// stopped it (a marker the daemon itself writes).
 pub const STOPPED_BY_RESTART: &str = "Stopped by a daemon restart before it finished.";
 
+/// What the daemon wrote in place of a cut-off run's output when its
+/// processes outlived a restart and could not be stopped (a marker the
+/// daemon itself writes): a follow-up checks they are gone first.
+pub const LEFT_RUNNING_AT_RESTART: &str =
+    "Cut off by a daemon restart; its processes were still running after it.";
+
 /// Most recent steps a progress note names.
 const LAST_STEPS: usize = 8;
 /// Most files a progress note names.
@@ -166,7 +172,7 @@ impl RunProgress {
 /// words for [`RunProgress::note`].
 pub fn why_unfinished(output: Option<&str>) -> &'static str {
     // A marker the daemon itself writes ([`STOPPED_BY_RESTART`]).
-    if output == Some(STOPPED_BY_RESTART) {
+    if output == Some(STOPPED_BY_RESTART) || output == Some(LEFT_RUNNING_AT_RESTART) {
         "a daemon restart stopped it part way."
     } else {
         "it ended before it was done."

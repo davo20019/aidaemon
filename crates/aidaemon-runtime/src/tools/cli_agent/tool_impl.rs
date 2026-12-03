@@ -187,6 +187,26 @@ impl CliAgentTool {
                 ));
             }
         }
+        // A marker the daemon itself writes: the run's processes outlived
+        // the last restart. Two agents in one session (and folder) must
+        // never race, so a follow-up waits until a scan finds none left.
+        if found.output_summary.as_deref() == Some(super::LEFT_RUNNING_AT_RESTART)
+            && let Some(tag) = found.run_tag.clone()
+            && let Some(left) = super::tagged_alive(tag).await
+            && !left.is_empty()
+        {
+            let pids: Vec<String> = left
+                .processes
+                .iter()
+                .map(|process| process.pid.to_string())
+                .collect();
+            return Err(format!(
+                "run `{run}`'s agent is still running from before the daemon restarted (pid {}); \
+                 it must stop (or be stopped with `kill <pid>`) before a follow-up goes on \
+                 from its session",
+                pids.join(", ")
+            ));
+        }
         let Some(agent_session) = found.agent_session.filter(|_| found.keeps_session) else {
             return Err(format!(
                 "{} didn't keep run `{run}`'s session, so nothing can go on from it; start a new \
@@ -785,6 +805,11 @@ impl CliAgentTool {
         }
 
         match action {
+            "run" if self.is_draining() => {
+                mark_refused_before_launch(PrelaunchRefusal::Contention);
+                mark_never_started();
+                Ok(SHUTTING_DOWN.to_string())
+            }
             "run" => {
                 // In a conversation set to this agent, each message goes on
                 // from the agent's latest run here that kept its session,
