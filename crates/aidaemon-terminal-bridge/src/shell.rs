@@ -124,8 +124,12 @@ impl ShellProcess {
     }
 
     pub(crate) async fn write_stdin(&mut self, data: &str) -> anyhow::Result<()> {
-        self.shells
-            .write(&self.id, data)
+        let shells = self.shells.clone();
+        let id = self.id.clone();
+        let data = data.to_owned();
+        tokio::task::spawn_blocking(move || shells.write(&id, &data))
+            .await
+            .map_err(|e| anyhow::anyhow!("Shell write task failed: {e}"))?
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 

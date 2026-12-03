@@ -274,9 +274,30 @@ enum Control {
     Failed { req: u64, error: ShellError },
 }
 
+fn host_is_idle(
+    registry: &ShellRegistry,
+    current: &Mutex<Option<Arc<Connection>>>,
+    admitting: &AtomicUsize,
+) -> bool {
+    let held = lock(current);
+    admitting.load(Ordering::SeqCst) == 0
+        && held
+            .as_ref()
+            .is_none_or(|c| c.cancelled.load(Ordering::SeqCst))
+        && !registry.list().iter().any(ShellInfo::running)
+}
+
 /// Hold the singleton lock before touching the socket; validate candidates off
 /// the accept loop, and replace the owner only after successful admission.
 pub(crate) fn run(socket: &Path, config: ShellsConfig, end_when_idle: bool) -> std::io::Result<()> {
+    run_with_registry(socket, ShellRegistry::new(config), end_when_idle)
+}
+
+pub(crate) fn run_with_registry(
+    socket: &Path,
+    registry: ShellRegistry,
+    end_when_idle: bool,
+) -> std::io::Result<()> {
     if let Some(dir) = socket.parent() {
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
@@ -293,7 +314,6 @@ pub(crate) fn run(socket: &Path, config: ShellsConfig, end_when_idle: bool) -> s
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    let registry = ShellRegistry::new(config);
     let current: Arc<Mutex<Option<Arc<Connection>>>> = Arc::new(Mutex::new(None));
     let admitting = Arc::new(AtomicUsize::new(0));
     if end_when_idle {
@@ -304,13 +324,7 @@ pub(crate) fn run(socket: &Path, config: ShellsConfig, end_when_idle: bool) -> s
             .spawn(move || {
                 loop {
                     std::thread::sleep(IDLE_CHECK);
-                    let held = lock(&current);
-                    if admitting.load(Ordering::SeqCst) == 0
-                        && held
-                            .as_ref()
-                            .is_none_or(|c| c.cancelled.load(Ordering::SeqCst))
-                        && !registry.list().iter().any(ShellInfo::running)
-                    {
+                    if host_is_idle(&registry, &current, &admitting) {
                         let _ = std::fs::remove_file(&socket);
                         std::process::exit(0);
                     }
@@ -682,6 +696,8 @@ pub(crate) struct Hosting {
     replaced: AtomicBool,
     owner: String,
     connected: AtomicBool,
+    #[cfg(test)]
+    reconnect_wait: Mutex<Duration>,
 }
 
 impl Hosting {
@@ -699,6 +715,31 @@ impl Hosting {
             replaced: AtomicBool::new(false),
             owner: uuid::Uuid::new_v4().to_string(),
             connected: AtomicBool::new(false),
+            #[cfg(test)]
+            reconnect_wait: Mutex::new(START_WAIT),
+        }
+    }
+
+    fn reconnect_timeout(&self) -> Duration {
+        #[cfg(test)]
+        {
+            *lock(&self.reconnect_wait)
+        }
+        #[cfg(not(test))]
+        {
+            START_WAIT
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_reconnect_timeout(&self, wait: Duration) {
+        *lock(&self.reconnect_wait) = wait;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_disconnect(&self) {
+        if let Some(link) = lock(&self.link).clone() {
+            link.disconnect();
         }
     }
 
@@ -1139,10 +1180,14 @@ fn read_host(mut reader: BufReader<UnixStream>, weak_link: Weak<Link>, weak_inne
     }
     let epoch = link.epoch;
     drop(link);
+    let wait = weak_inner
+        .upgrade()
+        .and_then(|inner| inner.hosting.as_ref().map(Hosting::reconnect_timeout))
+        .unwrap_or(START_WAIT);
     let _ = std::thread::Builder::new()
         .name("aidaemon-term-host-reconnect".into())
         .spawn(move || {
-            let until = std::time::Instant::now() + START_WAIT;
+            let until = std::time::Instant::now() + wait;
             loop {
                 let Some(inner) = weak_inner.upgrade() else {
                     return;
@@ -1238,4 +1283,317 @@ fn mirror_shell(inner: &Arc<Inner>, link: &Arc<Link>, info: ShellInfo, snapshot:
         lock(&inner.shells).insert(info.id.clone(), shell);
     }
     let _ = inner.changes.send(ShellChange::Updated(info));
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn host_is_idle_ignores_ended_shells_and_respects_active_connections() {
+        let folder = tempfile::tempdir().unwrap();
+        let registry = ShellRegistry::new(ShellsConfig::default());
+        let current: Mutex<Option<Arc<Connection>>> = Mutex::new(None);
+        let admitting = AtomicUsize::new(0);
+
+        // Empty registry with no daemon is idle.
+        assert!(host_is_idle(&registry, &current, &admitting));
+
+        // Admitting candidate blocks idle exit.
+        admitting.store(1, Ordering::SeqCst);
+        assert!(!host_is_idle(&registry, &current, &admitting));
+        admitting.store(0, Ordering::SeqCst);
+
+        // A running shell blocks idle exit.
+        let info = registry
+            .open_terminal(TerminalSpec {
+                folder: folder.path().to_path_buf(),
+                shell: Some("/bin/sh".into()),
+                launch: Some(Launch {
+                    program: "sh".into(),
+                    line: "exit 0".into(),
+                    env: Vec::new(),
+                }),
+                cols: 80,
+                rows: 24,
+            })
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while registry.get(&info.id).is_some_and(|shell| shell.running()) {
+            assert!(std::time::Instant::now() < deadline, "shell never exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Ended shell remains listed in the registry, yet host_is_idle must be true.
+        assert!(!registry.list().is_empty());
+        assert!(host_is_idle(&registry, &current, &admitting));
+
+        // An active (non-cancelled) daemon connection still prevents idle exit.
+        let (left, _right) = UnixStream::pair().unwrap();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let conn = Arc::new(Connection {
+            socket: left,
+            cancelled: AtomicBool::new(false),
+            control: tx,
+            extensions: true,
+            owner: None,
+            replaced: AtomicBool::new(false),
+        });
+        *lock(&current) = Some(conn.clone());
+        assert!(!host_is_idle(&registry, &current, &admitting));
+
+        // Once the daemon disconnects (cancelled), idle exit is allowed again.
+        conn.stop();
+        assert!(host_is_idle(&registry, &current, &admitting));
+    }
+
+    #[test]
+    fn same_registry_reconnects_swaps_link_resyncs_and_reconciles_missing_shells() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("term-host-1.sock");
+        let folder = tempfile::tempdir().unwrap();
+        let host_registry = ShellRegistry::new(ShellsConfig::default());
+        let serve_socket = socket.clone();
+        let serve_registry = host_registry.clone();
+        std::thread::spawn(move || {
+            let _ = run_with_registry(&serve_socket, serve_registry, false);
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let daemon = ShellRegistry::hosted(ShellsConfig::default(), socket, None);
+        let keep = daemon
+            .open_terminal(TerminalSpec {
+                folder: folder.path().to_path_buf(),
+                shell: Some("/bin/sh".into()),
+                launch: None,
+                cols: 80,
+                rows: 24,
+            })
+            .unwrap();
+        let gone = daemon
+            .open_terminal(TerminalSpec {
+                folder: folder.path().to_path_buf(),
+                shell: Some("/bin/sh".into()),
+                launch: None,
+                cols: 80,
+                rows: 24,
+            })
+            .unwrap();
+
+        let mut sub = daemon.attach(&keep.id).unwrap();
+        let mut changes = daemon.subscribe();
+
+        // Simulate an unexpected transport drop while `gone` closes on the host.
+        host_registry.close(&gone.id).unwrap();
+        daemon.inner.hosting.as_ref().unwrap().force_disconnect();
+
+        // The same registry must auto-reconnect, reconcile `gone` away via Synced,
+        // emit Resync on `keep`, and swap `keep`'s Link so typing still works.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut saw_resync = false;
+        let mut saw_closed_gone = false;
+        while std::time::Instant::now() < deadline {
+            while let Ok(ev) = sub.output.try_recv() {
+                if ev == ShellOutput::Resync {
+                    saw_resync = true;
+                }
+            }
+            while let Ok(ch) = changes.try_recv() {
+                if matches!(ch, ShellChange::Closed { id, .. } if id == gone.id) {
+                    saw_closed_gone = true;
+                }
+            }
+            if saw_resync && daemon.get(&gone.id).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_resync, "surviving subscriber should receive Resync");
+        assert!(
+            daemon.get(&gone.id).is_none() && saw_closed_gone,
+            "missing shell should be reconciled via Synced"
+        );
+        daemon.write(&keep.id, "echo after-reconnect\n").unwrap();
+        let wait_until = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let screen = daemon.screen(&keep.id, 50).unwrap();
+            if screen
+                .above
+                .iter()
+                .chain(&screen.screen)
+                .any(|line| line.contains("after-reconnect"))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < wait_until,
+                "swapped Link never delivered post-reconnect output"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        daemon.close(&keep.id).unwrap();
+    }
+
+    #[test]
+    fn host_crash_marks_running_shells_ended_after_recovery_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("term-host-1.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let shell_id = ShellId::from_string("sh_synthetic_crash");
+        let server_id = shell_id.clone();
+        let server_socket = socket.clone();
+        let (drop_tx, drop_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let out = Mutex::new(stream);
+            send_line(
+                &out,
+                &FromHost::Hello {
+                    protocol: PROTOCOL,
+                    capabilities: capabilities(),
+                },
+            )
+            .unwrap();
+            let _hello: Option<ToHost> = read_message(&mut reader).unwrap();
+            let info = ShellInfo {
+                id: server_id.clone(),
+                session_id: String::new(),
+                program: None,
+                folder: PathBuf::from("/tmp"),
+                title: String::new(),
+                cols: 80,
+                rows: 24,
+                exit_code: None,
+                started_ms: 1,
+                last_output_ms: 1,
+            };
+            send_line(
+                &out,
+                &FromHost::Shell {
+                    info,
+                    snapshot: "hello".into(),
+                },
+            )
+            .unwrap();
+            send_line(
+                &out,
+                &FromHost::Synced {
+                    ids: vec![server_id],
+                },
+            )
+            .unwrap();
+            let _ = drop_rx.recv();
+            // Simulate host crash: drop socket and remove listener path.
+            drop(out);
+            drop(reader);
+            drop(listener);
+            let _ = std::fs::remove_file(&server_socket);
+        });
+
+        let daemon = ShellRegistry::hosted(ShellsConfig::default(), socket, None);
+        daemon
+            .inner
+            .hosting
+            .as_ref()
+            .unwrap()
+            .set_reconnect_timeout(Duration::from_millis(250));
+        assert!(daemon.get(&shell_id).is_some_and(|i| i.running()));
+
+        let mut changes = daemon.subscribe();
+        drop_tx.send(()).unwrap();
+        server.join().unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_exit = false;
+        while std::time::Instant::now() < deadline {
+            while let Ok(change) = changes.try_recv() {
+                if matches!(change, ShellChange::Updated(info) if info.id == shell_id && !info.running())
+                {
+                    saw_exit = true;
+                }
+            }
+            if saw_exit
+                && daemon
+                    .get(&shell_id)
+                    .is_some_and(|i| i.exit_code == Some(1))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_exit, "host crash should mark running shells ended");
+        assert_eq!(daemon.get(&shell_id).unwrap().exit_code, Some(1));
+    }
+
+    #[test]
+    fn host_change_stream_lag_recovers_full_inventory_and_closed_shells() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("term-host-1.sock");
+        let folder = tempfile::tempdir().unwrap();
+        let host_registry = ShellRegistry::new(ShellsConfig::default());
+        let serve_socket = socket.clone();
+        let serve_registry = host_registry.clone();
+        std::thread::spawn(move || {
+            let _ = run_with_registry(&serve_socket, serve_registry, false);
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let daemon = ShellRegistry::hosted(ShellsConfig::default(), socket, None);
+        let kept = daemon
+            .open_terminal(TerminalSpec {
+                folder: folder.path().to_path_buf(),
+                shell: Some("/bin/sh".into()),
+                launch: None,
+                cols: 80,
+                rows: 24,
+            })
+            .unwrap();
+        let closed = daemon
+            .open_terminal(TerminalSpec {
+                folder: folder.path().to_path_buf(),
+                shell: Some("/bin/sh".into()),
+                launch: None,
+                cols: 80,
+                rows: 24,
+            })
+            .unwrap();
+
+        // Flood >256 ShellChange events on the host broadcast channel (capacity 256)
+        // so host_writer's `changes` receiver lags, then close `closed`.
+        let mut fake = host_registry.get(&kept.id).unwrap();
+        for i in 0..400u32 {
+            fake.title = format!("title-{i}");
+            let _ = host_registry
+                .inner
+                .changes
+                .send(ShellChange::Updated(fake.clone()));
+        }
+        host_registry.close(&closed.id).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if daemon.get(&closed.id).is_none() && daemon.get(&kept.id).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            daemon.get(&closed.id).is_none(),
+            "change-stream lag recovery must drop closed shell"
+        );
+        assert!(
+            daemon.get(&kept.id).is_some(),
+            "change-stream lag recovery must preserve running shell"
+        );
+        daemon.close(&kept.id).unwrap();
+    }
 }

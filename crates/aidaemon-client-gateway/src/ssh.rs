@@ -776,14 +776,21 @@ impl Screen {
         let desk = self.desk.clone();
         let me = desk.next_screen();
         // Attaching sizes the terminal to this screen, as an app does.
-        desk.hold_size(id, me, self.size);
+        let desk_for_size = desk.clone();
+        let id_for_size = id.clone();
+        let size = self.size;
+        let _ =
+            tokio::task::spawn_blocking(move || desk_for_size.hold_size(&id_for_size, me, size))
+                .await;
         let status = self.pump(&desk, id, me).await;
         // However it ended, this screen no longer shows the terminal.
-        desk.leave(id, me);
+        let desk_for_leave = desk.clone();
+        let id_for_leave = id.clone();
+        let _ = tokio::task::spawn_blocking(move || desk_for_leave.leave(&id_for_leave, me)).await;
         status
     }
 
-    async fn pump(&mut self, desk: &ShellDesk, id: &ShellId, me: u64) -> u32 {
+    async fn pump(&mut self, desk: &Arc<ShellDesk>, id: &ShellId, me: u64) -> u32 {
         let registry = desk.registry().clone();
         let mut handed = desk.handed();
         let mut changes = registry.subscribe();
@@ -844,13 +851,29 @@ impl Screen {
                         Some(Input::Data(bytes)) => {
                             // The screen typed on takes the size: what the
                             // program draws next fits the screen in use.
-                            let taken = !desk.holds_size(id, me)
-                                && desk.hold_size(id, me, self.size);
+                            let taken = if !desk.holds_size(id, me) {
+                                let desk_for_size = desk.clone();
+                                let id_for_size = id.clone();
+                                let size = self.size;
+                                tokio::task::spawn_blocking(move || {
+                                    desk_for_size.hold_size(&id_for_size, me, size)
+                                })
+                                .await
+                                .unwrap_or(false)
+                            } else {
+                                false
+                            };
                             let typed = text.push(&bytes);
-                            if !typed.is_empty()
-                                && let Err(error) = registry.write(id, &typed)
-                            {
-                                debug!(%error, "Typing into a terminal over SSH failed");
+                            if !typed.is_empty() {
+                                let registry_for_write = registry.clone();
+                                let id_for_write = id.clone();
+                                if let Ok(Err(error)) = tokio::task::spawn_blocking(move || {
+                                    registry_for_write.write(&id_for_write, &typed)
+                                })
+                                .await
+                                {
+                                    debug!(%error, "Typing into a terminal over SSH failed");
+                                }
                             }
                             if taken {
                                 continue 'attach;
@@ -859,8 +882,18 @@ impl Screen {
                         Some(Input::Resize(cols, rows)) => {
                             self.size = (cols, rows);
                             desk.seen(id, me, self.size, false);
-                            if desk.holds_size(id, me) && desk.hold_size(id, me, self.size) {
-                                continue 'attach;
+                            if desk.holds_size(id, me) {
+                                let desk_for_size = desk.clone();
+                                let id_for_size = id.clone();
+                                let size = self.size;
+                                if tokio::task::spawn_blocking(move || {
+                                    desk_for_size.hold_size(&id_for_size, me, size)
+                                })
+                                .await
+                                .unwrap_or(false)
+                                {
+                                    continue 'attach;
+                                }
                             }
                         }
                         // The client left; the terminal keeps running.

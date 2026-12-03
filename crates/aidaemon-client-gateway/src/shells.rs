@@ -520,7 +520,14 @@ impl ShellDesk {
                 return Err(ProtocolError::new(ErrorCode::Invalid, "Unknown input"));
             }
         };
-        self.registry.write(&id, &data).map_err(refusal)?;
+        let registry = self.registry.clone();
+        let write_id = id.clone();
+        tokio::task::spawn_blocking(move || registry.write(&write_id, &data))
+            .await
+            .map_err(|e| {
+                ProtocolError::new(ErrorCode::Internal, format!("Shell write task failed: {e}"))
+            })?
+            .map_err(refusal)?;
         info!(
             shell = %id,
             device = principal.device_id.as_deref().unwrap_or(LOCAL_DEVICE),
@@ -821,7 +828,7 @@ pub(crate) fn output_batch(
 /// The shell's output to the socket and the owner's typing to the shell,
 /// until one side goes. Returns why it ended.
 async fn pump(
-    desk: &ShellDesk,
+    desk: &Arc<ShellDesk>,
     socket: &mut WebSocket,
     id: &ShellId,
     revoked: CancellationToken,
@@ -941,9 +948,24 @@ async fn pump(
                         Ok(ShellClientMessage::Input { data }) => {
                             // The screen typed on takes the size: what the
                             // program draws next fits the screen in use.
-                            let taken = !desk.holds_size(id, me)
-                                && desk.hold_size(id, me, mine);
-                            if let Err(error) = desk.registry.write(id, &data) {
+                            let taken = if !desk.holds_size(id, me) {
+                                let desk_for_size = desk.clone();
+                                let id_for_size = id.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    desk_for_size.hold_size(&id_for_size, me, mine)
+                                })
+                                .await
+                                .unwrap_or(false)
+                            } else {
+                                false
+                            };
+                            let registry_for_write = desk.registry.clone();
+                            let id_for_write = id.clone();
+                            if let Ok(Err(error)) = tokio::task::spawn_blocking(move || {
+                                registry_for_write.write(&id_for_write, &data)
+                            })
+                            .await
+                            {
                                 debug!(%error, "Typing into a shell failed");
                             }
                             if taken {
@@ -964,9 +986,18 @@ async fn pump(
                             // for when it types.
                             mine = (cols, rows);
                             desk.seen(id, me, mine, false);
-                            if desk.holds_size(id, me) && desk.hold_size(id, me, mine) {
-                                resized = true;
-                                continue 'attach;
+                            if desk.holds_size(id, me) {
+                                let desk_for_size = desk.clone();
+                                let id_for_size = id.clone();
+                                if tokio::task::spawn_blocking(move || {
+                                    desk_for_size.hold_size(&id_for_size, me, mine)
+                                })
+                                .await
+                                .unwrap_or(false)
+                                {
+                                    resized = true;
+                                    continue 'attach;
+                                }
                             }
                         }
                         Ok(_) | Err(_) => {}
