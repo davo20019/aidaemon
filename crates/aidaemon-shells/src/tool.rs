@@ -11,7 +11,6 @@
 //!
 //! The agent never opens a shell: the owner does, from the Terminal tab.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -28,7 +27,7 @@ use aidaemon_tools::semantics::{
     TrustRoots, UserRole,
 };
 
-use crate::{ShellInfo, ShellRegistry};
+use crate::{ShellInfo, ShellOutput, ShellRegistry};
 
 /// The effect every typed line declares: a decline binds the run.
 const TYPE_EFFECT: &str = "shared_terminal";
@@ -110,7 +109,7 @@ impl SharedTerminalTool {
 
 /// What a shell writes until it goes quiet for [`QUIET`], at most
 /// [`MAX_WAIT`] or [`MAX_OUTPUT_CHARS`].
-async fn collect_until_quiet(output: &mut broadcast::Receiver<Arc<str>>) -> (String, bool) {
+async fn collect_until_quiet(output: &mut broadcast::Receiver<ShellOutput>) -> (String, bool) {
     let mut seen = String::new();
     let deadline = tokio::time::Instant::now() + MAX_WAIT;
     loop {
@@ -119,13 +118,18 @@ async fn collect_until_quiet(output: &mut broadcast::Receiver<Arc<str>>) -> (Str
             return (seen, false);
         }
         match tokio::time::timeout(wait, output.recv()).await {
-            Ok(Ok(text)) => {
+            Ok(Ok(ShellOutput::Data(text))) => {
                 seen.push_str(&text);
                 if seen.len() >= MAX_OUTPUT_CHARS {
                     return (seen, false);
                 }
             }
-            Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            // The live stream is incomplete; the caller also returns the
+            // authoritative screen, and must not report this as quiet.
+            Ok(Ok(ShellOutput::Resync)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
+                return (seen, false);
+            }
+            Ok(Ok(ShellOutput::Resized { .. })) => {}
             Ok(Err(broadcast::error::RecvError::Closed)) => return (seen, true),
             // Quiet (or the wait is over).
             Err(_) => return (seen, tokio::time::Instant::now() < deadline),

@@ -19,11 +19,14 @@
 //! speaks another starts a host of its own, and the old one ends once its
 //! shells have. The host ends when it has no shell and no daemon.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +54,14 @@ pub fn socket_in(dir: &Path) -> PathBuf {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum ToHost {
+    Hello {
+        protocol: u32,
+        capabilities: Vec<String>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        resume: bool,
+    },
     Open {
         req: u64,
         session_id: String,
@@ -82,12 +93,23 @@ enum ToHost {
 enum FromHost {
     Hello {
         protocol: u32,
+        #[serde(default)]
+        capabilities: Vec<String>,
     },
     /// A shell, and what it shows now: on connecting, on opening, and
     /// again when the daemon fell behind its output.
     Shell {
         info: ShellInfo,
         snapshot: String,
+    },
+    Synced {
+        ids: Vec<ShellId>,
+    },
+    Replaced,
+    Resized {
+        id: ShellId,
+        cols: u16,
+        rows: u16,
     },
     Opened {
         req: u64,
@@ -125,14 +147,143 @@ pub fn serve(socket: &Path, config: ShellsConfig) -> std::io::Result<()> {
     run(socket, config, true)
 }
 
-/// [`serve`]; `end_when_idle`: end the process once it has no shell and
-/// no daemon (tests run a host in theirs).
+const CAPABILITIES: &[&str] = &["admission", "sync", "replace", "resize", "resume"];
+const MAX_LINE: usize = 4 * 1024 * 1024;
+const ADMISSION_WAIT: Duration = Duration::from_secs(2);
+
+fn capabilities() -> Vec<String> {
+    CAPABILITIES.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// Other protocol sockets are left untouched: their shells may still be live.
+pub fn stranded_sockets(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            // Machine-format socket filename, not prose.
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("term-host-")
+                        && name.ends_with(".sock")
+                        && path != &socket_in(dir)
+                })
+        })
+        .collect()
+}
+
+fn singleton(socket: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(socket.with_extension("lock"))?;
+    // SAFETY: the descriptor remains open for the host's entire lifetime.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            "a terminal host holds the lock",
+        ));
+    }
+    Ok(file)
+}
+
+fn read_message<T: serde::de::DeserializeOwned>(
+    reader: &mut BufReader<UnixStream>,
+) -> std::io::Result<Option<T>> {
+    read_message_until(reader, None)
+}
+
+fn read_message_until<T: serde::de::DeserializeOwned>(
+    reader: &mut BufReader<UnixStream>,
+    deadline: Option<std::time::Instant>,
+) -> std::io::Result<Option<T>> {
+    let mut line = Vec::new();
+    loop {
+        if let Some(deadline) = deadline {
+            let remaining = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "terminal host admission deadline",
+                    )
+                })?;
+            reader.get_ref().set_read_timeout(Some(remaining))?;
+        }
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "incomplete terminal host message",
+            ));
+        }
+        let take = available
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(available.len(), |n| n + 1);
+        if line.len() + take > MAX_LINE {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "terminal host message exceeds limit",
+            ));
+        }
+        line.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if line.last() == Some(&b'\n') {
+            return serde_json::from_slice(&line)
+                .map(Some)
+                .map_err(std::io::Error::other);
+        }
+    }
+}
+
+struct Connection {
+    socket: UnixStream,
+    cancelled: AtomicBool,
+    control: SyncSender<Control>,
+    extensions: bool,
+    owner: Option<String>,
+    replaced: AtomicBool,
+}
+impl Connection {
+    fn stop(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+struct StopConnection(Arc<Connection>);
+impl Drop for StopConnection {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+enum Control {
+    Opened { req: u64, info: ShellInfo },
+    Failed { req: u64, error: ShellError },
+}
+
+/// Hold the singleton lock before touching the socket; validate candidates off
+/// the accept loop, and replace the owner only after successful admission.
 pub(crate) fn run(socket: &Path, config: ShellsConfig, end_when_idle: bool) -> std::io::Result<()> {
     if let Some(dir) = socket.parent() {
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    // A socket left by a host that is gone; a live one answers.
+    let _singleton = singleton(socket)?;
+    // Legacy hosts do not hold the lock. Preserve their socket if it answers;
+    // only the legacy rollout needs this connection probe.
     if UnixStream::connect(socket).is_ok() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AddrInUse,
@@ -142,91 +293,150 @@ pub(crate) fn run(socket: &Path, config: ShellsConfig, end_when_idle: bool) -> s
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    info!(socket = %socket.display(), "Terminal host listening");
-
     let registry = ShellRegistry::new(config);
-    let connected = Arc::new(AtomicUsize::new(0));
+    let current: Arc<Mutex<Option<Arc<Connection>>>> = Arc::new(Mutex::new(None));
+    let admitting = Arc::new(AtomicUsize::new(0));
     if end_when_idle {
-        let (registry, connected) = (registry.clone(), connected.clone());
+        let (registry, current, admitting) = (registry.clone(), current.clone(), admitting.clone());
         let socket = socket.to_path_buf();
         std::thread::Builder::new()
             .name("aidaemon-term-host-idle".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(IDLE_CHECK);
-                    if connected.load(Ordering::SeqCst) == 0 && registry.list().is_empty() {
-                        info!("Terminal host: no shell and no daemon, ending");
+                    let held = lock(&current);
+                    if admitting.load(Ordering::SeqCst) == 0
+                        && held
+                            .as_ref()
+                            .is_none_or(|c| c.cancelled.load(Ordering::SeqCst))
+                        && !registry.list().iter().any(ShellInfo::running)
+                    {
                         let _ = std::fs::remove_file(&socket);
                         std::process::exit(0);
                     }
                 }
             })?;
     }
-    // One daemon at a time: a new one (after a restart) replaces the last.
-    let mut current: Option<UnixStream> = None;
     for stream in listener.incoming() {
-        let stream = match stream {
-            Ok(stream) => stream,
-            Err(error) => {
-                warn!(%error, "Terminal host: accepting a daemon failed");
-                continue;
-            }
-        };
-        if let Some(old) = current.take() {
-            let _ = old.shutdown(std::net::Shutdown::Both);
+        let stream = stream?;
+        // Bound candidate threads as well as their input and lifetime.
+        if admitting.fetch_add(1, Ordering::SeqCst) >= 16 {
+            admitting.fetch_sub(1, Ordering::SeqCst);
+            continue;
         }
-        current = stream.try_clone().ok();
-        let (registry, connected) = (registry.clone(), connected.clone());
-        connected.fetch_add(1, Ordering::SeqCst);
+        let (registry, current, admitting) = (registry.clone(), current.clone(), admitting.clone());
         std::thread::Builder::new()
             .name("aidaemon-term-host-daemon".into())
             .spawn(move || {
-                if let Err(error) = serve_daemon(&registry, stream) {
-                    debug!(%error, "Terminal host: a daemon went");
+                let result = admit(&registry, stream, &current, &admitting);
+                if let Err(error) = result {
+                    debug!(%error, "Terminal host: daemon disconnected");
                 }
-                connected.fetch_sub(1, Ordering::SeqCst);
             })?;
     }
     Ok(())
 }
 
-/// One daemon: every shell as it is, then their output and changes, while
-/// it sends what to do.
-fn serve_daemon(registry: &ShellRegistry, stream: UnixStream) -> std::io::Result<()> {
-    let reader = BufReader::new(stream.try_clone()?);
-    let out = Arc::new(Mutex::new(stream));
-    send_line(&out, &FromHost::Hello { protocol: PROTOCOL })?;
-    // Changes from now on, then each shell: none is missed, one may come
-    // twice (harmless: the daemon applies an info as it is).
-    let mut changes = registry.subscribe();
-    for info in registry.list() {
-        forward(registry, &out, info)?;
+fn admit(
+    registry: &ShellRegistry,
+    stream: UnixStream,
+    current: &Mutex<Option<Arc<Connection>>>,
+    admitting: &AtomicUsize,
+) -> std::io::Result<()> {
+    struct Admission<'a>(&'a AtomicUsize);
+    impl Drop for Admission<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
     }
+    let admission = Admission(admitting);
+    stream.set_read_timeout(Some(ADMISSION_WAIT))?;
+    stream.set_write_timeout(Some(ADMISSION_WAIT))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    send_line(
+        &Mutex::new(stream.try_clone()?),
+        &FromHost::Hello {
+            protocol: PROTOCOL,
+            capabilities: capabilities(),
+        },
+    )?;
+    let first = read_message_until::<ToHost>(
+        &mut reader,
+        Some(std::time::Instant::now() + ADMISSION_WAIT),
+    )?;
+    let extensions = matches!(&first, Some(ToHost::Hello { protocol, capabilities, .. }) if *protocol == PROTOCOL && CAPABILITIES.iter().all(|cap| capabilities.iter().any(|s| s == cap)));
+    if matches!(&first, None | Some(ToHost::Hello { .. })) && !extensions {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid terminal host admission",
+        ));
+    }
+    // Legacy clients can still enter by sending their first real request.
+    // Passive probes and incomplete handshakes never replace the owner.
+    stream.set_read_timeout(None)?;
+    let (owner, resume) = match &first {
+        Some(ToHost::Hello { owner, resume, .. }) => (owner.clone(), *resume),
+        _ => (None, false),
+    };
+    let (tx, rx) = mpsc::sync_channel(128);
+    let connection = Arc::new(Connection {
+        socket: stream.try_clone()?,
+        cancelled: AtomicBool::new(false),
+        control: tx,
+        extensions,
+        owner: owner.clone(),
+        replaced: AtomicBool::new(false),
+    });
     {
-        let out = out.clone();
-        std::thread::Builder::new()
-            .name("aidaemon-term-host-changes".into())
-            .spawn(move || {
-                loop {
-                    let message = match changes.blocking_recv() {
-                        Ok(ShellChange::Updated(info)) => FromHost::Info { info },
-                        Ok(ShellChange::Closed { id, .. }) => FromHost::Gone { id },
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => return,
-                    };
-                    if send_line(&out, &message).is_err() {
-                        return;
-                    }
-                }
-            })?;
+        let mut held = lock(current);
+        if resume
+            && held
+                .as_ref()
+                .is_some_and(|old| old.owner != owner && !old.cancelled.load(Ordering::SeqCst))
+        {
+            send_line(&Mutex::new(stream.try_clone()?), &FromHost::Replaced)?;
+            return Ok(());
+        }
+        if let Some(old) = held.replace(connection.clone()) {
+            if old.extensions {
+                old.replaced.store(true, Ordering::SeqCst);
+                // Wake its request reader; its writer sends the replacement notice.
+                let _ = old.socket.shutdown(std::net::Shutdown::Read);
+            } else {
+                old.stop();
+            }
+        }
     }
-    for line in reader.lines() {
-        let line = line?;
-        let Ok(message) = serde_json::from_str::<ToHost>(&line) else {
-            warn!("Terminal host: a message it does not read");
-            continue;
+    drop(admission);
+    let (writer_registry, writer_connection) = (registry.clone(), connection.clone());
+    std::thread::Builder::new()
+        .name("aidaemon-term-host-writer".into())
+        .spawn(move || {
+            let _guard = StopConnection(writer_connection.clone());
+            if let Err(error) = host_writer(&writer_registry, &writer_connection, stream, rx) {
+                debug!(%error, "Terminal host writer ended");
+            }
+        })?;
+    let mut next = if extensions { None } else { first };
+    loop {
+        let message = match next.take() {
+            Some(message) => message,
+            None => match read_message(&mut reader) {
+                Ok(Some(message)) => message,
+                _ => break,
+            },
         };
+        {
+            let held = lock(current);
+            if !held.as_ref().is_some_and(|c| Arc::ptr_eq(c, &connection)) {
+                break;
+            }
+        }
+        if connection.cancelled.load(Ordering::SeqCst) {
+            break;
+        }
         match message {
+            ToHost::Hello { .. } => break,
             ToHost::Open {
                 req,
                 session_id,
@@ -254,19 +464,17 @@ fn serve_daemon(registry: &ShellRegistry, stream: UnixStream) -> std::io::Result
                     registry.open(&session_id, &folder, cols, rows)
                 };
                 let answer = match opened {
-                    Ok(info) => {
-                        let id = info.id.clone();
-                        forward(registry, &out, info)?;
-                        FromHost::Opened { req, id }
-                    }
-                    Err(error) => FromHost::Failed { req, error },
+                    Ok(info) => Control::Opened { req, info },
+                    Err(error) => Control::Failed { req, error },
                 };
-                send_line(&out, &answer)?;
+                // Never let a saturated connection hold admission or commands forever.
+                if connection.control.try_send(answer).is_err() {
+                    connection.stop();
+                    break;
+                }
             }
             ToHost::Write { id, data } => {
-                if let Err(error) = registry.write(&id, &data) {
-                    debug!(%error, "Terminal host: typing into a shell failed");
-                }
+                let _ = registry.write(&id, &data);
             }
             ToHost::Resize { id, cols, rows } => {
                 let _ = registry.resize(&id, cols, rows);
@@ -276,55 +484,179 @@ fn serve_daemon(registry: &ShellRegistry, stream: UnixStream) -> std::io::Result
             }
         }
     }
+    // A replacement owns shutdown so its notice is not truncated.
+    if lock(current)
+        .as_ref()
+        .is_some_and(|c| Arc::ptr_eq(c, &connection))
+    {
+        connection.stop();
+    }
     Ok(())
 }
 
-/// Send shell `info` as it is now, then its output as it comes, until it
-/// goes or the daemon does. A daemon that falls behind gets it as it is
-/// again.
-fn forward(
+struct Forwarded {
+    id: ShellId,
+    output: broadcast::Receiver<ShellOutput>,
+}
+fn snapshot(
     registry: &ShellRegistry,
-    out: &Arc<Mutex<UnixStream>>,
+    out: &Mutex<UnixStream>,
     info: ShellInfo,
-) -> std::io::Result<()> {
-    let Ok(attached) = registry.attach(&info.id) else {
-        return Ok(());
+) -> std::io::Result<Option<Forwarded>> {
+    let Some(shell) = lock(&registry.inner.shells).get(&info.id).cloned() else {
+        return Ok(None);
+    };
+    let (info, snapshot, receiver) = {
+        let mut output = lock(&shell.output);
+        (
+            lock(&shell.info).clone(),
+            output.snapshot(),
+            output.tx.subscribe(),
+        )
     };
     let id = info.id.clone();
-    send_line(
-        out,
-        &FromHost::Shell {
-            info,
-            snapshot: attached.backlog,
-        },
-    )?;
-    let (registry, out) = (registry.clone(), out.clone());
-    let mut output = attached.output;
-    std::thread::Builder::new()
-        .name("aidaemon-term-host-output".into())
-        .spawn(move || {
-            loop {
-                match output.blocking_recv() {
-                    Ok(data) => {
-                        let message = FromHost::Out {
+    send_line(out, &FromHost::Shell { info, snapshot })?;
+    Ok(Some(Forwarded {
+        id,
+        output: receiver,
+    }))
+}
+fn inventory(
+    registry: &ShellRegistry,
+    out: &Mutex<UnixStream>,
+    extensions: bool,
+) -> std::io::Result<Vec<Forwarded>> {
+    let mut forwards = Vec::new();
+    for info in registry.list() {
+        if let Some(forward) = snapshot(registry, out, info)? {
+            forwards.push(forward);
+        }
+    }
+    if extensions {
+        send_line(
+            out,
+            &FromHost::Synced {
+                ids: forwards.iter().map(|f| f.id.clone()).collect(),
+            },
+        )?;
+    }
+    Ok(forwards)
+}
+
+/// One writer owns the socket. Control has bounded priority, and each shell
+/// gets a bounded turn. No output queues or per-shell forwarding threads can
+/// accumulate behind a slow daemon; broadcast lag becomes a fresh snapshot.
+fn host_writer(
+    registry: &ShellRegistry,
+    connection: &Connection,
+    stream: UnixStream,
+    control: mpsc::Receiver<Control>,
+) -> std::io::Result<()> {
+    let out = Mutex::new(stream);
+    let mut changes = registry.subscribe();
+    let mut forwards = inventory(registry, &out, connection.extensions)?;
+    while !connection.cancelled.load(Ordering::SeqCst) {
+        if connection.replaced.load(Ordering::SeqCst) {
+            send_line(&out, &FromHost::Replaced)?;
+            return Ok(());
+        }
+        let mut did_work = false;
+        for _ in 0..16 {
+            match control.try_recv() {
+                Ok(Control::Failed { req, error }) => {
+                    did_work = true;
+                    send_line(&out, &FromHost::Failed { req, error })?;
+                }
+                Ok(Control::Opened { req, info }) => {
+                    did_work = true;
+                    let id = info.id.clone();
+                    forwards.retain(|f| f.id != id);
+                    if let Some(forward) = snapshot(registry, &out, info)? {
+                        forwards.push(forward);
+                    }
+                    send_line(&out, &FromHost::Opened { req, id })?;
+                }
+                Err(_) => break,
+            }
+        }
+        for _ in 0..16 {
+            match changes.try_recv() {
+                Ok(ShellChange::Updated(info)) => {
+                    did_work = true;
+                    send_line(&out, &FromHost::Info { info })?;
+                }
+                Ok(ShellChange::Closed { id, .. }) => {
+                    did_work = true;
+                    forwards.retain(|f| f.id != id);
+                    send_line(&out, &FromHost::Gone { id })?;
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    did_work = true;
+                    changes = registry.subscribe();
+                    forwards = inventory(registry, &out, connection.extensions)?;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        const MAX_OUT_BATCH: usize = 64 * 1024;
+        for forward in &mut forwards {
+            let id = forward.id.clone();
+            let mut batch = String::new();
+            let flush_batch = |batch: &mut String| -> std::io::Result<()> {
+                if !batch.is_empty() {
+                    let data = std::mem::take(batch);
+                    send_line(
+                        &out,
+                        &FromHost::Out {
                             id: id.clone(),
-                            data: data.to_string(),
-                        };
-                        if send_line(&out, &message).is_err() {
-                            return;
+                            data,
+                        },
+                    )?;
+                }
+                Ok(())
+            };
+            for _ in 0..16 {
+                match forward.output.try_recv() {
+                    Ok(ShellOutput::Data(data)) => {
+                        did_work = true;
+                        batch.push_str(&data);
+                        if batch.len() >= MAX_OUT_BATCH {
+                            break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let Some(info) = registry.get(&id) else {
-                            return;
-                        };
-                        let _ = forward(&registry, &out, info);
-                        return;
+                    Ok(ShellOutput::Resized { cols, rows }) if connection.extensions => {
+                        did_work = true;
+                        flush_batch(&mut batch)?;
+                        send_line(
+                            &out,
+                            &FromHost::Resized {
+                                id: forward.id.clone(),
+                                cols,
+                                rows,
+                            },
+                        )?;
                     }
-                    Err(broadcast::error::RecvError::Closed) => return,
+                    Ok(ShellOutput::Resized { .. } | ShellOutput::Resync)
+                    | Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                        did_work = true;
+                        batch.clear();
+                        if let Some(info) = registry.get(&forward.id)
+                            && let Some(fresh) = snapshot(registry, &out, info)?
+                        {
+                            *forward = fresh;
+                        }
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
-        })?;
+            flush_batch(&mut batch)?;
+        }
+        if !did_work {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     Ok(())
 }
 
@@ -346,25 +678,43 @@ pub(crate) struct Hosting {
     socket: PathBuf,
     start: Option<HostStart>,
     link: Mutex<Option<Arc<Link>>>,
+    epoch: Mutex<u64>,
+    replaced: AtomicBool,
+    owner: String,
+    connected: AtomicBool,
 }
 
 impl Hosting {
     pub(crate) fn new(socket: PathBuf, start: Option<HostStart>) -> Self {
+        if let Some(dir) = socket.parent() {
+            for stranded in stranded_sockets(dir) {
+                warn!(socket = %stranded.display(), "Terminal host from another protocol remains available to a compatible daemon");
+            }
+        }
         Self {
             socket,
             start,
             link: Mutex::new(None),
+            epoch: Mutex::new(0),
+            replaced: AtomicBool::new(false),
+            owner: uuid::Uuid::new_v4().to_string(),
+            connected: AtomicBool::new(false),
         }
     }
 
     /// The connection, made if there is a host to connect to; `start`: and
     /// a host started when there is none.
-    fn link(&self, inner: &Arc<Inner>, start: bool) -> Result<Arc<Link>, ShellError> {
+    pub(crate) fn link(&self, inner: &Arc<Inner>, start: bool) -> Result<Arc<Link>, ShellError> {
+        if self.replaced.load(Ordering::SeqCst) {
+            return Err(ShellError::Failed(
+                "Another daemon owns the terminal host".into(),
+            ));
+        }
         let mut held = lock(&self.link);
         if let Some(link) = held.as_ref().filter(|l| l.alive.load(Ordering::SeqCst)) {
             return Ok(link.clone());
         }
-        let link = match Link::connect(&self.socket, inner) {
+        let link = match Link::connect(&self.socket, inner, self) {
             Ok(link) => link,
             Err(error) if !start => {
                 return Err(ShellError::Failed(format!(
@@ -375,7 +725,7 @@ impl Hosting {
                 self.start_host()?;
                 let until = std::time::Instant::now() + START_WAIT;
                 loop {
-                    match Link::connect(&self.socket, inner) {
+                    match Link::connect(&self.socket, inner, self) {
                         Ok(link) => break link,
                         Err(_) if std::time::Instant::now() < until => {
                             std::thread::sleep(Duration::from_millis(50));
@@ -512,31 +862,92 @@ pub(crate) struct Link {
     pending: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<ShellId, ShellError>>>>,
     next: AtomicU64,
     alive: AtomicBool,
+    inner: Weak<Inner>,
+    epoch: u64,
+    extensions: bool,
 }
 
 impl Link {
-    fn connect(socket: &Path, inner: &Arc<Inner>) -> std::io::Result<Arc<Self>> {
+    fn connect(socket: &Path, inner: &Arc<Inner>, hosting: &Hosting) -> std::io::Result<Arc<Self>> {
         let stream = UnixStream::connect(socket)?;
-        let mut reader = BufReader::new(stream.try_clone()?);
-        let mut first = String::new();
         stream.set_read_timeout(Some(START_WAIT))?;
-        reader.read_line(&mut first)?;
-        stream.set_read_timeout(None)?;
-        match serde_json::from_str::<FromHost>(&first) {
-            Ok(FromHost::Hello { protocol }) if protocol == PROTOCOL => {}
+        stream.set_write_timeout(Some(ADMISSION_WAIT))?;
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let deadline = Some(std::time::Instant::now() + START_WAIT);
+        let extensions = match read_message_until::<FromHost>(&mut reader, deadline)? {
+            Some(FromHost::Hello {
+                protocol,
+                capabilities,
+            }) if protocol == PROTOCOL => CAPABILITIES
+                .iter()
+                .all(|cap| capabilities.iter().any(|s| s == cap)),
             _ => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "the terminal host speaks another protocol",
                 ));
             }
+        };
+        let out = Mutex::new(stream);
+        if extensions {
+            send_line(
+                &out,
+                &ToHost::Hello {
+                    protocol: PROTOCOL,
+                    capabilities: capabilities(),
+                    owner: Some(hosting.owner.clone()),
+                    resume: hosting.connected.load(Ordering::SeqCst),
+                },
+            )?;
         }
+        // Stage the complete initial inventory before publishing an epoch.
+        // Failed/partial handshakes cannot mutate the current mirror.
+        let mut inventory = Vec::new();
+        let mut present = None;
+        if extensions {
+            loop {
+                match read_message_until::<FromHost>(&mut reader, deadline)? {
+                    Some(FromHost::Shell { info, snapshot }) => inventory.push((info, snapshot)),
+                    Some(FromHost::Replaced) => {
+                        hosting.replaced.store(true, Ordering::SeqCst);
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "another daemon owns the terminal host",
+                        ));
+                    }
+                    Some(FromHost::Synced { ids }) => {
+                        present = Some(ids);
+                        break;
+                    }
+                    _ => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "terminal host did not complete synchronization",
+                        ));
+                    }
+                }
+            }
+        }
+        lock(&out).set_read_timeout(None)?;
+        let mut epoch = lock(&hosting.epoch);
+        *epoch = epoch.wrapping_add(1);
         let link = Arc::new(Self {
-            out: Mutex::new(stream),
+            out,
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             alive: AtomicBool::new(true),
+            inner: Arc::downgrade(inner),
+            epoch: *epoch,
+            extensions,
         });
+        for (info, snapshot) in inventory {
+            mirror_shell(inner, &link, info, &snapshot);
+        }
+        if let Some(ids) = present {
+            reconcile(inner, ids);
+        }
+        hosting.connected.store(true, Ordering::SeqCst);
+        drop(epoch);
         let (weak_link, weak_inner) = (Arc::downgrade(&link), Arc::downgrade(inner));
         std::thread::Builder::new()
             .name("aidaemon-term-host-link".into())
@@ -545,15 +956,44 @@ impl Link {
     }
 
     pub(crate) fn send_to_host(&self, message: &ToHostMessage) -> Result<(), ShellError> {
-        self.send(&message.0)
+        if self.alive.load(Ordering::SeqCst) {
+            return self.send(&message.0);
+        }
+        let inner = self.inner.upgrade().ok_or(ShellError::NotFound)?;
+        let hosting = inner.hosting.as_ref().ok_or(ShellError::NotFound)?;
+        let link = hosting.link(&inner, false)?;
+        let id = match &message.0 {
+            ToHost::Write { id, .. } | ToHost::Resize { id, .. } | ToHost::Close { id } => id,
+            _ => return Err(ShellError::NotFound),
+        };
+        if !lock(&inner.shells).contains_key(id) {
+            return Err(ShellError::NotFound);
+        }
+        // Only retry calls that never reached send(). A failed write may have
+        // been partially delivered and must never be replayed automatically.
+        link.send(&message.0)
+    }
+
+    fn disconnect(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = lock(&self.out).shutdown(std::net::Shutdown::Both);
     }
 
     fn send(&self, message: &ToHost) -> Result<(), ShellError> {
         if !self.alive.load(Ordering::SeqCst) {
-            return Err(ShellError::Failed("The terminal host is gone".into()));
+            return Err(ShellError::Failed(
+                "The terminal host is disconnected".into(),
+            ));
         }
-        send_line(&self.out, message)
-            .map_err(|e| ShellError::Failed(format!("Could not reach the terminal host: {e}")))
+        match send_line(&self.out, message) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.disconnect();
+                Err(ShellError::Failed(format!(
+                    "Could not reach the terminal host: {error}"
+                )))
+            }
+        }
     }
 }
 
@@ -590,18 +1030,33 @@ impl ToHostMessage {
 }
 
 /// What the host sends, into the daemon's mirror, until the connection goes.
-fn read_host(reader: BufReader<UnixStream>, link: Weak<Link>, inner: Weak<Inner>) {
-    for line in reader.lines() {
-        let Ok(line) = line else { break };
-        let (Some(link), Some(inner)) = (link.upgrade(), inner.upgrade()) else {
+fn read_host(mut reader: BufReader<UnixStream>, weak_link: Weak<Link>, weak_inner: Weak<Inner>) {
+    let mut replaced = false;
+    loop {
+        let message = match read_message(&mut reader) {
+            Ok(Some(message)) => message,
+            _ => break,
+        };
+        let (Some(link), Some(inner)) = (weak_link.upgrade(), weak_inner.upgrade()) else {
             return;
         };
-        let Ok(message) = serde_json::from_str::<FromHost>(&line) else {
-            warn!("A message from the terminal host the daemon does not read");
-            continue;
+        let Some(hosting) = inner.hosting.as_ref() else {
+            return;
         };
+        // Every mutation, including reconciliation, is atomic with epoch
+        // publication. An old reader can never modify a newer mirror.
+        let epoch = lock(&hosting.epoch);
+        if *epoch != link.epoch {
+            break;
+        }
         match message {
             FromHost::Hello { .. } => {}
+            FromHost::Replaced => {
+                hosting.replaced.store(true, Ordering::SeqCst);
+                replaced = true;
+                break;
+            }
+            FromHost::Synced { ids } => reconcile(&inner, ids),
             FromHost::Shell { info, snapshot } => mirror_shell(&inner, &link, info, &snapshot),
             FromHost::Opened { req, id } => {
                 if let Some(tx) = lock(&link.pending).remove(&req) {
@@ -614,83 +1069,177 @@ fn read_host(reader: BufReader<UnixStream>, link: Weak<Link>, inner: Weak<Inner>
                 }
             }
             FromHost::Out { id, data } => {
-                let Some(shell) = lock(&inner.shells).get(&id).cloned() else {
-                    continue;
-                };
-                shell.wrote(&data, &inner.changes);
+                if let Some(shell) = lock(&inner.shells).get(&id).cloned() {
+                    shell.wrote(&data, &inner.changes);
+                }
+            }
+            FromHost::Resized { id, cols, rows } => {
+                if let Some(shell) = lock(&inner.shells).get(&id).cloned() {
+                    let mut output = lock(&shell.output);
+                    output.parser.set_size(nonzero(rows), nonzero(cols));
+                    let mut info = lock(&shell.info);
+                    info.cols = cols;
+                    info.rows = rows;
+                    let _ = output.tx.send(ShellOutput::Resized { cols, rows });
+                    let _ = inner.changes.send(ShellChange::Updated(info.clone()));
+                }
             }
             FromHost::Info { info } => {
-                let Some(shell) = lock(&inner.shells).get(&info.id).cloned() else {
-                    continue;
-                };
-                let mut mine = lock(&shell.info);
-                let changed = (mine.exit_code, &mine.title, mine.cols, mine.rows)
-                    != (info.exit_code, &info.title, info.cols, info.rows);
-                mine.exit_code = info.exit_code;
-                mine.title = info.title.clone();
-                mine.cols = info.cols;
-                mine.rows = info.rows;
-                if changed {
-                    let _ = inner.changes.send(ShellChange::Updated(mine.clone()));
+                if let Some(shell) = lock(&inner.shells).get(&info.id).cloned() {
+                    if !link.extensions {
+                        let mut output = lock(&shell.output);
+                        let mut mine = lock(&shell.info);
+                        let resized = (mine.cols, mine.rows) != (info.cols, info.rows);
+                        let changed = resized
+                            || (mine.exit_code, &mine.title) != (info.exit_code, &info.title);
+                        if resized {
+                            output
+                                .parser
+                                .set_size(nonzero(info.rows), nonzero(info.cols));
+                            mine.cols = info.cols;
+                            mine.rows = info.rows;
+                            let _ = output.tx.send(ShellOutput::Resized {
+                                cols: info.cols,
+                                rows: info.rows,
+                            });
+                        }
+                        mine.exit_code = info.exit_code;
+                        mine.title = info.title;
+                        mine.last_output_ms = info.last_output_ms;
+                        if changed {
+                            let _ = inner.changes.send(ShellChange::Updated(mine.clone()));
+                        }
+                    } else {
+                        let mut mine = lock(&shell.info);
+                        // Size is carried in the ordered output stream; metadata
+                        // must not resize the parser ahead of preceding output.
+                        let changed =
+                            (mine.exit_code, &mine.title) != (info.exit_code, &info.title);
+                        mine.exit_code = info.exit_code;
+                        mine.title = info.title;
+                        mine.last_output_ms = info.last_output_ms;
+                        if changed {
+                            let _ = inner.changes.send(ShellChange::Updated(mine.clone()));
+                        }
+                    }
                 }
             }
-            FromHost::Gone { id } => {
-                if let Some(shell) = lock(&inner.shells).remove(&id) {
-                    let session_id = lock(&shell.info).session_id.clone();
-                    let _ = inner.changes.send(ShellChange::Closed { id, session_id });
-                }
-            }
+            FromHost::Gone { id } => forget_shell(&inner, &id),
         }
     }
-    // The host is gone (it crashed, or was stopped): its shells with it.
-    let Some(link) = link.upgrade() else { return };
-    link.alive.store(false, Ordering::SeqCst);
+    let Some(link) = weak_link.upgrade() else {
+        return;
+    };
+    link.disconnect();
     for (_, tx) in lock(&link.pending).drain() {
-        let _ = tx.send(Err(ShellError::Failed("The terminal host is gone".into())));
+        let _ = tx.send(Err(ShellError::Failed(
+            "The terminal host is disconnected".into(),
+        )));
     }
-    let Some(inner) = inner.upgrade() else { return };
-    let shells: Vec<Arc<Shell>> = lock(&inner.shells).values().cloned().collect();
-    for shell in shells {
-        let ended = {
-            let mut info = lock(&shell.info);
-            if !shell.is_hosted() || !info.running() {
-                continue;
+    // Transport EOF is not an exit receipt. Try reconnecting to the existing
+    // host, never start a new host or reclaim an explicitly replaced owner.
+    if replaced {
+        return;
+    }
+    let epoch = link.epoch;
+    drop(link);
+    let _ = std::thread::Builder::new()
+        .name("aidaemon-term-host-reconnect".into())
+        .spawn(move || {
+            let until = std::time::Instant::now() + START_WAIT;
+            loop {
+                let Some(inner) = weak_inner.upgrade() else {
+                    return;
+                };
+                let Some(hosting) = inner.hosting.as_ref() else {
+                    return;
+                };
+                if *lock(&hosting.epoch) != epoch || hosting.replaced.load(Ordering::SeqCst) {
+                    return;
+                }
+                if hosting.link(&inner, false).is_ok() {
+                    return;
+                }
+                if std::time::Instant::now() >= until {
+                    let held = lock(&hosting.epoch);
+                    if *held != epoch {
+                        return;
+                    }
+                    // Bounded recovery failed. Preserve the last screen, but stop
+                    // presenting unreachable shells as running indefinitely.
+                    for shell in lock(&inner.shells).values() {
+                        if shell.is_hosted() {
+                            let mut info = lock(&shell.info);
+                            if info.running() {
+                                info.exit_code = Some(1);
+                                let _ = inner.changes.send(ShellChange::Updated(info.clone()));
+                            }
+                        }
+                    }
+                    return;
+                }
+                drop(inner);
+                std::thread::sleep(Duration::from_millis(100));
             }
-            info.exit_code = Some(1);
-            info.clone()
-        };
-        warn!(shell = %ended.id, "Terminal host gone: its shell ended");
-        let _ = inner.changes.send(ShellChange::Updated(ended));
+        });
+}
+
+fn reconcile(inner: &Inner, ids: Vec<ShellId>) {
+    let ids: HashSet<_> = ids.into_iter().collect();
+    let missing: Vec<_> = lock(&inner.shells)
+        .iter()
+        .filter(|(id, shell)| shell.is_hosted() && !ids.contains(*id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in missing {
+        forget_shell(inner, &id);
     }
 }
 
-/// A shell the host has, as the daemon's mirror holds it: new, or brought
-/// back to what the host shows (the daemon fell behind).
-fn mirror_shell(inner: &Arc<Inner>, link: &Arc<Link>, info: ShellInfo, snapshot: &str) {
-    let existing = lock(&inner.shells).get(&info.id).cloned();
-    if let Some(shell) = existing {
-        // A fresh start for whoever is attached: reset, then as it is.
-        let mut output = lock(&shell.output);
-        output
-            .parser
-            .set_size(nonzero(info.rows), nonzero(info.cols));
-        output.write(&format!("\x1bc{snapshot}"));
-        *lock(&shell.info) = info;
-        return;
+fn forget_shell(inner: &Inner, id: &ShellId) {
+    if let Some(shell) = lock(&inner.shells).remove(id) {
+        let session_id = lock(&shell.info).session_id.clone();
+        let _ = inner.changes.send(ShellChange::Closed {
+            id: id.clone(),
+            session_id,
+        });
     }
-    let (tx, _) = broadcast::channel(1024);
-    let mut parser = vt100::Parser::new_with_callbacks(
+}
+
+/// Preserve existing subscriptions and replace the parser, not merely its
+/// visible screen: parser state and scrollback may have diverged after lag.
+fn mirror_shell(inner: &Arc<Inner>, link: &Arc<Link>, info: ShellInfo, snapshot: &str) {
+    let parser = vt100::Parser::new_with_callbacks(
         nonzero(info.rows),
         nonzero(info.cols),
         inner.config.scrollback_lines,
         TitleWatch::default(),
     );
-    parser.process(snapshot.as_bytes());
-    let shell = Arc::new(Shell {
-        info: Mutex::new(info.clone()),
-        output: Mutex::new(Output { parser, tx }),
-        pty: Pty::Hosted(link.clone()),
-    });
-    lock(&inner.shells).insert(info.id.clone(), shell);
+    let (tx, _) = broadcast::channel(1024);
+    let mut fresh = Output {
+        parser,
+        tx,
+        saved_primary: None,
+        alt_prefix: Vec::new(),
+    };
+    fresh.write(snapshot);
+    let existing = lock(&inner.shells).get(&info.id).cloned();
+    if let Some(shell) = existing {
+        let mut output = lock(&shell.output);
+        fresh.tx = output.tx.clone();
+        *output = fresh;
+        *lock(&shell.info) = info.clone();
+        if let Pty::Hosted(held) = &shell.pty {
+            *lock(held) = link.clone();
+        }
+        let _ = output.tx.send(ShellOutput::Resync);
+    } else {
+        let shell = Arc::new(Shell {
+            info: Mutex::new(info.clone()),
+            output: Mutex::new(fresh),
+            pty: Pty::Hosted(Mutex::new(link.clone())),
+        });
+        lock(&inner.shells).insert(info.id.clone(), shell);
+    }
     let _ = inner.changes.send(ShellChange::Updated(info));
 }

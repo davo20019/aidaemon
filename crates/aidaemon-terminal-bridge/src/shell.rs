@@ -5,7 +5,7 @@
 
 use super::*;
 
-use aidaemon_shells::{Launch, ShellId, ShellRegistry, TerminalSpec};
+use aidaemon_shells::{Launch, ShellId, ShellOutput, ShellRegistry, TerminalSpec};
 
 pub(crate) struct ShellProcess {
     shells: ShellRegistry,
@@ -78,6 +78,8 @@ impl ShellProcess {
             .attach(&info.id)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let session_id = session_id.to_string();
+        let registry = shells.clone();
+        let shell_id = info.id.clone();
         let forward = tokio::spawn(async move {
             let output = |data: String| ShellEvent::Output {
                 session_id: session_id.clone(),
@@ -92,13 +94,23 @@ impl ShellProcess {
             }
             loop {
                 match attached.output.recv().await {
-                    Ok(text) => {
+                    Ok(ShellOutput::Data(text)) => {
                         if events_tx.send(output(text.to_string())).is_err() {
                             return;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        warn!(skipped, "Terminal bridge fell behind its shell's output");
+                    Ok(ShellOutput::Resync | ShellOutput::Resized { .. })
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let Ok(fresh) = registry.attach(&shell_id) else {
+                            return;
+                        };
+                        attached = fresh;
+                        // RIS resets the browser terminal before the complete
+                        // fresh backlog; never append across missing bytes.
+                        let data = format!("\x1bc{}", std::mem::take(&mut attached.backlog));
+                        if events_tx.send(output(data)).is_err() {
+                            return;
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }

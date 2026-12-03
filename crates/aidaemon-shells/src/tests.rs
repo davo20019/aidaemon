@@ -14,6 +14,8 @@ fn text_waits_for_a_character_cut_between_reads() {
 fn output(rows: u16, cols: u16) -> Output {
     let (tx, _) = broadcast::channel(4);
     Output {
+        saved_primary: None,
+        alt_prefix: Vec::new(),
         parser: vt100::Parser::new_with_callbacks(
             nonzero(rows),
             nonzero(cols),
@@ -126,11 +128,12 @@ mod live {
 
     /// Reads what the shell writes until `want` shows (a login shell can
     /// be slow to start on a busy machine).
-    async fn until(output: &mut broadcast::Receiver<Arc<str>>, seen: &mut String, want: &str) {
+    async fn until(output: &mut broadcast::Receiver<ShellOutput>, seen: &mut String, want: &str) {
         let wait = tokio::time::timeout(Duration::from_secs(30), async {
             while !seen.contains(want) {
                 match output.recv().await {
-                    Ok(text) => seen.push_str(&text),
+                    Ok(ShellOutput::Data(text)) => seen.push_str(&text),
+                    Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -473,5 +476,328 @@ fn a_hosted_shell_outlives_its_daemon() {
     );
     second.write(&info.id, "echo after:$((40+3))\n").unwrap();
     wait_for(&second, &info.id, "after:43");
+    second.close(&info.id).unwrap();
+}
+
+#[test]
+fn alternate_screen_snapshot_restores_primary_scrollback_for_every_split() {
+    // vt100 0.18 enters the alternate screen on DECSET 1049 and 47.
+    for enter in ["\x1b[?1049h", "\x1b[?47h"] {
+        for split in 0..=enter.len() {
+            let mut shell = output(4, 30);
+            shell.write("old-1\r\nold-2\r\nold-3\r\nold-4\r\n$ editor");
+            let expected = all_lines(&mut shell.parser);
+            shell.write(&enter[..split]);
+            shell.write(&format!("{}\x1b[2J\x1b[Hediting", &enter[split..]));
+            let mut attached = vt100::Parser::new(nonzero(4), nonzero(30), 2000);
+            attached.process(shell.snapshot().as_bytes());
+            assert!(attached.screen().alternate_screen());
+            assert_eq!(attached.screen().contents(), "editing");
+            attached.process(b"\x1b[?1049l");
+            assert_eq!(
+                all_lines(&mut attached),
+                expected,
+                "{enter:?} split {split}"
+            );
+            shell.write("\x1b[?1049l");
+            assert!(shell.saved_primary.is_none());
+        }
+    }
+}
+
+#[test]
+fn output_subscribers_receive_typed_data_and_resync() {
+    let mut output = output(4, 20);
+    let mut rx = output.tx.subscribe();
+    output.write("hello");
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        ShellOutput::Data(Arc::from("hello"))
+    );
+    output.tx.send(ShellOutput::Resync).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), ShellOutput::Resync);
+}
+
+#[test]
+fn stalled_input_is_byte_bounded_and_stop_does_not_wait_for_write() {
+    struct Stalled {
+        started: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+    impl Write for Stalled {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.started.send(()).unwrap();
+            self.release.recv().unwrap();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (started, observed) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let input = InputQueue::start(Box::new(Stalled {
+        started,
+        release: wait,
+    }))
+    .unwrap();
+    input.enqueue(&vec![b'x'; INPUT_CAPACITY]).unwrap();
+    observed
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        input.enqueue(b"x"),
+        Err(ShellError::Failed("Shell input buffer is full".into()))
+    );
+    let independent = InputQueue::start(Box::new(std::io::sink())).unwrap();
+    independent.enqueue(b"unrelated shell").unwrap();
+    input.stop();
+    assert_eq!(input.enqueue(b"after close"), Err(ShellError::Ended));
+    release.send(()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn local_resize_is_an_ordered_output_event() {
+    let folder = tempfile::tempdir().unwrap();
+    let shells = ShellRegistry::new(ShellsConfig::default());
+    let info = shells
+        .open("synthetic-resize", folder.path(), 80, 24)
+        .unwrap();
+    let mut attached = shells.attach(&info.id).unwrap();
+    shells.resize(&info.id, 100, 30).unwrap();
+    let mut found = false;
+    while let Ok(event) = attached.output.try_recv() {
+        if event
+            == (ShellOutput::Resized {
+                cols: 100,
+                rows: 30,
+            })
+        {
+            found = true;
+        }
+    }
+    assert!(found);
+    let info = shells.get(&info.id).unwrap();
+    assert_eq!((info.cols, info.rows), (100, 30));
+    shells.close(&info.id).unwrap();
+}
+
+#[test]
+fn input_queue_preserves_order_and_reports_writer_failure() {
+    struct Recording(std::sync::mpsc::Sender<Vec<u8>>);
+    impl Write for Recording {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.send(bytes.to_vec()).unwrap();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let input = InputQueue::start(Box::new(Recording(tx))).unwrap();
+    for text in [b"first".as_slice(), b"second", b"third"] {
+        input.enqueue(text).unwrap();
+    }
+    for text in [b"first".as_slice(), b"second", b"third"] {
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            text
+        );
+    }
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let input = InputQueue::start(Box::new(Broken)).unwrap();
+    input.enqueue(b"failed").unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !lock(&input.state.0).stopped {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    assert_eq!(input.enqueue(b"later"), Err(ShellError::Ended));
+}
+
+#[cfg(unix)]
+fn wait_for(shells: &ShellRegistry, id: &ShellId, needle: &str) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        if let Ok(screen) = shells.screen(id, 50)
+            && screen
+                .above
+                .iter()
+                .chain(&screen.screen)
+                .any(|line| line.contains(needle))
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("never saw {needle:?} on shell {id}");
+}
+
+#[cfg(unix)]
+#[test]
+fn host_probe_and_duplicate_start_do_not_kick_live_daemon() {
+    use std::os::unix::net::UnixStream;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("term-host-1.sock");
+    let folder = tempfile::tempdir().unwrap();
+    let serve_socket = socket.clone();
+    std::thread::spawn(move || {
+        let _ = crate::host::run(&serve_socket, ShellsConfig::default(), false);
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !socket.exists() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let daemon = ShellRegistry::hosted(ShellsConfig::default(), socket.clone(), None);
+    let info = daemon
+        .open_terminal(TerminalSpec {
+            folder: folder.path().to_path_buf(),
+            shell: Some("/bin/sh".into()),
+            launch: None,
+            cols: 80,
+            rows: 24,
+        })
+        .unwrap();
+    daemon.write(&info.id, "echo live-1\n").unwrap();
+    wait_for(&daemon, &info.id, "live-1");
+
+    // A duplicate host start must fail on the flock without kicking `daemon`.
+    let dup = crate::host::run(&socket, ShellsConfig::default(), false);
+    assert!(dup.is_err());
+
+    // A passive probe (connect + immediate close without handshake) must not kick `daemon`.
+    let probe = UnixStream::connect(&socket).unwrap();
+    drop(probe);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    daemon.write(&info.id, "echo still-alive\n").unwrap();
+    wait_for(&daemon, &info.id, "still-alive");
+    assert!(daemon.get(&info.id).unwrap().running());
+    daemon.close(&info.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_ordered_resize_updates_mirror_and_reaches_subscribers() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("term-host-1.sock");
+    let folder = tempfile::tempdir().unwrap();
+    let serve_socket = socket.clone();
+    std::thread::spawn(move || {
+        let _ = crate::host::run(&serve_socket, ShellsConfig::default(), false);
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !socket.exists() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let daemon = ShellRegistry::hosted(ShellsConfig::default(), socket, None);
+    let info = daemon
+        .open_terminal(TerminalSpec {
+            folder: folder.path().to_path_buf(),
+            shell: Some("/bin/sh".into()),
+            launch: None,
+            cols: 80,
+            rows: 24,
+        })
+        .unwrap();
+    let mut attached = daemon.attach(&info.id).unwrap();
+    daemon.resize(&info.id, 110, 35).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut saw_event = false;
+    while std::time::Instant::now() < deadline {
+        while let Ok(ev) = attached.output.try_recv() {
+            if ev
+                == (ShellOutput::Resized {
+                    cols: 110,
+                    rows: 35,
+                })
+            {
+                saw_event = true;
+            }
+        }
+        if saw_event {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(saw_event, "hosted resize should arrive in ordered output");
+    let updated = daemon.get(&info.id).unwrap();
+    assert_eq!((updated.cols, updated.rows), (110, 35));
+    daemon.close(&info.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stranded_sockets_lists_other_protocol_versions_only() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("term-host-1.sock"), b"").unwrap();
+    std::fs::write(dir.path().join("term-host-2.sock"), b"").unwrap();
+    std::fs::write(dir.path().join("term-host-99.sock"), b"").unwrap();
+    std::fs::write(dir.path().join("other.sock"), b"").unwrap();
+    let mut found = crate::host::stranded_sockets(dir.path());
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            dir.path().join("term-host-2.sock"),
+            dir.path().join("term-host-99.sock"),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn replaced_daemon_does_not_reclaim_host_from_new_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("term-host-1.sock");
+    let folder = tempfile::tempdir().unwrap();
+    let serve_socket = socket.clone();
+    std::thread::spawn(move || {
+        let _ = crate::host::run(&serve_socket, ShellsConfig::default(), false);
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !socket.exists() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let first = ShellRegistry::hosted(ShellsConfig::default(), socket.clone(), None);
+    let info = first
+        .open_terminal(TerminalSpec {
+            folder: folder.path().to_path_buf(),
+            shell: Some("/bin/sh".into()),
+            launch: None,
+            cols: 80,
+            rows: 24,
+        })
+        .unwrap();
+
+    // A second daemon legitimately takes ownership of the host.
+    let second = ShellRegistry::hosted(ShellsConfig::default(), socket, None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while second.get(&info.id).is_none() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    // The superseded daemon must stay out instead of ping-ponging ownership.
+    assert!(first.write(&info.id, "echo old\n").is_err());
+    second.write(&info.id, "echo new-owner\n").unwrap();
+    wait_for(&second, &info.id, "new-owner");
     second.close(&info.id).unwrap();
 }

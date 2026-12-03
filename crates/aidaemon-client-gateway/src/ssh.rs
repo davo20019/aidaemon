@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aidaemon_shells::{ShellChange, ShellError, ShellId, ShellInfo, TerminalSpec};
+use aidaemon_shells::{ShellChange, ShellError, ShellId, ShellInfo, ShellOutput, TerminalSpec};
 use anyhow::Context as _;
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::private::Ed25519Keypair;
@@ -34,7 +34,7 @@ use tracing::{debug, info, warn};
 
 use crate::ClientGateway;
 use crate::pairing::Principal;
-use crate::shells::ShellDesk;
+use crate::shells::{ShellDesk, output_batch};
 
 /// The size a terminal opens at when the client asked for no pty size.
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
@@ -814,20 +814,14 @@ impl Screen {
             }
             loop {
                 tokio::select! {
-                    out = attached.output.recv() => match out {
-                        Ok(chunk) => {
-                            let mut data = chunk.to_string();
-                            while data.len() < MAX_OUTPUT_MESSAGE {
-                                match attached.output.try_recv() {
-                                    Ok(more) => data.push_str(&more),
-                                    Err(_) => break,
-                                }
-                            }
-                            if !self.out.write(data.into_bytes()).await {
+                    out = attached.output.recv() => match output_batch(out, &mut attached.output, MAX_OUTPUT_MESSAGE) {
+                        Ok(ShellOutput::Data(data)) => {
+                            if !self.out.write(data.as_bytes().to_vec()).await {
                                 return 0;
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue 'attach,
+                        Ok(ShellOutput::Resync | ShellOutput::Resized { .. })
+                        | Err(broadcast::error::RecvError::Lagged(_)) => continue 'attach,
                         Err(broadcast::error::RecvError::Closed) => return 0,
                     },
                     back = handed.recv() => match back {

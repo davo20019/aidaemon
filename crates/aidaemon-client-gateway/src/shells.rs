@@ -30,7 +30,7 @@ use aidaemon_client_protocol::{
     self as wire, CommandResult, ErrorCode, Event, ProtocolError, ShellTransport,
 };
 use aidaemon_shells::{
-    Launch, ShellChange, ShellError, ShellId, ShellInfo, ShellRegistry, TerminalSpec,
+    Launch, ShellChange, ShellError, ShellId, ShellInfo, ShellOutput, ShellRegistry, TerminalSpec,
 };
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, State};
@@ -423,8 +423,9 @@ impl ShellDesk {
     }
 
     /// Socket `socket`, on a screen of `size` cells, holds shell `id`'s size
-    /// now (it attached, or typed): the shell takes that size. Whether the
-    /// size changed (its screen is then drawn again).
+    /// now (it attached, or typed): the shell takes that size. Returns whether
+    /// the mirror changed immediately. Hosted resizes complete later; their
+    /// ShellOutput::Resized event drives the redraw after acknowledgement.
     pub(crate) fn hold_size(&self, id: &ShellId, socket: u64, size: (u16, u16)) -> bool {
         lock(&self.sized_by).insert(id.to_string(), socket);
         self.seen(id, socket, size, true);
@@ -646,6 +647,33 @@ async fn tell_size(
     Ok(())
 }
 
+/// Coalesce only contiguous output. Any discontinuity discards the partial
+/// batch: a fresh atomic snapshot replaces it, including bytes already read.
+pub(crate) fn output_batch(
+    first: Result<ShellOutput, broadcast::error::RecvError>,
+    output: &mut broadcast::Receiver<ShellOutput>,
+    limit: usize,
+) -> Result<ShellOutput, broadcast::error::RecvError> {
+    use broadcast::error::{RecvError, TryRecvError};
+    let mut data = match first? {
+        ShellOutput::Data(data) => data.to_string(),
+        event => return Ok(event),
+    };
+    while data.len() < limit {
+        match output.try_recv() {
+            Ok(ShellOutput::Data(more)) => data.push_str(&more),
+            // A resize after consumed data also needs the scrollback replay:
+            // a screen-only redraw would lose lines from the discarded batch.
+            Ok(ShellOutput::Resized { .. } | ShellOutput::Resync) => {
+                return Ok(ShellOutput::Resync);
+            }
+            Err(TryRecvError::Lagged(skipped)) => return Err(RecvError::Lagged(skipped)),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    Ok(ShellOutput::Data(data.into()))
+}
+
 /// The shell's output to the socket and the owner's typing to the shell,
 /// until one side goes. Returns why it ended.
 async fn pump(
@@ -682,6 +710,8 @@ async fn pump(
         let Ok(mut attached) = attached else {
             return Ok("The shell was closed");
         };
+        // Size must precede the snapshot drawn at those dimensions.
+        tell_size(desk, socket, id, &mut told).await?;
         if !attached.backlog.is_empty() {
             send(
                 socket,
@@ -691,7 +721,6 @@ async fn pump(
             )
             .await?;
         }
-        tell_size(desk, socket, id, &mut told).await?;
         if !ended_sent && let Some(info) = desk.registry.get(id).filter(|i| !i.running()) {
             ended_sent = true;
             send(
@@ -705,23 +734,20 @@ async fn pump(
         loop {
             tokio::select! {
                 () = revoked.cancelled() => return Ok("This device was signed out"),
-                out = attached.output.recv() => match out {
-                    Ok(text) => {
-                        // Gather what else is waiting into one message.
-                        let mut data = text.to_string();
-                        while data.len() < MAX_OUTPUT_MESSAGE {
-                            match attached.output.try_recv() {
-                                Ok(more) => data.push_str(&more),
-                                Err(_) => break,
-                            }
-                        }
-                        send(socket, &ShellServerMessage::Output { data }).await?;
+                out = attached.output.recv() => match output_batch(out, &mut attached.output, MAX_OUTPUT_MESSAGE) {
+                    Ok(ShellOutput::Data(data)) => {
+                        send(socket, &ShellServerMessage::Output { data: data.to_string() }).await?;
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                    Ok(ShellOutput::Resync) | Err(broadcast::error::RecvError::Lagged(_)) => {
                         send(socket, &ShellServerMessage::Reset).await?;
                         continue 'attach;
                     }
-                    // The shell is gone; its `Closed` change says so too.
+                    Ok(ShellOutput::Resized { .. }) => {
+                        // Hosted resize completes asynchronously. Only now is
+                        // the mirror ready for a redraw at its new size.
+                        resized = true;
+                        continue 'attach;
+                    }
                     Err(broadcast::error::RecvError::Closed) => {
                         return Ok("The shell was closed");
                     }
@@ -866,5 +892,66 @@ mod reader_terminal_tests {
         for id in [owners, others] {
             let _ = desk.close(&id);
         }
+    }
+}
+
+#[cfg(test)]
+mod output_batch_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lag_mid_coalescing_discards_the_successfully_received_prefix() {
+        let (tx, mut rx) = broadcast::channel(2);
+        tx.send(ShellOutput::Data("partial escape: \x1b[".into()))
+            .unwrap();
+        let first = rx.recv().await;
+        // The producer overtakes the receiver after recv succeeds but before
+        // try_recv runs, exactly where treating every error as Empty loses it.
+        for _ in 0..3 {
+            tx.send(ShellOutput::Data("newer".into())).unwrap();
+        }
+        assert!(matches!(
+            output_batch(first, &mut rx, 1024),
+            Err(broadcast::error::RecvError::Lagged(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn control_events_mid_coalescing_discard_partial_data() {
+        for event in [
+            ShellOutput::Resync,
+            ShellOutput::Resized {
+                cols: 100,
+                rows: 30,
+            },
+        ] {
+            let (tx, mut rx) = broadcast::channel(4);
+            tx.send(ShellOutput::Data("stale".into())).unwrap();
+            let first = rx.recv().await;
+            tx.send(ShellOutput::Data("also stale".into())).unwrap();
+            tx.send(event.clone()).unwrap();
+            let batch = output_batch(first, &mut rx, 1024).unwrap();
+            match event {
+                ShellOutput::Resync => assert!(matches!(batch, ShellOutput::Resync)),
+                ShellOutput::Resized { .. } => assert!(matches!(batch, ShellOutput::Resync)),
+                ShellOutput::Data(_) => unreachable!(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn contiguous_data_is_flushed_even_when_the_sender_closed() {
+        let (tx, mut rx) = broadcast::channel(4);
+        tx.send(ShellOutput::Data("one".into())).unwrap();
+        tx.send(ShellOutput::Data("two".into())).unwrap();
+        drop(tx);
+        let first = rx.recv().await;
+        assert!(matches!(output_batch(first, &mut rx, 1024).unwrap(),
+            ShellOutput::Data(data) if data.as_ref() == "onetwo"));
+        let first = rx.recv().await;
+        assert!(matches!(
+            output_batch(first, &mut rx, 1024),
+            Err(broadcast::error::RecvError::Closed)
+        ));
     }
 }

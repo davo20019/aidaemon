@@ -24,10 +24,10 @@
 // Feature unification only (cargo-hakari); keeps the unused-dependency lint quiet.
 use workspace_hack as _;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -199,6 +199,19 @@ pub enum ShellChange {
     Closed { id: ShellId, session_id: String },
 }
 
+/// An ordered event from a shell's screen mirror.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellOutput {
+    Data(Arc<str>),
+    /// Reset the view and reattach after host lag or reconnection.
+    Resync,
+    /// Output before this marker used the previous dimensions.
+    Resized {
+        cols: u16,
+        rows: u16,
+    },
+}
+
 /// An app attached to a shell: what it wrote so far, then what it writes.
 pub struct Attachment {
     /// What the shell shows now, its scrollback and its screen, as output
@@ -206,7 +219,7 @@ pub struct Attachment {
     pub backlog: String,
     /// What it writes from now on. A receiver that falls behind gets
     /// `Lagged` and should attach again.
-    pub output: broadcast::Receiver<Arc<str>>,
+    pub output: broadcast::Receiver<ShellOutput>,
 }
 
 /// The agent's view of a shell: its screen as text.
@@ -326,14 +339,64 @@ impl Utf8Carry {
 /// sent to whoever is attached. One lock, so an attach never misses or
 /// repeats a write.
 struct Output {
+    saved_primary: Option<String>,
+    alt_prefix: Vec<u8>,
     parser: vt100::Parser<TitleWatch>,
-    tx: broadcast::Sender<Arc<str>>,
+    tx: broadcast::Sender<ShellOutput>,
 }
 
 impl Output {
     fn write(&mut self, text: &str) {
-        self.parser.process(text.as_bytes());
-        let _ = self.tx.send(Arc::from(text));
+        let bytes = text.as_bytes();
+        // Fast path: process whole chunks when no alternate-screen transition
+        // byte (`h` to enter, `l` to leave) appears in `bytes`.
+        let was_alt = self.parser.screen().alternate_screen();
+        let needs_byte_scan = if was_alt {
+            bytes.contains(&b'l')
+        } else {
+            bytes.contains(&b'h')
+        };
+        if !needs_byte_scan {
+            self.parser.process(bytes);
+            if bytes.len() >= 7 {
+                self.alt_prefix.clear();
+                self.alt_prefix.extend_from_slice(&bytes[bytes.len() - 7..]);
+            } else {
+                let overflow = self.alt_prefix.len() + bytes.len();
+                if overflow > 7 {
+                    self.alt_prefix.drain(..overflow - 7);
+                }
+                self.alt_prefix.extend_from_slice(bytes);
+            }
+        } else {
+            // Terminal protocol escape sequences, not prose matching.
+            // Parse byte by byte around transitions so a sequence split across
+            // reads captures the primary screen right before the final `h`.
+            for &byte in bytes {
+                let was_alt = self.parser.screen().alternate_screen();
+                let entering = byte == b'h'
+                    && [b"\x1b[?1049".as_slice(), b"\x1b[?1047", b"\x1b[?47"]
+                        .iter()
+                        .any(|prefix| self.alt_prefix.ends_with(prefix));
+                let primary = if !was_alt && entering {
+                    Some(self.primary_snapshot())
+                } else {
+                    None
+                };
+                if self.alt_prefix.len() == 7 {
+                    self.alt_prefix.remove(0);
+                }
+                self.alt_prefix.push(byte);
+                self.parser.process(&[byte]);
+                let now_alt = self.parser.screen().alternate_screen();
+                if !was_alt && now_alt {
+                    self.saved_primary = primary;
+                } else if was_alt && !now_alt {
+                    self.saved_primary = None;
+                }
+            }
+        }
+        let _ = self.tx.send(ShellOutput::Data(Arc::from(text)));
     }
 
     /// The terminal as it stands, as output for a fresh terminal: the
@@ -343,6 +406,17 @@ impl Output {
     /// they drew) leave the wrong rows when their output is replayed from
     /// partway, or at another size.
     fn snapshot(&mut self) -> String {
+        if self.parser.screen().alternate_screen() {
+            return format!(
+                "{}\x1b[?1049h{}",
+                self.saved_primary.as_deref().unwrap_or_default(),
+                self.parser.screen().state_formatted()
+            );
+        }
+        self.primary_snapshot()
+    }
+
+    fn primary_snapshot(&mut self) -> String {
         let screen = self.parser.screen_mut();
         let mut out = String::new();
         let (rows, cols) = screen.size();
@@ -392,6 +466,86 @@ fn scrollback_rows(screen: &mut vt100::Screen, cols: u16) -> Vec<String> {
     older
 }
 
+const INPUT_CAPACITY: usize = 256 * 1024;
+
+#[derive(Default)]
+struct InputState {
+    pending: VecDeque<Vec<u8>>,
+    bytes: usize,
+    stopped: bool,
+}
+
+/// A stalled PTY never blocks registry operations or another shell's input.
+struct InputQueue {
+    state: Arc<(Mutex<InputState>, Condvar)>,
+}
+
+impl InputQueue {
+    fn start(mut writer: Box<dyn Write + Send>) -> std::io::Result<Self> {
+        let state = Arc::new((Mutex::new(InputState::default()), Condvar::new()));
+        let worker = state.clone();
+        std::thread::Builder::new()
+            .name("aidaemon-shell-write".into())
+            .spawn(move || {
+                let (state, ready) = &*worker;
+                loop {
+                    let data = {
+                        let mut held = lock(state);
+                        while held.pending.is_empty() && !held.stopped {
+                            held = ready.wait(held).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if held.stopped {
+                            return;
+                        }
+                        held.pending.pop_front().expect("queue is nonempty")
+                    };
+                    let result = writer.write_all(&data).and_then(|()| writer.flush());
+                    let mut held = lock(state);
+                    held.bytes -= data.len();
+                    if result.is_err() {
+                        held.stopped = true;
+                        held.pending.clear();
+                        held.bytes = 0;
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self { state })
+    }
+
+    fn enqueue(&self, data: &[u8]) -> Result<(), ShellError> {
+        let (state, ready) = &*self.state;
+        let mut held = lock(state);
+        if held.stopped {
+            return Err(ShellError::Ended);
+        }
+        // Include the in-flight write in the byte budget.
+        if data.len() > INPUT_CAPACITY.saturating_sub(held.bytes) {
+            return Err(ShellError::Failed("Shell input buffer is full".into()));
+        }
+        if !data.is_empty() {
+            held.bytes += data.len();
+            held.pending.push_back(data.to_vec());
+            ready.notify_one();
+        }
+        Ok(())
+    }
+
+    fn stop(&self) {
+        let (state, ready) = &*self.state;
+        let mut held = lock(state);
+        held.stopped = true;
+        held.pending.clear();
+        ready.notify_all();
+    }
+}
+
+impl Drop for InputQueue {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 struct Shell {
     info: Mutex<ShellInfo>,
     output: Mutex<Output>,
@@ -402,13 +556,13 @@ struct Shell {
 enum Pty {
     /// This process holds it.
     Local {
-        writer: Mutex<Box<dyn Write + Send>>,
+        writer: InputQueue,
         master: Mutex<Box<dyn MasterPty + Send>>,
         killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     },
     /// The terminal host holds it ([`host`]): what to do with it goes there.
     #[cfg(unix)]
-    Hosted(Arc<host::Link>),
+    Hosted(Mutex<Arc<host::Link>>),
 }
 
 impl Shell {
@@ -416,9 +570,15 @@ impl Shell {
         lock(&self.info).id.clone()
     }
 
-    #[cfg(unix)]
     fn is_hosted(&self) -> bool {
-        matches!(self.pty, Pty::Hosted(_))
+        #[cfg(unix)]
+        {
+            matches!(self.pty, Pty::Hosted(_))
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
     /// What the program wrote: parsed, sent to whoever is attached; its
@@ -427,7 +587,8 @@ impl Shell {
         let retitled = {
             let mut output = lock(&self.output);
             output.write(text);
-            output.parser.callbacks_mut().title.take()
+            let title = output.parser.callbacks_mut().title.take();
+            if self.is_hosted() { None } else { title }
         };
         let mut info = lock(&self.info);
         info.last_output_ms = now_ms();
@@ -441,15 +602,12 @@ impl Shell {
 
     fn type_in(&self, data: &str) -> Result<(), ShellError> {
         match &self.pty {
-            Pty::Local { writer, .. } => {
-                let mut writer = lock(writer);
-                writer
-                    .write_all(data.as_bytes())
-                    .and_then(|()| writer.flush())
-                    .map_err(|e| ShellError::Failed(format!("Could not type into the shell: {e}")))
-            }
+            Pty::Local { writer, .. } => writer.enqueue(data.as_bytes()),
             #[cfg(unix)]
-            Pty::Hosted(link) => link.send_to_host(&host::ToHostMessage::write(&self.id(), data)),
+            Pty::Hosted(link) => {
+                let link = lock(link).clone();
+                link.send_to_host(&host::ToHostMessage::write(&self.id(), data))
+            }
         }
     }
 
@@ -465,6 +623,7 @@ impl Shell {
                 .map_err(|e| ShellError::Failed(format!("Could not resize the shell: {e}"))),
             #[cfg(unix)]
             Pty::Hosted(link) => {
+                let link = lock(link).clone();
                 link.send_to_host(&host::ToHostMessage::resize(&self.id(), cols, rows))
             }
         }
@@ -473,11 +632,13 @@ impl Shell {
     /// End its program.
     fn kill(&self) {
         match &self.pty {
-            Pty::Local { killer, .. } => {
+            Pty::Local { killer, writer, .. } => {
+                writer.stop();
                 let _ = lock(killer).kill();
             }
             #[cfg(unix)]
             Pty::Hosted(link) => {
+                let link = lock(link).clone();
                 let _ = link.send_to_host(&host::ToHostMessage::close(&self.id()));
             }
         }
@@ -779,6 +940,8 @@ impl ShellRegistry {
                 last_output_ms: now,
             }),
             output: Mutex::new(Output {
+                saved_primary: None,
+                alt_prefix: Vec::new(),
                 parser: vt100::Parser::new_with_callbacks(
                     nonzero(rows),
                     nonzero(cols),
@@ -788,7 +951,8 @@ impl ShellRegistry {
                 tx,
             }),
             pty: Pty::Local {
-                writer: Mutex::new(writer),
+                writer: InputQueue::start(writer)
+                    .map_err(|e| failed("starting terminal writer", &e))?,
                 master: Mutex::new(pair.master),
                 killer: Mutex::new(killer),
             },
@@ -876,18 +1040,25 @@ impl ShellRegistry {
     pub fn resize(&self, id: &ShellId, cols: u16, rows: u16) -> Result<(), ShellError> {
         let shell = self.shell(id).ok_or(ShellError::NotFound)?;
         let (cols, rows) = (cols.clamp(2, 1000), rows.clamp(1, 500));
-        {
-            let mut info = lock(&shell.info);
-            if (info.cols, info.rows) == (cols, rows) {
-                return Ok(());
-            }
-            info.cols = cols;
-            info.rows = rows;
+        let size = {
+            let info = lock(&shell.info);
+            (info.cols, info.rows)
+        };
+        if size == (cols, rows) {
+            return Ok(());
         }
-        lock(&shell.output)
-            .parser
-            .set_size(nonzero(rows), nonzero(cols));
-        shell.resize_pty(cols, rows)
+        if shell.is_hosted() {
+            return shell.resize_pty(cols, rows);
+        }
+        let mut output = lock(&shell.output);
+        shell.resize_pty(cols, rows)?;
+        output.parser.set_size(nonzero(rows), nonzero(cols));
+        let mut info = lock(&shell.info);
+        info.cols = cols;
+        info.rows = rows;
+        let _ = output.tx.send(ShellOutput::Resized { cols, rows });
+        let _ = self.inner.changes.send(ShellChange::Updated(info.clone()));
+        Ok(())
     }
 
     /// The shell's screen as text, with up to `above` lines over it.
@@ -944,14 +1115,21 @@ impl ShellRegistry {
 
     /// End a shell and forget it.
     pub fn close(&self, id: &ShellId) -> Result<(), ShellError> {
-        let shell = lock(&self.inner.shells)
-            .remove(id)
-            .ok_or(ShellError::NotFound)?;
+        let shell = self.shell(id).ok_or(ShellError::NotFound)?;
+        #[cfg(unix)]
+        if let Pty::Hosted(link) = &shell.pty {
+            let link = lock(link).clone();
+            link.send_to_host(&host::ToHostMessage::close(id))?;
+        } else {
+            shell.kill();
+        }
+        #[cfg(not(unix))]
+        shell.kill();
+        lock(&self.inner.shells).remove(id);
         let session_id = {
             let info = lock(&shell.info);
             info.session_id.clone()
         };
-        shell.kill();
         info!(shell = %id, "Conversation shell closed");
         let _ = self.inner.changes.send(ShellChange::Closed {
             id: id.clone(),
