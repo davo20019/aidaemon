@@ -456,6 +456,9 @@ struct TreeInner {
     /// them mid-run, by (member, board seq): each goes to its member once its
     /// run ends (`PeerMcpHandler::deliver_held`). Not kept across a restart.
     held_for_members: Vec<(String, u64)>,
+    /// Members working at the owner's word: the owner's, not the lead's, so
+    /// the lead's end leaves them be ([`PeerTree::cancel_subtree`]).
+    owner_runs: Vec<String>,
 }
 
 /// A tree's state as kept across a host restart, for a later run of its
@@ -544,6 +547,7 @@ impl PeerTree {
                 writes: Vec::new(),
                 questions: Vec::new(),
                 held_for_members: Vec::new(),
+                owner_runs: Vec::new(),
             }),
         })
     }
@@ -690,6 +694,7 @@ impl PeerTree {
                 writes: snapshot.writes,
                 questions: snapshot.questions,
                 held_for_members: Vec::new(),
+                owner_runs: Vec::new(),
             }),
         }))
     }
@@ -1024,6 +1029,7 @@ impl PeerTree {
             inner
                 .ended_at
                 .insert(peer_id.to_string(), std::time::Instant::now());
+            inner.owner_runs.retain(|peer| peer != peer_id);
         }
         drop(inner);
         self.board_notify.notify_waiters();
@@ -1056,6 +1062,8 @@ impl PeerTree {
             token.cancel();
         }
         // Collect every peer whose ancestry includes `peer_id`.
+        // A member working at the owner's word is the owner's: what
+        // started it does not end it (the owner stops it themselves).
         let mut to_cancel = vec![peer_id.to_string()];
         let mut idx = 0;
         while idx < to_cancel.len() {
@@ -1064,6 +1072,7 @@ impl PeerTree {
             for peer in &inner.peers {
                 if peer.parent_peer_id.as_deref() == Some(current.as_str())
                     && !to_cancel.contains(&peer.peer_id)
+                    && !inner.owner_runs.contains(&peer.peer_id)
                 {
                     to_cancel.push(peer.peer_id.clone());
                 }
@@ -1711,7 +1720,13 @@ mod mcp_bridge {
 
         /// Run finished member `target` again in its own session with
         /// `prompt`: held first, so a second relaunch finds it taken.
-        async fn relaunch(&self, target: &PeerRecord, prompt: String, wait: bool) -> Relaunch {
+        async fn relaunch(
+            &self,
+            target: &PeerRecord,
+            prompt: String,
+            wait: bool,
+            for_owner: bool,
+        ) -> Relaunch {
             let Some(earlier_run_id) = target.run_id.clone() else {
                 return Relaunch::NoSession;
             };
@@ -1735,15 +1750,25 @@ mod mcp_bridge {
                     },
                 )
             });
-            let cancel = self
-                .tree
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .tokens
-                .get(&target.peer_id)
-                .cloned()
-                .unwrap_or_else(|| self.tree.cancel.child_token());
+            let cancel = {
+                let mut inner = self.tree.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if for_owner {
+                    // The owner's run: under the tree, not the lead's run,
+                    // whose end it outlives.
+                    let token = self.tree.cancel.child_token();
+                    inner.tokens.insert(target.peer_id.clone(), token.clone());
+                    if !inner.owner_runs.contains(&target.peer_id) {
+                        inner.owner_runs.push(target.peer_id.clone());
+                    }
+                    token
+                } else {
+                    inner
+                        .tokens
+                        .get(&target.peer_id)
+                        .cloned()
+                        .unwrap_or_else(|| self.tree.cancel.child_token())
+                }
+            };
             let launch_req = PeerLaunchRequest {
                 tree_id: self.tree.id().to_string(),
                 peer_id: target.peer_id.clone(),
@@ -1795,6 +1820,12 @@ mod mcp_bridge {
                 Err(error) => {
                     self.tree
                         .launch_failed(&target.peer_id, Some(before), &error);
+                    self.tree
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .owner_runs
+                        .retain(|peer| peer != &target.peer_id);
                     Relaunch::Failed(error)
                 }
             }
@@ -1820,7 +1851,12 @@ mod mcp_bridge {
                 return Ok(OwnerDelivery::Held);
             }
             match self
-                .relaunch(&target, owner_prompt(std::slice::from_ref(&posted)), false)
+                .relaunch(
+                    &target,
+                    owner_prompt(std::slice::from_ref(&posted)),
+                    false,
+                    true,
+                )
                 .await
             {
                 Relaunch::Launched(launched, _) => Ok(OwnerDelivery::Resumed {
@@ -1847,7 +1883,10 @@ mod mcp_bridge {
                 return None;
             }
             Some(
-                match self.relaunch(&target, owner_prompt(&held), false).await {
+                match self
+                    .relaunch(&target, owner_prompt(&held), false, true)
+                    .await
+                {
                     Relaunch::Launched(launched, _) => Ok(launched.run_id),
                     Relaunch::Busy => {
                         for message in &held {
@@ -2201,7 +2240,10 @@ mod mcp_bridge {
                 "[Message from peer `{}` (seq {})]\n{}",
                 self.caller_peer_id, posted.seq, message
             );
-            match self.relaunch(&target, followup_prompt, parsed.wait).await {
+            match self
+                .relaunch(&target, followup_prompt, parsed.wait, false)
+                .await
+            {
                 Relaunch::NoSession => ServerToolResult::json(&json!({
                     "delivered": "inbox",
                     "resumed": false,
@@ -2955,6 +2997,10 @@ mod tests {
             root.deliver_held("peer-1").await.is_none(),
             "delivered once"
         );
+        // The owner's run outlives the lead's end.
+        let cancelled = tree.cancel_subtree(ROOT_PEER_ID);
+        assert!(cancelled.iter().all(|(peer, _)| peer != "peer-1"));
+        assert_eq!(tree.peer("peer-1").unwrap().state, PeerState::Running);
 
         // Finished: it goes on at once.
         tree.update_peer(
