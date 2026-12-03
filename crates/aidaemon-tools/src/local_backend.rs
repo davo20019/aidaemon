@@ -14,7 +14,9 @@ use crate::backend::{
     ExecutionBackend, ExecutionRequest, ProcessHandle, SpawnedProcess, WriteMode,
     normalize_local_lexically,
 };
-use crate::process_control::{configure_command_for_process_group, send_sigkill, send_sigterm};
+use crate::process_control::{
+    bind_child_to_daemon_lifetime, configure_command_for_process_group, send_sigkill, send_sigterm,
+};
 
 /// Build the executable search path used by local agent processes.
 ///
@@ -454,6 +456,8 @@ impl ExecutionBackend for LocalBackend {
         }
         configure_command_for_process_group(&mut command);
         let mut child = command.spawn()?;
+        // Windows: the child's tree ends with the daemon, killed or crashed.
+        bind_child_to_daemon_lifetime(&child);
         if request.keep_stdin {
             // The caller writes for the process's life; what it gave up
             // front goes first.
