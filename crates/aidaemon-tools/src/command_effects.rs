@@ -993,6 +993,14 @@ const PROJECT_CODE_RUNNERS: &[(&str, &[&str])] = &[
     ("swift", &["build", "test", "run"]),
 ];
 
+/// Whether `program` with its first word `subcommand` (none: no word)
+/// runs code the project defines: a build or a test. A Python program
+/// runs project code whatever module it is given.
+pub fn runs_project_code_of(program: &str, subcommand: Option<&str>) -> bool {
+    let args: Vec<String> = subcommand.map(str::to_string).into_iter().collect();
+    runs_project_code(program, &args)
+}
+
 /// Whether this one command runs code the project defines
 /// ([`CommandEffects::runs_project_code`]).
 fn runs_project_code(program: &str, args: &[String]) -> bool {

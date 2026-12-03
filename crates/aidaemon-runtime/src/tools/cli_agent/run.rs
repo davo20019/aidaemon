@@ -1356,6 +1356,20 @@ impl CliAgentTool {
         .await;
         handles.runs.set_agent(&run_id, prep.coding_agent.name());
         handles.runs.asked(&run_id, run_ask(&prep, &call));
+        // Its place in the team from its first update: the tree knew the
+        // run before its record existed.
+        if let Some(binding) = call.peer_binding.as_ref() {
+            let lead_run = binding
+                .tree
+                .peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)
+                .and_then(|root| root.run_id);
+            handles.runs.set_team(
+                &run_id,
+                binding.tree.id(),
+                &binding.peer_id,
+                lead_run.as_deref(),
+            );
+        }
         if let Some(earlier) = &prep.continues {
             handles
                 .runs

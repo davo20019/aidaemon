@@ -198,12 +198,16 @@ impl AgentEventRecorder {
                         .map(|program| (program.clone(), run.subcommand.clone()))
                         .chain(run.also.iter().cloned());
                     for (program, subcommand) in commands {
-                        let words =
-                            aidaemon_coding_agents::command_words(&program, subcommand.as_deref());
-                        if aidaemon_tools::command_effects::command_effects(&words)
-                            .runs_project_code
-                        {
-                            self.runs.check_ran(&self.run_id, &words, Some(*failed));
+                        if aidaemon_tools::command_effects::runs_project_code_of(
+                            &program,
+                            subcommand.as_deref(),
+                        ) {
+                            self.runs.check_ran(
+                                &self.run_id,
+                                &program,
+                                subcommand.as_deref(),
+                                Some(*failed),
+                            );
                         }
                     }
                 }

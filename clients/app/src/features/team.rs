@@ -317,6 +317,16 @@ fn tokens_words(tokens: u64) -> String {
     }
 }
 
+/// Who ran a check, and where when not in the shared folder: "Codex (in
+/// its own copy)".
+fn checker_words(checker: &teams::Checker) -> String {
+    if checker.isolated {
+        format!("{} (in its own copy)", checker.name)
+    } else {
+        checker.name.clone()
+    }
+}
+
 /// What stands out about the team, each a line that stays in sight even
 /// when the card is folded: who waits on the owner, what the daemon saw
 /// (two members writing the same file), and what the builds and tests the
@@ -330,19 +340,40 @@ fn findings(team: &TeamView) -> Vec<(Glyph, AdaptiveColor, String)> {
             format!("{} waits for your approval", lane.name),
         ));
     }
-    for notice in &team.notices {
-        lines.push((Glyph::Warning, colors::WARNING, notice.clone()));
+    for overlap in &team.overlaps {
+        lines.push((
+            Glyph::Warning,
+            colors::WARNING,
+            format!(
+                "{} and {} both wrote {}",
+                overlap.names[..overlap.names.len().saturating_sub(1)].join(", "),
+                overlap.names.last().cloned().unwrap_or_default(),
+                overlap.files.join(", ")
+            ),
+        ));
     }
     match &team.verdict {
         Some(Verdict::Failing { check, by }) => lines.push((
             Glyph::Warning,
             colors::DANGER,
-            format!("{check} fails · last run by {by}"),
+            format!(
+                "{} fails · last run by {}",
+                teams::check_words(check),
+                checker_words(by)
+            ),
         )),
         Some(Verdict::Passed { checks, by }) if team.live() == 0 => lines.push((
             Glyph::Check,
             colors::SUCCESS,
-            format!("{} passed · run by {}", checks.join(", "), by.join(", ")),
+            format!(
+                "{} passed · run by {}",
+                checks
+                    .iter()
+                    .map(teams::check_words)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                by.iter().map(checker_words).collect::<Vec<_>>().join(", ")
+            ),
         )),
         Some(Verdict::NotChecked) if team.live() == 0 => lines.push((
             Glyph::Warning,
@@ -398,9 +429,11 @@ fn lane_detail(lane: &Lane) -> String {
     };
     // A build or test of its own that keeps failing leads (a loop).
     match &lane.failing {
-        Some((command, times)) if lane.state.is_live() => {
-            format!("{command} failed {times} times · {detail}")
-        }
+        Some(check) if lane.state.is_live() => format!(
+            "{} failed {} times · {detail}",
+            teams::check_words(check),
+            check.failures
+        ),
         _ => detail,
     }
 }

@@ -1018,18 +1018,28 @@ impl RunStates {
         }
     }
 
-    /// Run `id` ran `command` (a build or test), which ended `failed`
-    /// (`None`: it was cut off). Kept per command: its latest outcome and
-    /// its failures.
-    pub fn check_ran(&self, id: &str, command: &str, failed: Option<bool>) {
+    /// Run `id` ran `program` with `subcommand` (a build or test), which
+    /// ended `failed` (`None`: it was cut off). Kept per program and
+    /// subcommand: its latest outcome and its failures.
+    pub fn check_ran(
+        &self,
+        id: &str,
+        program: &str,
+        subcommand: Option<&str>,
+        failed: Option<bool>,
+    ) {
         let set = match self.lock().get_mut(id) {
             Some(entry) => {
                 let checks = &mut entry.state.seen_checks;
-                let index = match checks.iter().position(|c| c.command == command) {
+                let index = match checks
+                    .iter()
+                    .position(|c| c.program == program && c.subcommand.as_deref() == subcommand)
+                {
                     Some(index) => index,
                     None => {
                         checks.push(aidaemon_channels::turns::SeenCheck {
-                            command: command.to_string(),
+                            program: program.to_string(),
+                            subcommand: subcommand.map(str::to_string),
                             passed: None,
                             failures: 0,
                         });

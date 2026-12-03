@@ -650,7 +650,8 @@ pub(crate) fn run_summary(
         seen_checks: seen_checks
             .iter()
             .map(|check| aidaemon_client_protocol::SeenCheck {
-                command: check.command.clone(),
+                program: check.program.clone(),
+                subcommand: check.subcommand.clone(),
                 passed: check.passed,
                 failures: check.failures,
             })
@@ -687,17 +688,31 @@ pub(crate) fn team_summary(
                     Seen::Cancelled => TeamMemberState::Cancelled,
                 },
                 run: member.run.clone(),
-                // A machine format the runtime writes (`PeerWorkspaceMode`).
-                workspace: match member.workspace.as_str() {
-                    "read_only" => TeamWorkspace::ReadOnly,
-                    "isolated" => TeamWorkspace::Isolated,
-                    "scoped" => TeamWorkspace::Scoped,
-                    _ => TeamWorkspace::Unknown,
+                workspace: match member.workspace {
+                    aidaemon_channels::turns::TeamWorkspace::ReadOnly => TeamWorkspace::ReadOnly,
+                    aidaemon_channels::turns::TeamWorkspace::Isolated => TeamWorkspace::Isolated,
+                    aidaemon_channels::turns::TeamWorkspace::Scoped => TeamWorkspace::Scoped,
                 },
                 branch: member.branch.clone(),
                 started_at_ms: member.started_at_ms,
                 ended_at_ms: member.ended_at_ms,
-                waiting_on: member.waiting_on.clone(),
+                waiting_on: member.waiting_on.as_ref().map(|on| match on {
+                    aidaemon_channels::turns::TeamWait::Member(peer) => {
+                        aidaemon_client_protocol::TeamWait::Member { peer: peer.clone() }
+                    }
+                    aidaemon_channels::turns::TeamWait::Board => {
+                        aidaemon_client_protocol::TeamWait::Board
+                    }
+                }),
+            })
+            .collect(),
+        overlaps: team
+            .overlaps
+            .iter()
+            .map(|o| aidaemon_client_protocol::TeamOverlap {
+                files: o.files.clone(),
+                peers: o.peers.clone(),
+                lead_run: o.lead_run.clone(),
             })
             .collect(),
     }

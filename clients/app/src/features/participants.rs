@@ -274,8 +274,6 @@ fn board(store: Store) -> View {
                 .collect::<Vec<_>>()
         })
     });
-    let count =
-        computed(move || exchanges.with(|e| e.iter().map(|e| e.posts.len()).sum::<usize>()));
     let any = computed(move || exchanges.with(|e| !e.is_empty()));
     view().w_full().child(when(
         move || any.get(),
@@ -285,12 +283,14 @@ fn board(store: Store) -> View {
                 .gap_2()
                 .pb_2()
                 .child(section_label(move || {
-                    let shown = shown.with(|e| e.iter().map(|e| e.posts.len()).sum::<usize>());
-                    match (count.get(), shown) {
-                        (0, _) => "Board".to_string(),
-                        (1, _) => "Board · 1 post".to_string(),
-                        (n, shown) if shown < n => format!("Board · {shown} of {n} posts"),
-                        (n, _) => format!("Board · {n} posts"),
+                    // Everything that happened counts (posts, who joined,
+                    // who ran again, who ended), as the rows below list it.
+                    let all = exchanges.with(|e| e.iter().map(|e| e.moments.len()).sum::<usize>());
+                    let shown = shown.with(|e| e.iter().map(|e| e.moments.len()).sum::<usize>());
+                    match (all, shown) {
+                        (1, _) => "Board · 1 event".to_string(),
+                        (n, shown) if shown < n => format!("Board · {shown} of {n} events"),
+                        (n, _) => format!("Board · {n} events"),
                     }
                 }))
                 .child(

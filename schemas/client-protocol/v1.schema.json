@@ -7845,10 +7845,6 @@
     "SeenCheck": {
       "description": "A build or test a run ran: a command that runs the project's own code,\nseen by the daemon (protocol 1.73).",
       "properties": {
-        "command": {
-          "description": "The program and its subcommand (\"cargo test\", \"pytest\").",
-          "type": "string"
-        },
         "failures": {
           "default": 0,
           "description": "How many of its runs failed.",
@@ -7862,10 +7858,21 @@
             "boolean",
             "null"
           ]
+        },
+        "program": {
+          "description": "The program it ran (\"cargo\", \"pytest\", \"python3\").",
+          "type": "string"
+        },
+        "subcommand": {
+          "description": "Its subcommand or module (\"test\" for `cargo test`, \"pytest\" for\n`python3 -m pytest`), when it named one.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "command"
+        "program"
       ],
       "type": "object"
     },
@@ -10187,11 +10194,15 @@
           "type": "string"
         },
         "waiting_on": {
-          "description": "What it is blocked waiting on now: another member's id, or\n[`TEAM_BOARD_WAIT`] for new posts.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamWait"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is blocked waiting on now."
         },
         "workspace": {
           "$ref": "#/$defs/TeamWorkspace"
@@ -10228,6 +10239,37 @@
         }
       ]
     },
+    "TeamOverlap": {
+      "description": "Members of one exchange writing the same files, as the daemon saw it\n(protocol 1.73).",
+      "properties": {
+        "files": {
+          "description": "The files, each relative to its writer's folder.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lead_run": {
+          "description": "The lead's run of the exchange ([`RunTeam::lead_run`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peers": {
+          "description": "The members that wrote them ([`TeamMember::peer`]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files",
+        "peers"
+      ],
+      "type": "object"
+    },
     "TeamSummary": {
       "description": "A team of coding agents (protocol 1.73): a conversation's lead agent and\nevery agent it, or one of its agents, delegated to, coordinating through\na shared board. One team per conversation and lead agent carries on from\nexchange to exchange.",
       "properties": {
@@ -10239,6 +10281,13 @@
           "description": "The lead first, then each member in the order it joined.",
           "items": {
             "$ref": "#/$defs/TeamMember"
+          },
+          "type": "array"
+        },
+        "overlaps": {
+          "description": "Members writing the same files, as the daemon saw it.",
+          "items": {
+            "$ref": "#/$defs/TeamOverlap"
           },
           "type": "array"
         },
@@ -10264,6 +10313,41 @@
         "members"
       ],
       "type": "object"
+    },
+    "TeamWait": {
+      "description": "What a [`TeamMember`] is blocked waiting on.",
+      "oneOf": [
+        {
+          "description": "Another member ([`TeamMember::peer`]).",
+          "properties": {
+            "on": {
+              "const": "member",
+              "type": "string"
+            },
+            "peer": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "on",
+            "peer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "New posts on the board.",
+          "properties": {
+            "on": {
+              "const": "board",
+              "type": "string"
+            }
+          },
+          "required": [
+            "on"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "TeamWorkspace": {
       "description": "How a [`TeamMember`] works on the conversation's files, whatever the\ndaemon uses to keep agents apart.",

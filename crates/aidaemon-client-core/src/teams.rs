@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use aidaemon_client_protocol::participants::Participant;
 use aidaemon_client_protocol::{
-    BoardPost, RunPhase, RunSummary, TEAM_LEAD, TEAM_OWNER, TeamMember, TeamMemberState,
+    BoardPost, RunPhase, RunSummary, SeenCheck, TEAM_LEAD, TEAM_OWNER, TeamMember, TeamMemberState,
     TeamSummary,
 };
 
@@ -78,9 +78,11 @@ pub struct Lane {
     pub waiting_for: Option<String>,
     /// It may only read (a reviewer): it changes nothing.
     pub read_only: bool,
-    /// A build or test of its own that keeps failing: the command and how
-    /// many times it failed (two or more, the latest failed).
-    pub failing: Option<(String, u32)>,
+    /// It works in a copy of its own, apart from the shared folder.
+    pub isolated: bool,
+    /// A build or test of its own that keeps failing (two or more
+    /// failures, the latest failed).
+    pub failing: Option<SeenCheck>,
 }
 
 impl Lane {
@@ -104,9 +106,9 @@ pub struct TeamView {
     pub posts_in_all: u64,
     /// What was proven by what the members ran, apart from what they say.
     pub verdict: Option<Verdict>,
-    /// What the daemon itself told the team (two members writing the same
-    /// file), in order.
-    pub notices: Vec<String>,
+    /// Members of this exchange writing the same files, as the daemon saw
+    /// it, with their names.
+    pub overlaps: Vec<Overlap>,
     /// Tokens the members used, when any counted them.
     pub tokens: Option<u64>,
     /// The members whose run ended without counting its tokens (their
@@ -122,15 +124,45 @@ pub struct TeamView {
 pub enum Verdict {
     /// Every build or test's latest run passed.
     Passed {
-        /// The commands, each once ("pytest", "cargo test").
-        checks: Vec<String>,
-        /// Who ran them, by name.
-        by: Vec<String>,
+        /// The builds and tests, each once.
+        checks: Vec<SeenCheck>,
+        /// Who ran them.
+        by: Vec<Checker>,
     },
     /// A build or test's latest run failed.
-    Failing { check: String, by: String },
+    Failing { check: SeenCheck, by: Checker },
     /// Files were changed and nothing was built or tested.
     NotChecked,
+}
+
+/// Who ran a build or test ([`Verdict`]): its name, and whether it ran it
+/// in a copy of its own (its result is about that copy, not the shared
+/// folder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checker {
+    pub name: String,
+    pub isolated: bool,
+}
+
+/// Members writing the same files ([`TeamView::overlaps`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overlap {
+    /// The files, each relative to its writer's folder.
+    pub files: Vec<String>,
+    /// The members that wrote them, by name.
+    pub names: Vec<String>,
+}
+
+/// A build or test as a person reads the command: "cargo test",
+/// "python3 -m pytest", "pytest".
+pub fn check_words(check: &SeenCheck) -> String {
+    match check.subcommand.as_deref() {
+        Some(module) if check.program.starts_with("python") => {
+            format!("{} -m {module}", check.program)
+        }
+        Some(sub) => format!("{} {sub}", check.program),
+        None => check.program.clone(),
+    }
 }
 
 /// One thing that happened in an exchange, for its timeline.
@@ -268,8 +300,8 @@ pub fn outcome(run: &RunSummary) -> String {
     }
     for check in &run.seen_checks {
         match check.passed {
-            Some(true) => parts.push(format!("{} passed", check.command)),
-            Some(false) => parts.push(format!("{} failed", check.command)),
+            Some(true) => parts.push(format!("{} passed", check_words(check))),
+            Some(false) => parts.push(format!("{} failed", check_words(check))),
             None => {}
         }
     }
@@ -293,22 +325,31 @@ fn verdict(lanes: &[Lane]) -> Option<Verdict> {
             .iter()
             .find(|check| check.passed == Some(false))
             .map(|check| Verdict::Failing {
-                check: check.command.clone(),
-                by: lane.name.clone(),
+                check: check.clone(),
+                by: Checker {
+                    name: lane.name.clone(),
+                    isolated: lane.isolated,
+                },
             })
     });
     if failing.is_some() {
         return failing;
     }
-    let mut checks: Vec<String> = Vec::new();
-    let mut by: Vec<String> = Vec::new();
+    let mut checks: Vec<SeenCheck> = Vec::new();
+    let mut by: Vec<Checker> = Vec::new();
     for (lane, run) in &runs {
         for check in run.seen_checks.iter().filter(|c| c.passed == Some(true)) {
-            if !checks.contains(&check.command) {
-                checks.push(check.command.clone());
+            if !checks
+                .iter()
+                .any(|c: &SeenCheck| c.program == check.program && c.subcommand == check.subcommand)
+            {
+                checks.push(check.clone());
             }
-            if !by.contains(&lane.name) {
-                by.push(lane.name.clone());
+            if !by.iter().any(|b| b.name == lane.name) {
+                by.push(Checker {
+                    name: lane.name.clone(),
+                    isolated: lane.isolated,
+                });
             }
         }
     }
@@ -415,7 +456,7 @@ pub fn team_view(
             run.seen_checks
                 .iter()
                 .find(|check| check.passed == Some(false) && check.failures >= 2)
-                .map(|check| (check.command.clone(), check.failures))
+                .cloned()
         });
         let name = run
             .as_ref()
@@ -445,6 +486,7 @@ pub fn team_view(
             run,
             waiting_for: None,
             read_only: member.workspace == aidaemon_client_protocol::TeamWorkspace::ReadOnly,
+            isolated: member.workspace == aidaemon_client_protocol::TeamWorkspace::Isolated,
             failing,
         })
     };
@@ -498,13 +540,13 @@ pub fn team_view(
             .iter()
             .find(|m| m.peer == lane.peer)
             .and_then(|m| m.waiting_on.clone());
-        lane.waiting_for = on.filter(|_| lane.state == LaneState::Waiting).map(|on| {
-            if on == aidaemon_client_protocol::TEAM_BOARD_WAIT {
-                "new posts".to_string()
-            } else {
-                name_of(&on)
-            }
-        });
+        lane.waiting_for =
+            on.filter(|_| lane.state == LaneState::Waiting)
+                .and_then(|on| match on {
+                    aidaemon_client_protocol::TeamWait::Board => Some("new posts".to_string()),
+                    aidaemon_client_protocol::TeamWait::Member { peer } => Some(name_of(&peer)),
+                    aidaemon_client_protocol::TeamWait::Unknown => None,
+                });
     }
     let posts: Vec<BoardPost> = posts
         .iter()
@@ -512,15 +554,20 @@ pub fn team_view(
         .map(|post| (*post).clone())
         .collect();
     let verdict = verdict(&lanes);
-    let notices = posts
-        .iter()
-        .filter(|post| post.from == aidaemon_client_protocol::TEAM_DAEMON)
-        .map(|post| post.body.clone())
-        .collect();
-    let counted: Vec<u64> = lanes
-        .iter()
-        .filter_map(|lane| lane.run.as_ref()?.tokens)
-        .collect();
+    let overlaps = team
+        .map(|team| {
+            team.overlaps
+                .iter()
+                .filter(|o| o.lead_run.as_deref() == Some(lead_run))
+                .map(|o| Overlap {
+                    files: o.files.clone(),
+                    names: o.peers.iter().map(|peer| name_of(peer)).collect(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Every run of the exchange counts, a member's earlier ones too.
+    let counted: Vec<u64> = in_exchange.iter().filter_map(|run| run.tokens).collect();
     let tokens = (!counted.is_empty()).then(|| counted.iter().sum());
     let uncounted = lanes
         .iter()
@@ -531,15 +578,21 @@ pub fn team_view(
         })
         .map(|lane| lane.name.clone())
         .collect();
+    // Every run of the exchange, in order: a member's first run joins it,
+    // a later one is it running again; each ends.
     let mut moments = Vec::new();
-    for lane in &lanes {
-        let Some(run) = &lane.run else {
+    let mut exchange_runs: Vec<&RunSummary> = in_exchange.clone();
+    exchange_runs.sort_by_key(|run| run.started_at_ms);
+    for run in exchange_runs {
+        let Some(peer) = run.team.as_ref().map(|t| t.peer.clone()) else {
+            continue;
+        };
+        let Some(lane) = lanes.iter().find(|lane| lane.peer == peer) else {
             continue;
         };
         if !lane.is_lead() {
-            let by = members
-                .iter()
-                .find(|m| m.peer == lane.peer)
+            let member = members.iter().find(|m| m.peer == peer);
+            let by = member
                 .and_then(|m| m.parent.clone())
                 .map(|parent| name_of(&parent))
                 .unwrap_or_default();
@@ -548,23 +601,30 @@ pub fn team_view(
                 kind: if run.continues.is_some() {
                     MomentKind::RanAgain {
                         name: lane.name.clone(),
-                        task: lane.task.clone(),
+                        task: run.label.clone(),
                     }
                 } else {
                     MomentKind::Joined {
                         name: lane.name.clone(),
                         by,
-                        task: lane.task.clone(),
+                        task: member.map(|m| m.title.clone()).unwrap_or_default(),
                     }
                 },
             });
         }
         if let Some(ended) = run.ended_at_ms {
+            let state = match run.phase {
+                RunPhase::Succeeded => LaneState::Finished,
+                RunPhase::Failed => LaneState::Failed,
+                RunPhase::Stopped if run.out_of_usage.is_some() => LaneState::OutOfUsage,
+                RunPhase::Stopped if run.stopped_by_owner => LaneState::StoppedByYou,
+                _ => LaneState::Stopped,
+            };
             moments.push(Moment {
                 at_ms: ended,
                 kind: MomentKind::Ended {
                     name: lane.name.clone(),
-                    state: lane.state,
+                    state,
                     outcome: outcome(run),
                 },
             });
@@ -592,7 +652,7 @@ pub fn team_view(
         posts,
         posts_in_all: team.map(|team| team.posts).unwrap_or(0),
         verdict,
-        notices,
+        overlaps,
         tokens,
         uncounted,
         moments,
@@ -798,6 +858,7 @@ mod tests {
                 member("peer-4", Some(TEAM_LEAD), TeamMemberState::Queued, "r4"),
             ],
             posts: 3,
+            overlaps: Vec::new(),
         };
         let runs = vec![
             // An earlier exchange's run: not in this one.
@@ -880,6 +941,7 @@ mod tests {
                 member("peer-1", Some(TEAM_LEAD), TeamMemberState::Completed, "r1"),
             ],
             posts: 3,
+            overlaps: Vec::new(),
         };
         let runs = vec![
             run("lead-1", TEAM_LEAD, RunPhase::Succeeded, "lead-1"),
@@ -924,6 +986,7 @@ mod tests {
                 ),
             ],
             posts: 0,
+            overlaps: Vec::new(),
         };
         let mut again = run("r1-again", "peer-1", RunPhase::Running, "lead");
         again.started_at_ms = 5;
@@ -971,7 +1034,9 @@ mod tests {
     fn an_exchange_says_what_was_proven_who_waits_and_what_happened() {
         use aidaemon_client_protocol::SeenCheck;
         let mut lead_member = member(TEAM_LEAD, None, TeamMemberState::Running, "lead");
-        lead_member.waiting_on = Some("peer-1".into());
+        lead_member.waiting_on = Some(aidaemon_client_protocol::TeamWait::Member {
+            peer: "peer-1".into(),
+        });
         let team = TeamSummary {
             tree: "tree-1".into(),
             session_id: "app:s1".into(),
@@ -981,6 +1046,11 @@ mod tests {
                 member("peer-1", Some(TEAM_LEAD), TeamMemberState::Running, "r1"),
             ],
             posts: 1,
+            overlaps: vec![aidaemon_client_protocol::TeamOverlap {
+                files: vec!["a.py".into()],
+                peers: vec![TEAM_LEAD.into(), "peer-1".into()],
+                lead_run: Some("lead".into()),
+            }],
         };
         let mut lead = run("lead", TEAM_LEAD, RunPhase::Running, "lead");
         lead.wrote = vec!["/w/a.py".into()];
@@ -1013,7 +1083,8 @@ mod tests {
         assert_eq!(waiting.tokens, Some(1_500));
 
         let check = |passed, failures| SeenCheck {
-            command: "pytest".into(),
+            program: "python3".into(),
+            subcommand: Some("pytest".into()),
             passed: Some(passed),
             failures,
         };
@@ -1023,11 +1094,22 @@ mod tests {
         assert_eq!(
             v.verdict,
             Some(Verdict::Failing {
-                check: "pytest".into(),
-                by: "Helper".into()
+                check: check(false, 3),
+                by: Checker {
+                    name: "Helper".into(),
+                    isolated: false
+                }
             })
         );
-        assert_eq!(v.lanes[1].failing, Some(("pytest".into(), 3)));
+        assert_eq!(v.lanes[1].failing, Some(check(false, 3)));
+        assert_eq!(check_words(&check(false, 3)), "python3 -m pytest");
+        assert_eq!(
+            v.overlaps,
+            vec![Overlap {
+                files: vec!["a.py".into()],
+                names: vec!["Lead Agent".into(), "Helper".into()],
+            }]
+        );
 
         let mut passing = runs.clone();
         passing[1].seen_checks = vec![check(true, 1)];
@@ -1047,11 +1129,13 @@ mod tests {
         assert_eq!(
             v.verdict,
             Some(Verdict::Passed {
-                checks: vec!["pytest".into()],
-                by: vec!["Helper".into()]
+                checks: vec![check(true, 1)],
+                by: vec![Checker {
+                    name: "Helper".into(),
+                    isolated: false
+                }]
             })
         );
-        assert_eq!(v.notices, vec!["a.py written by both".to_string()]);
         let kinds: Vec<&str> = v
             .moments
             .iter()

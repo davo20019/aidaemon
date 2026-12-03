@@ -28,6 +28,9 @@ pub(super) struct TeamBookkeeping {
     pub(super) next_peer_num: usize,
     pub(super) next_seq: u64,
     pub(super) owner_seen: u64,
+    /// Members writing the same files, as the daemon saw it.
+    #[serde(default)]
+    pub(super) overlaps: Vec<aidaemon_coding_agents::peer::PeerOverlap>,
 }
 
 /// One change for the writer.
@@ -216,6 +219,7 @@ impl TeamWatch {
                 next_peer_num: snapshot.next_peer_num,
                 next_seq: snapshot.next_seq,
                 owner_seen: snapshot.owner_seen.unwrap_or(0),
+                overlaps: snapshot.overlaps.clone(),
             })
             .unwrap_or_default(),
             members: snapshot
@@ -295,6 +299,22 @@ pub(super) fn note_overlaps(
             .collect()
     };
     let my_files = relative(&mine.wrote, me.working_dir.as_deref());
+    let my_files: Vec<String> = {
+        let mut all = my_files;
+        for run in runs.for_chat(&mine.chat).into_iter().filter(|run| {
+            run.id != mine.id
+                && run.team.as_ref().is_some_and(|t| {
+                    t.tree == tree.id() && t.peer == peer_id && t.lead_run == exchange
+                })
+        }) {
+            for file in relative(&run.wrote, me.working_dir.as_deref()) {
+                if !all.contains(&file) {
+                    all.push(file);
+                }
+            }
+        }
+        all
+    };
     if my_files.is_empty() {
         return;
     }
@@ -307,17 +327,34 @@ pub(super) fn note_overlaps(
             aidaemon_coding_agents::peer::shown_peer_id(&peer.peer_id)
         )
     };
+    // Every run of the exchange, a member's earlier ones too (one resumed
+    // to re-check what it wrote).
+    let exchange_runs: Vec<crate::run_state::RunState> = runs
+        .for_chat(&mine.chat)
+        .into_iter()
+        .filter(|run| {
+            run.team
+                .as_ref()
+                .is_some_and(|t| t.tree == tree.id() && t.lead_run == exchange)
+        })
+        .collect();
     for other in tree.peers() {
         if other.peer_id == peer_id {
             continue;
         }
-        let Some(theirs) = other.run_id.as_deref().and_then(|run| runs.get(run)) else {
+        let wrote: Vec<String> = exchange_runs
+            .iter()
+            .filter(|run| run.team.as_ref().is_some_and(|t| t.peer == other.peer_id))
+            .flat_map(|run| run.wrote.iter().cloned())
+            .collect();
+        let Some(theirs) = exchange_runs
+            .iter()
+            .filter(|run| run.team.as_ref().is_some_and(|t| t.peer == other.peer_id))
+            .max_by_key(|run| run.started_at)
+        else {
             continue;
         };
-        if theirs.team.as_ref().and_then(|t| t.lead_run.clone()) != exchange {
-            continue;
-        }
-        let their_files = relative(&theirs.wrote, other.working_dir.as_deref());
+        let their_files = relative(&wrote, other.working_dir.as_deref());
         let both: Vec<&String> = my_files
             .iter()
             .filter(|file| their_files.contains(file))
@@ -330,6 +367,18 @@ pub(super) fn note_overlaps(
             .map(|f| f.as_str())
             .collect::<Vec<_>>()
             .join(", ");
+        // The typed record the owner's apps show; the post is the agents'
+        // copy, in words they read.
+        let mut peers = vec![me.peer_id.clone(), other.peer_id.clone()];
+        peers.sort();
+        let fresh = tree.note_overlap(aidaemon_coding_agents::peer::PeerOverlap {
+            files: both.iter().map(|f| (*f).clone()).collect(),
+            peers,
+            lead_run: exchange.clone(),
+        });
+        if !fresh {
+            continue;
+        }
         let body = format!(
             "{files} written by both {} and {}. Before building on it, each should read the \
              other's change.",
@@ -380,6 +429,15 @@ fn team_change(session_id: &str, lead_agent: &str, snapshot: &PeerTreeSnapshot) 
         lead_agent: lead_agent.to_string(),
         posts: snapshot.next_seq.saturating_sub(1),
         members: snapshot.peers.iter().map(team_member).collect(),
+        overlaps: snapshot
+            .overlaps
+            .iter()
+            .map(|o| aidaemon_channels::turns::TeamOverlap {
+                files: o.files.clone(),
+                peers: o.peers.clone(),
+                lead_run: o.lead_run.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -398,15 +456,21 @@ fn team_member(peer: &PeerRecord) -> TeamMember {
         },
         run: peer.run_id.clone(),
         workspace: match peer.workspace {
-            PeerWorkspaceMode::ReadOnly => "read_only",
-            PeerWorkspaceMode::Worktree => "isolated",
-            PeerWorkspaceMode::Subpath => "scoped",
-        }
-        .to_string(),
+            PeerWorkspaceMode::ReadOnly => aidaemon_channels::turns::TeamWorkspace::ReadOnly,
+            PeerWorkspaceMode::Worktree => aidaemon_channels::turns::TeamWorkspace::Isolated,
+            PeerWorkspaceMode::Subpath => aidaemon_channels::turns::TeamWorkspace::Scoped,
+        },
         branch: peer.branch.clone(),
         started_at_ms: peer.started_at_ms,
         ended_at_ms: peer.ended_at_ms,
-        waiting_on: peer.waiting_on.clone(),
+        waiting_on: peer.waiting_on.as_ref().map(|on| match on {
+            aidaemon_coding_agents::peer::PeerWait::Member { peer } => {
+                aidaemon_channels::turns::TeamWait::Member(peer.clone())
+            }
+            aidaemon_coding_agents::peer::PeerWait::Board => {
+                aidaemon_channels::turns::TeamWait::Board
+            }
+        }),
     }
 }
 
@@ -434,5 +498,6 @@ pub(super) fn snapshot_from_record(
         next_peer_num: bookkeeping.next_peer_num,
         next_seq: bookkeeping.next_seq,
         owner_seen: Some(bookkeeping.owner_seen),
+        overlaps: bookkeeping.overlaps,
     })
 }

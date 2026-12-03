@@ -240,6 +240,7 @@ fn team() -> TeamSummary {
             },
         ],
         posts: 1,
+        overlaps: Vec::new(),
     }
 }
 
@@ -290,7 +291,8 @@ fn run() -> RunSummary {
             lead_run: Some("run-3f2a".into()),
         }),
         seen_checks: vec![SeenCheck {
-            command: "cargo test".into(),
+            program: "cargo".into(),
+            subcommand: Some("test".into()),
             passed: Some(true),
             failures: 1,
         }],

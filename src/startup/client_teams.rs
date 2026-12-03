@@ -17,15 +17,23 @@ pub(crate) async fn board(
     pool: &sqlx::SqlitePool,
     session_id: &str,
 ) -> anyhow::Result<aidaemon_client_gateway::Board> {
-    let boards: Vec<(String, String)> = sqlx::query_as(
-        "SELECT tree_id, lead_agent FROM team_boards WHERE session_id = ?
+    let boards: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tree_id, lead_agent, data FROM team_boards WHERE session_id = ?
          ORDER BY created_at_ms, rowid",
     )
     .bind(session_id)
     .fetch_all(pool)
     .await?;
     let mut teams = Vec::with_capacity(boards.len());
-    for (tree, lead_agent) in &boards {
+    for (tree, lead_agent, data) in &boards {
+        // The team's own bookkeeping, as the runtime keeps it: what it saw
+        // of members writing the same files.
+        #[derive(serde::Deserialize, Default)]
+        struct Kept {
+            #[serde(default)]
+            overlaps: Vec<aidaemon_coding_agents::peer::PeerOverlap>,
+        }
+        let kept: Kept = serde_json::from_str(data).unwrap_or_default();
         let members: Vec<(String,)> =
             sqlx::query_as("SELECT data FROM team_members WHERE tree_id = ? ORDER BY rowid")
                 .bind(tree)
@@ -45,6 +53,15 @@ pub(crate) async fn board(
                 .map(|peer| member(&peer))
                 .collect(),
             posts: u64::try_from(posts).unwrap_or(0),
+            overlaps: kept
+                .overlaps
+                .into_iter()
+                .map(|o| aidaemon_client_protocol::TeamOverlap {
+                    files: o.files,
+                    peers: o.peers,
+                    lead_run: o.lead_run,
+                })
+                .collect(),
         });
     }
     let rows: Vec<(String, i64, Option<String>, String)> = sqlx::query_as(
@@ -92,7 +109,14 @@ fn member(peer: &PeerRecord) -> TeamMember {
         branch: peer.branch.clone(),
         started_at_ms: peer.started_at_ms,
         ended_at_ms: peer.ended_at_ms,
-        waiting_on: peer.waiting_on.clone(),
+        waiting_on: peer.waiting_on.as_ref().map(|on| match on {
+            aidaemon_coding_agents::peer::PeerWait::Member { peer } => {
+                aidaemon_client_protocol::TeamWait::Member { peer: peer.clone() }
+            }
+            aidaemon_coding_agents::peer::PeerWait::Board => {
+                aidaemon_client_protocol::TeamWait::Board
+            }
+        }),
     }
 }
 

@@ -57,6 +57,26 @@ fn work_key(run: &RunSummary) -> Option<String> {
 pub fn agent_work(runs: &[RunSummary]) -> Option<AgentWork> {
     let running = runs.iter().rev().find(|run| run.phase.is_running())?;
     let members: Vec<&RunSummary> = match work_key(running) {
+        // A team's agents, each once: its latest run (one it ran again
+        // counts as the same agent).
+        Some(key) if running.team.is_some() => {
+            let mut latest: Vec<&RunSummary> = Vec::new();
+            for run in runs
+                .iter()
+                .filter(|run| work_key(run).as_ref() == Some(&key))
+            {
+                let peer = run.team.as_ref().map(|t| t.peer.as_str());
+                match latest
+                    .iter_mut()
+                    .find(|kept| kept.team.as_ref().map(|t| t.peer.as_str()) == peer)
+                {
+                    Some(kept) if kept.started_at_ms <= run.started_at_ms => *kept = run,
+                    Some(_) => {}
+                    None => latest.push(run),
+                }
+            }
+            latest
+        }
         Some(key) => runs
             .iter()
             .filter(|run| work_key(run).as_ref() == Some(&key))

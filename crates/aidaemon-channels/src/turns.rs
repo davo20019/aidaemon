@@ -405,8 +405,11 @@ pub struct RunChange {
 /// as the daemon saw it: its latest outcome and how often it failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenCheck {
-    /// The program and its subcommand ("cargo test", "pytest").
-    pub command: String,
+    /// The program it ran ("cargo", "pytest", "python3").
+    pub program: String,
+    /// Its subcommand or module ("test" for `cargo test`, "pytest" for
+    /// `python3 -m pytest`), when it named one.
+    pub subcommand: Option<String>,
     /// Its latest run passed; `None` while that run goes on.
     pub passed: Option<bool>,
     /// How many of its runs failed.
@@ -438,6 +441,38 @@ pub struct TeamChange {
     pub members: Vec<TeamMember>,
     /// How many posts its board holds.
     pub posts: u64,
+    /// Members writing the same files, as the daemon saw it.
+    pub overlaps: Vec<TeamOverlap>,
+}
+
+/// Members of one exchange writing the same files ([`TeamChange`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamOverlap {
+    /// The files, each relative to its writer's folder.
+    pub files: Vec<String>,
+    /// The members that wrote them, by id.
+    pub peers: Vec<String>,
+    /// The lead's run of the exchange.
+    pub lead_run: Option<String>,
+}
+
+/// What a [`TeamMember`] waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeamWait {
+    /// Another member, by id.
+    Member(String),
+    /// New posts on the board.
+    Board,
+}
+
+/// How a [`TeamMember`] works on the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamWorkspace {
+    ReadOnly,
+    /// A copy of its own.
+    Isolated,
+    /// Only the paths it was given.
+    Scoped,
 }
 
 /// One member of a [`TeamChange`].
@@ -454,14 +489,12 @@ pub struct TeamMember {
     pub state: TeamMemberState,
     /// Its current run, once one began.
     pub run: Option<String>,
-    /// How it works on the files: `read_only`, `isolated` (a copy of its
-    /// own) or `scoped` (only the paths it was given).
-    pub workspace: String,
+    pub workspace: TeamWorkspace,
     pub branch: Option<String>,
     pub started_at_ms: Option<u64>,
     pub ended_at_ms: Option<u64>,
-    /// What it is blocked waiting on: another member's id, or `board`.
-    pub waiting_on: Option<String>,
+    /// What it is blocked waiting on.
+    pub waiting_on: Option<TeamWait>,
 }
 
 /// Where a [`TeamMember`] stands.

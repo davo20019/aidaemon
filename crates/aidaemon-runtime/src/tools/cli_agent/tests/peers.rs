@@ -1513,4 +1513,12 @@ async fn members_writing_the_same_file_are_told_on_the_board() {
     assert_eq!(board[0].from_peer, SYSTEM_PEER_ID);
     assert!(board[0].body.contains("src/parse.rs"), "{}", board[0].body);
     assert!(!board[0].untrusted);
+    // The typed record the owner's apps read, kept with the tree.
+    let overlaps = tree.overlaps();
+    assert_eq!(overlaps.len(), 1);
+    assert_eq!(overlaps[0].files, vec!["src/parse.rs".to_string()]);
+    assert_eq!(overlaps[0].lead_run.as_deref(), Some("run-lead"));
+    // Once per set of members and files.
+    super::super::team::note_overlaps(&runs, &tree, &peer, "run-peer");
+    assert_eq!(tree.read_messages("peer-root", 0, false).len(), 1);
 }

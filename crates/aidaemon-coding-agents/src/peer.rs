@@ -219,22 +219,40 @@ pub struct PeerRecord {
     /// When its current run ended; `None` while it runs or before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
-    /// What it is blocked waiting on right now: another member's id, or
-    /// [`BOARD_WAIT`] for new posts. `None` while it is not waiting.
+    /// What it is blocked waiting on right now; `None` while it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_on: Option<String>,
+    pub waiting_on: Option<PeerWait>,
 }
 
-/// What [`PeerRecord::waiting_on`] says of a member waiting for new posts
-/// on the board (not for one member).
-pub const BOARD_WAIT: &str = "board";
+/// What a member is blocked waiting on ([`PeerRecord::waiting_on`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "on", rename_all = "snake_case")]
+pub enum PeerWait {
+    /// Another member: its run to end, or its answer.
+    Member { peer: String },
+    /// New posts on the board.
+    Board,
+}
+
+/// Two or more members of one exchange wrote the same files, as the daemon
+/// saw it ([`PeerTree::note_overlap`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerOverlap {
+    /// The files, each relative to its writer's own folder.
+    pub files: Vec<String>,
+    /// The members that wrote them, by id.
+    pub peers: Vec<String>,
+    /// The lead's run of the exchange it happened in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_run: Option<String>,
+}
 
 /// While alive, its member reads as waiting on what it was made for
 /// ([`PeerTree::mark_waiting`]).
 pub struct WaitingMark {
     tree: Arc<PeerTree>,
     peer: String,
-    on: String,
+    on: PeerWait,
 }
 
 impl Drop for WaitingMark {
@@ -362,6 +380,8 @@ struct TreeInner {
     ended_at: HashMap<String, std::time::Instant>,
     /// The last owner message the root has been shown, by seq.
     owner_seen: u64,
+    /// Members writing the same files, as the daemon saw it.
+    overlaps: Vec<PeerOverlap>,
 }
 
 /// A tree's state as kept across a host restart, for a later run of its
@@ -378,6 +398,9 @@ pub struct PeerTreeSnapshot {
     /// shown (its lead ended with the chat answered).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_seen: Option<u64>,
+    /// Members writing the same files ([`PeerTree::note_overlap`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<PeerOverlap>,
 }
 
 /// Shared coordination state for one top-level CLI request and all peer CLIs it
@@ -437,6 +460,7 @@ impl PeerTree {
                 epoch_board: 0,
                 ended_at: HashMap::new(),
                 owner_seen: 0,
+                overlaps: Vec::new(),
             }),
         })
     }
@@ -500,6 +524,7 @@ impl PeerTree {
             next_peer_num: inner.next_peer_num,
             next_seq: inner.next_seq,
             owner_seen: Some(inner.owner_seen),
+            overlaps: inner.overlaps.clone(),
         }
     }
 
@@ -514,6 +539,7 @@ impl PeerTree {
             next_peer_num: inner.next_peer_num,
             next_seq: inner.next_seq,
             owner_seen: Some(inner.owner_seen),
+            overlaps: inner.overlaps.clone(),
         }
     }
 
@@ -573,6 +599,7 @@ impl PeerTree {
                 epoch_board: 0,
                 ended_at: HashMap::new(),
                 owner_seen,
+                overlaps: snapshot.overlaps,
             }),
         }))
     }
@@ -658,33 +685,32 @@ impl PeerTree {
         self.members_changed(&changed.into_iter().collect::<Vec<_>>());
     }
 
-    /// `peer` is blocked waiting on `on` (another member's id, or
-    /// [`BOARD_WAIT`]) until the returned mark drops.
-    pub fn mark_waiting(self: &Arc<Self>, peer: &str, on: &str) -> WaitingMark {
-        self.set_waiting(peer, Some(on));
+    /// `peer` is blocked waiting on `on` until the returned mark drops.
+    pub fn mark_waiting(self: &Arc<Self>, peer: &str, on: PeerWait) -> WaitingMark {
+        self.set_waiting(peer, Some(on.clone()));
         WaitingMark {
             tree: self.clone(),
             peer: peer.to_string(),
-            on: on.to_string(),
+            on,
         }
     }
 
-    fn clear_waiting(&self, peer: &str, on: &str) {
+    fn clear_waiting(&self, peer: &str, on: &PeerWait) {
         let still = self
             .peer(peer)
-            .is_some_and(|record| record.waiting_on.as_deref() == Some(on));
+            .is_some_and(|record| record.waiting_on.as_ref() == Some(on));
         if still {
             self.set_waiting(peer, None);
         }
     }
 
-    fn set_waiting(&self, peer_id: &str, on: Option<&str>) {
+    fn set_waiting(&self, peer_id: &str, on: Option<PeerWait>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut changed = None;
         if let Some(peer) = inner.peers.iter_mut().find(|p| p.peer_id == peer_id)
-            && peer.waiting_on.as_deref() != on
+            && peer.waiting_on != on
         {
-            peer.waiting_on = on.map(str::to_string);
+            peer.waiting_on = on;
             changed = Some(peer.clone());
         }
         drop(inner);
@@ -1050,6 +1076,30 @@ impl PeerTree {
         self.board_notify.notify_waiters();
         self.post_observed(&entry);
         Ok(entry)
+    }
+
+    /// Members `peers` of exchange `lead_run` wrote the same `files`: kept
+    /// with the tree (once per set of members and files) and told to the
+    /// observer as a change of the roster. Whether it was new.
+    pub fn note_overlap(&self, overlap: PeerOverlap) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.overlaps.contains(&overlap) {
+            return false;
+        }
+        inner.overlaps.push(overlap);
+        let root = inner.peers.first().cloned();
+        drop(inner);
+        self.members_changed(&root.into_iter().collect::<Vec<_>>());
+        true
+    }
+
+    /// The overlaps the daemon saw, in order.
+    pub fn overlaps(&self) -> Vec<PeerOverlap> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .overlaps
+            .clone()
     }
 
     /// The owner's message to member `to` (not the lead), as the owner sent
@@ -1513,9 +1563,14 @@ mod mcp_bridge {
             } else {
                 None
             };
-            let waiting = parsed
-                .wait
-                .then(|| self.tree.mark_waiting(&self.caller_peer_id, &peer_id));
+            let waiting = parsed.wait.then(|| {
+                self.tree.mark_waiting(
+                    &self.caller_peer_id,
+                    PeerWait::Member {
+                        peer: peer_id.clone(),
+                    },
+                )
+            });
 
             let launch_req = PeerLaunchRequest {
                 tree_id: self.tree.id().to_string(),
@@ -1610,8 +1665,12 @@ mod mcp_bridge {
                 None
             };
             let waiting = parsed.wait.then(|| {
-                self.tree
-                    .mark_waiting(&self.caller_peer_id, &parsed.peer_id)
+                self.tree.mark_waiting(
+                    &self.caller_peer_id,
+                    PeerWait::Member {
+                        peer: parsed.peer_id.clone(),
+                    },
+                )
             });
             let checked = self.launcher.check(&run_id, parsed.wait).await;
             drop(waiting);
@@ -1754,8 +1813,12 @@ mod mcp_bridge {
                 None
             };
             let waiting = parsed.wait.then(|| {
-                self.tree
-                    .mark_waiting(&self.caller_peer_id, &target.peer_id)
+                self.tree.mark_waiting(
+                    &self.caller_peer_id,
+                    PeerWait::Member {
+                        peer: target.peer_id.clone(),
+                    },
+                )
             });
             let cancel = self
                 .tree
@@ -1913,8 +1976,10 @@ mod mcp_bridge {
             } else {
                 None
             };
-            let waiting =
-                (wait_secs > 0).then(|| self.tree.mark_waiting(&self.caller_peer_id, BOARD_WAIT));
+            let waiting = (wait_secs > 0).then(|| {
+                self.tree
+                    .mark_waiting(&self.caller_peer_id, PeerWait::Board)
+            });
             let messages = self
                 .tree
                 .wait_for_messages(

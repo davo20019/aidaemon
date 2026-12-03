@@ -3680,8 +3680,12 @@ pub struct RunSummary {
 /// seen by the daemon (protocol 1.73).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct SeenCheck {
-    /// The program and its subcommand ("cargo test", "pytest").
-    pub command: String,
+    /// The program it ran ("cargo", "pytest", "python3").
+    pub program: String,
+    /// Its subcommand or module ("test" for `cargo test`, "pytest" for
+    /// `python3 -m pytest`), when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcommand: Option<String>,
     /// Its latest run passed; absent while that run goes on or when it was
     /// cut off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3712,8 +3716,31 @@ pub const TEAM_OWNER: &str = "owner";
 /// The sender of a board post the daemon wrote ([`BoardPost::from`]):
 /// something it saw that the members should know.
 pub const TEAM_DAEMON: &str = "aidaemon";
-/// What [`TeamMember::waiting_on`] says of a member waiting for new posts.
-pub const TEAM_BOARD_WAIT: &str = "board";
+/// What a [`TeamMember`] is blocked waiting on.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(tag = "on", rename_all = "snake_case")]
+pub enum TeamWait {
+    /// Another member ([`TeamMember::peer`]).
+    Member { peer: String },
+    /// New posts on the board.
+    Board,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// Members of one exchange writing the same files, as the daemon saw it
+/// (protocol 1.73).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TeamOverlap {
+    /// The files, each relative to its writer's folder.
+    pub files: Vec<String>,
+    /// The members that wrote them ([`TeamMember::peer`]).
+    pub peers: Vec<String>,
+    /// The lead's run of the exchange ([`RunTeam::lead_run`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_run: Option<String>,
+}
 
 /// A team of coding agents (protocol 1.73): a conversation's lead agent and
 /// every agent it, or one of its agents, delegated to, coordinating through
@@ -3731,6 +3758,9 @@ pub struct TeamSummary {
     /// How many posts its board holds.
     #[serde(default)]
     pub posts: u64,
+    /// Members writing the same files, as the daemon saw it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<TeamOverlap>,
 }
 
 /// One member of a [`TeamSummary`].
@@ -3759,10 +3789,9 @@ pub struct TeamMember {
     pub started_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
-    /// What it is blocked waiting on now: another member's id, or
-    /// [`TEAM_BOARD_WAIT`] for new posts.
+    /// What it is blocked waiting on now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_on: Option<String>,
+    pub waiting_on: Option<TeamWait>,
 }
 
 /// Where a [`TeamMember`] stands.

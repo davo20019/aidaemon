@@ -1755,6 +1755,7 @@ mod team_demo {
                 session_id: SESSION.into(),
                 lead_agent: "claude".into(),
                 posts: 7,
+                overlaps: Vec::new(),
                 members: vec![
                     member(
                         TEAM_LEAD,
@@ -1885,7 +1886,8 @@ mod team_demo {
     pub fn runs() -> Vec<RunSummary> {
         use aidaemon_client_protocol::SeenCheck;
         let check = |passed: bool, failures: u32| SeenCheck {
-            command: "cargo test".into(),
+            program: "cargo".into(),
+            subcommand: Some("test".into()),
             passed: Some(passed),
             failures,
         };
@@ -1916,7 +1918,14 @@ mod team_demo {
     pub fn board() -> aidaemon_client_gateway::Board {
         let mut board = board_plain();
         if let Some(team) = board.teams.first_mut() {
-            team.members[0].waiting_on = Some("peer-3".into());
+            team.members[0].waiting_on = Some(aidaemon_client_protocol::TeamWait::Member {
+                peer: "peer-3".into(),
+            });
+            team.overlaps = vec![aidaemon_client_protocol::TeamOverlap {
+                files: vec!["docs/parser.md".into()],
+                peers: vec![aidaemon_client_protocol::TEAM_LEAD.into(), "peer-4".into()],
+                lead_run: Some("demo-lead-2".into()),
+            }];
             team.posts += 1;
         }
         let b = second();

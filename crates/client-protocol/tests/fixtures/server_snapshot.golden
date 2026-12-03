@@ -129,9 +129,10 @@
         "phase": "running",
         "seen_checks": [
           {
-            "command": "cargo test",
             "failures": 1,
-            "passed": true
+            "passed": true,
+            "program": "cargo",
+            "subcommand": "test"
           }
         ],
         "session_id": "app:6c1f",
