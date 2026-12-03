@@ -169,6 +169,16 @@ fn display_name(
         .unwrap_or(listed)
 }
 
+/// What a lead run was asked, in a line: the owner's request (its first
+/// line), else the run's label.
+pub fn asked_line(run: &RunSummary) -> String {
+    run.asked
+        .as_ref()
+        .and_then(|asked| asked.text.lines().find(|line| !line.trim().is_empty()))
+        .map(|line| line.trim().to_string())
+        .unwrap_or_else(|| run.label.clone())
+}
+
 /// Exchange `lead_run` of team `tree`, from what the client holds: the
 /// team's roster, the conversation's runs and participants, the board's
 /// posts and the runs waiting on the owner. `None` when nothing of it is
@@ -260,8 +270,9 @@ pub fn team_view(
             peer: member.peer.clone(),
             depth,
             name,
+            // The lead's task is what the owner asked it.
             task: if member.peer == TEAM_LEAD {
-                String::new()
+                run.as_ref().map(asked_line).unwrap_or_default()
             } else {
                 member.title.clone()
             },
@@ -393,7 +404,7 @@ pub fn board(
                     let lead = runs.iter().find(|run| run.id == lead_run);
                     exchanges.push(BoardExchange {
                         tree: team.tree.clone(),
-                        asked: lead.map(|run| run.label.clone()).unwrap_or_default(),
+                        asked: lead.map(asked_line).unwrap_or_default(),
                         started_at_ms: lead
                             .map(|run| run.started_at_ms)
                             .or(named.post.at_ms)

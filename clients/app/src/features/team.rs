@@ -109,9 +109,20 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .child(view().flex_1().min_w(px(0.0)).child(ui::quiet_disclosure(
                     move || {
                         store.tick();
-                        SharedString::from(
-                            team.with(|t| t.as_ref().map(heading).unwrap_or_default()),
-                        )
+                        // A narrow screen keeps the heading to who it is;
+                        // how they stand wraps on its own line under it, so
+                        // "needs you" is never cut off.
+                        SharedString::from(team.with(|t| {
+                            t.as_ref()
+                                .map(|t| {
+                                    if store.is_compact() {
+                                        heading_parts(t).swap_remove(0)
+                                    } else {
+                                        heading(t)
+                                    }
+                                })
+                                .unwrap_or_default()
+                        }))
                     },
                     open,
                 )))
@@ -126,6 +137,22 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                     },
                 )),
         )
+        .child(when(
+            move || store.is_compact(),
+            move || {
+                text(move || {
+                    store.tick();
+                    team.with(|t| {
+                        t.as_ref()
+                            .map(|t| heading_parts(t)[1..].join(" · "))
+                            .unwrap_or_default()
+                    })
+                })
+                .pl(px(22.0))
+                .text_size(px(type_scale::XS))
+                .text_color(colors::MUTED)
+            },
+        ))
         .child(ui::unfold(open, move || {
             view()
                 .gap_1()
@@ -156,6 +183,11 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
 /// 5 posts"); once all ended, how they ended, what they changed and how
 /// long ("agy + 3 agents · all finished · changed 4 files · 6m").
 fn heading(team: &TeamView) -> String {
+    heading_parts(team).join(" · ")
+}
+
+/// [`heading`] in its parts: who, then each thing it says.
+fn heading_parts(team: &TeamView) -> Vec<String> {
     let lead = team
         .lanes
         .iter()
@@ -226,7 +258,7 @@ fn heading(team: &TeamView) -> String {
         1 => parts.push("1 post".to_string()),
         n => parts.push(format!("{n} posts")),
     }
-    parts.join(" · ")
+    parts
 }
 
 /// What a lane says after its name: what it is doing, or how it ended.
@@ -480,7 +512,11 @@ fn post_row(store: Store, team: Memo<Option<TeamView>>, post: ReadSignal<BoardPo
             )
         })
     });
-    posted(parties, computed(move || post.get()), false)
+    posted(
+        parties,
+        computed(move || post.get()),
+        store.is_compact_untracked(),
+    )
 }
 
 /// One post as a row: who to whom (`parties`), its topic and when;

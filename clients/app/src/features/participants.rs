@@ -282,9 +282,13 @@ fn board(store: Store) -> View {
                 .w_full()
                 .gap_2()
                 .pb_2()
-                .child(section_label(move || match count.get() {
-                    1 => "Board · 1 post".to_string(),
-                    n => format!("Board · {n} posts"),
+                .child(section_label(move || {
+                    let shown = shown.with(|e| e.iter().map(|e| e.posts.len()).sum::<usize>());
+                    match (count.get(), shown) {
+                        (1, _) => "Board · 1 post".to_string(),
+                        (n, shown) if shown < n => format!("Board · {shown} of {n} posts"),
+                        (n, _) => format!("Board · {n} posts"),
+                    }
                 }))
                 .child(
                     view()
