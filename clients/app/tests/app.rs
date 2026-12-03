@@ -935,6 +935,11 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
             r#"{"type":"event","seq":9,"at_ms":3,"session_id":"app:synthetic-team","event":{"type":"board_posted","post":{"tree":"tree-syn","session_id":"app:synthetic-team","seq":2,"from":"peer-root","topic":"Plan","body":"Fix both, then re-check.","at_ms":9999999961000,"lead_run":"cli-agent-lead"}}}"#,
         ),
     ]);
+    // The card keeps to what needs the owner and a line an agent; the
+    // history is in the Agents tab, folded.
+    app.wait_for("text:2 posts")?;
+    app.press("Open agents")?;
+    app.press("History · 4 events")?;
     // A row is one line: who to whom by mark, then what the post says
     // first (not its topic); the names are in its label.
     app.wait_for("text:OSPREY: two edge cases are unhandled.")?;
@@ -971,7 +976,7 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     app.wait_for("text:Claude Code + 2 agents · a question for you")?;
     // Its offered answers are one press each, sent to the member that asked.
     let before = sent("send_message");
-    app.press("Keep it")?;
+    app.press("Keep it >> nth=0")?;
     wait_sent_new("send_message", before)?;
     // Stop all stops every agent still running.
     let before = sent("cancel_task");
@@ -2011,7 +2016,7 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     app.press("Details >> nth=0")?;
     app.press("Cancel automation")?;
     app.wait_for("Cancel it for good?")?;
-    app.press("Keep it")?;
+    app.press("Keep it >> nth=0")?;
     app.wait_for_gone("Cancel it for good?", std::time::Duration::from_secs(5))?;
     // A change's answer brings the list back, and says what happened.
     feed([frame(

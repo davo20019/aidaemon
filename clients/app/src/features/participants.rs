@@ -16,18 +16,80 @@ use crate::ui::{self, Glyph, colors, section_label, type_scale};
 
 pub fn participants(store: Store) -> View {
     let list = computed(move || store.participants());
+    // What needs the owner first, then who works, then who finished:
+    // finished agents fold away while others still work.
+    let live = computed(move || {
+        list.with(|l| {
+            l.iter()
+                .filter(|p| p.waiting || p.working())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    let done = computed(move || {
+        list.with(|l| {
+            l.iter()
+                .filter(|p| !(p.waiting || p.working()))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    let done_open = signal(false);
+    // The latest exchange of the conversation's team: its open questions,
+    // waits, overlaps and proof lead the tab, as they lead its card.
+    let latest = computed(move || {
+        let session = store.selected()?;
+        let exchange = store.board().into_iter().last()?;
+        store.team_view(&session, &exchange.tree, &exchange.lead_run)
+    });
     view().flex_1().child(
         scroll().flex_1().child(
             view()
                 .px_3()
                 .pb_4()
                 .gap_2()
-                // Who works and who can go on first; what happened under it.
+                .child(when(
+                    move || latest.with(|t| t.as_ref().is_some_and(|t| !super::team::quiet(t))),
+                    move || {
+                        view()
+                            .pt_2()
+                            .child(super::team::team_findings(store, latest))
+                    },
+                ))
                 .child(section_label(move || match list.with(Vec::len) {
                     1 => "1 agent".to_string(),
                     n => format!("{n} agents"),
                 }))
-                .child(each(list, |p| p.thread.clone(), move |p, _| row(store, p)))
+                .child(each(live, |p| p.thread.clone(), move |p, _| row(store, p)))
+                .child(dynamic(move || {
+                    let any_live = live.with(|l| !l.is_empty());
+                    let finished = done.with(Vec::len);
+                    Some(untracked(move || {
+                        let rows = move || {
+                            view().gap_2().child(each(
+                                done,
+                                |p| p.thread.clone(),
+                                move |p, _| row(store, p),
+                            ))
+                        };
+                        if !any_live || finished == 0 {
+                            return rows().into_element();
+                        }
+                        view()
+                            .gap_1()
+                            .child(ui::quiet_disclosure(
+                                move || {
+                                    SharedString::from(match done.with(Vec::len) {
+                                        1 => "1 finished".to_string(),
+                                        n => format!("{n} finished"),
+                                    })
+                                },
+                                done_open,
+                            ))
+                            .child(ui::unfold(done_open, rows))
+                            .into_element()
+                    }))
+                }))
                 .child(view().pt_2().child(board(store))),
         ),
     )
@@ -144,6 +206,12 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
                     None => "out of usage".to_string(),
                 },
                 (Some(false), _) => "usage reset · can continue".to_string(),
+                // What it delivered, not only that it ended.
+                _ if p.latest.phase == RunPhase::Succeeded
+                    && !aidaemon_client_core::teams::outcome(&p.latest).is_empty() =>
+                {
+                    aidaemon_client_core::teams::outcome(&p.latest)
+                }
                 _ => state_words(p).to_string(),
             };
             if p.working() && !p.waiting && !p.latest.step.is_empty() {
@@ -306,6 +374,9 @@ fn board(store: Store) -> View {
         })
     });
     let any = computed(move || exchanges.with(|e| !e.is_empty()));
+    // The team's history, in order: a record to look back on, folded (what
+    // needs the owner and each agent's line are above it).
+    let open = signal(false);
     view().w_full().child(when(
         move || any.get(),
         move || {
@@ -313,69 +384,78 @@ fn board(store: Store) -> View {
                 .w_full()
                 .gap_2()
                 .pb_2()
-                .child(section_label(move || {
-                    // Everything that happened counts (posts, who joined,
-                    // who ran again, who ended), as the rows below list it.
-                    let all = exchanges.with(|e| e.iter().map(|e| e.moments.len()).sum::<usize>());
-                    let shown = shown.with(|e| e.iter().map(|e| e.moments.len()).sum::<usize>());
-                    match (all, shown) {
-                        (1, _) => "Board · 1 event".to_string(),
-                        (n, shown) if shown < n => format!("Board · {shown} of {n} events"),
-                        (n, _) => format!("Board · {n} events"),
-                    }
-                }))
-                // Picking one agent's part is worth a row of chips only once
-                // there are three or more.
-                .child(when(
-                    move || names.with(Vec::len) >= 3,
+                .child(ui::quiet_disclosure(
                     move || {
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(ui::chip(
-                                "Everyone",
-                                move || only.get().is_none(),
-                                move || only.set(None),
-                            ))
-                            .child(each(
-                                names,
-                                |(name, _): &(String, Option<String>)| name.clone(),
-                                move |name, _| {
-                                    let (label, agent) = untracked(|| name.get());
-                                    let chosen = label.clone();
-                                    let picked = computed(move || {
-                                        only.get().as_deref() == Some(chosen.as_str())
-                                    });
-                                    ui::chip_marked(
-                                        agent
-                                            .as_deref()
-                                            .map(|agent| store.agent_glyph_of(agent))
-                                            // The generic mark tells no one apart.
-                                            .filter(|glyph| *glyph != Glyph::Work),
-                                        label.clone(),
-                                        move || picked.get(),
-                                        move || {
-                                            only.update(|o| {
-                                                *o = if o.as_deref() == Some(label.as_str()) {
-                                                    None
-                                                } else {
-                                                    Some(label.clone())
-                                                }
-                                            })
+                        let all =
+                            exchanges.with(|e| e.iter().map(|e| e.moments.len()).sum::<usize>());
+                        let shown =
+                            shown.with(|e| e.iter().map(|e| e.moments.len()).sum::<usize>());
+                        SharedString::from(match (all, shown) {
+                            (1, _) => "History · 1 event".to_string(),
+                            (n, shown) if shown < n => format!("History · {shown} of {n} events"),
+                            (n, _) => format!("History · {n} events"),
+                        })
+                    },
+                    open,
+                ))
+                .child(ui::unfold(open, move || {
+                    view()
+                        .w_full()
+                        .gap_2()
+                        // Picking one agent's part is worth a row of chips only once
+                        // there are three or more.
+                        .child(when(
+                            move || names.with(Vec::len) >= 3,
+                            move || {
+                                view()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(ui::chip(
+                                        "Everyone",
+                                        move || only.get().is_none(),
+                                        move || only.set(None),
+                                    ))
+                                    .child(each(
+                                        names,
+                                        |(name, _): &(String, Option<String>)| name.clone(),
+                                        move |name, _| {
+                                            let (label, agent) = untracked(|| name.get());
+                                            let chosen = label.clone();
+                                            let picked = computed(move || {
+                                                only.get().as_deref() == Some(chosen.as_str())
+                                            });
+                                            ui::chip_marked(
+                                                agent
+                                                    .as_deref()
+                                                    .map(|agent| store.agent_glyph_of(agent))
+                                                    // The generic mark tells no one apart.
+                                                    .filter(|glyph| *glyph != Glyph::Work),
+                                                label.clone(),
+                                                move || picked.get(),
+                                                move || {
+                                                    only.update(|o| {
+                                                        *o = if o.as_deref() == Some(label.as_str())
+                                                        {
+                                                            None
+                                                        } else {
+                                                            Some(label.clone())
+                                                        }
+                                                    })
+                                                },
+                                            )
                                         },
-                                    )
-                                },
-                            ))
-                    },
-                ))
-                .child(each(
-                    shown,
-                    |e: &aidaemon_client_core::teams::BoardExchange| {
-                        format!("{}:{}", e.tree, e.lead_run)
-                    },
-                    move |exchange, _| exchange_posts(store, exchange, several),
-                ))
+                                    ))
+                            },
+                        ))
+                        .child(each(
+                            shown,
+                            |e: &aidaemon_client_core::teams::BoardExchange| {
+                                format!("{}:{}", e.tree, e.lead_run)
+                            },
+                            move |exchange, _| exchange_posts(store, exchange, several),
+                        ))
+                }))
         },
     ))
 }

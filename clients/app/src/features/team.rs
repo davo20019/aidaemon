@@ -22,9 +22,6 @@ use crate::ui::{self, Glyph, Size, Variant, colors, type_scale};
 /// What an exchange key starts with ([`teams::exchange_key`]).
 const EXCHANGE: &str = "team:";
 
-/// How many posts the card shows while its team works, newest last.
-const LIVE_POSTS: usize = 3;
-
 /// Whether `key` names a team's exchange.
 pub(super) fn is_exchange_key(key: &str) -> bool {
     key.starts_with(EXCHANGE)
@@ -84,7 +81,6 @@ pub(super) fn exchange(store: Store, session: String, key: String, headed: Memo<
 fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
     let lanes =
         computed(move || team.with(|t| t.as_ref().map(|t| t.lanes.clone()).unwrap_or_default()));
-    let live = computed(move || team.with(|t| t.as_ref().is_some_and(|t| t.live() > 0)));
     // Open while any works, waits on the owner or did not finish; folded
     // once every one finished. The owner's own unfolding stands until that
     // changes.
@@ -158,6 +154,45 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .text_color(colors::MUTED)
             },
         ))
+        .child(team_findings(store, team))
+        .child(ui::unfold(open, move || {
+            view()
+                .gap_1()
+                .child(each(
+                    lanes,
+                    |lane: &Lane| lane.peer.clone(),
+                    move |lane, _| lane_row(store, lane),
+                ))
+                // Each agent's thread and the team's history, in the
+                // details pane; the card keeps to what needs the owner and
+                // one line an agent.
+                .child(when(
+                    move || team.with(|t| t.as_ref().is_some_and(TeamView::is_team)),
+                    move || {
+                        ui::btn("Open agents", Variant::Ghost, Size::Sm, move || {
+                            if let Some(session) = store.selected() {
+                                store.open_agents(session);
+                            }
+                        })
+                        .self_start()
+                    },
+                ))
+        }))
+}
+
+/// Nothing about the team needs the owner or stands out ([`team_findings`]).
+pub(super) fn quiet(team: &TeamView) -> bool {
+    findings(team).is_empty() && team.questions.is_empty()
+}
+
+/// What needs the owner or stands out about a team, as lines that stay in
+/// sight (its open questions with their answers one press each, members
+/// waiting on an approval, overlaps, what its builds and tests prove): the
+/// card's and the Agents tab's top.
+pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View {
+    view()
+        .w_full()
+        .gap_1()
         .child(each(
             computed(move || {
                 team.with(|t| {
@@ -248,28 +283,6 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 row
             },
         ))
-        .child(ui::unfold(open, move || {
-            view()
-                .gap_1()
-                .child(each(
-                    lanes,
-                    |lane: &Lane| lane.peer.clone(),
-                    move |lane, _| lane_row(store, lane),
-                ))
-                .child(board(store, team, live))
-                // The whole board, every exchange, in the details pane.
-                .child(when(
-                    move || team.with(|t| t.as_ref().is_some_and(|t| t.posts_in_all > 0)),
-                    move || {
-                        ui::btn("Open the board", Variant::Ghost, Size::Sm, move || {
-                            if let Some(session) = store.selected() {
-                                store.open_agents(session);
-                            }
-                        })
-                        .self_start()
-                    },
-                ))
-        }))
 }
 
 /// The card's heading in its parts: the lead and how many it works with,
@@ -463,8 +476,12 @@ fn findings(team: &TeamView) -> Vec<(Glyph, AdaptiveColor, String)> {
 /// What a lane says after its name: what it is doing, or how it ended.
 fn lane_detail(lane: &Lane) -> String {
     let run = lane.run.as_ref();
+    // What it was given. The lead's is what the owner said, in the
+    // conversation right above: its lane says what it does or did instead.
     let task = || {
-        if lane.task.is_empty() {
+        if lane.is_lead() {
+            String::new()
+        } else if lane.task.is_empty() {
             run.map(|run| run.label.clone()).unwrap_or_default()
         } else {
             lane.task.clone()
@@ -486,11 +503,14 @@ fn lane_detail(lane: &Lane) -> String {
         },
         LaneState::Working => match run.map(|run| run.step.as_str()) {
             Some(step) if !step.is_empty() => step.to_string(),
+            _ if lane.is_lead() => "Working".to_string(),
             _ => task(),
         },
-        LaneState::Finished => match run.map(teams::outcome).filter(|o| !o.is_empty()) {
-            Some(outcome) => format!("{} · {outcome}", task()),
-            None => task(),
+        LaneState::Finished => match (run.map(teams::outcome).filter(|o| !o.is_empty()), task()) {
+            (Some(outcome), task) if task.is_empty() => outcome,
+            (Some(outcome), task) => format!("{task} · {outcome}"),
+            (None, task) if task.is_empty() => "Finished".to_string(),
+            (None, task) => task,
         },
         LaneState::Failed => match run.and_then(|run| run.reason.clone()) {
             Some(why) => format!("Failed: {why}"),
@@ -688,89 +708,6 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                 })
             },
         ))
-}
-
-/// What happened under the lanes, in order: while the team works, its
-/// newest moments (who joined for what, who ran again, each post, who
-/// ended); all of them on demand ("Show all 12"). Once the team ended,
-/// they fold behind one line.
-fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
-    let moments =
-        computed(move || team.with(|t| t.as_ref().map(|t| t.moments.clone()).unwrap_or_default()));
-    let all = signal(false);
-    let shown = computed(move || {
-        moments.with(|moments| {
-            let keyed = with_times(moments, None);
-            if all.get() || !live.get() {
-                keyed
-            } else {
-                keyed[keyed.len().saturating_sub(LIVE_POSTS)..].to_vec()
-            }
-        })
-    });
-    let hidden = computed(move || moments.with(Vec::len).saturating_sub(shown.with(Vec::len)));
-    let ended_open = signal(false);
-    let list = move || {
-        view().gap_1().child(each(
-            shown,
-            |(n, _, show): &(usize, Moment, bool)| format!("{n}:{show}"),
-            move |moment, _| {
-                let show = untracked(|| moment.with(|m| m.2));
-                let moment = computed(move || moment.get().1);
-                moment_row(store, moment, show, crate::ui::touch())
-            },
-        ))
-    };
-    view().w_full().child(dynamic(move || {
-        let any = moments.with(|m| !m.is_empty());
-        let live = live.get();
-        Some(untracked(move || {
-            if !any {
-                return view().into_element();
-            }
-            if live {
-                return view()
-                    .gap_1()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(colors::LINE)
-                    .child(when(
-                        move || hidden.get() > 0 || all.get(),
-                        move || {
-                            ui::count_toggle(
-                                move || {
-                                    SharedString::from(if all.get() {
-                                        "Show the newest".to_string()
-                                    } else {
-                                        format!("Show all {}", moments.with(Vec::len))
-                                    })
-                                },
-                                all,
-                            )
-                            .self_start()
-                        },
-                    ))
-                    .child(list())
-                    .into_element();
-            }
-            view()
-                .gap_1()
-                .pt_1()
-                .border_t_1()
-                .border_color(colors::LINE)
-                .child(ui::quiet_disclosure(
-                    move || {
-                        SharedString::from(match moments.with(Vec::len) {
-                            1 => "What happened · 1 event".to_string(),
-                            n => format!("What happened · {n} events"),
-                        })
-                    },
-                    ended_open,
-                ))
-                .child(ui::unfold(ended_open, list))
-                .into_element()
-        }))
-    }))
 }
 
 /// Whether each of `moments` shows its time: not when the one before it
