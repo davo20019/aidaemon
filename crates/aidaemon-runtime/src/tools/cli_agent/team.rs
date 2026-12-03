@@ -298,10 +298,12 @@ pub(super) fn note_overlaps(
     if my_files.is_empty() {
         return;
     }
-    let name = |peer: &PeerRecord| {
+    // A member by the name its agent goes by ("Codex") and its id on the
+    // board, which the agents use.
+    let name = |peer: &PeerRecord, run: &crate::run_state::RunState| {
         format!(
             "{} ({})",
-            peer.agent,
+            run.agent.clone().unwrap_or_else(|| peer.agent.clone()),
             aidaemon_coding_agents::peer::shown_peer_id(&peer.peer_id)
         )
     };
@@ -331,8 +333,8 @@ pub(super) fn note_overlaps(
         let body = format!(
             "{files} written by both {} and {}. Before building on it, each should read the \
              other's change.",
-            name(&me),
-            name(&other)
+            name(&me, &mine),
+            name(&other, &theirs)
         );
         if let Err(why) = tree.post_system_message(None, OVERLAP_TOPIC, body) {
             warn!(%why, "Could not post an overlap to a team's board");

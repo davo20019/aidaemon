@@ -628,6 +628,7 @@ pub fn board(
         let name = |peer: Option<&str>| match peer {
             None => "everyone".to_string(),
             Some(TEAM_OWNER) => "You".to_string(),
+            Some(aidaemon_client_protocol::TEAM_DAEMON) => "AIDaemon".to_string(),
             Some(peer) => names.get(peer).cloned().unwrap_or_else(|| peer.to_string()),
         };
         for post in posts_of(&team.tree) {
