@@ -284,17 +284,34 @@ pub(super) fn note_overlaps(
         return;
     };
     let exchange = mine.team.as_ref().and_then(|t| t.lead_run.clone());
+    // Each path relative to the top of its repository (a worktree's own
+    // top for a member working in a copy), else to its member's folder;
+    // resolved first, as the same folder can be written two ways (macOS's
+    // `/tmp` is `/private/tmp`).
+    let resolve = |path: &str| -> std::path::PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
+    };
+    let repository_top = |path: &std::path::Path| -> Option<std::path::PathBuf> {
+        path.ancestors()
+            .skip(1)
+            .find(|dir| dir.join(".git").exists())
+            .map(std::path::Path::to_path_buf)
+    };
     let relative = |paths: &[String], dir: Option<&str>| -> Vec<String> {
+        let dir = dir.map(resolve);
         paths
             .iter()
             .map(|path| {
-                dir.and_then(|dir| {
-                    std::path::Path::new(path)
-                        .strip_prefix(dir)
-                        .ok()
-                        .map(|p| p.to_string_lossy().into_owned())
-                })
-                .unwrap_or_else(|| path.clone())
+                let resolved = resolve(path);
+                repository_top(&resolved)
+                    .or_else(|| dir.clone())
+                    .and_then(|top| {
+                        resolved
+                            .strip_prefix(&top)
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| path.clone())
             })
             .collect()
     };

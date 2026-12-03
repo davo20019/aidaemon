@@ -1522,3 +1522,101 @@ async fn members_writing_the_same_file_are_told_on_the_board() {
     super::super::team::note_overlaps(&runs, &tree, &peer, "run-peer");
     assert_eq!(tree.read_messages("peer-root", 0, false).len(), 1);
 }
+
+/// The same folder written two ways (a link, as macOS's `/tmp` is
+/// `/private/tmp`) still compares alike.
+#[tokio::test]
+async fn an_overlap_is_seen_through_a_linked_folder() {
+    use aidaemon_coding_agents::peer::{PeerTree, PeerWorkspaceMode};
+    let real = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let linked = links.path().join("main");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(real.path(), &linked).unwrap();
+    #[cfg(not(unix))]
+    return;
+    let copy = tempfile::tempdir().unwrap();
+    for dir in [real.path(), copy.path()] {
+        std::fs::write(dir.join("tokens.py"), "x").unwrap();
+    }
+    let (tool, _db) = setup_bash_tool().await;
+    let runs = tool.run_handles().runs;
+    let tree = PeerTree::new(
+        "lead-agent",
+        "Lead",
+        Some(linked.to_string_lossy().into_owned()),
+        PeerLimits::default(),
+    );
+    let (peer, _, _) = tree
+        .reserve_child("peer-root", "helper", "Fix it", PeerWorkspaceMode::Worktree)
+        .unwrap();
+    tree.set_peer_run_id("peer-root", "run-lead");
+    tree.begin_run(&peer, "run-peer");
+    tree.update_peer(
+        &peer,
+        aidaemon_coding_agents::peer::PeerUpdate {
+            state: aidaemon_coding_agents::peer::PeerState::Running,
+            run_id: Some("run-peer".into()),
+            working_dir: Some(copy.path().to_string_lossy().into_owned()),
+            branch: None,
+            output: None,
+            resumable: None,
+        },
+    );
+    let lead_file = real.path().join("tokens.py");
+    let peer_file = copy.path().join("tokens.py");
+    for (run, member, file) in [
+        (
+            "run-lead",
+            "peer-root",
+            lead_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "run-peer",
+            peer.as_str(),
+            peer_file.to_string_lossy().into_owned(),
+        ),
+    ] {
+        runs.begin(run, "app:synthetic-linked", "work", None);
+        runs.set_team(run, tree.id(), member, Some("run-lead"));
+        runs.wrote(run, &file);
+    }
+    super::super::team::note_overlaps(&runs, &tree, "peer-root", "run-lead");
+    let overlaps = tree.overlaps();
+    assert_eq!(overlaps.len(), 1, "{overlaps:?}");
+    assert_eq!(overlaps[0].files, vec!["tokens.py".to_string()]);
+}
+
+/// With no folder on record for a member, its files compare from the top of
+/// their repository (a copy of its own has its own top).
+#[tokio::test]
+async fn an_overlap_is_seen_from_each_repositorys_top() {
+    use aidaemon_coding_agents::peer::{PeerTree, PeerWorkspaceMode};
+    let main = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    for dir in [main.path(), copy.path()] {
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/tokens.py"), "x").unwrap();
+    }
+    let (tool, _db) = setup_bash_tool().await;
+    let runs = tool.run_handles().runs;
+    let tree = PeerTree::new("lead-agent", "Lead", None, PeerLimits::default());
+    let (peer, _, _) = tree
+        .reserve_child("peer-root", "helper", "Fix it", PeerWorkspaceMode::Worktree)
+        .unwrap();
+    tree.set_peer_run_id("peer-root", "run-lead");
+    tree.begin_run(&peer, "run-peer");
+    for (run, member, dir) in [
+        ("run-lead", "peer-root", main.path()),
+        ("run-peer", peer.as_str(), copy.path()),
+    ] {
+        runs.begin(run, "app:synthetic-tops", "work", None);
+        runs.set_team(run, tree.id(), member, Some("run-lead"));
+        runs.wrote(run, &dir.join("src/tokens.py").to_string_lossy());
+    }
+    super::super::team::note_overlaps(&runs, &tree, "peer-root", "run-lead");
+    let overlaps = tree.overlaps();
+    assert_eq!(overlaps.len(), 1, "{overlaps:?}");
+    assert_eq!(overlaps[0].files, vec!["src/tokens.py".to_string()]);
+}
