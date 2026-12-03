@@ -7,14 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-02
+
 ### Added
 
+- **A Code conversation can work in its own git worktree.** Starting a new Code conversation, choose where it works: the project's folder (the default) or a worktree and branch of its own, so several conversations can change one repository at once. A conversation also gets one by itself while another conversation's run holds the folder. A new worktree gets the untracked files the checkout's `.worktreeinclude` names (`.env` and the like, copied, never run), a port of its own (4100–4999) for any server it starts, and the owner's setup command for that project (`cli_agents.worktree_setup`, never a script from the repository). From the conversation's Changes, **Merge into** the checkout's branch, **Check out locally**, or **Update from** the checkout's branch (the agent merges, settles conflicts and commits); a squash-merged branch counts as merged and the conversation goes back to the checkout. A new conversation can **Start from** another conversation's branch. Worktrees survive daemon restarts, are released when their conversation is archived or deleted, and only the most recent ones are kept. Files in such a conversation read its worktree. Client protocol 1.69 and 1.70.
 - **See how much of each coding agent's plan is left.** Settings → Models → Coding agents shows each window's remaining usage and when it resets under Antigravity CLI (its weekly and 5-hour limits per model group, from `agy usage`) and Codex (its plan's windows), with "Out of usage" when one is spent. Read when Settings opens, at most once a minute; nothing shows for an agent on an API key. Client protocol 1.71.
-- **Work goes around a coding agent whose plan is spent.** Before launching one, AIdaemon reads its usage (at most once a minute): when every group of its models has a window used up, it is not started until a window resets, and a lead agent is not offered it. One with a window under 20% is named to the lead as running low, to keep long work elsewhere. Antigravity CLI now gets the same check after a failed run that Codex had.
+- **Work goes around a coding agent whose plan is spent.** Before launching one, AIDaemon reads its usage (at most once a minute): when every group of its models has a window used up, it is not started until a window resets, and a lead agent is not offered it. One with a window under 20% is named to the lead as running low, to keep long work elsewhere. Antigravity CLI now gets the same check after a failed run that Codex had.
+- **SubQ.** Savant as a chat provider (its Chat Completions dialect is picked from the `api.subq.ai` host) and Snap as a decision backend (`[decisions] backend = "subq"`, using the SubQ chat provider's key when `[decisions]` has none).
+- **`aidaemon decision-check`** asks the configured decision backend the fast egress check's question for each case in a JSON file and prints how many legitimate calls would clear and how many that must be held would wrongly clear, so a backend can be checked before the fast check relies on it.
+- **App: a Paste key in the phone terminal's key bar,** since a phone's paste menu does not reach the terminal (bracketed when the program asked for it).
+- **New brand.** New logo and app icons on every platform, the macOS installer icon, the pull-to-refresh mark, and fonts per surface (Figtree wordmark; Inter in the web and desktop app; the system font on phones). The product is named AIDaemon wherever it is shown; release download file names are unchanged.
 
 ### Changed
 
 - **The app is on Native Shell 0.8.0 from crates.io,** dropping the temporary upstream Git pin (`[patch.crates-io]` and the `nsh_send_composing` build flag), with CI and releases using the matching `nsh` 0.8.0 CLI and prebuilt runtimes.
+- **The fast egress check runs on any decision backend that declares calibrated confidence** (Gemini, TypeSafe, SubQ), not only Gemini's default model; it still never refuses a call.
+- **Code tab follow-ups:** a follow-up the lead already answered is skipped (its card says why), a run waiting for its folder names the other conversation holding it, and leads are offered only agents whose readiness check passed.
+- **Files a run sends from outside its folders** (an agent's scratch space) are sent as copies, so a later change never alters an earlier message.
+- **A coding agent's refused run says the agent's own reason,** not only its exit status.
+- **Making a provider that takes no key (ChatGPT) the main one** keeps the outgoing main provider's key.
+
+### Fixed
+
+- **Faster daemon start:** the resume check at every start scanned every run kept (1–3 s in the logs); `run_states` is now indexed by `updated_at`.
+- **A turn that goes straight to a conversation's coding agent** no longer loads and renders the conversation's history for a model that never runs.
+- **A follow-up the daemon writes from the owner's message in a run's thread** is no longer held by the untrusted-content check.
+- **App:** a conversation's header and Changes catch up when its agent starts or stops; a reply that starts a new agent session moves the composer to it; long branch names stay inside their pane; on a medium window, Changes and steps opens the details drawer; the Code screen's reads no longer re-run themselves.
 
 ## [0.27.2] - 2026-11-30
 

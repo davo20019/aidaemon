@@ -12,10 +12,19 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-02
+
 ### Added
 
 - `aidaemon-coding-agents`: `usage_report` reads how much of each usage window an agent's account has left (`UsageWindow`), as `CodingAgent::usage_readout` says to ask (`UsageReadout::Antigravity`: `agy usage --json`; `UsageReadout::Codex`: its app server's rate limits). `AcpAgent::antigravity()` and Codex declare one for their own sign-in.
-- `aidaemon-client-protocol` 1.71: `CodingAgent::usage` (`AgentUsageWindow`).
+- `aidaemon-core`: `UntrustedHook::host_written`, a check for tool calls the host wrote itself from the owner's message, which the untrusted-content check does not hold.
+- `aidaemon-decisions`: `TypesafeDecider::subq` for SubQ's Snap decision backend.
+- `aidaemon-providers`: the SubQ chat dialect (`tool_choice` auto/none only, `reasoning_effort`), picked from the `api.subq.ai` host.
+- `aidaemon-client-protocol` 1.69: a new coding-agent conversation's `worktree` and `start_from` on `send_message`, `list_branches` (`BranchInfo`), `merge_worktree`, `check_out_worktree`, and `WorktreeOf` on a changes repository. 1.70: `list_project_files` takes the conversation whose files they are. 1.71: `CodingAgent::usage` (`AgentUsageWindow`).
+
+### Changed
+
+- `aidaemon-core`: `NO_MODEL_LINE` names the product AIDaemon.
 
 ## [0.27.2] - 2026-11-30
 
