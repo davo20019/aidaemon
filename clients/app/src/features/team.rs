@@ -700,7 +700,7 @@ fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
     let all = signal(false);
     let shown = computed(move || {
         moments.with(|moments| {
-            let keyed = with_times(moments);
+            let keyed = with_times(moments, None);
             if all.get() || !live.get() {
                 keyed
             } else {
@@ -775,8 +775,9 @@ fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
 
 /// Whether each of `moments` shows its time: not when the one before it
 /// showed the same minute.
-pub(super) fn with_times(moments: &[Moment]) -> Vec<(usize, Moment, bool)> {
-    let mut last = String::new();
+/// `shown_at`: a time already shown above them (an exchange's divider).
+pub(super) fn with_times(moments: &[Moment], shown_at: Option<u64>) -> Vec<(usize, Moment, bool)> {
+    let mut last = shown_at.map(ui::time::clock).unwrap_or_default();
     moments
         .iter()
         .cloned()
@@ -847,10 +848,11 @@ pub(super) fn moment_row(
     view().w_full().child(dynamic(move || {
         let moment = moment.get();
         Some(untracked(move || {
-            let at = if show_time {
-                ui::time::clock(moment.at_ms)
-            } else {
-                String::new()
+            // A narrow pane keeps the time short.
+            let at = match (show_time, stacked) {
+                (false, _) => String::new(),
+                (true, true) => ui::time::short_clock(moment.at_ms),
+                (true, false) => ui::time::clock(moment.at_ms),
             };
             match moment.kind {
                 MomentKind::Posted {
@@ -890,7 +892,7 @@ pub(super) fn moment_row(
                         );
                     }
                     let time = text(at)
-                        .min_w(px(52.0))
+                        .min_w(px(if stacked { 34.0 } else { 52.0 }))
                         .text_right()
                         .number_of_lines(1)
                         .tabular_nums()
@@ -995,7 +997,7 @@ pub(super) fn posted(
                         )
                         .child(
                             text(at)
-                                .min_w(px(52.0))
+                                .min_w(px(if stacked { 34.0 } else { 52.0 }))
                                 .text_right()
                                 .number_of_lines(1)
                                 .tabular_nums()

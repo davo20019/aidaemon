@@ -48,6 +48,12 @@ pub fn clock(at_ms: u64) -> String {
     local(at_ms).map_or_else(String::new, |t| t.format("%-I:%M %p").to_string())
 }
 
+/// A time of day without its AM/PM ("1:56"), for a narrow column where
+/// the rows around it give the half of the day.
+pub fn short_clock(at_ms: u64) -> String {
+    local(at_ms).map_or_else(String::new, |t| t.format("%-I:%M").to_string())
+}
+
 /// When a conversation last moved, for a list: "now", "5m", "3h" within
 /// the last day ("18h" for last evening), then its date ("Nov 12";
 /// "Oct 30, 2025" in another year).

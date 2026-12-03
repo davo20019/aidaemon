@@ -324,46 +324,51 @@ fn board(store: Store) -> View {
                         (n, _) => format!("Board · {n} events"),
                     }
                 }))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(ui::chip(
-                            "Everyone",
-                            move || only.get().is_none(),
-                            move || only.set(None),
-                        ))
-                        .child(each(
-                            names,
-                            |(name, _): &(String, Option<String>)| name.clone(),
-                            move |name, _| {
-                                let (label, agent) = untracked(|| name.get());
-                                let chosen = label.clone();
-                                let picked = computed(move || {
-                                    only.get().as_deref() == Some(chosen.as_str())
-                                });
-                                ui::chip_marked(
-                                    agent
-                                        .as_deref()
-                                        .map(|agent| store.agent_glyph_of(agent))
-                                        // The generic mark tells no one apart.
-                                        .filter(|glyph| *glyph != Glyph::Work),
-                                    label.clone(),
-                                    move || picked.get(),
-                                    move || {
-                                        only.update(|o| {
-                                            *o = if o.as_deref() == Some(label.as_str()) {
-                                                None
-                                            } else {
-                                                Some(label.clone())
-                                            }
-                                        })
-                                    },
-                                )
-                            },
-                        )),
-                )
+                // Picking one agent's part is worth a row of chips only once
+                // there are three or more.
+                .child(when(
+                    move || names.with(Vec::len) >= 3,
+                    move || {
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(ui::chip(
+                                "Everyone",
+                                move || only.get().is_none(),
+                                move || only.set(None),
+                            ))
+                            .child(each(
+                                names,
+                                |(name, _): &(String, Option<String>)| name.clone(),
+                                move |name, _| {
+                                    let (label, agent) = untracked(|| name.get());
+                                    let chosen = label.clone();
+                                    let picked = computed(move || {
+                                        only.get().as_deref() == Some(chosen.as_str())
+                                    });
+                                    ui::chip_marked(
+                                        agent
+                                            .as_deref()
+                                            .map(|agent| store.agent_glyph_of(agent))
+                                            // The generic mark tells no one apart.
+                                            .filter(|glyph| *glyph != Glyph::Work),
+                                        label.clone(),
+                                        move || picked.get(),
+                                        move || {
+                                            only.update(|o| {
+                                                *o = if o.as_deref() == Some(label.as_str()) {
+                                                    None
+                                                } else {
+                                                    Some(label.clone())
+                                                }
+                                            })
+                                        },
+                                    )
+                                },
+                            ))
+                    },
+                ))
                 .child(each(
                     shown,
                     |e: &aidaemon_client_core::teams::BoardExchange| {
@@ -381,19 +386,34 @@ fn exchange_posts(
     exchange: ReadSignal<aidaemon_client_core::teams::BoardExchange>,
     several: Memo<bool>,
 ) -> View {
-    let asked = computed(move || exchange.with(|e| e.asked.clone()));
-    let moments = computed(move || exchange.with(|e| super::team::with_times(&e.moments)));
+    let moments = computed(move || {
+        exchange.with(|e| {
+            // The divider shows when it began, once there are several.
+            super::team::with_times(&e.moments, several.get().then_some(e.started_at_ms))
+        })
+    });
     view()
         .w_full()
         .gap_1()
-        // What each exchange was for, once there are several to tell apart.
+        // Exchanges apart by a hairline and when each began (what it was
+        // for is in the conversation, above its card).
         .child(when(
-            move || several.get() && !asked.with(String::is_empty),
+            move || several.get(),
             move || {
-                text(move || format!("For: {}", asked.get()))
-                    .number_of_lines(1)
-                    .text_size(px(type_scale::XS))
-                    .text_color(colors::FAINT)
+                let at = exchange.with(|e| ui::time::clock(e.started_at_ms));
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .pt_1()
+                    .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
+                    .child(
+                        text(at)
+                            .tabular_nums()
+                            .text_size(px(type_scale::XS))
+                            .text_color(colors::FAINT),
+                    )
+                    .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
             },
         ))
         .child(each(
