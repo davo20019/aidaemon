@@ -148,6 +148,27 @@ pub fn party(view: &TeamView, team: Option<&TeamSummary>, peer: Option<&str>) ->
         .unwrap_or_else(|| peer.to_string())
 }
 
+/// Agent `agent`'s name as the owner reads it ("Claude Code" for
+/// `claude`): the client's list of agents, else the name a run of another
+/// member running the same agent carries, else the id.
+fn display_name(
+    members: &[TeamMember],
+    runs: &[RunSummary],
+    agent: &str,
+    agent_name: &dyn Fn(&str) -> String,
+) -> String {
+    let listed = agent_name(agent);
+    if listed != agent {
+        return listed;
+    }
+    members
+        .iter()
+        .filter(|m| m.agent == agent)
+        .filter_map(|m| m.run.as_deref())
+        .find_map(|run| runs.iter().find(|r| r.id == run)?.agent.clone())
+        .unwrap_or(listed)
+}
+
 /// Exchange `lead_run` of team `tree`, from what the client holds: the
 /// team's roster, the conversation's runs and participants, the board's
 /// posts and the runs waiting on the owner. `None` when nothing of it is
@@ -160,6 +181,7 @@ pub fn team_view(
     posts: &[&BoardPost],
     participants: &[Participant],
     asking: &BTreeSet<String>,
+    agent_name: &dyn Fn(&str) -> String,
 ) -> Option<TeamView> {
     // This exchange's runs, by member.
     let in_exchange: Vec<&RunSummary> = runs
@@ -233,7 +255,7 @@ pub fn team_view(
                     .map(Participant::title)
                     .or_else(|| run.agent.clone())
             })
-            .unwrap_or_else(|| member.agent.clone());
+            .unwrap_or_else(|| display_name(&members, runs, &member.agent, agent_name));
         Some(Lane {
             peer: member.peer.clone(),
             depth,
@@ -280,6 +302,111 @@ pub fn team_view(
         posts,
         posts_in_all: team.map(|team| team.posts).unwrap_or(0),
     })
+}
+
+/// One exchange of a conversation's board, for the board's own view: the
+/// lead's run and what it was asked, and its posts with who wrote each and
+/// for whom, by name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardExchange {
+    pub tree: String,
+    pub lead_run: String,
+    /// What the lead was asked (its run's label), or empty.
+    pub asked: String,
+    /// When it started.
+    pub started_at_ms: u64,
+    pub posts: Vec<NamedPost>,
+}
+
+/// A board post with its parties named as the owner reads them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedPost {
+    pub post: BoardPost,
+    pub from: String,
+    pub to: String,
+}
+
+/// Each member's name as the owner reads it, across every exchange: the
+/// name of its latest run's agent session, else its agent.
+pub fn member_names(
+    team: &TeamSummary,
+    runs: &[RunSummary],
+    participants: &[Participant],
+    agent_name: &dyn Fn(&str) -> String,
+) -> std::collections::BTreeMap<String, String> {
+    team.members
+        .iter()
+        .map(|member| {
+            let run = runs
+                .iter()
+                .filter(|run| {
+                    run.team
+                        .as_ref()
+                        .is_some_and(|t| t.tree == team.tree && t.peer == member.peer)
+                })
+                .max_by_key(|run| run.started_at_ms);
+            let name = run
+                .and_then(|run| {
+                    let thread = run.thread.clone().unwrap_or_else(|| run.id.clone());
+                    participants
+                        .iter()
+                        .find(|p| p.thread == thread)
+                        .map(Participant::title)
+                        .or_else(|| run.agent.clone())
+                })
+                .unwrap_or_else(|| agent_name(&member.agent));
+            (member.peer.clone(), name)
+        })
+        .collect()
+}
+
+/// A conversation's board: each exchange of each team that took a post,
+/// oldest first, its posts in order.
+pub fn board(
+    teams: &[&TeamSummary],
+    runs: &[RunSummary],
+    posts_of: impl Fn(&str) -> Vec<BoardPost>,
+    participants: &[Participant],
+    agent_name: &dyn Fn(&str) -> String,
+) -> Vec<BoardExchange> {
+    let mut exchanges: Vec<BoardExchange> = Vec::new();
+    for team in teams {
+        let names = member_names(team, runs, participants, agent_name);
+        let name = |peer: Option<&str>| match peer {
+            None => "everyone".to_string(),
+            Some(TEAM_OWNER) => "You".to_string(),
+            Some(peer) => names.get(peer).cloned().unwrap_or_else(|| peer.to_string()),
+        };
+        for post in posts_of(&team.tree) {
+            let lead_run = post.lead_run.clone().unwrap_or_default();
+            let named = NamedPost {
+                from: name(Some(&post.from)),
+                to: name(post.to.as_deref()),
+                post,
+            };
+            match exchanges
+                .iter_mut()
+                .find(|e| e.tree == team.tree && e.lead_run == lead_run)
+            {
+                Some(exchange) => exchange.posts.push(named),
+                None => {
+                    let lead = runs.iter().find(|run| run.id == lead_run);
+                    exchanges.push(BoardExchange {
+                        tree: team.tree.clone(),
+                        asked: lead.map(|run| run.label.clone()).unwrap_or_default(),
+                        started_at_ms: lead
+                            .map(|run| run.started_at_ms)
+                            .or(named.post.at_ms)
+                            .unwrap_or(0),
+                        lead_run,
+                        posts: vec![named],
+                    });
+                }
+            }
+        }
+    }
+    exchanges.sort_by_key(|e| e.started_at_ms);
+    exchanges
 }
 
 #[cfg(test)]
@@ -373,6 +500,7 @@ mod tests {
             &post_refs,
             &[],
             &asking,
+            &|id: &str| id.to_string(),
         )
         .unwrap();
         let shape: Vec<(&str, usize, LaneState)> = view
@@ -411,11 +539,51 @@ mod tests {
             &post_refs,
             &[],
             &BTreeSet::new(),
+            &|id: &str| id.to_string(),
         )
         .unwrap();
         assert_eq!(earlier.lanes.len(), 1);
         assert_eq!(earlier.lanes[0].state, LaneState::Finished);
         assert!(earlier.is_team(), "its board took a post");
+    }
+
+    #[test]
+    fn a_board_groups_posts_by_exchange_with_their_parties_named() {
+        let team = TeamSummary {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            lead_agent: "lead-agent".into(),
+            members: vec![
+                member(TEAM_LEAD, None, TeamMemberState::Running, "lead-2"),
+                member("peer-1", Some(TEAM_LEAD), TeamMemberState::Completed, "r1"),
+            ],
+            posts: 3,
+        };
+        let runs = vec![
+            run("lead-1", TEAM_LEAD, RunPhase::Succeeded, "lead-1"),
+            run("lead-2", TEAM_LEAD, RunPhase::Running, "lead-2"),
+            run("r1", "peer-1", RunPhase::Succeeded, "lead-2"),
+        ];
+        let posts = vec![
+            post(1, TEAM_LEAD, None, "lead-1"),
+            post(2, "peer-1", Some(TEAM_LEAD), "lead-2"),
+            post(3, TEAM_OWNER, Some(TEAM_LEAD), "lead-2"),
+        ];
+        let board = board(&[&team], &runs, |_| posts.clone(), &[], &|id: &str| {
+            id.to_string()
+        });
+        assert_eq!(board.len(), 2);
+        assert_eq!(board[0].lead_run, "lead-1");
+        assert_eq!(board[0].asked, "peer-root task");
+        let second: Vec<(&str, &str)> = board[1]
+            .posts
+            .iter()
+            .map(|p| (p.from.as_str(), p.to.as_str()))
+            .collect();
+        assert_eq!(
+            second,
+            vec![("Helper", "Lead Agent"), ("You", "Lead Agent")]
+        );
     }
 
     #[test]

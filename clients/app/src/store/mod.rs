@@ -3823,6 +3823,15 @@ impl Store {
         self.client.with(|c| c.team_view(session, tree, lead_run))
     }
 
+    /// The conversation on screen's board: each exchange of its teams that
+    /// took a post, oldest first.
+    pub fn board(&self) -> Vec<aidaemon_client_core::teams::BoardExchange> {
+        let Some(session) = self.selected.get() else {
+            return Vec::new();
+        };
+        self.client.with(|c| c.board(&session))
+    }
+
     /// Team `tree`'s roster, when known.
     pub fn team(&self, tree: &str) -> Option<aidaemon_client_protocol::TeamSummary> {
         self.client.with(|c| c.team(tree))

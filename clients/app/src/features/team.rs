@@ -135,6 +135,18 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                     move |lane, _| lane_row(store, lane),
                 ))
                 .child(board(store, team, live))
+                // The whole board, every exchange, in the details pane.
+                .child(when(
+                    move || team.with(|t| t.as_ref().is_some_and(|t| t.posts_in_all > 0)),
+                    move || {
+                        ui::btn("Open the board", Variant::Ghost, Size::Sm, move || {
+                            if let Some(session) = store.selected() {
+                                store.open_agents(session);
+                            }
+                        })
+                        .self_start()
+                    },
+                ))
         }))
 }
 
@@ -454,7 +466,6 @@ fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
 /// One post: who to whom, its topic and when; pressing it opens what it
 /// says (an agent's words: Markdown, HTML off).
 fn post_row(store: Store, team: Memo<Option<TeamView>>, post: ReadSignal<BoardPost>) -> View {
-    let open = signal(false);
     let parties = computed(move || {
         let (from, to, tree) = post.with(|p| (p.from.clone(), p.to.clone(), p.tree.clone()));
         team.with(|t| {
@@ -469,6 +480,15 @@ fn post_row(store: Store, team: Memo<Option<TeamView>>, post: ReadSignal<BoardPo
             )
         })
     });
+    posted(parties, computed(move || post.get()), false)
+}
+
+/// One post as a row: who to whom (`parties`), its topic and when;
+/// pressing it opens what it says (an agent's words: Markdown, HTML off).
+/// `stacked`: the topic on a line of its own, under who to whom (a
+/// narrow pane), else beside it.
+pub(super) fn posted(parties: Memo<String>, post: Memo<BoardPost>, stacked: bool) -> View {
+    let open = signal(false);
     let topic = computed(move || post.with(|p| p.topic.clone()));
     let at = computed(move || post.with(|p| p.at_ms.map(ui::time::clock).unwrap_or_default()));
     let body = computed(move || post.with(|p| SharedString::from(p.body.clone())));
@@ -491,43 +511,59 @@ fn post_row(store: Store, team: Memo<Option<TeamView>>, post: ReadSignal<BoardPo
                     )))
                 })
                 .on_press(move || open.update(|o| *o = !*o))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .pl_1()
-                        .child(
-                            ui::icon(Glyph::Chevron)
-                                .text_color(colors::FAINT)
-                                .rotate(move || deg(if open.get() { 90.0 } else { 0.0 }))
-                                .accessibility_elements_hidden(true),
-                        )
-                        .child(
-                            text(move || parties.get())
-                                .flex_shrink(0.0)
-                                .max_w(px(220.0))
-                                .number_of_lines(1)
-                                .text_size(px(type_scale::XS))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors::MUTED),
-                        )
-                        .child(
-                            text(move || topic.get())
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .number_of_lines(1)
-                                .text_size(px(ui::fit::small()))
-                                .text_color(colors::TEXT),
-                        )
-                        .child(
-                            text(move || at.get())
-                                .number_of_lines(1)
-                                .tabular_nums()
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
-                        ),
-                ),
+                .child({
+                    let chevron = ui::icon(Glyph::Chevron)
+                        .text_color(colors::FAINT)
+                        .rotate(move || deg(if open.get() { 90.0 } else { 0.0 }))
+                        .accessibility_elements_hidden(true);
+                    let who = text(move || parties.get())
+                        .number_of_lines(1)
+                        .text_size(px(type_scale::XS))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors::MUTED);
+                    let what = text(move || topic.get())
+                        .min_w(px(0.0))
+                        .text_size(px(ui::fit::small()))
+                        .text_color(colors::TEXT);
+                    let when_at = text(move || at.get())
+                        .number_of_lines(1)
+                        .tabular_nums()
+                        .text_size(px(type_scale::XS))
+                        .text_color(colors::FAINT);
+                    if stacked {
+                        // Who to whom and when, then the topic in full.
+                        view()
+                            .flex_row()
+                            .items_start()
+                            .gap_2()
+                            .pl_1()
+                            .child(chevron)
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(who.flex_1().min_w(px(0.0)))
+                                            .child(when_at),
+                                    )
+                                    .child(what.number_of_lines(2)),
+                            )
+                    } else {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .pl_1()
+                            .child(chevron)
+                            .child(who.flex_shrink(0.0).max_w(px(220.0)))
+                            .child(what.flex_1().number_of_lines(1))
+                            .child(when_at)
+                    }
+                }),
         )
         .child(ui::unfold(open, move || {
             ui::inset()

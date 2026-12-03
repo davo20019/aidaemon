@@ -22,6 +22,7 @@ pub fn participants(store: Store) -> View {
                 .px_3()
                 .pb_4()
                 .gap_2()
+                .child(board(store))
                 .child(section_label(move || match list.with(Vec::len) {
                     1 => "1 agent".to_string(),
                     n => format!("{n} agents"),
@@ -230,5 +231,130 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
             "Rename this agent",
             ui::Size::Sm,
             move || editing.set(true),
+        ))
+}
+
+/// The conversation's board, when its agents posted to one: every post,
+/// under what the lead was asked in that exchange ("For: Harden the
+/// parser"), oldest first; a press on an agent's name shows only what it
+/// wrote or was sent.
+fn board(store: Store) -> View {
+    let exchanges = computed(move || store.board());
+    let only: Signal<Option<String>> = signal(None);
+    // Everyone who posted or was written to, in order of first post.
+    let names = computed(move || {
+        exchanges.with(|exchanges| {
+            let mut names: Vec<String> = Vec::new();
+            for post in exchanges.iter().flat_map(|e| e.posts.iter()) {
+                for name in [&post.from, &post.to] {
+                    if name != "everyone" && name != "You" && !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+            }
+            names
+        })
+    });
+    let shown = computed(move || {
+        let only = only.get();
+        exchanges.with(|exchanges| {
+            exchanges
+                .iter()
+                .cloned()
+                .map(|mut exchange| {
+                    if let Some(name) = &only {
+                        exchange
+                            .posts
+                            .retain(|post| &post.from == name || &post.to == name);
+                    }
+                    exchange
+                })
+                .filter(|exchange| !exchange.posts.is_empty())
+                .collect::<Vec<_>>()
+        })
+    });
+    let count =
+        computed(move || exchanges.with(|e| e.iter().map(|e| e.posts.len()).sum::<usize>()));
+    view().w_full().child(when(
+        move || count.get() > 0,
+        move || {
+            view()
+                .w_full()
+                .gap_2()
+                .pb_2()
+                .child(section_label(move || match count.get() {
+                    1 => "Board · 1 post".to_string(),
+                    n => format!("Board · {n} posts"),
+                }))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(ui::chip(
+                            "Everyone",
+                            move || only.get().is_none(),
+                            move || only.set(None),
+                        ))
+                        .child(each(
+                            names,
+                            |name: &String| name.clone(),
+                            move |name, _| {
+                                let label = untracked(|| name.get());
+                                let chosen = label.clone();
+                                let picked = computed(move || {
+                                    only.get().as_deref() == Some(chosen.as_str())
+                                });
+                                ui::chip(
+                                    label.clone(),
+                                    move || picked.get(),
+                                    move || {
+                                        only.update(|o| {
+                                            *o = if o.as_deref() == Some(label.as_str()) {
+                                                None
+                                            } else {
+                                                Some(label.clone())
+                                            }
+                                        })
+                                    },
+                                )
+                            },
+                        )),
+                )
+                .child(each(
+                    shown,
+                    |e: &aidaemon_client_core::teams::BoardExchange| {
+                        format!("{}:{}", e.tree, e.lead_run)
+                    },
+                    move |exchange, _| exchange_posts(exchange),
+                ))
+        },
+    ))
+}
+
+/// One exchange's posts, under what its lead was asked.
+fn exchange_posts(exchange: ReadSignal<aidaemon_client_core::teams::BoardExchange>) -> View {
+    let asked = computed(move || exchange.with(|e| e.asked.clone()));
+    let posts = computed(move || exchange.with(|e| e.posts.clone()));
+    view()
+        .w_full()
+        .gap_1()
+        .child(when(
+            move || !asked.with(String::is_empty),
+            move || {
+                text(move || format!("For: {}", asked.get()))
+                    .number_of_lines(1)
+                    .text_size(px(type_scale::XS))
+                    .text_color(colors::FAINT)
+            },
+        ))
+        .child(each(
+            posts,
+            |p: &aidaemon_client_core::teams::NamedPost| format!("{}:{}", p.post.tree, p.post.seq),
+            move |named, _| {
+                let parties = computed(move || named.with(|p| format!("{} → {}", p.from, p.to)));
+                let post = computed(move || named.with(|p| p.post.clone()));
+                super::team::posted(parties, post, true)
+            },
         ))
 }

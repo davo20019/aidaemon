@@ -3119,6 +3119,22 @@ impl Client {
             &self.state.posts_of(tree),
             &participants,
             &self.asking_runs(),
+            &|id: &str| self.agent_display_name(id),
+        )
+    }
+
+    /// Conversation `session`'s board: each exchange of its teams that
+    /// took a post, oldest first ([`crate::teams::board`]).
+    pub fn board(&self, session: &str) -> Vec<crate::teams::BoardExchange> {
+        let runs: Vec<_> = self.state.runs_for(session).into_iter().cloned().collect();
+        let participants =
+            crate::participants::participants(&runs, &self.state.agent_names, &self.asking_runs());
+        crate::teams::board(
+            &self.state.teams_for(session),
+            &runs,
+            |tree| self.state.posts_of(tree).into_iter().cloned().collect(),
+            &participants,
+            &|id: &str| self.agent_display_name(id),
         )
     }
 

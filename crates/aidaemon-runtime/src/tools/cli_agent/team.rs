@@ -46,6 +46,8 @@ pub(super) struct TeamWatch {
     session_id: String,
     lead_agent: String,
     writes: mpsc::UnboundedSender<TeamWrite>,
+    /// The roster as last reported: an unchanged one is not reported again.
+    reported: std::sync::Mutex<Option<TeamChange>>,
 }
 
 /// The observer set on a tree ([`TeamWriter::watch`]).
@@ -102,6 +104,7 @@ impl TeamWriter {
             session_id: session_id.to_string(),
             lead_agent: lead_agent.to_string(),
             writes: self.writes.clone(),
+            reported: std::sync::Mutex::new(None),
         });
         tree.set_observer(Arc::new(TeamObserver(watch)));
     }
@@ -119,6 +122,7 @@ impl TeamWriter {
             session_id: session_id.to_string(),
             lead_agent: lead_agent.to_string(),
             writes: self.writes.clone(),
+            reported: std::sync::Mutex::new(None),
         });
         let _ = self.writes.send(TeamWrite::Roster(watch));
         self.flushed().await;
@@ -140,6 +144,7 @@ impl TeamWriter {
             session_id: session_id.to_string(),
             lead_agent: lead_agent.to_string(),
             writes: self.writes.clone(),
+            reported: std::sync::Mutex::new(None),
         });
         for message in tree.snapshot().board {
             let _ = self
@@ -176,7 +181,16 @@ impl TeamWatch {
                 runs.set_team(run, &snapshot.id, &peer.peer_id, lead_run.as_deref());
             }
         }
-        runs.report_team(&team_change(&self.session_id, &self.lead_agent, &snapshot));
+        let change = team_change(&self.session_id, &self.lead_agent, &snapshot);
+        {
+            let mut reported = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+            // Reported only when something the owner sees changed; kept
+            // whole either way (a peer's folder matters to a resume).
+            if reported.as_ref() != Some(&change) {
+                runs.report_team(&change);
+                *reported = Some(change);
+            }
+        }
         let record = TeamRecord {
             tree_id: snapshot.id.clone(),
             session_id: self.session_id.clone(),
