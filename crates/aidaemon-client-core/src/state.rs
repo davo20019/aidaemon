@@ -690,6 +690,29 @@ impl State {
                 attachments,
                 served_by,
             } => {
+                // Whether the turn's background work already ended: it
+                // started runs and every one of them ended (a coding
+                // agent's team that finished before its turn reported).
+                // With no run of it known, it is working until its report.
+                let ended_already = self
+                    .sessions
+                    .iter()
+                    .find_map(|(id, view)| {
+                        let live = view.live.as_ref()?;
+                        (live.turn_id == turn_id).then(|| (id.clone(), live.started_ms))
+                    })
+                    .is_some_and(|(id, began)| {
+                        let mut its = self
+                            .runs
+                            .values()
+                            .filter(|run| run.session_id == id && run.started_at_ms >= began);
+                        let mut any = false;
+                        let all_ended = its.all(|run| {
+                            any = true;
+                            !run.phase.is_running()
+                        });
+                        any && all_ended
+                    });
                 let Some(view) = self.sessions.values_mut().find(|view| {
                     view.live
                         .as_ref()
@@ -732,7 +755,7 @@ impl State {
                         served_by,
                     });
                 }
-                view.background = state == TurnState::HandedOff;
+                view.background = state == TurnState::HandedOff && !ended_already;
                 match state {
                     TurnState::Cancelled => view.lines.push(Line::Note {
                         text: "Stopped.".into(),
@@ -1526,6 +1549,38 @@ mod tests {
         // leaves, the run still reads as it last stood.
         state.runs.clear();
         assert_eq!(state.runs_for("app:s1")[0].phase, RunPhase::Failed);
+    }
+
+    /// A handed-off turn whose runs all ended before it reported (a coding
+    /// agent's team that finished first) leaves the conversation idle: no
+    /// later update would clear its working mark (live 2026-12-03).
+    #[test]
+    fn a_handed_off_turn_whose_runs_ended_is_not_working() {
+        use aidaemon_client_protocol::RunPhase;
+        let mut state = State::default();
+        state.apply(event(
+            None,
+            Event::TurnStarted {
+                turn_id: "t1".into(),
+                session_id: "app:s1".into(),
+                origin: "app".into(),
+            },
+        ));
+        let mut ended = run("lead", RunPhase::Succeeded, 5);
+        ended.started_at_ms = u64::MAX / 2;
+        state.apply(event(Some(1), Event::RunUpdated { run: ended }));
+        state.apply(event(
+            None,
+            Event::TurnCompleted {
+                turn_id: "t1".into(),
+                text: String::new(),
+                attachments: Vec::new(),
+                state: TurnState::HandedOff,
+                error: None,
+                served_by: None,
+            },
+        ));
+        assert!(!state.sessions["app:s1"].background);
     }
 
     /// A turn that hands its work to the background leaves the

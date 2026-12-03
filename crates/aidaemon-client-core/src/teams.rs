@@ -280,10 +280,13 @@ pub fn team_view(
             depth,
             name,
             // The lead's task is what the owner asked it.
-            task: if member.peer == TEAM_LEAD {
-                run.as_ref().map(asked_line).unwrap_or_default()
-            } else {
-                member.title.clone()
+            task: match &run {
+                Some(run) if member.peer == TEAM_LEAD => asked_line(run),
+                // Run again (a follow-up its delegator sent it): that run's
+                // own label, not the task it was first given.
+                Some(run) if run.continues.is_some() => run.label.clone(),
+                _ if member.peer == TEAM_LEAD => String::new(),
+                _ => member.title.clone(),
             },
             state,
             run,
@@ -647,6 +650,22 @@ mod tests {
             Some("r1-again")
         );
         assert_eq!(view.lanes[1].state, LaneState::Working);
+        assert_eq!(view.lanes[1].task, "Task of peer-1", "a first run's task");
+        let mut runs = runs;
+        runs[2].continues = Some("r1".into());
+        runs[2].label = "Follow-up: Task of peer-1".into();
+        let view = team_view(
+            "tree-1",
+            "lead",
+            Some(&team),
+            &runs,
+            &[],
+            &[],
+            &BTreeSet::new(),
+            &|id: &str| id.to_string(),
+        )
+        .unwrap();
+        assert_eq!(view.lanes[1].task, "Follow-up: Task of peer-1");
     }
 
     #[test]
