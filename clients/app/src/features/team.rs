@@ -111,17 +111,14 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                         ui::quiet_disclosure(
                             move || {
                                 store.tick();
-                                // A narrow screen keeps the heading to who it is;
-                                // how they stand wraps on its own line under it, so
-                                // "needs you" is never cut off.
+                                // The heading names the team and where it
+                                // stands; what else it says wraps on its own
+                                // line under it, so nothing is cut off.
                                 SharedString::from(team.with(|t| {
                                     t.as_ref()
                                         .map(|t| {
-                                            if store.is_compact() {
-                                                heading_parts(t).swap_remove(0)
-                                            } else {
-                                                heading(t)
-                                            }
+                                            let parts = heading_parts(t);
+                                            parts[..parts.len().min(2)].join(" · ")
                                         })
                                         .unwrap_or_default()
                                 }))
@@ -144,13 +141,13 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 )),
         )
         .child(when(
-            move || store.is_compact(),
+            move || team.with(|t| t.as_ref().is_some_and(|t| heading_parts(t).len() > 2)),
             move || {
                 text(move || {
                     store.tick();
                     team.with(|t| {
                         t.as_ref()
-                            .map(|t| heading_parts(t)[1..].join(" · "))
+                            .map(|t| heading_parts(t)[2..].join(" · "))
                             .unwrap_or_default()
                     })
                 })
@@ -209,16 +206,9 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
         }))
 }
 
-/// The card's heading: the lead and how many it works with, then what
-/// stands out. While any works: who works, who needs the owner, who
-/// failed, the board's posts ("agy + 3 agents · 2 working · 1 needs you ·
-/// 5 posts"); once all ended, how they ended, what they changed and how
-/// long ("agy + 3 agents · all finished · changed 4 files · 6m").
-fn heading(team: &TeamView) -> String {
-    heading_parts(team).join(" · ")
-}
-
-/// [`heading`] in its parts: who, then each thing it says.
+/// The card's heading in its parts: the lead and how many it works with,
+/// then what stands out (who works, who needs the owner, who failed; once
+/// all ended, how they ended, what they wrote, how long, the tokens).
 fn heading_parts(team: &TeamView) -> Vec<String> {
     let lead = team
         .lanes
@@ -573,8 +563,8 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                         .map(|run| {
                             let end = run.ended_at_ms.unwrap_or_else(crate::store::now_ms);
                             let took = ui::time::span(end.saturating_sub(run.started_at_ms) / 1000);
-                            // What it cost, when its agent counted it.
-                            match run.tokens {
+                            // What its runs cost, when its agent counted it.
+                            match lane.tokens {
                                 Some(tokens) => format!("{took} · {}", tokens_words(tokens)),
                                 None => took,
                             }

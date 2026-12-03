@@ -947,7 +947,9 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
         r#"{"type":"event","seq":10,"at_ms":4,"session_id":"app:synthetic-team","event":{"type":"approval_requested","approval":{"id":"ap-team","session_id":"app:synthetic-team","kind":"command","risk":"medium","summary":"Write /w/synthetic/docs.md","options":["approve_once","deny"],"requested_at_ms":4,"card":{"asked_by":"Gemini","run":"cli-agent-p2","action":{"kind":"command","line":"write"}}}}}"#,
     )]);
     app.wait_for("text:Waiting on your approval")?;
-    app.wait_for("text:Claude Code + 2 agents · 2 working · 1 needs you · 2 posts")?;
+    app.wait_for("text:Claude Code + 2 agents · 2 working")?;
+    app.wait_for("text:1 needs you · 2 posts")?;
+    app.wait_for("text:Gemini waits for your approval")?;
     // Stop all stops every agent still running.
     let before = sent("cancel_task");
     app.press("Stop all")?;

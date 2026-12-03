@@ -80,6 +80,8 @@ pub struct Lane {
     pub read_only: bool,
     /// It works in a copy of its own, apart from the shared folder.
     pub isolated: bool,
+    /// Tokens its runs in this exchange used, when its agent counted them.
+    pub tokens: Option<u64>,
     /// A build or test of its own that keeps failing (two or more
     /// failures, the latest failed).
     pub failing: Option<SeenCheck>,
@@ -487,6 +489,10 @@ pub fn team_view(
             waiting_for: None,
             read_only: member.workspace == aidaemon_client_protocol::TeamWorkspace::ReadOnly,
             isolated: member.workspace == aidaemon_client_protocol::TeamWorkspace::Isolated,
+            tokens: {
+                let counted: Vec<u64> = mine.iter().filter_map(|run| run.tokens).collect();
+                (!counted.is_empty()).then(|| counted.iter().sum())
+            },
             failing,
         })
     };

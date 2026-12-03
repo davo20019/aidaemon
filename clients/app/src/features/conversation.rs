@@ -1036,13 +1036,16 @@ fn direct_agent_answer(
                 col = col.child(checks);
             }
 
-            if !r.edited.is_empty() {
+            // What it wrote (its own edits and the changed files git
+            // tracks), else every changed file an older daemon reported.
+            let written = if r.wrote.is_empty() {
+                r.edited.clone()
+            } else {
+                r.wrote.clone()
+            };
+            if !written.is_empty() {
                 let coding = store.is_coding(&r.session_id);
-                col = col.child(super::run_view::edited_files(
-                    store,
-                    r.edited.clone(),
-                    coding,
-                ));
+                col = col.child(super::run_view::edited_files(store, written, coding));
             }
 
             // Quiet action bar: Copy, Read aloud, Reply, and Steps & details.
