@@ -200,19 +200,6 @@ jobs:
           free -h
           df -h / /mnt
 
-      # Dependencies from release-cache.yml's master build (a tag's own cache
-      # would never be read again, so nothing is saved here). Its paths must
-      # match release-cache.yml's or the restore misses.
-      - name: Restore release dependency cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: release-${{ matrix.platform.name }}
-          cache-directories: ""
-          save-if: false
-          workspaces: |
-            . -> target
-            clients/app -> clients/app/target
-
       # Only the shipped binary: the dev tools (db_probe, node_simulator,
       # k10_provision) would each get their own thin-LTO link competing for
       # the runner's cores (163 s -> 88 s for a rebuild on a 14-core Mac).
@@ -328,24 +315,13 @@ jobs:
         run: |
           "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      # Dependencies from release-cache.yml's master build (a tag's own cache
-      # would never be read again, so nothing is saved here), vcpkg's OpenSSL
-      # with them. Its paths must match release-cache.yml's or the restore
-      # misses.
-      - name: Restore release dependency cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: release-windows-x86_64
-          cache-directories: C:\vcpkg\installed\x64-windows-static-md
-          save-if: false
-          workspaces: |
-            . -> target
-            clients/app -> clients/app/target
-
+      # No build cache: a tag's own would never be read again, and a warm
+      # one saved from master (release-cache.yml, removed) was evicted
+      # before a release read it.
       - name: Install OpenSSL
         if: matrix.part == 'daemon'
         shell: pwsh
-        run: if (-not (Test-Path "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md\include\openssl\ssl.h")) { vcpkg install openssl:x64-windows-static-md }
+        run: vcpkg install openssl:x64-windows-static-md
 
       - name: Build daemon
         if: matrix.part == 'daemon'

@@ -375,12 +375,9 @@ jobs:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
-      - name: Cache cargo registry and dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          prefix-key: v1-package
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-
+      # No build cache: pull requests package with --no-verify (nothing to
+      # compile), so its 2.1 GB only sped up master's run, off the critical
+      # path, and pushed other jobs' caches out of the 10 GB budget.
       - name: Package and build every published crate
         run: |
           set -euo pipefail
@@ -1034,14 +1031,9 @@ jobs:
         with:
           packages: libdbus-1-dev pkg-config libssl-dev
 
-      # Registry plus compiled release dependencies, saved from master only.
-      - name: Cache cargo registry and dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          prefix-key: v1-release
-          key: ${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-
+      # No build cache: a release build's time is the workspace crates and
+      # the link (ARM took ~14.5 minutes with or without one), and its
+      # ~0.8 GB per OS pushed other jobs' caches out of the 10 GB budget.
       # ONNX Runtime's prebuilt library, shared with release.yml's builds.
       # Saved from master only, as the MSRV registry is.
       - name: Restore ONNX Runtime download
