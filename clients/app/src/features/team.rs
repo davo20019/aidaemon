@@ -130,7 +130,7 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .child(when(
                     move || running.with(|ids| ids.len() > 1),
                     move || {
-                        ui::btn("Stop all", Variant::Ghost, Size::Sm, move || {
+                        ui::btn("Stop all", Variant::Outline, Size::Sm, move || {
                             for id in untracked(|| running.get()) {
                                 store.stop_run(&id);
                             }
@@ -169,7 +169,7 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .child(when(
                     move || team.with(|t| t.as_ref().is_some_and(TeamView::is_team)),
                     move || {
-                        ui::btn("Open agents", Variant::Ghost, Size::Sm, move || {
+                        ui::nav_btn("Open agents", Glyph::Chevron, move || {
                             if let Some(session) = store.selected() {
                                 store.open_agents(session);
                             }
@@ -260,7 +260,7 @@ pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View 
                     let peer = question.peer.clone();
                     row = row.child(ui::btn(
                         option.clone(),
-                        Variant::Secondary,
+                        Variant::Outline,
                         Size::Sm,
                         move || {
                             let Some(session) = store.selected() else {
@@ -711,7 +711,7 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
         .child(when(
             move || stoppable.get(),
             move || {
-                ui::btn("Stop", Variant::Ghost, Size::Sm, move || {
+                ui::btn("Stop", Variant::Outline, Size::Sm, move || {
                     if let Some(id) = untracked(|| run_id.get()) {
                         store.stop_run(&id);
                     }

@@ -606,7 +606,7 @@ fn sign_in_note(note: AgentSignInNote) -> View {
         .items_start()
         .gap_1()
         .child(faint(note.text))
-        .child(ui::btn("Learn more", Variant::Ghost, Size::Sm, move || {
+        .child(ui::nav_btn("Learn more", ui::Glyph::External, move || {
             drop(open_url(&link));
         }))
 }
@@ -707,7 +707,7 @@ fn agent_sign_in(store: Store, agent: &CodingAgent) -> View {
                             ui::btn("Save key", Variant::Primary, Size::Sm, save)
                                 .disabled(move || key.with(|k| k.trim().is_empty())),
                         )
-                        .child(ui::btn("Get a key", Variant::Ghost, Size::Sm, move || {
+                        .child(ui::nav_btn("Get a key", ui::Glyph::External, move || {
                             drop(open_url("https://aistudio.google.com/apikey"));
                         })),
                 )
@@ -1126,7 +1126,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                     "subq" => "https://console.subq.ai/",
                     _ => "https://console.typesafe.ai/",
                 };
-                keys = keys.child(ui::btn("Get a key", Variant::Ghost, Size::Sm, move || {
+                keys = keys.child(ui::nav_btn("Get a key", ui::Glyph::External, move || {
                     drop(open_url(url));
                 }));
                 more = more

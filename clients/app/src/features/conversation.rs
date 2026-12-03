@@ -453,7 +453,7 @@ pub(super) fn run_group(store: Store, session: String, key: String, headed: Memo
                         .child(when(
                             move || running.with(|ids| ids.len() > 1),
                             move || {
-                                ui::btn("Stop all", Variant::Ghost, Size::Sm, move || {
+                                ui::btn("Stop all", Variant::Outline, Size::Sm, move || {
                                     for id in untracked(|| running.get()) {
                                         store.stop_run(&id);
                                     }
@@ -773,7 +773,7 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
             move || stoppable.get(),
             move || {
                 let id = id.clone();
-                ui::btn("Stop", Variant::Ghost, Size::Sm, move || {
+                ui::btn("Stop", Variant::Outline, Size::Sm, move || {
                     store.stop_run(&id)
                 })
             },

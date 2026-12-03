@@ -337,9 +337,10 @@ fn exchange_nav(store: Store, thread: Memo<Vec<RunSummary>>, id: String) -> View
             let has_next = next.is_some();
             let mut controls = view().flex_row().items_center().gap_1();
             if let Some(last_id) = last {
-                controls = controls.child(ui::btn("Latest", Variant::Ghost, Size::Sm, move || {
-                    store.open_run(&last_id)
-                }));
+                controls =
+                    controls.child(ui::btn("Latest", Variant::Outline, Size::Sm, move || {
+                        store.open_run(&last_id)
+                    }));
             }
             controls = controls
                 .child(ui::icon_btn_disabled(
@@ -480,7 +481,7 @@ fn exchange_meta(store: Store, run: &RunSummary, index: usize, this: bool) -> Vi
         );
     if !this {
         let open_id = run.id.clone();
-        row = row.child(ui::btn("Open", Variant::Ghost, Size::Sm, move || {
+        row = row.child(ui::nav_btn("Open", Glyph::Chevron, move || {
             store.open_run(&open_id)
         }));
     }

@@ -1870,7 +1870,7 @@ fn provider_form(
         );
         if !option.key_url.is_empty() {
             let url = option.key_url.clone();
-            key_row = key_row.child(ui::btn("Get a key", Variant::Ghost, Size::Sm, move || {
+            key_row = key_row.child(ui::nav_btn("Get a key", ui::Glyph::External, move || {
                 crate::features::links::open_https(url.clone());
             }));
         }

@@ -148,6 +148,38 @@ pub fn btn(
         )
 }
 
+/// A borderless button that goes somewhere, its glyph after its words:
+/// [`Glyph::Chevron`] for another view in the app ("Open agents ›"),
+/// [`Glyph::External`] for a website. The glyph is what tells it from text
+/// where it stands alone (a ghost button alone reads as a label on touch).
+pub fn nav_btn(
+    label: impl Into<SharedString>,
+    glyph: Glyph,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let label = label.into();
+    let size = Size::Sm;
+    frame(Variant::Ghost, size, motion::PRESS_SCALE)
+        .px(px(size.pad_x()))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .accessibility_label(label.clone())
+        .on_press(on_press)
+        .child(
+            text(label)
+                .text_size(px(size.text()))
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .text_color(ink(Variant::Ghost)),
+        )
+        .child(
+            icon(glyph)
+                .text_color(colors::FAINT)
+                .accessibility_elements_hidden(true),
+        )
+}
+
 /// A button with a leading glyph.
 pub fn btn_icon(
     glyph: Glyph,
