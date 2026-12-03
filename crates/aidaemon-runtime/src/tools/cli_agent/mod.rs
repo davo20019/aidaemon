@@ -392,3 +392,23 @@ pub struct CliAgentTool {
     /// boot.
     draining: Arc<AtomicBool>,
 }
+
+/// What the owner is told of their message to team member `name`
+/// ([`aidaemon_coding_agents::peer::OwnerDelivery`]).
+pub(super) fn owner_delivery_reply(
+    name: &str,
+    delivery: &aidaemon_coding_agents::peer::OwnerDelivery,
+) -> String {
+    use aidaemon_coding_agents::peer::OwnerDelivery;
+    match delivery {
+        OwnerDelivery::Resumed { .. } => {
+            format!("{name} goes on with your message, with its team.")
+        }
+        OwnerDelivery::Held => format!(
+            "{name} is working: your message is on its team's board, and it goes on with it once this work ends."
+        ),
+        OwnerDelivery::OnBoard => {
+            format!("{name} has no session to go on in: your message is on its team's board.")
+        }
+    }
+}

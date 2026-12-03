@@ -627,6 +627,80 @@ impl CliAgentTool {
         let waits_for_folder =
             async_mode && (direct_agent || spec.owner_follow_up || fresh_session);
 
+        // The owner's follow-up to a member of one of this conversation's
+        // teams whose lead is no longer in memory (the daemon restarted):
+        // it goes through the team, as with a live lead, under the limits
+        // a lead run of this conversation would have now.
+        if spec.owner_follow_up
+            && let Some(continues) = spec.continues.as_ref()
+            && let Some(coord) = self.peer_coord.get()
+            && self.backend.kind() == aidaemon_tools::backend::BackendKind::Local
+        {
+            let agents: Vec<String> = self
+                .tool_names
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some((tree, peer)) = coord
+                .member_in_conversation(
+                    session_id,
+                    &agents,
+                    &[continues.run.as_str(), continues.thread.as_str()],
+                )
+                .await
+                && let Some(lead_root) = tree.peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)
+            {
+                let lead_agent = lead_root.agent.clone();
+                let lead_mode = self
+                    .tools
+                    .read()
+                    .ok()
+                    .and_then(|tools| tools.get(&lead_agent).map(|entry| self.entry_agent(entry)))
+                    .and_then(|agent| self.permissions().agent_mode(&lead_agent, &*agent))
+                    .or((!enforce_native_access)
+                        .then_some(aidaemon_coding_agents::PermissionMode::Checked));
+                // The lead's own folder, as it ran.
+                let lead_dir = lead_root.working_dir.clone();
+                let root_ctx = peers::PeerRootContext {
+                    lead_mode,
+                    session_id: session_id.to_string(),
+                    grant_session: grant_session.to_string(),
+                    working_dir: lead_dir.clone(),
+                    read_paths: lead_dir.iter().cloned().collect(),
+                    write_paths: lead_dir.iter().cloned().collect(),
+                    enforce_native_access,
+                    project: project.cloned(),
+                    detached_judge: detached_judge.clone(),
+                    spawn_family: spawn_family.clone(),
+                    status_tx: status_tx.clone(),
+                    may_send_files,
+                    owner_watches: direct_agent,
+                    turn: aidaemon_channels::turns::TurnOver::current(),
+                    lead_task: None,
+                };
+                let lead = coord.lead_of(&tree, root_ctx);
+                let name = self
+                    .tools
+                    .read()
+                    .ok()
+                    .and_then(|tools| {
+                        tools
+                            .get(tool_name)
+                            .map(|entry| self.entry_agent(entry).name().to_string())
+                    })
+                    .unwrap_or_else(|| tool_name.to_string());
+                match lead.owner_message(&peer, task_prompt).await {
+                    Ok(delivery) => {
+                        info!(%session_id, %peer, ?delivery, "The owner's message went to its team member after a restart");
+                        return Ok(super::owner_delivery_reply(&name, &delivery));
+                    }
+                    Err(why) => {
+                        warn!(%session_id, %peer, %why, "The owner's message could not go through its team; it goes on as a follow-up");
+                    }
+                }
+            }
+        }
+
         // When peer coordination is enabled on a local backend, mint a tree and
         // scoped MCP server endpoint for this root CLI run so it can delegate to
         // and coordinate with sibling CLIs (including in direct-agent mode).

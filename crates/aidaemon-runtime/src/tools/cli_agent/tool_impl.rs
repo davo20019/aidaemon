@@ -1551,16 +1551,10 @@ impl CliAgentTool {
         }
         let name = name.unwrap_or_else(|| "The agent".to_string());
         match coord.owner_to_member(&tree, &peer, prompt).await? {
-            Ok(aidaemon_coding_agents::peer::OwnerDelivery::Resumed { run_id }) => {
-                info!(run = %run_id, %peer, "The owner's message went on in its team member's session");
-                Some(format!("{name} goes on with your message, with its team."))
+            Ok(delivery) => {
+                info!(%peer, ?delivery, "The owner's message went to its team member");
+                Some(super::owner_delivery_reply(&name, &delivery))
             }
-            Ok(aidaemon_coding_agents::peer::OwnerDelivery::Held) => Some(format!(
-                "{name} is working: your message is on its team's board, and it goes on with it once this work ends."
-            )),
-            Ok(aidaemon_coding_agents::peer::OwnerDelivery::OnBoard) => Some(format!(
-                "{name} has no session to go on in: your message is on its team's board."
-            )),
             Err(why) => {
                 tracing::warn!(%why, "The owner's message could not go to its team member; it goes on as a follow-up");
                 None

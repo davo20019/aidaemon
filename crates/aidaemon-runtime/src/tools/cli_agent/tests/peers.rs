@@ -1633,3 +1633,104 @@ async fn an_overlap_is_seen_from_each_repositorys_top() {
     assert_eq!(overlaps.len(), 1, "{overlaps:?}");
     assert_eq!(overlaps[0].files, vec!["src/tokens.py".to_string()]);
 }
+
+/// After a restart, the owner's message to a member of a kept team finds
+/// it from the team's records and brings its lead back (no lead run needed),
+/// with the limits given now.
+#[tokio::test]
+async fn a_member_of_a_team_kept_across_a_restart_is_found_and_its_lead_brought_back() {
+    use aidaemon_coding_agents::peer::{PeerState, PeerUpdate, PeerWorkspaceMode};
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits("echo", vec![], PeerLimits::default())
+        .await
+        .unwrap();
+    let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    let root = || peer_mod::PeerRootContext {
+        lead_mode: Some(aidaemon_coding_agents::PermissionMode::Checked),
+        session_id: "app:synthetic-member".into(),
+        grant_session: "app:synthetic-member".into(),
+        working_dir: Some("/w/m".into()),
+        read_paths: vec!["/w/m".into()],
+        write_paths: Vec::new(),
+        enforce_native_access: false,
+        project: None,
+        detached_judge: None,
+        spawn_family: None,
+        status_tx: None,
+        may_send_files: false,
+        lead_task: None,
+        owner_watches: false,
+        turn: None,
+    };
+    let lead = peer_mod::ConversationLead {
+        session_id: "app:synthetic-member".into(),
+        agent: "bash-agent".into(),
+    };
+    let first = coord.start_root_tree(
+        "bash-agent",
+        "Lead",
+        root(),
+        &[],
+        Some(peer_mod::TreeContinuity {
+            lead: lead.clone(),
+            fresh: false,
+            run_id: "run-1".into(),
+        }),
+    );
+    let (member, _, _) = first
+        .tree
+        .reserve_child(
+            "peer-root",
+            "bash-agent",
+            "Fix it",
+            PeerWorkspaceMode::ReadOnly,
+        )
+        .unwrap();
+    let ended = |peer: &str, run: &str| PeerUpdate {
+        state: PeerState::Completed,
+        run_id: Some(run.into()),
+        working_dir: None,
+        branch: None,
+        output: None,
+        resumable: Some(peer != "peer-root"),
+    };
+    first
+        .tree
+        .update_peer(&member, ended(&member, "run-member"));
+    first
+        .tree
+        .update_peer("peer-root", ended("peer-root", "run-1"));
+    let binding = peer_mod::ActivePeerBinding {
+        tree: first.tree.clone(),
+        peer_id: "peer-root".into(),
+        permit_slots: first.permit_slots.clone(),
+        is_root: true,
+        launcher: Some(first.launcher.clone()),
+        branch: None,
+        rebind: None,
+        conversation: first.conversation.clone(),
+        coord: None,
+    };
+    binding.cleanup_children("run-1").await;
+    binding.save_conversation_tree().await;
+
+    coord.forget_conversation_trees();
+    let agents = vec!["bash-agent".to_string()];
+    assert!(
+        coord
+            .member_in_conversation("app:synthetic-member", &agents, &["run-1"])
+            .await
+            .is_none(),
+        "the lead is not a member"
+    );
+    let (tree, peer) = coord
+        .member_in_conversation("app:synthetic-member", &agents, &["run-member"])
+        .await
+        .expect("the member is found from the team's records");
+    assert_eq!(tree.id(), first.tree.id());
+    assert_eq!(peer, member);
+    let brought_back = coord.lead_of(&tree, root());
+    // Kept: the next message finds the same lead.
+    assert!(Arc::ptr_eq(&brought_back, &coord.lead_of(&tree, root())));
+}

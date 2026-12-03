@@ -440,6 +440,7 @@ impl PeerCoordinator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.leads.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// The lead's launcher and MCP handler on `tree`.
@@ -523,6 +524,71 @@ impl PeerCoordinator {
                 })
                 .map(|peer| (id.clone(), peer.peer_id))
         })
+    }
+
+    /// The member of one of `session_id`'s kept teams (read back from its
+    /// records when the daemon restarted since) whose latest run is one of
+    /// `runs`, led by one of `agents`: its tree and peer id.
+    pub(super) async fn member_in_conversation(
+        &self,
+        session_id: &str,
+        agents: &[String],
+        runs: &[&str],
+    ) -> Option<(Arc<PeerTree>, String)> {
+        for agent in agents {
+            let lead = ConversationLead {
+                session_id: session_id.to_string(),
+                agent: agent.clone(),
+            };
+            self.load_conversation_tree(&lead).await;
+            let Some(tree) = self
+                .conversation_trees
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&lead)
+                .cloned()
+            else {
+                continue;
+            };
+            let member = tree.peers().into_iter().find(|peer| {
+                peer.peer_id != aidaemon_coding_agents::peer::ROOT_PEER_ID
+                    && peer
+                        .run_id
+                        .as_deref()
+                        .is_some_and(|run| runs.contains(&run))
+            });
+            if let Some(member) = member {
+                return Some((tree, member.peer_id));
+            }
+        }
+        None
+    }
+
+    /// `tree`'s lead handler, kept in memory or brought back with
+    /// `root_ctx`: the limits a lead run of its conversation would have now
+    /// (read afresh from the owner's settings, never saved with the team, so
+    /// a mode lowered since holds).
+    pub(super) fn lead_of(
+        &self,
+        tree: &Arc<PeerTree>,
+        root_ctx: PeerRootContext,
+    ) -> Arc<PeerMcpHandler> {
+        if let Some((_, lead)) = self
+            .leads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tree.id())
+        {
+            return lead.clone();
+        }
+        info!(tree_id = %tree.id(), session_id = %root_ctx.session_id, "A team's lead is brought back for the owner's message to a member");
+        let _ = self.lead_on(tree, root_ctx);
+        self.leads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tree.id())
+            .map(|(_, lead)| lead.clone())
+            .expect("lead_on keeps the lead of a kept tree")
     }
 
     /// Member `peer_id` of tree `tree_id` ended: the owner's messages held
