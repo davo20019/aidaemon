@@ -125,40 +125,26 @@ jobs:
         if: steps.ci.outputs.green != 'true'
         run: cargo test --all-features
 
+  # The daemon and the app are separate Cargo workspaces, each a 15-30 minute
+  # release build: one job each, side by side, so a platform takes as long
+  # as its slower build rather than both in a row. `package` joins the two
+  # binaries into the downloads.
   build:
-    name: Build ${{ matrix.name }}
+    name: Build ${{ matrix.platform.name }} ${{ matrix.part }}
     needs: [quality-gate]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
+        part: [daemon, app]
+        platform:
           # 24.04 for GTK 4.14, which the app's desktop backend needs.
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-24.04
-            name: linux-x86_64
-            cross: false
-            app: true
-
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, name: linux-x86_64 }
           # Built natively on GitHub's ARM runner: cross-compiling fastembed's
           # ONNX Runtime did not work, and the app needs GTK 4.14.
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-            name: linux-aarch64
-            cross: false
-            app: true
-
-          - target: x86_64-apple-darwin
-            os: macos-15
-            name: macos-x86_64
-            cross: false
-            app: true
-
-          - target: aarch64-apple-darwin
-            os: macos-15
-            name: macos-aarch64
-            cross: false
-            app: true
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, name: linux-aarch64 }
+          - { target: x86_64-apple-darwin, os: macos-15, name: macos-x86_64 }
+          - { target: aarch64-apple-darwin, os: macos-15, name: macos-aarch64 }
 
     steps:
       - name: Checkout
@@ -169,6 +155,7 @@ jobs:
       # from pyke's CDN by every build; a truncated download failed the
       # v0.21.0 Linux build.
       - name: Cache ONNX Runtime download
+        if: matrix.part == 'daemon'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -182,15 +169,11 @@ jobs:
       - name: Install Rust
         run: |
           rustup toolchain install
-          rustup target add ${{ matrix.target }}
+          rustup target add ${{ matrix.platform.target }}
           rustc --version
 
-      - name: Install cross
-        if: matrix.cross
-        run: cargo install cross --git https://github.com/cross-rs/cross
-
       - name: Install Linux dependencies
-        if: runner.os == 'Linux' && !matrix.cross
+        if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
           # The app's desktop backend links GTK 4 (see the `app` job in ci.yml).
@@ -198,7 +181,7 @@ jobs:
 
       # Intel Macs: ONNX Runtime from a pinned static library (see the script).
       - name: ONNX Runtime (Intel Mac)
-        if: matrix.target == 'x86_64-apple-darwin'
+        if: matrix.platform.target == 'x86_64-apple-darwin' && matrix.part == 'daemon'
         run: scripts/onnxruntime-intel-mac.sh "$RUNNER_TEMP/onnxruntime" >> "$GITHUB_ENV"
 
       # The ARM runner was shut down mid-link of the v0.22.1 build (fat LTO
@@ -218,11 +201,13 @@ jobs:
           df -h / /mnt
 
       # Dependencies from release-cache.yml's master build (a tag's own cache
-      # would never be read again, so nothing is saved here).
+      # would never be read again, so nothing is saved here). Its paths must
+      # match release-cache.yml's or the restore misses.
       - name: Restore release dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: release-${{ matrix.name }}
+          shared-key: release-${{ matrix.platform.name }}
+          cache-directories: ""
           save-if: false
           workspaces: |
             . -> target
@@ -231,37 +216,63 @@ jobs:
       # Only the shipped binary: the dev tools (db_probe, node_simulator,
       # k10_provision) would each get their own thin-LTO link competing for
       # the runner's cores (163 s -> 88 s for a rebuild on a 14-core Mac).
-      - name: Build (native)
-        if: '!matrix.cross'
-        run: cargo build --release --target ${{ matrix.target }} --features "browser" --bin aidaemon
-
-      - name: Build (cross)
-        if: matrix.cross
-        run: cross build --release --target ${{ matrix.target }}
+      - name: Build daemon
+        if: matrix.part == 'daemon'
+        run: |
+          cargo build --release --target ${{ matrix.platform.target }} --features "browser" --bin aidaemon
+          mkdir -p out && cp target/${{ matrix.platform.target }}/release/aidaemon out/
 
       # The app (`aidaemon app` / `aidaemon tui` launch it from beside the
       # daemon). Its own Cargo workspace, so its target dir is clients/app/target.
       # The apps are the release: a failed build fails it.
       - name: Build app
-        if: matrix.app
-        run: cargo build --release --locked --target ${{ matrix.target }} --manifest-path clients/app/Cargo.toml
+        if: matrix.part == 'app'
+        run: |
+          cargo build --release --locked --target ${{ matrix.platform.target }} --manifest-path clients/app/Cargo.toml
+          mkdir -p out && cp clients/app/target/${{ matrix.platform.target }}/release/aidaemon-app out/
 
+      - name: Upload binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bin-${{ matrix.platform.name }}-${{ matrix.part }}
+          path: out/
+          retention-days: 1
+
+  package:
+    name: Package ${{ matrix.name }}
+    needs: [build]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x86_64 }
+          - { os: ubuntu-latest, name: linux-aarch64 }
+          - { os: macos-15, name: macos-x86_64 }
+          - { os: macos-15, name: macos-aarch64 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Download binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: bin-${{ matrix.name }}-*
+          path: bins
+          merge-multiple: true
+
+      # Artifacts do not keep the executable bit.
       - name: Package (Unix)
         run: |
           set -euo pipefail
-          stage="$(mktemp -d)"
-          cp target/${{ matrix.target }}/release/aidaemon "$stage/"
-          app_bin="clients/app/target/${{ matrix.target }}/release/aidaemon-app"
-          if [ "${{ matrix.app }}" = "true" ]; then
-            cp "$app_bin" "$stage/"
-          fi
-          tar -czvf aidaemon-${{ matrix.name }}.tar.gz -C "$stage" .
+          chmod +x bins/aidaemon bins/aidaemon-app
+          tar -czvf aidaemon-${{ matrix.name }}.tar.gz -C bins aidaemon aidaemon-app
           shasum -a 256 aidaemon-${{ matrix.name }}.tar.gz > aidaemon-${{ matrix.name }}.tar.gz.sha256
 
       # The download for people who do not use a terminal: AIDaemon.app with
       # the daemon inside, in a disk image, signed and notarized.
       - name: Signing (macOS)
-        if: runner.os == 'macOS' && matrix.app
+        if: runner.os == 'macOS'
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -271,24 +282,14 @@ jobs:
         run: scripts/ci-macos-signing.sh >> "$GITHUB_ENV"
 
       - name: Package disk image (macOS)
-        if: runner.os == 'macOS' && matrix.app
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          # The two release builds leave the runner's disk nearly full and
-          # hdiutil needs room for the image (the v0.22.1 Intel Mac image
-          # failed with "No space left on device"): keep the binaries, drop
-          # the build directories.
-          bins="$RUNNER_TEMP/release-bins"
-          mkdir -p "$bins"
-          cp target/${{ matrix.target }}/release/aidaemon "$bins/"
-          cp clients/app/target/${{ matrix.target }}/release/aidaemon-app "$bins/"
-          rm -rf target clients/app/target
-          df -h .
           # Bundle versions are numeric: an rc tag's suffix is dropped.
           version="${GITHUB_REF_NAME#v}"
           scripts/package-macos-dmg.sh \
-            "$bins/aidaemon" \
-            "$bins/aidaemon-app" \
+            bins/aidaemon \
+            bins/aidaemon-app \
             "${version%%-*}" "AIdaemon-${{ matrix.name }}.dmg"
           shasum -a 256 "AIdaemon-${{ matrix.name }}.dmg" > "AIdaemon-${{ matrix.name }}.dmg.sha256"
 
@@ -305,12 +306,16 @@ jobs:
   # The Windows download: aidaemon.exe and aidaemon-app.exe side by side in a
   # zip. The app finds the daemon beside it and "Run it here" installs it as
   # a logon task. Built like ci.yml's Windows jobs (vcpkg's static OpenSSL
-  # for SQLCipher).
+  # for SQLCipher), daemon and app side by side as above.
   build-windows:
-    name: Build windows-x86_64
+    name: Build windows-x86_64 ${{ matrix.part }}
     needs: [quality-gate]
     runs-on: windows-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [daemon, app]
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -318,46 +323,79 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install && rustc --version
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        id: openssl
-        with:
-          path: C:\vcpkg\installed\x64-windows-static-md
-          key: vcpkg-openssl-x64-windows-static-md-v1
-
-      - name: Install OpenSSL
-        if: steps.openssl.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: vcpkg install openssl:x64-windows-static-md
-
       - name: Point the build at OpenSSL
         shell: pwsh
         run: |
           "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       # Dependencies from release-cache.yml's master build (a tag's own cache
-      # would never be read again, so nothing is saved here).
+      # would never be read again, so nothing is saved here), vcpkg's OpenSSL
+      # with them. Its paths must match release-cache.yml's or the restore
+      # misses.
       - name: Restore release dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release-windows-x86_64
+          cache-directories: C:\vcpkg\installed\x64-windows-static-md
           save-if: false
           workspaces: |
             . -> target
             clients/app -> clients/app/target
 
+      - name: Install OpenSSL
+        if: matrix.part == 'daemon'
+        shell: pwsh
+        run: if (-not (Test-Path "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md\include\openssl\ssl.h")) { vcpkg install openssl:x64-windows-static-md }
+
       - name: Build daemon
-        run: cargo build --release --locked --features "browser" --bin aidaemon
+        if: matrix.part == 'daemon'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --features "browser" --bin aidaemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item target\release\aidaemon.exe out\
 
       - name: Build app
-        run: cargo build --release --locked --manifest-path clients/app/Cargo.toml
+        if: matrix.part == 'app'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --manifest-path clients/app/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item clients\app\target\release\aidaemon-app.exe out\
+
+      - name: Upload binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bin-windows-x86_64-${{ matrix.part }}
+          path: out/
+          retention-days: 1
+
+  package-windows:
+    name: Package windows-x86_64
+    needs: [build-windows]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Download binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: bin-windows-x86_64-*
+          path: bins
+          merge-multiple: true
 
       - name: Package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\aidaemon-windows"
-          Copy-Item target\release\aidaemon.exe $stage
-          Copy-Item clients\app\target\release\aidaemon-app.exe $stage
+          Copy-Item bins\aidaemon.exe $stage
+          Copy-Item bins\aidaemon-app.exe $stage
           Copy-Item LICENSE $stage
           Compress-Archive -Path "$stage\*" -DestinationPath aidaemon-windows-x86_64.zip
           $hash = (Get-FileHash aidaemon-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
@@ -439,7 +477,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: [build, build-windows, web-app]
+    needs: [package, package-windows, web-app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -447,9 +485,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Download all artifacts
+      # The downloads only: not the per-part binaries (bin-*) nor the
+      # Android build, which may finish first.
+      - name: Download the downloads
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: aidaemon-*
           path: artifacts
           merge-multiple: true
 
@@ -491,16 +532,15 @@ jobs:
             artifacts/*.sha256
             artifacts/*.sig
 
-  # The phone apps run after the release so a store-side failure never holds
-  # the downloads back. Each one is skipped (green, no package) until its
-  # signing secrets are set: an APK signed with a throwaway debug key could
-  # never be updated in place.
+  # The Android app builds beside the desktop downloads (~1 hour from cold,
+  # so after them it doubled the release); only its publishing waits for the
+  # release, so a store-side failure never holds the downloads back. Skipped
+  # (green, no package) until its signing secrets are set: an APK signed with
+  # a throwaway debug key could never be updated in place.
   android-app:
     name: Android app
-    needs: [release]
+    needs: [quality-gate]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     env:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
     steps:
@@ -539,14 +579,46 @@ jobs:
         with:
           packages: libgtk-4-dev clang pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwayland-dev
 
-      - name: Package the app and publish it to Google Play
+      # No Play key here: android-publish uploads once the release exists.
+      - name: Package the app
         if: env.ANDROID_KEYSTORE_BASE64 != ''
         env:
           NSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           APP_VERSION: ${{ github.ref_name }}
         run: APP_VERSION="${APP_VERSION#v}" scripts/ci-android-package.sh
+
+      # Also where the App Bundle is kept: Play has it once
+      # PLAY_SERVICE_ACCOUNT_JSON is set; else upload it in Play Console.
+      # Not named aidaemon-*: the release job downloads only those.
+      - name: Keep the APK and App Bundle
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-app
+          path: |
+            aidaemon-android.apk
+            aidaemon-android.apk.sha256
+            aidaemon-android.aab
+
+  android-publish:
+    name: Publish Android app
+    needs: [release, android-app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - name: Checkout
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Download the app
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-app
 
       - name: Attach the APK to the release
         if: env.ANDROID_KEYSTORE_BASE64 != ''
@@ -554,13 +626,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" aidaemon-android.apk aidaemon-android.apk.sha256 --clobber
 
-      # Kept too: Play has it once PLAY_SERVICE_ACCOUNT_JSON is set; else upload it in Play Console.
-      - name: Keep the App Bundle
+      - name: Install nsh CLI
         if: env.ANDROID_KEYSTORE_BASE64 != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: aidaemon-android-aab
-          path: aidaemon-android.aab
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/nsh-linux-x86_64.tar.gz" -o nsh.tar.gz
+          echo "${NSH_LINUX_SHA256}  nsh.tar.gz" | sha256sum -c -
+          tar -xzf nsh.tar.gz -C "$HOME"
+          rm nsh.tar.gz
+          echo "$HOME/nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Publish it to Google Play
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: scripts/ci-android-publish.sh aidaemon-android.aab
 
   # Off until the app ships on iOS. To turn it back on, delete the `if: false`
   # line; it then still waits for the IOS_* signing secrets.

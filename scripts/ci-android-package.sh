@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the signed Android app (APK and App Bundle) in CI and, when a Google
 # Play service account key is given, upload the bundle to Play's internal
-# testing track. Used by release.yml (every tagged release) and
+# testing track (scripts/ci-android-publish.sh). Used by release.yml (every
+# tagged release, which builds without the key and publishes later) and
 # android-beta.yml (a run started by hand, from any branch).
 #
 # Needs (environment):
@@ -33,7 +34,7 @@ export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
 runtime="$("$root/scripts/ci-nsh-runtime.sh" arm64-v8a armeabi-v7a)"
 [ -z "$runtime" ] || export "${runtime?}"  # NSH_RUNTIME=<dir>
 keystore="$RUNNER_TEMP/release.jks"
-trap 'rm -f "$keystore" "$RUNNER_TEMP/play.json"' EXIT
+trap 'rm -f "$keystore"' EXIT
 echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
 args=(--keystore "$keystore" --key-alias "${ANDROID_KEY_ALIAS:-upload}"
       --app-version "$version" --build "$build")
@@ -45,10 +46,4 @@ cp .nsh/out/AIDaemon.aab "$root/aidaemon-android.aab"
 (cd "$root" && shasum -a 256 aidaemon-android.apk > aidaemon-android.apk.sha256)
 echo "Built $version ($build)"
 
-if [ -n "${PLAY_SERVICE_ACCOUNT_JSON:-}" ]; then
-  printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/play.json"
-  nsh publish android "$root/aidaemon-android.aab" --credentials "$RUNNER_TEMP/play.json"
-  echo "Published $version ($build) to Google Play internal testing"
-else
-  echo "No PLAY_SERVICE_ACCOUNT_JSON: not published to Google Play"
-fi
+"$root/scripts/ci-android-publish.sh" "$root/aidaemon-android.aab"
