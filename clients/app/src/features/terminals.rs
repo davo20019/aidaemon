@@ -47,14 +47,23 @@ fn terminal_name(store: Store, info: &ShellInfo) -> String {
 
 // ----- The drawer's section --------------------------------------------
 
-/// The drawer's Terminals: running ones, and ended ones until removed.
-/// Hidden while there are none; "+" opens the new screen on Terminal.
+/// The drawer's Terminals: the owner's terminals (running ones, and ended
+/// ones until removed), then the conversations' running shells, which hold
+/// a shell on the daemon's computer just the same. Hidden while there are
+/// none; "+" opens the new screen on Terminal.
 pub fn sidebar_section(store: Store) -> View {
     let ids = computed(move || {
         store
             .terminals()
             .into_iter()
             .map(|t| t.id)
+            .collect::<Vec<_>>()
+    });
+    let chats = computed(move || {
+        store
+            .conversation_shells()
+            .into_iter()
+            .map(|s| s.session_id)
             .collect::<Vec<_>>()
     });
     // Their programs' names come with the launcher's options: ask once
@@ -67,7 +76,7 @@ pub fn sidebar_section(store: Store) -> View {
         }
     });
     view().gap(px(1.0)).child(when(
-        move || !ids.with(Vec::is_empty),
+        move || !ids.with(Vec::is_empty) || !chats.with(Vec::is_empty),
         move || {
             view()
                 .gap(px(1.0))
@@ -90,114 +99,205 @@ pub fn sidebar_section(store: Store) -> View {
                     |id: &String| id.clone(),
                     move |id, _| terminal_row(store, id.get_untracked()),
                 ))
+                .child(each(
+                    chats,
+                    |id: &String| id.clone(),
+                    move |id, _| conversation_shell_row(store, id.get_untracked()),
+                ))
         },
     ))
 }
 
 fn terminal_row(store: Store, id: String) -> View {
-    let (lit, open, read, gone) = (id.clone(), id.clone(), id.clone(), id);
+    let (lit, open, read, cross, menu) = (id.clone(), id.clone(), id.clone(), id.clone(), id);
     let info = computed(move || store.terminal(&read));
-    let row = ui::sidebar_row(
-        move || {
+    shell_row(ShellRow {
+        info,
+        name: Rc::new(move |info| terminal_name(store, info)),
+        kind: "Terminal",
+        end_label: "End this terminal",
+        lit: Rc::new(move || {
             store.page() == Page::Terminal
                 && store.terminal_shown().as_deref() == Some(lit.as_str())
-        },
-        move || {
+        }),
+        open: Rc::new(move || {
             let open = open.clone();
             store.leave_drawer(move || store.open_terminal(&open))
-        },
-    )
-    .min_h(px(ui::fit::compact_row()))
-    .accessibility_label(move || {
-        info.with(|info| {
-            info.as_ref().map(|info| {
-                let state = if info.exit_code.is_some() {
-                    ", ended"
-                } else {
-                    ""
-                };
-                SharedString::from(format!(
-                    "Terminal: {}, {}{state}",
-                    terminal_name(store, info),
-                    info.folder
-                ))
+        }),
+        end: Rc::new(move || ask_end_terminal(store, &cross)),
+        menu_end: Rc::new(move || ask_end_terminal(store, &menu)),
+    })
+}
+
+/// A conversation's running shell: named by its conversation, opened in
+/// that conversation's Terminal pane, ended like a terminal.
+fn conversation_shell_row(store: Store, session: String) -> View {
+    let (lit, open, read, cross, menu) = (
+        session.clone(),
+        session.clone(),
+        session.clone(),
+        session.clone(),
+        session,
+    );
+    let info = computed(move || store.shell_of(&read).filter(|s| s.exit_code.is_none()));
+    shell_row(ShellRow {
+        info,
+        name: Rc::new(move |info| conversation_shell_name(store, info)),
+        kind: "Conversation shell",
+        end_label: "End this conversation's shell",
+        lit: Rc::new(move || {
+            store.page() == Page::Conversation
+                && store.selected().as_deref() == Some(lit.as_str())
+                && store.inspector_tab().get() == crate::store::TERMINAL_TAB
+        }),
+        open: Rc::new(move || {
+            let open = open.clone();
+            store.leave_drawer(move || {
+                store.select(Some(open.clone()));
+                store.show_detail(crate::store::TERMINAL_TAB);
+            })
+        }),
+        end: Rc::new(move || ask_end_conversation_shell(store, &cross)),
+        menu_end: Rc::new(move || ask_end_conversation_shell(store, &menu)),
+    })
+}
+
+/// A conversation's shell in a list: its conversation's title.
+fn conversation_shell_name(store: Store, info: &ShellInfo) -> String {
+    let title = store.title(&info.session_id);
+    if title.is_empty() {
+        "Conversation shell".to_owned()
+    } else {
+        title
+    }
+}
+
+/// What a row in the drawer's Terminals shows and does.
+struct ShellRow {
+    info: Memo<Option<ShellInfo>>,
+    name: Rc<dyn Fn(&ShellInfo) -> String>,
+    /// What it is, for the screen reader.
+    kind: &'static str,
+    end_label: &'static str,
+    lit: Rc<dyn Fn() -> bool>,
+    open: Rc<dyn Fn()>,
+    end: Rc<dyn Fn()>,
+    menu_end: Rc<dyn Fn()>,
+}
+
+fn shell_row(row: ShellRow) -> View {
+    let ShellRow {
+        info,
+        name,
+        kind,
+        end_label,
+        lit,
+        open,
+        end,
+        menu_end,
+    } = row;
+    let (label_name, text_name, about_name) = (name.clone(), name.clone(), name);
+    let line = ui::sidebar_row(move || lit(), move || open())
+        .min_h(px(ui::fit::compact_row()))
+        .accessibility_label(move || {
+            info.with(|info| {
+                info.as_ref().map(|info| {
+                    let state = if info.exit_code.is_some() {
+                        ", ended"
+                    } else {
+                        ""
+                    };
+                    SharedString::from(format!(
+                        "{kind}: {}, {}{state}",
+                        label_name(info),
+                        info.folder
+                    ))
+                })
             })
         })
-    })
-    .child(
-        ui::icon(Glyph::Command)
-            .text_color(colors::MUTED)
-            .accessibility_elements_hidden(true),
-    )
-    .child(
-        view()
-            .flex_1()
-            .min_w(px(0.0))
-            .child(
-                text(move || {
-                    info.with(|i| {
-                        i.as_ref()
-                            .map(|i| terminal_name(store, i))
-                            .unwrap_or_default()
+        .child(
+            ui::icon(Glyph::Command)
+                .text_color(colors::MUTED)
+                .accessibility_elements_hidden(true),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    text(move || {
+                        info.with(|i| i.as_ref().map(|i| text_name(i)).unwrap_or_default())
                     })
-                })
-                .number_of_lines(1)
-                .text_size(px(ui::fit::body()))
-                .text_color(move || {
-                    if info.with(|i| i.as_ref().is_some_and(|i| i.exit_code.is_some())) {
-                        colors::MUTED
-                    } else {
-                        colors::TEXT
-                    }
-                }),
-            )
-            .child(
-                text(move || {
-                    info.with(|i| {
-                        i.as_ref()
-                            .map(|i| super::sidebar::short_path(&i.folder))
-                            .unwrap_or_default()
+                    .number_of_lines(1)
+                    .text_size(px(ui::fit::body()))
+                    .text_color(move || {
+                        if info.with(|i| i.as_ref().is_some_and(|i| i.exit_code.is_some())) {
+                            colors::MUTED
+                        } else {
+                            colors::TEXT
+                        }
+                    }),
+                )
+                .child(
+                    text(move || {
+                        info.with(|i| {
+                            i.as_ref()
+                                .map(|i| super::sidebar::short_path(&i.folder))
+                                .unwrap_or_default()
+                        })
                     })
-                })
-                .number_of_lines(1)
-                .font_family(ui::theme::MONO)
-                .text_size(px(ui::fit::meta()))
-                .text_color(colors::FAINT),
-            ),
-    )
-    .child(when(
-        move || info.with(|i| i.as_ref().is_some_and(|i| i.exit_code.is_some())),
-        || {
-            text("ended")
-                .text_size(px(ui::fit::meta()))
-                .text_color(colors::FAINT)
-        },
-    ));
+                    .number_of_lines(1)
+                    .font_family(ui::theme::MONO)
+                    .text_size(px(ui::fit::meta()))
+                    .text_color(colors::FAINT),
+                ),
+        )
+        .child(when(
+            move || info.with(|i| i.as_ref().is_some_and(|i| i.exit_code.is_some())),
+            || {
+                text("ended")
+                    .text_size(px(ui::fit::meta()))
+                    .text_color(colors::FAINT)
+            },
+        ));
     // A long press (a right click) ends it from the list: running ones
     // stop, ended ones go. On a phone an × beside it does too.
-    let (cross, menu) = (gone.clone(), gone);
-    let row = row.child(when(ui::touch, move || {
-        let cross = cross.clone();
-        ui::icon_btn(Glyph::Close, "End this terminal", Size::Sm, move || {
-            ask_end_terminal(store, &cross)
-        })
+    let line = line.child(when(ui::touch, move || {
+        let end = end.clone();
+        ui::icon_btn(Glyph::Close, end_label, Size::Sm, move || end())
     }));
     let about = signal(false);
-    let actions = vec![ui::MenuAction::new("End", move || {
-        ask_end_terminal(store, &menu)
-    })];
+    let actions = vec![ui::MenuAction::new("End", move || menu_end())];
     ui::with_menu_about(
         move || {
             info.with(|i| {
                 i.as_ref()
-                    .map(|i| format!("{} in {}", terminal_name(store, i), i.folder))
+                    .map(|i| format!("{} in {}", about_name(i), i.folder))
                     .unwrap_or_default()
             })
         },
         about,
-        row.style_when(move || about.get(), ui::menu_target),
+        line.style_when(move || about.get(), ui::menu_target),
         actions,
     )
+}
+
+/// Ends conversation `session`'s shell, asking first (what it runs stops).
+fn ask_end_conversation_shell(store: Store, session: &str) {
+    let Some(info) = untracked(|| store.shell_of(session)) else {
+        return;
+    };
+    let session = session.to_owned();
+    let name = conversation_shell_name(store, &info);
+    ui::confirm(
+        "End this shell?".to_owned(),
+        format!(
+            "It stops the shell of {name} in {} and what it is running.",
+            super::sidebar::short_path(&info.folder)
+        ),
+        "End",
+        move || store.close_shell(&session),
+    );
 }
 
 /// Ends terminal `id`, asking first while it runs (what it runs stops).

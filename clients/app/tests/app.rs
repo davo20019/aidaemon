@@ -3352,3 +3352,43 @@ fn a_new_code_conversation_with_no_model_starts_on_the_first_agent() -> Result<(
     feed([frame(MODEL_CONNECTED)]);
     Ok(())
 }
+
+/// A conversation's running shell holds a shell on the daemon's computer
+/// like a terminal does, so the drawer's Terminals lists it (by its
+/// conversation) and ends it from there.
+#[test]
+fn conversation_shells_show_under_terminals() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(NO_MODEL_WELCOME),
+        frame(MODEL_CONNECTED),
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-shell","channel":"app","title":"Tidy the synthetic notes","writable":true}]}}"#,
+        ),
+        frame(
+            r#"{"type":"event","at_ms":1,"session_id":"app:synthetic-shell","event":{"type":"shell_updated","shell":{"id":"sh_synthetic","session_id":"app:synthetic-shell","folder":"/home/synthetic/notes","cols":80,"rows":24,"started_at_ms":1}}}"#,
+        ),
+    ]);
+    app.wait_for("Terminals")?;
+    app.wait_for("/home/synthetic/notes")?;
+    let before = sent("close_shell");
+    // At a computer its menu ends it (on a phone an × beside it does).
+    open_menu(&mut app, "/home/synthetic/notes", "End")?;
+    app.answer_dialogs_myself();
+    app.press("End")?;
+    let asked = app.pending_dialog().and_then(|d| d.title.clone());
+    assert_eq!(asked.as_deref(), Some("End this shell?"));
+    app.answer_dialog(nsh_testing::DialogAnswer::Press("End".into()))?;
+    wait_sent_new("close_shell", before)?;
+    feed([frame(
+        r#"{"type":"event","at_ms":2,"session_id":"app:synthetic-shell","event":{"type":"shell_closed","shell_id":"sh_synthetic","session_id":"app:synthetic-shell"}}"#,
+    )]);
+    settle(&mut app)?;
+    if app.shows("/home/synthetic/notes") {
+        return Err("an ended conversation shell stays listed".into());
+    }
+    Ok(())
+}

@@ -184,6 +184,20 @@ impl Store {
         self.read(|c| c.state.shells.get(session_id).cloned())
     }
 
+    /// The conversations' running shells, the newest first (tracked).
+    pub fn conversation_shells(&self) -> Vec<ShellInfo> {
+        let mut all: Vec<ShellInfo> = self.read(|c| {
+            c.state
+                .shells
+                .values()
+                .filter(|s| s.exit_code.is_none())
+                .cloned()
+                .collect()
+        });
+        all.sort_by_key(|s| std::cmp::Reverse(s.started_at_ms));
+        all
+    }
+
     /// Why conversation `session_id`'s shell could not open (tracked).
     pub fn shell_error(&self, session_id: &str) -> Option<String> {
         self.read(|c| c.shell_errors.get(session_id).cloned())

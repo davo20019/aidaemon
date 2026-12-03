@@ -146,6 +146,7 @@ pub fn Offline() -> impl IntoElement {
             "restore_memory",
             "forget_memory",
             "model_setup",
+            "close_shell",
         ] {
             if let Some(id) = store.queued_id(kind)
                 && let Ok(mut sent) = SENT.lock()
