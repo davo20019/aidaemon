@@ -59,10 +59,10 @@ fn effort_of(value: &str) -> Effort {
 
 fn effort_title(effort: Effort) -> &'static str {
     match effort {
-        Effort::Low => "Low effort",
-        Effort::Medium => "Medium effort",
-        Effort::High => "High effort",
-        _ => "Auto effort",
+        Effort::Low => "Low",
+        Effort::Medium => "Medium",
+        Effort::High => "High",
+        _ => "Auto",
     }
 }
 
@@ -185,7 +185,7 @@ pub fn model_picker(store: Store, session: Option<String>) -> View {
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .max_w(px(240.0))
-                .text_size(px(ui::type_scale::XS))
+                .text_size(px(ui::fit::meta()))
                 .text_color(ui::colors::MUTED),
         )
         .child(
@@ -311,19 +311,19 @@ fn recipient_choices(
             .filter(|p| p.can_address())
         {
             let state = if p.waiting {
-                "needs approval".to_owned()
+                "Needs approval".to_owned()
             } else if p.working() {
                 if !p.latest.step.is_empty() {
-                    format!("working · {}", p.latest.step)
+                    format!("Working · {}", p.latest.step)
                 } else {
-                    "working".to_owned()
+                    "Working".to_owned()
                 }
             } else {
                 match p.latest.phase {
-                    RunPhase::Failed => "idle · last run failed".to_owned(),
-                    RunPhase::Stopped => "idle · stopped".to_owned(),
-                    _ if p.runs > 1 => format!("idle · {} runs", p.runs),
-                    _ => "idle".to_owned(),
+                    RunPhase::Failed => "Idle · last run failed".to_owned(),
+                    RunPhase::Stopped => "Idle · stopped".to_owned(),
+                    _ if p.runs > 1 => format!("Idle · {} runs", p.runs),
+                    _ => "Idle".to_owned(),
                 }
             };
             let checked =
@@ -358,7 +358,7 @@ fn recipient_choices(
             .detail(if untracked(|| store.model_connected()) {
                 "Plans and works with its own model"
             } else {
-                "needs a model"
+                "Needs a model"
             })
             .group("Assistant")
             .checked(target == ComposerTarget::Aidaemon),

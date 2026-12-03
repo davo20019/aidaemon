@@ -9,7 +9,7 @@ use aidaemon_client_protocol::MemoryItem;
 use nsh_core::prelude::*;
 
 use crate::store::{MemoryRead, Store, now_ms};
-use crate::ui::{self, Size, Tone, Variant, colors, section_label, size, time};
+use crate::ui::{self, Tone, colors, section_label, size};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MemoryTab {
@@ -47,12 +47,10 @@ pub fn page(store: Store) -> View {
                         .py_4()
                         .gap_3()
                         .child(
-                            text(
-                                "What your assistant remembers about you and uses in its answers. \
+                            ui::note(
+                                "What your agent remembers about you and uses in its answers. \
                                  Edit, archive, or forget anything that is wrong or should not stay.",
-                            )
-                            .text_size(px(ui::fit::small()))
-                            .text_color(colors::MUTED),
+                            ),
                         )
                         .child(ui::segmented(
                             "Memory view",
@@ -131,11 +129,10 @@ fn body(
     edit_draft: Signal<String>,
 ) -> View {
     match read {
-        MemoryRead::NotYet | MemoryRead::Loading => view().child(ui::working("Reading memories…")),
-        MemoryRead::Failed(reason) => view().child(ui::banner(reason, Tone::Danger).child(
-            ui::btn("Try again", Variant::Secondary, Size::Sm, move || {
-                store.refresh_memories()
-            }),
+        MemoryRead::NotYet | MemoryRead::Loading => view().child(ui::loading("Reading memories")),
+        MemoryRead::Failed(reason) => view().child(ui::failed(
+            reason,
+            Some(Box::new(move || store.refresh_memories())),
         )),
         MemoryRead::Ready(state) => render_ready(
             store, state, can_manage, query, tab, editing, editing_id, edit_draft,
@@ -157,7 +154,7 @@ fn render_ready(
     if state.items.is_empty() && state.archived.is_empty() {
         return view().child(ui::empty(
             "Nothing remembered yet",
-            "As you talk, the assistant keeps facts and preferences here.",
+            "As you talk, the agent keeps facts and preferences here.",
         ));
     }
 
@@ -238,10 +235,7 @@ fn render_ready(
         },
     };
 
-    let count = text(summary_text)
-        .px_1()
-        .text_size(px(ui::fit::meta()))
-        .text_color(colors::FAINT);
+    let count = ui::meta(summary_text).px_1();
 
     // Grouped by case-normalized category, each group where its newest memory
     // falls (the list arrives newest first), rows newest first.
@@ -307,7 +301,7 @@ fn source_words(source: &str) -> Option<String> {
             "consolidation" => "from past conversations",
             "progressive" => "picked up while talking",
             "inferred" | "derived" => "inferred",
-            "agent" => "saved by the assistant",
+            "agent" => "saved by the agent",
             "task_learning" => "learned from a task",
             "legacy" => "saved earlier",
             other => return Some(other.replace('_', " ")),
@@ -339,8 +333,16 @@ fn memory_row(
     let id = item.id.clone();
     let forgotten = format!("Your agent stops remembering: {}", item.value);
     let label = readable_key(&item.key);
+    let forget_title = format!(
+        "Forget “{}”?",
+        if label.is_empty() {
+            "this memory"
+        } else {
+            &label
+        }
+    );
     let meta = {
-        let mut parts = vec![time::ago(item.updated_ms, now_ms())];
+        let mut parts = vec![ui::time::ago_words(item.updated_ms, now_ms())];
         if let Some(source) = source_words(&item.source) {
             parts.push(source);
         }
@@ -348,7 +350,6 @@ fn memory_row(
     };
 
     let mut title_row = view()
-        .flex_1()
         .min_w(px(0.0))
         .flex_row()
         .flex_wrap()
@@ -376,10 +377,8 @@ fn memory_row(
         if can_manage {
             let restore_id = id.clone();
             actions = actions.child(
-                ui::btn("Restore", Variant::Secondary, Size::Sm, move || {
-                    store.restore_memory(&restore_id)
-                })
-                .accessibility_label(format!("Restore: {}", item.value)),
+                ui::row_action("Restore", move || store.restore_memory(&restore_id))
+                    .accessibility_label(format!("Restore: {}", item.value)),
             );
         }
     } else {
@@ -387,7 +386,7 @@ fn memory_row(
             let start_id = id.clone();
             let current_value = item.value.clone();
             actions = actions.child(
-                ui::btn("Edit", Variant::Ghost, Size::Sm, move || {
+                ui::row_action("Edit", move || {
                     edit_draft.set(current_value.clone());
                     editing_id.set(Some(start_id.clone()));
                 })
@@ -397,33 +396,38 @@ fn memory_row(
         if can_manage && item.kind.as_deref() != Some("canonical") && !is_editing {
             let archive_id = id.clone();
             actions = actions.child(
-                ui::btn("Archive", Variant::Ghost, Size::Sm, move || {
-                    store.archive_memory(&archive_id)
-                })
-                .accessibility_label(format!("Archive: {}", item.value)),
+                ui::row_action("Archive", move || store.archive_memory(&archive_id))
+                    .accessibility_label(format!("Archive: {}", item.value)),
             );
         }
     }
     if !is_editing {
         let forget_id = id.clone();
         actions = actions.child(
-            ui::btn("Forget", Variant::Ghost, Size::Sm, move || {
-                let forget_id = forget_id.clone();
-                ui::confirm("Forget this?", forgotten.clone(), "Forget", move || {
-                    store.forget_memory(&forget_id)
-                })
-            })
+            ui::destructive(
+                "Forget",
+                move || forget_title.clone(),
+                move || forgotten.clone(),
+                "Forget",
+                move || store.forget_memory(&forget_id),
+            )
             .accessibility_label(format!("Forget: {}", item.value)),
         );
     }
 
-    let top = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(title_row)
-        .child(actions);
+    // On a phone three text actions would squeeze the title to nothing:
+    // they go under it.
+    let top = if ui::touch() {
+        view().gap_1().child(title_row).child(actions)
+    } else {
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(title_row.flex_1())
+            .child(actions)
+    };
 
     let mut body_col = view().pr_2().gap(px(3.0));
     if is_editing {
@@ -451,7 +455,7 @@ fn memory_row(
                         let empty = edit_draft.get().trim().is_empty();
                         let save_id = save_id.clone();
                         Some(
-                            ui::btn("Save", Variant::Primary, Size::Sm, move || {
+                            ui::submit("Save", move || {
                                 let next = edit_draft.get().trim().to_owned();
                                 if !next.is_empty() {
                                     store.edit_memory(&save_id, &next);
@@ -461,7 +465,7 @@ fn memory_row(
                             .disabled(empty),
                         )
                     }))
-                    .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
+                    .child(ui::row_action("Cancel", move || {
                         editing_id.set(None);
                     })),
             );
@@ -475,31 +479,17 @@ fn memory_row(
     }
 
     if let Some(hint) = overlap_hint {
-        body_col = body_col.child(
-            text(hint)
-                .number_of_lines(2)
-                .text_size(px(ui::fit::meta()))
-                .text_color(colors::MUTED),
-        );
+        body_col = body_col.child(ui::meta(hint).number_of_lines(2).text_color(colors::MUTED));
     }
 
     if let Some(excerpt) = item.excerpt.as_deref()
         && !excerpt.eq_ignore_ascii_case(item.value.trim())
     {
-        body_col = body_col.child(
-            text(format!("“{}”", preview_text(excerpt, 140)))
-                .number_of_lines(2)
-                .text_size(px(ui::fit::meta()))
-                .text_color(colors::FAINT),
-        );
+        body_col = body_col
+            .child(ui::meta(format!("“{}”", preview_text(excerpt, 140))).number_of_lines(2));
     }
 
-    body_col = body_col.child(
-        text(meta)
-            .number_of_lines(1)
-            .text_size(px(ui::fit::meta()))
-            .text_color(colors::FAINT),
-    );
+    body_col = body_col.child(ui::meta(meta).number_of_lines(1));
 
     view().pl_3().pr_1().pb_2().child(top).child(body_col)
 }

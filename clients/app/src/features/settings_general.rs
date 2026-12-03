@@ -14,7 +14,7 @@ use aidaemon_client_protocol::{
 use nsh_core::prelude::*;
 
 use crate::store::Store;
-use crate::ui::{self, Size, Tone, Variant, colors, section_label, type_scale};
+use crate::ui::{self, Tone, colors, section_label};
 
 fn muted(words: impl Into<SharedString>) -> Text {
     text(words.into())
@@ -23,10 +23,13 @@ fn muted(words: impl Into<SharedString>) -> Text {
 }
 
 fn faint(words: impl Into<SharedString>) -> Text {
-    text(words.into())
-        .text_size(px(type_scale::XS))
-        .text_color(colors::FAINT)
+    ui::meta(words.into())
 }
+
+/// Where each key for a coding agent or decision backend is made.
+const GEMINI_KEY_URL: &str = "https://aistudio.google.com/apikey";
+const SUBQ_KEY_URL: &str = "https://console.subq.ai/";
+const TYPESAFE_KEY_URL: &str = "https://console.typesafe.ai/";
 
 /// The setting at `key`, as the daemon sent it.
 fn find<'a>(settings: &'a Settings, key: &str) -> Option<&'a Setting> {
@@ -364,14 +367,9 @@ fn coding_agents(store: Store, agents: &[CodingAgent], level: Option<PermissionL
         .justify_between()
         .gap_2()
         .child(section_label("Coding agent permissions"))
-        .child(ui::btn(
-            "Check again",
-            Variant::Ghost,
-            Size::Sm,
-            move || {
-                store.check_agents();
-            },
-        ));
+        .child(ui::action("Check again", move || {
+            store.check_agents();
+        }));
     view().gap_2().child(head).child(key).child(list)
 }
 
@@ -558,7 +556,7 @@ pub fn agent_models(store: Store, agents: &[CodingAgent]) -> View {
 /// each, as it said when Settings was opened.
 fn agent_usage(windows: &[AgentUsageWindow]) -> View {
     let now = crate::store::now_ms();
-    let mut list = view().gap_1().child(muted("Usage left"));
+    let mut list = view().gap_1().child(ui::caption("Usage left"));
     for window in windows {
         list = list.child(faint(usage_line(window, now)));
     }
@@ -601,14 +599,11 @@ fn sign_in_choice(way: AgentSignIn) -> Option<(&'static str, &'static str)> {
 /// A word about an agent's own sign-in, with where to read more. Stacked:
 /// a row would keep the note on one line, wider than a phone.
 fn sign_in_note(note: AgentSignInNote) -> View {
-    let link = note.link.clone();
     view()
         .items_start()
         .gap_1()
         .child(faint(note.text))
-        .child(ui::nav_btn("Learn more", ui::Glyph::External, move || {
-            drop(open_url(&link));
-        }))
+        .child(ui::web_link("Learn more", note.link))
 }
 
 /// How an agent that can be given a key signs in: its own sign-in, with
@@ -704,18 +699,16 @@ fn agent_sign_in(store: Store, agent: &CodingAgent) -> View {
                         .items_center()
                         .gap_2()
                         .child(
-                            ui::btn("Save key", Variant::Primary, Size::Sm, save)
+                            ui::submit("Save key", save)
                                 .disabled(move || key.with(|k| k.trim().is_empty())),
                         )
-                        .child(ui::nav_btn("Get a key", ui::Glyph::External, move || {
-                            drop(open_url("https://aistudio.google.com/apikey"));
-                        })),
+                        .child(ui::web_link("Get a key", GEMINI_KEY_URL)),
                 )
         }))
     });
     view()
         .gap_1()
-        .child(faint("Sign-in"))
+        .child(ui::caption("Sign-in"))
         .child(view().flex_row().child(picker))
         .child(details)
 }
@@ -744,6 +737,7 @@ fn agent_model(store: Store, agent: &CodingAgent, available: bool) -> View {
     let picker = if agent.models.is_empty() {
         // It lists none: any id it knows, typed; empty is its own.
         let typed = signal(agent.model.clone().unwrap_or_default());
+        let saved = agent.model.clone().unwrap_or_default();
         let save = {
             let name = name.clone();
             move || store.set_agent_model(name.clone(), Some(typed.get_untracked()))
@@ -759,7 +753,11 @@ fn agent_model(store: Store, agent: &CodingAgent, available: bool) -> View {
                     .flex_1()
                     .max_w(px(if ui::touch() { f32::MAX } else { 360.0 })),
             )
-            .child(ui::btn("Save", Variant::Outline, Size::Sm, save).disabled(!available))
+            // Save shows once there is a change.
+            .child(when(
+                move || typed.with(|t| t.trim() != saved.trim()),
+                move || ui::submit("Save", save.clone()).disabled(!available),
+            ))
     } else {
         let mut items = vec![(OWN_MODEL.to_owned(), own.clone())];
         items.extend(
@@ -792,7 +790,7 @@ fn agent_model(store: Store, agent: &CodingAgent, available: bool) -> View {
             .max_w(px(if ui::touch() { f32::MAX } else { 360.0 })),
         )
     };
-    let mut part = view().gap_1().child(faint("Model")).child(picker);
+    let mut part = view().gap_1().child(ui::caption("Model")).child(picker);
     if agent.models.is_empty() {
         part = part.child(faint(
             "It doesn't list its models: type an id it knows, or leave it empty for its own.",
@@ -893,7 +891,7 @@ fn row(store: Store, settings: &Settings, item: &Item) -> View {
             view().flex_row().child(
                 ui::choice(
                     item.title,
-                    "Choose",
+                    "Choose an option",
                     items,
                     move || Some(chosen.get()),
                     move |next: Option<String>| {
@@ -942,7 +940,7 @@ fn row(store: Store, settings: &Settings, item: &Item) -> View {
                     },
                     move || {
                         let saved = saved.clone();
-                        ui::btn("Save", Variant::Primary, Size::Sm, save).disabled(move || {
+                        ui::submit("Save", save).disabled(move || {
                             draft.with(|d| {
                                 d.trim() == saved.trim()
                                     || d.trim().is_empty()
@@ -1026,7 +1024,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
     let key_set = find(settings, "decisions.api_key").is_some_and(|s| s.secret_set);
     let mut section = view()
         .gap_2()
-        .child(section_label("Behind the scenes: decision model"))
+        .child(section_label("Decision model"))
         .child(muted(
             "A fast model that answers small yes-or-which questions with a confidence, so \
              the assistant routes and recalls without a full model call. It never answers \
@@ -1037,10 +1035,10 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
             .flex_row()
             .items_center()
             .gap_3()
-            .child(text("Backend").flex_1().text_size(px(ui::fit::body())))
+            .child(ui::caption("Backend").flex_1())
             .child(ui::choice(
                 "Decision backend",
-                "Choose",
+                "Choose a backend",
                 BACKENDS
                     .iter()
                     .map(|(v, t)| (v.to_string(), t.to_string()))
@@ -1070,7 +1068,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
             };
             let saved = model_now.clone();
             more = more
-                .child(faint(format!("Model (empty: {placeholder})")))
+                .child(ui::caption(format!("Model (empty: {placeholder})")))
                 .child(
                     view()
                         .flex_row()
@@ -1082,20 +1080,26 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                                 .flex_1()
                                 .min_w(px(0.0)),
                         )
-                        .child(
-                            ui::btn("Save", Variant::Secondary, Size::Sm, move || {
-                                let value = model.get_untracked();
-                                if value.trim().is_empty() {
-                                    store.change_settings(SettingsChange::Set {
-                                        key: "decisions.model".into(),
-                                        value: None,
-                                    });
-                                } else {
-                                    set(store, "decisions.model", quoted(&value));
-                                }
-                            })
-                            .disabled(move || model.with(|m| m.trim() == saved.trim())),
-                        ),
+                        // Save shows once there is a change.
+                        .child(when(
+                            {
+                                let saved = saved.clone();
+                                move || model.with(|m| m.trim() != saved.trim())
+                            },
+                            move || {
+                                ui::submit("Save", move || {
+                                    let value = model.get_untracked();
+                                    if value.trim().is_empty() {
+                                        store.change_settings(SettingsChange::Set {
+                                            key: "decisions.model".into(),
+                                            value: None,
+                                        });
+                                    } else {
+                                        set(store, "decisions.model", quoted(&value));
+                                    }
+                                })
+                            },
+                        )),
                 );
             if chosen != "provider" {
                 let status = if key_set {
@@ -1108,7 +1112,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                     ui::status("No key: it cannot answer", Tone::Danger)
                 };
                 let mut keys = view().flex_row().flex_wrap().items_center().gap_2().child(
-                    ui::btn("Save key", Variant::Primary, Size::Sm, move || {
+                    ui::submit("Save key", move || {
                         let value = key.get_untracked();
                         if value.trim().is_empty() {
                             return;
@@ -1122,13 +1126,11 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                     .disabled(move || key.with(|k| k.trim().is_empty())),
                 );
                 let url = match chosen.as_str() {
-                    "gemini" => "https://aistudio.google.com/apikey",
-                    "subq" => "https://console.subq.ai/",
-                    _ => "https://console.typesafe.ai/",
+                    "gemini" => GEMINI_KEY_URL,
+                    "subq" => SUBQ_KEY_URL,
+                    _ => TYPESAFE_KEY_URL,
                 };
-                keys = keys.child(ui::nav_btn("Get a key", ui::Glyph::External, move || {
-                    drop(open_url(url));
-                }));
+                keys = keys.child(ui::web_link("Get a key", url));
                 more = more
                     .child(status)
                     .child(
@@ -1173,7 +1175,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                         )
                         .child(ui::choice(
                             words,
-                            "Choose",
+                            "Choose a mode",
                             MODES
                                 .iter()
                                 .map(|(v, t)| (v.to_string(), t.to_string()))
@@ -1190,7 +1192,7 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
             }
             view()
                 .gap_1()
-                .child(text("What it decides").text_size(px(ui::fit::body())))
+                .child(ui::card_title("What it decides"))
                 .child(faint(
                     "Watch only asks and records the answer without acting on it, to see \
                      how it does first.",
@@ -1221,7 +1223,7 @@ pub fn group_title(name: &str) -> String {
         "telegram" | "telegram_bots" => "Telegram",
         "slack" | "slack_bots" => "Slack",
         "discord" | "discord_bots" => "Discord",
-        "client_gateway" => "Apps (gateway)",
+        "client_gateway" => "Apps",
         "daemon" => "Daemon",
         "files" => "Files and voice notes",
         "search" => "Web search",

@@ -119,6 +119,19 @@ pub fn ago(at_ms: u64, now_ms: u64) -> String {
     }
 }
 
+/// How long ago something happened, as an age: "just now", "5m ago", "3h
+/// ago" today, then what [`ago`] says ("Yesterday", "Tue", "Nov 12"). For a
+/// row's "last seen" or "updated"; a bare "5m" reads as a duration.
+pub fn ago_words(at_ms: u64, now_ms: u64) -> String {
+    let secs = now_ms.saturating_sub(at_ms) / 1000;
+    match secs {
+        0..60 => "just now".into(),
+        60..3_600 => format!("{}m ago", secs / 60),
+        3_600..86_400 if day(at_ms) == day(now_ms) => format!("{}h ago", secs / 3_600),
+        _ => ago(at_ms, now_ms),
+    }
+}
+
 /// "1h 30m", "4m", "12s".
 pub fn span(secs: u64) -> String {
     match secs {

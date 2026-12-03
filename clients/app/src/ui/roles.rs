@@ -1,0 +1,348 @@
+//! Components chosen by what they do, not how they look, so every screen
+//! looks and reads the same way. A screen says "this is a lone action",
+//! "this goes somewhere", "this is metadata", "this failed": the look follows
+//! from here (`DESIGN.md`, "Which button", "Text roles", "States").
+//! `features_follow_roles` (tests below) keeps screens from styling these by
+//! hand again.
+
+use nsh_core::prelude::*;
+
+use super::controls::{Glyph, Size, Variant, banner, btn, icon, nav_btn, working};
+use super::theme::{Tone, colors, fit};
+
+/// Words the app says the same way everywhere.
+pub mod copy {
+    /// Run a failed thing again.
+    pub const TRY_AGAIN: &str = "Try again";
+    /// Put off an offer for later.
+    pub const NOT_NOW: &str = "Not now";
+    /// Unfold the rest of something long.
+    pub const SHOW_MORE: &str = "Show more";
+    /// Fold it back.
+    pub const SHOW_LESS: &str = "Show less";
+    /// A run or agent waits on the owner (a state's word).
+    pub const NEEDS_YOU: &str = "Needs you";
+    /// What waits is an approval (a sentence).
+    pub const WAITING_FOR_APPROVAL: &str = "Waiting for your approval";
+
+    /// `parts` on one line, " · " between them, empty parts left out. A
+    /// part written to stand alone in sentence case ("Uses your
+    /// subscription") goes in through [`fragment`] so it reads right after a
+    /// dot; names keep their capitals.
+    pub fn line(parts: &[&str]) -> String {
+        parts
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    /// Words written to start a line ("Uses your subscription"), to follow
+    /// a dot instead ("uses your subscription"). Only for words the caller
+    /// knows are a sentence's, never a name.
+    pub fn fragment(words: &str) -> String {
+        let mut chars = words.chars();
+        match chars.next() {
+            Some(first) => first.to_lowercase().chain(chars).collect(),
+            None => String::new(),
+        }
+    }
+}
+
+// ----- Buttons -------------------------------------------------------------
+
+/// A lone action in content: framed by a line, so on touch (no hover) it
+/// never reads as a label.
+pub fn action(
+    label: impl Into<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    btn(label, Variant::Outline, Size::Sm, on_press)
+}
+
+/// The one main action of a form or step (one per view).
+pub fn submit(
+    label: impl Into<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    btn(label, Variant::Primary, Size::Sm, on_press)
+}
+
+/// An action inside a row of controls (the bar under a reply, a list row's
+/// actions) or beside a primary (Cancel next to Save): quiet, as its row
+/// already says these are actions.
+pub fn row_action(
+    label: impl Into<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    btn(label, Variant::Ghost, Size::Sm, on_press)
+}
+
+/// Goes to another view in the app: its words and a chevron.
+pub fn go(
+    label: impl Into<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    nav_btn(label, Glyph::Chevron, on_press)
+}
+
+/// Opens a website: its words and the external glyph, `https:` only.
+pub fn web_link(label: impl Into<SharedString>, url: impl Into<String>) -> nsh_base::ButtonElement {
+    let url = url.into();
+    nav_btn(label, Glyph::External, move || {
+        crate::features::links::open_https(url.clone())
+    })
+}
+
+/// Something that cannot be undone (remove, forget, end, delete): a lone
+/// action that asks first, in the platform's alert, naming what goes
+/// (`title`, "Forget “editor”?"), what follows (`detail`) and the
+/// destructive answer (`confirm`, "Forget").
+pub fn destructive(
+    label: impl Into<SharedString>,
+    title: impl Fn() -> String + 'static,
+    detail: impl Fn() -> String + 'static,
+    confirm: &'static str,
+    then: impl Fn() + Clone + 'static,
+) -> nsh_base::ButtonElement {
+    btn(label, Variant::Outline, Size::Sm, move || {
+        let then = then.clone();
+        super::kit::confirm(title(), detail(), confirm, then);
+    })
+}
+
+// ----- Text by role --------------------------------------------------------
+
+/// Metadata: times, counts, sizes, a row's second line. 13 on touch, 11
+/// elsewhere; digits that change keep their width.
+pub fn meta(words: impl IntoReactive<SharedString>) -> Text {
+    text(words)
+        .tabular_nums()
+        .text_size(px(fit::meta()))
+        .text_color(colors::FAINT)
+}
+
+/// A field's caption, above it.
+pub fn caption(words: impl IntoReactive<SharedString>) -> Text {
+    text(words)
+        .text_size(px(fit::meta()))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colors::MUTED)
+}
+
+/// Helper text under a control or in a card: what it does, why.
+pub fn note(words: impl IntoReactive<SharedString>) -> Text {
+    text(words)
+        .text_size(px(fit::small()))
+        .text_color(colors::MUTED)
+}
+
+/// A card's or form's own title (a page's sections take `section_label`).
+pub fn card_title(words: impl IntoReactive<SharedString>) -> Text {
+    text(words)
+        .role(AccessibilityRole::Header)
+        .text_size(px(fit::body()))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colors::TEXT)
+}
+
+// ----- States --------------------------------------------------------------
+
+/// Reading or working: the animated dots and what it is doing, in words
+/// with no ellipsis ("Reading memories"); the dots say it goes on.
+pub fn loading(label: impl IntoReactive<SharedString>) -> View {
+    working(label)
+}
+
+/// A one-line empty state inside a list or card ("No paired devices"),
+/// no full stop. A whole page's empty state takes `empty`.
+pub fn empty_line(words: impl IntoReactive<SharedString>) -> Text {
+    text(words)
+        .text_size(px(fit::small()))
+        .text_color(colors::FAINT)
+}
+
+/// A read or step that failed: what went wrong, and "Try again" when it
+/// can be.
+pub fn failed(
+    why: impl IntoReactive<SharedString>,
+    retry: Option<Box<dyn Fn() + 'static>>,
+) -> View {
+    let mut row = view().w_full().gap_1().child(banner(why, Tone::Danger));
+    if let Some(retry) = retry {
+        row = row.child(action(copy::TRY_AGAIN, retry).self_start());
+    }
+    row
+}
+
+// ----- Agent work ----------------------------------------------------------
+
+/// Where a coding agent's work stands, the one vocabulary for it in every
+/// place it shows (run rows, a team's lanes, the Agents tab, a run's view).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkState {
+    Queued,
+    Working,
+    NeedsYou,
+    /// Waiting on another agent or the board.
+    Waiting,
+    OutOfUsage,
+    Finished,
+    Failed,
+    Stopped,
+    StoppedByYou,
+}
+
+impl WorkState {
+    /// Its glyph and colour: working accent, needs you amber, finished
+    /// green, failed red, stopped faint (never amber: that is "needs you").
+    pub fn mark(self) -> (Glyph, AdaptiveColor) {
+        match self {
+            Self::Queued => (Glyph::Clock, colors::FAINT),
+            Self::Working => (Glyph::Work, colors::ACCENT),
+            Self::NeedsYou => (Glyph::Approval, colors::WARNING),
+            Self::Waiting => (Glyph::Clock, colors::MUTED),
+            Self::OutOfUsage => (Glyph::Clock, colors::WARNING),
+            Self::Finished => (Glyph::Check, colors::SUCCESS),
+            Self::Failed => (Glyph::Warning, colors::DANGER),
+            Self::Stopped | Self::StoppedByYou => (Glyph::Stop, colors::FAINT),
+        }
+    }
+
+    /// Its tone, for a badge or status line.
+    pub fn tone(self) -> Tone {
+        match self {
+            Self::Working => Tone::Accent,
+            Self::NeedsYou | Self::OutOfUsage => Tone::Warning,
+            Self::Finished => Tone::Success,
+            Self::Failed => Tone::Danger,
+            Self::Queued | Self::Waiting | Self::Stopped | Self::StoppedByYou => Tone::Neutral,
+        }
+    }
+
+    /// Its word, sentence case ("Working"); after a "·" a line lowercases it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Queued => "Waiting to start",
+            Self::Working => "Working",
+            Self::NeedsYou => copy::NEEDS_YOU,
+            Self::Waiting => "Waiting",
+            Self::OutOfUsage => "Out of usage",
+            Self::Finished => "Finished",
+            Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
+            Self::StoppedByYou => "Stopped by you",
+        }
+    }
+
+    /// Its mark as a glyph view.
+    pub fn icon(self) -> View {
+        let (glyph, color) = self.mark();
+        icon(glyph).text_color(color)
+    }
+}
+
+impl From<aidaemon_client_core::teams::LaneState> for WorkState {
+    fn from(state: aidaemon_client_core::teams::LaneState) -> Self {
+        use aidaemon_client_core::teams::LaneState as L;
+        match state {
+            L::Queued => Self::Queued,
+            L::Working => Self::Working,
+            L::NeedsYou => Self::NeedsYou,
+            L::Waiting => Self::Waiting,
+            L::OutOfUsage => Self::OutOfUsage,
+            L::Finished => Self::Finished,
+            L::Failed => Self::Failed,
+            L::Stopped => Self::Stopped,
+            L::StoppedByYou => Self::StoppedByYou,
+        }
+    }
+}
+
+impl WorkState {
+    /// A run's state from its record: waiting on an approval comes first.
+    pub fn of_run(run: &aidaemon_client_protocol::RunSummary, needs_you: bool) -> Self {
+        use aidaemon_client_protocol::RunPhase;
+        if needs_you {
+            return Self::NeedsYou;
+        }
+        match run.phase {
+            RunPhase::Running => Self::Working,
+            RunPhase::Succeeded => Self::Finished,
+            RunPhase::Failed => Self::Failed,
+            RunPhase::Stopped if run.out_of_usage.is_some() => Self::OutOfUsage,
+            RunPhase::Stopped if run.stopped_by_owner => Self::StoppedByYou,
+            RunPhase::Stopped => Self::Stopped,
+            RunPhase::Unknown => Self::Queued,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_line_joins_its_parts_and_a_fragment_follows_a_dot() {
+        use super::copy::{fragment, line};
+        assert_eq!(
+            line(&["ChatGPT sign-in", &fragment("Uses your subscription")]),
+            "ChatGPT sign-in · uses your subscription"
+        );
+        assert_eq!(line(&["Finished", "", "Codex"]), "Finished · Codex");
+    }
+
+    /// Screens use the roles above instead of styling by hand: a rule a
+    /// screen can break is a rule that drifts (the 12-03 audit found 140
+    /// places). Each kept exception says why next to it, with this marker:
+    /// `// role: <why>`.
+    #[test]
+    fn features_follow_roles() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/features");
+        // Source patterns (a machine format: Rust source), each with what to
+        // use instead.
+        let banned: &[(&str, &str)] = &[
+            (
+                "Variant::Ghost",
+                "ui::row_action (in a row of controls) or ui::action (alone)",
+            ),
+            ("type_scale::XS", "ui::meta / ui::fit::meta() (13 on touch)"),
+            (
+                "type_scale::SM)",
+                "ui::note / ui::fit::small() (13 on touch)",
+            ),
+            ("open_url(", "ui::web_link or links::open_https"),
+            ("\"Retry\"", "ui::copy::TRY_AGAIN"),
+            ("\"Skip for now\"", "ui::copy::NOT_NOW"),
+        ];
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            let source = std::fs::read_to_string(&path).unwrap();
+            // Tests may build anything.
+            let body = source.split("#[cfg(test)]").next().unwrap_or(&source);
+            for (n, line) in body.lines().enumerate() {
+                if line.contains("// role:") {
+                    continue;
+                }
+                for (pattern, instead) in banned {
+                    // links.rs is where websites are opened.
+                    if *pattern == "open_url(" && name == "links.rs" {
+                        continue;
+                    }
+                    if line.contains(pattern) {
+                        found.push(format!("{name}:{}: `{pattern}`: use {instead}", n + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "screens styling by hand:\n{}",
+            found.join("\n")
+        );
+    }
+}

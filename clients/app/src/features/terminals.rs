@@ -19,7 +19,7 @@ use nsh_core::prelude::*;
 
 use super::terminal::{LiveTerminal, live_terminal};
 use crate::store::{Page, Store, TerminalTarget};
-use crate::ui::{self, Glyph, Size, Variant, btn, colors, type_scale};
+use crate::ui::{self, Glyph, Size, Tone, Variant, btn, colors};
 
 /// What a terminal runs, in words: the agent's name, or "Shell".
 pub fn program_name(store: Store, program: Option<&str>) -> String {
@@ -143,8 +143,8 @@ fn conversation_shell_row(store: Store, session: String) -> View {
     shell_row(ShellRow {
         info,
         name: Rc::new(move |info| conversation_shell_name(store, info)),
-        kind: "Conversation shell",
-        end_label: "End this conversation's shell",
+        kind: "Conversation terminal",
+        end_label: "End this conversation's terminal",
         lit: Rc::new(move || {
             store.page() == Page::Conversation
                 && store.selected().as_deref() == Some(lit.as_str())
@@ -162,11 +162,11 @@ fn conversation_shell_row(store: Store, session: String) -> View {
     })
 }
 
-/// A conversation's shell in a list: its conversation's title.
+/// A conversation's terminal in a list: its conversation's title.
 fn conversation_shell_name(store: Store, info: &ShellInfo) -> String {
     let title = store.title(&info.session_id);
     if title.is_empty() {
-        "Conversation shell".to_owned()
+        "Conversation terminal".to_owned()
     } else {
         title
     }
@@ -254,11 +254,7 @@ fn shell_row(row: ShellRow) -> View {
         )
         .child(when(
             move || info.with(|i| i.as_ref().is_some_and(|i| i.exit_code.is_some())),
-            || {
-                text("ended")
-                    .text_size(px(ui::fit::meta()))
-                    .text_color(colors::FAINT)
-            },
+            || ui::badge("Ended", Tone::Neutral),
         ));
     // A long press (a right click) ends it from the list: running ones
     // stop, ended ones go. On a phone an × beside it does too.
@@ -282,7 +278,7 @@ fn shell_row(row: ShellRow) -> View {
     )
 }
 
-/// Ends conversation `session`'s shell, asking first (what it runs stops).
+/// Ends conversation `session`'s terminal, asking first (what it runs stops).
 fn ask_end_conversation_shell(store: Store, session: &str) {
     let Some(info) = untracked(|| store.shell_of(session)) else {
         return;
@@ -290,9 +286,9 @@ fn ask_end_conversation_shell(store: Store, session: &str) {
     let session = session.to_owned();
     let name = conversation_shell_name(store, &info);
     ui::confirm(
-        "End this shell?".to_owned(),
+        "End this terminal?".to_owned(),
         format!(
-            "It stops the shell of {name} in {} and what it is running.",
+            "It stops the terminal of {name} in {} and what it is running.",
             super::sidebar::short_path(&info.folder)
         ),
         "End",
@@ -346,19 +342,14 @@ pub fn launcher(store: Store) -> View {
         .child(dynamic(move || {
             let read = options.get();
             Some(untracked(move || match read {
-                Read::Failed(why) => view().child(
-                    text(format!("This daemon can't open terminals: {why}"))
-                        .text_center()
-                        .text_size(px(type_scale::SM))
-                        .text_color(colors::MUTED),
-                ),
+                Read::Failed(why) => view().child(ui::failed(
+                    format!("This daemon can't open terminals: {why}"),
+                    Some(Box::new(move || store.refresh_terminal_options())),
+                )),
                 Read::Ready(options) => choices(store, options),
-                Read::NotYet | Read::Loading => view().child(
-                    text("Looking for what's installed…")
-                        .text_center()
-                        .text_size(px(type_scale::SM))
-                        .text_color(colors::FAINT),
-                ),
+                Read::NotYet | Read::Loading => {
+                    view().child(ui::loading("Looking for what's installed"))
+                }
             }))
         }))
 }
@@ -444,10 +435,8 @@ fn choices(store: Store, options: aidaemon_client_protocol::TerminalOptions) -> 
             }))
         }))
         .child(
-            text("Runs as you on the daemon's computer. Agents sign in as they do in your own terminal.")
-                .text_center()
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT),
+            ui::meta("Runs as you on the daemon's computer. Agents sign in as they do in your own terminal.")
+                .text_center(),
         )
 }
 
@@ -474,7 +463,7 @@ fn folder_card(shown: Memo<String>) -> View {
                 .min_w(px(0.0))
                 .number_of_lines(1)
                 .font_family(ui::theme::MONO)
-                .text_size(px(type_scale::SM))
+                .text_size(px(ui::fit::small()))
                 .text_color(colors::TEXT),
         )
         .child(
@@ -574,6 +563,14 @@ pub fn page(store: Store) -> View {
         });
         reattach();
     };
+    let named = move || {
+        untracked(|| {
+            info.with(|i| {
+                i.as_ref()
+                    .map_or_else(|| "this terminal".to_owned(), |i| terminal_name(store, i))
+            })
+        })
+    };
     let action_size = if ui::touch() { Size::Sm } else { Size::Md };
     view()
         .test_id("terminal-page")
@@ -609,10 +606,9 @@ pub fn page(store: Store) -> View {
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
-                            text(place)
+                            ui::meta(place)
                                 .number_of_lines(1)
                                 .font_family(ui::theme::MONO)
-                                .text_size(px(type_scale::XS))
                                 .text_color(colors::MUTED),
                         ),
                 )
@@ -623,27 +619,37 @@ pub fn page(store: Store) -> View {
                         let mut bar = view().flex_row().gap_1();
                         if over || gone {
                             let label = if over { "Start again" } else { "Reconnect" };
-                            bar = bar.child(btn(label, Variant::Ghost, Size::Sm, again));
+                            bar = bar.child(ui::row_action(label, again));
                         }
-                        let label = if over { "Remove" } else { "End" };
-                        bar.child(btn(label, Variant::Ghost, Size::Sm, end))
-                            .into_element()
+                        // An ended one has nothing left to stop: Remove goes
+                        // at once; a running one asks first.
+                        if over {
+                            bar = bar.child(ui::row_action("Remove", end));
+                        } else {
+                            bar = bar.child(ui::destructive(
+                                "End",
+                                move || format!("End {}?", named()),
+                                move || format!("It stops {} and what it is running.", named()),
+                                "End",
+                                end,
+                            ));
+                        }
+                        bar.into_element()
                     }))
                 })),
         )
         .child(dynamic(move || {
             let line = match (store.terminal_error(), ended.get(), dropped.get()) {
                 (Some(why), ..) => why,
-                (None, Some(Some(code)), _) => format!("It exited ({code})."),
-                (None, Some(None), _) => "It exited.".to_owned(),
+                (None, Some(Some(code)), _) => format!("The terminal exited ({code})."),
+                (None, Some(None), _) => "The terminal exited".to_owned(),
                 (None, None, Some(why)) => format!("Disconnected: {why}."),
                 (None, None, None) => return None,
             };
             Some(untracked(move || {
-                text(line)
+                ui::meta(line)
                     .px_3()
                     .py_1()
-                    .text_size(px(type_scale::XS))
                     .text_color(colors::MUTED)
                     .into_element()
             }))

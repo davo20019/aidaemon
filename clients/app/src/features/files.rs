@@ -15,7 +15,7 @@ use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
 use crate::store::{FileRead, FolderRead, Store};
-use crate::ui::{self, Glyph, Size, Tone, Variant, colors, type_scale};
+use crate::ui::{self, Glyph, Size, Tone, Variant, colors};
 
 /// The details pane's Files tab.
 pub fn files(store: Store) -> View {
@@ -146,13 +146,22 @@ fn folder_view(
     view()
         .flex_1()
         .min_h(px(0.0))
-        .child(crumbs(store, id, name, folder, ignored))
+        .child(crumbs(store, id.clone(), name, folder, ignored))
         .child(
             scroll()
                 .flex_1()
                 .child(view().px_2().pb_4().gap(px(2.0)).child(dynamic(move || {
                     let read = store.folder();
-                    Some(untracked(move || listing(read, folder, open)))
+                    let id = id.clone();
+                    Some(untracked(move || {
+                        listing(read, folder, open, move || {
+                            store.list_project_files(
+                                &id,
+                                &folder.get_untracked(),
+                                ignored.get_untracked(),
+                            )
+                        })
+                    }))
                 }))),
         )
 }
@@ -177,17 +186,11 @@ fn crumbs(
             let parts: Vec<&str> = current.split('/').filter(|p| !p.is_empty()).collect();
             let up_to = |n: usize| parts[..n].join("/");
             let step = |label: String, target: String| {
-                ui::btn(label, Variant::Ghost, Size::Sm, move || {
-                    folder.set(target.clone())
-                })
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
+                ui::row_action(label, move || folder.set(target.clone()))
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
             };
-            let slash = || {
-                text("/")
-                    .text_size(px(type_scale::XS))
-                    .text_color(colors::FAINT)
-            };
+            let slash = || ui::meta("/");
             let mut row = view().flex_row().items_center().gap_1().min_w(px(0.0));
             let Some((here, above)) = parts.split_last() else {
                 return row.child(place(name));
@@ -237,11 +240,7 @@ fn crumbs(
                                     .items_center()
                                     .gap_1()
                                     .min_w(px(0.0))
-                                    .child(
-                                        text("Branch")
-                                            .text_size(px(type_scale::XS))
-                                            .text_color(colors::MUTED),
-                                    )
+                                    .child(ui::meta("Branch").text_color(colors::MUTED))
                                     .child(ui::badge(branch, Tone::Neutral)),
                                 None => view(),
                             }))
@@ -265,18 +264,25 @@ fn place(name: String) -> View {
     view().flex_shrink(1.0).min_w(px(0.0)).px_2().child(
         text(name)
             .number_of_lines(1)
-            .text_size(px(type_scale::SM))
+            .text_size(px(ui::fit::small()))
             .font_weight(FontWeight::SEMIBOLD)
             .role(AccessibilityRole::Header),
     )
 }
 
-fn listing(read: FolderRead, folder: Signal<String>, open: Signal<Option<String>>) -> View {
+fn listing(
+    read: FolderRead,
+    folder: Signal<String>,
+    open: Signal<Option<String>>,
+    retry: impl Fn() + 'static,
+) -> View {
     match read {
         FolderRead::NotYet | FolderRead::Loading => {
-            view().p_2().child(ui::working("Reading files…"))
+            view().p_2().child(ui::loading("Reading files"))
         }
-        FolderRead::Failed(reason) => view().p_2().child(ui::banner(reason, Tone::Danger)),
+        FolderRead::Failed(reason) => view()
+            .p_2()
+            .child(ui::failed(reason, Some(Box::new(retry)))),
         FolderRead::Ready(dir) if dir.entries.is_empty() => view().child(ui::empty(
             "Empty folder",
             "Nothing here, or only files git ignores.",
@@ -296,7 +302,7 @@ fn listing(read: FolderRead, folder: Signal<String>, open: Signal<Option<String>
                         .child(
                             text("..")
                                 .font_family(ui::theme::MONO)
-                                .text_size(px(type_scale::SM))
+                                .text_size(px(ui::fit::small()))
                                 .text_color(colors::MUTED),
                         ),
                 );
@@ -369,11 +375,11 @@ fn entry_row(
                 .min_w(px(0.0))
                 .number_of_lines(1)
                 .font_family(ui::theme::MONO)
-                .text_size(px(type_scale::SM))
+                .text_size(px(ui::fit::small()))
                 .text_color(ink),
         );
     if entry.secret {
-        row = row.child(ui::badge("secret", Tone::Warning));
+        row = row.child(ui::badge("Secret", Tone::Warning));
     }
     if entry.changed {
         row = row.child(ui::icon(Glyph::Dot).text_color(Tone::Warning.color()));
@@ -383,18 +389,13 @@ fn entry_row(
         row = row.child(
             text(letter)
                 .font_family(ui::theme::MONO)
-                .text_size(px(type_scale::XS))
+                .text_size(px(ui::fit::meta()))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tone.color()),
         );
     }
     if let Some(size) = entry.size_bytes {
-        row = row.child(
-            text(size_words(size))
-                .font_family(ui::theme::MONO)
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT),
-        );
+        row = row.child(ui::meta(size_words(size)).font_family(ui::theme::MONO));
     }
     view().child(row)
 }
@@ -426,28 +427,30 @@ fn file_view(
                 .child(ui::btn_icon(
                     Glyph::Back,
                     back,
-                    Variant::Ghost,
+                    Variant::Ghost, // role: the header bar's back button, in a row of controls
                     Size::Sm,
                     move || open.set(None),
                 ))
                 .child(
-                    text(path.clone())
+                    ui::meta(path.clone())
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1)
                         .font_family(ui::theme::MONO)
-                        .text_size(px(type_scale::XS))
                         .text_color(colors::MUTED),
                 )
-                .child(ui::btn("Copy path", Variant::Ghost, Size::Sm, {
+                .child(ui::row_action("Copy path", {
                     let path = path.clone();
                     move || drop(set_clipboard(path.clone()))
                 }))
-                .child(full_screen(store, id, path.clone(), in_page)),
+                .child(full_screen(store, id.clone(), path.clone(), in_page)),
         )
         .child(dynamic(move || {
             let read = store.open_file();
-            Some(untracked(move || file_body(store, read)))
+            let (id, path) = (id.clone(), path.clone());
+            Some(untracked(move || {
+                file_body(store, read, move || store.read_project_file(&id, &path))
+            }))
         }))
 }
 
@@ -471,12 +474,12 @@ fn full_screen(store: Store, id: String, path: String, in_page: bool) -> View {
     ))
 }
 
-fn file_body(store: Store, read: FileRead) -> View {
+fn file_body(store: Store, read: FileRead, retry: impl Fn() + 'static) -> View {
     match read {
-        FileRead::NotYet | FileRead::Loading => {
-            view().p_3().child(ui::working("Reading the file…"))
-        }
-        FileRead::Failed(reason) => view().p_3().child(ui::banner(reason, Tone::Danger)),
+        FileRead::NotYet | FileRead::Loading => view().p_3().child(ui::loading("Reading the file")),
+        FileRead::Failed(reason) => view()
+            .p_3()
+            .child(ui::failed(reason, Some(Box::new(retry)))),
         FileRead::Ready(file) => match (file.text, file.withheld, file.link) {
             (Some(text), _, _) => {
                 let name = file
@@ -540,12 +543,15 @@ fn shown_file(store: Store, link: AttachmentRef, size_bytes: u64) -> View {
                 // Its link may have expired: read the file again.
                 move || store.project_file_failed(),
             ))
-            .child(view().flex_row().justify_center().p_2().child(ui::btn(
-                "Full screen",
-                Variant::Ghost,
-                Size::Sm,
-                move || store.view_picture(viewed.clone()),
-            )));
+            .child(
+                view()
+                    .flex_row()
+                    .justify_center()
+                    .p_2()
+                    .child(ui::action("Full screen", move || {
+                        store.view_picture(viewed.clone())
+                    })),
+            );
     }
     let what = if link.is_image() {
         "A picture"
@@ -561,7 +567,9 @@ fn shown_file(store: Store, link: AttachmentRef, size_bytes: u64) -> View {
             if link.is_image() { "Picture" } else { "PDF" },
             format!("{what}, {}.", size_words(size_bytes)),
         ))
-        .child(ui::btn("Open", Variant::Secondary, Size::Md, move || {
+        // Opens outside the app, but not a web address: the glyph says it
+        // leaves the app.
+        .child(ui::nav_btn("Open", Glyph::External, move || {
             crate::link::open_outside(store, url.clone(), link.name.clone());
         }))
 }

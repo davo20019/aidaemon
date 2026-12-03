@@ -13,7 +13,7 @@ use aidaemon_client_protocol::{
 use nsh_core::prelude::*;
 
 use crate::store::{ChangesRead, Store};
-use crate::ui::{self, Glyph, Size, Tone, Variant, colors, radius, section_label, type_scale};
+use crate::ui::{self, Glyph, Size, Tone, colors, section_label};
 
 pub fn code(store: Store) -> View {
     // Read on opening, and whenever another conversation is selected.
@@ -65,11 +65,10 @@ pub fn code(store: Store) -> View {
 
 fn body(store: Store, read: ChangesRead, open: Signal<Option<(String, String)>>) -> View {
     match read {
-        ChangesRead::NotYet | ChangesRead::Loading => view().child(ui::working("Reading changes…")),
-        ChangesRead::Failed(reason) => view().child(ui::banner(reason, Tone::Danger).child(
-            ui::btn("Try again", Variant::Secondary, Size::Sm, move || {
-                store.refresh_changes()
-            }),
+        ChangesRead::NotYet | ChangesRead::Loading => view().child(ui::loading("Reading changes")),
+        ChangesRead::Failed(reason) => view().child(ui::failed(
+            reason,
+            Some(Box::new(move || store.refresh_changes())),
         )),
         ChangesRead::Ready(changes) if changes.repos.is_empty() => view()
             .gap_2()
@@ -103,7 +102,7 @@ fn check(run: Option<CheckRun>, wrote: bool) -> View {
             format!("Passed: {}", run.command),
         ),
         Some(run) => (
-            Glyph::Close,
+            Glyph::Warning,
             Tone::Danger,
             match run.exit_code {
                 Some(code) => format!("Failed (exit {code}): {}", run.command),
@@ -117,33 +116,26 @@ fn check(run: Option<CheckRun>, wrote: bool) -> View {
         ),
         None => return view(),
     };
-    view()
+    ui::inset()
         .flex_row()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_2()
-        .rounded(px(radius::SMALL))
-        .bg(colors::INSET)
         .child(ui::icon(glyph).text_color(tone.color()))
         .child(
-            text(line)
+            ui::meta(line)
                 .flex_1()
                 .min_w(px(0.0))
                 .number_of_lines(2)
                 .font_family(ui::theme::MONO)
-                .text_size(px(type_scale::XS))
                 .text_color(colors::TEXT),
         )
 }
 
 fn refresh(store: Store) -> View {
-    view().flex_row().justify_center().child(ui::btn(
-        "Refresh",
-        Variant::Ghost,
-        Size::Sm,
-        move || store.refresh_changes(),
-    ))
+    view()
+        .flex_row()
+        .justify_center()
+        .child(ui::action("Refresh", move || store.refresh_changes()))
 }
 
 fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, String)>>) -> View {
@@ -211,11 +203,7 @@ fn repo_view(store: Store, repo: RepoChanges, open: Signal<Option<(String, Strin
         .gap_1()
         .child(header)
         .child(worktree)
-        .child(
-            text(summary)
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT),
-        )
+        .child(ui::meta(summary))
         .child(when(
             move || repo.truncated,
             || {
@@ -244,7 +232,7 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
         .checkout_branch
         .clone()
         .unwrap_or_else(|| checkout.clone());
-    let line = text(if of.merged {
+    let line = ui::meta(if of.merged {
         format!("Its own worktree of {checkout}: merged into {into}")
     } else {
         format!("Works in its own worktree of {checkout}, on branch {branch}")
@@ -252,7 +240,6 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
     .flex_1()
     .min_w(px(0.0))
     .number_of_lines(3)
-    .text_size(px(type_scale::XS))
     .text_color(colors::MUTED);
     let says = view()
         .flex_row()
@@ -271,13 +258,7 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
             }),
         )
         .child(line);
-    let bar = view()
-        .gap_2()
-        .px_2()
-        .py_2()
-        .rounded(px(radius::SMALL))
-        .bg(colors::INSET)
-        .child(says);
+    let bar = ui::inset().gap_2().child(says);
     if of.merged {
         return bar;
     }
@@ -295,16 +276,13 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
             .flex_wrap()
             .gap_2()
             .child(
-                ui::btn(
-                    format!("Merge into {into}"),
-                    Variant::Primary,
-                    Size::Sm,
-                    move || store.merge_worktree(&merge_root, &merge_into),
-                )
+                ui::action(format!("Merge into {into}"), move || {
+                    store.merge_worktree(&merge_root, &merge_into)
+                })
                 .disabled(move || !idle()),
             )
             .child(
-                ui::btn("Check out locally", Variant::Outline, Size::Sm, move || {
+                ui::action("Check out locally", move || {
                     store.check_out_worktree(&out_root, &out_branch)
                 })
                 .disabled(move || !idle()),
@@ -315,22 +293,17 @@ fn worktree_bar(store: Store, root: String, branch: String, of: WorktreeOf) -> V
             // asks.
             .child({
                 let update_into = into.clone();
-                ui::btn(
-                    format!("Update from {into}"),
-                    Variant::Ghost,
-                    Size::Sm,
-                    move || {
-                        if let Some(session) = store.selected() {
-                            store.ask(
-                                &session,
-                                format!(
-                                    "Merge `{update_into}` into your branch, resolve any \
-                                     conflicts, run the checks, and commit the result."
-                                ),
-                            );
-                        }
-                    },
-                )
+                ui::action(format!("Update from {into}"), move || {
+                    if let Some(session) = store.selected() {
+                        store.ask(
+                            &session,
+                            format!(
+                                "Merge `{update_into}` into your branch, resolve any \
+                                 conflicts, run the checks, and commit the result."
+                            ),
+                        );
+                    }
+                })
                 .disabled(move || !idle())
             }),
     )
@@ -366,10 +339,9 @@ fn commit_list(
         let root = root.clone();
         list = list
             .child(
-                text(format!("{} {}", commit.id, commit.subject))
+                ui::meta(format!("{} {}", commit.id, commit.subject))
                     .number_of_lines(2)
                     .font_family(ui::theme::MONO)
-                    .text_size(px(type_scale::XS))
                     .text_color(colors::MUTED),
             )
             .child(ui::file_tree("Committed files", rows, move |path| {
@@ -451,16 +423,13 @@ fn file_diff(
                 .items_center()
                 .gap_1()
                 .px_2()
-                .child(ui::btn("All files", Variant::Ghost, Size::Sm, move || {
-                    open.set(None)
-                }))
+                .child(ui::row_action("All files", move || open.set(None)))
                 .child(
-                    text(path.clone())
+                    ui::meta(path.clone())
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1)
                         .font_family(ui::theme::MONO)
-                        .text_size(px(type_scale::XS))
                         .text_color(colors::MUTED),
                 )
                 .child(ui::icon_btn(
@@ -481,7 +450,7 @@ fn file_diff(
                     Size::Sm,
                     move || split.update(|s| *s = !*s),
                 ))
-                .child(ui::btn("Copy", Variant::Ghost, Size::Sm, move || {
+                .child(ui::row_action("Copy", move || {
                     drop(set_clipboard(section.get_untracked()));
                 })),
         )
@@ -493,9 +462,7 @@ fn file_diff(
                     ui::diff(patch, label, move || split.get(), &diff)
                 } else {
                     view().px_3().child(
-                        text("No line changes to show (a binary file, a rename or a mode change).")
-                            .text_size(px(type_scale::XS))
-                            .text_color(colors::FAINT),
+                        ui::meta("No line changes to show (a binary file, a rename or a mode change)."),
                     )
                 }
             }))
@@ -517,30 +484,32 @@ fn file_diff(
                     {
                         commit_note(commit)
                     } else {
-                        view().child(ui::btn("Undo changes…", Variant::Danger, Size::Sm, move || {
-                        let new = file_status(store, &root, &path).is_some_and(|s| {
-                            matches!(s, FileStatus::Untracked | FileStatus::Added)
-                        });
-                        let (root, path) = (root.clone(), path.clone());
-                        ui::confirm(
-                            format!("Undo the changes to {path}?"),
-                            if new {
-                                "It is a new file: undoing deletes it. This cannot be undone here."
-                            } else {
-                                "It goes back to its last commit. The uncommitted changes are lost."
-                            },
-                            if new {
-                                "Delete the file"
-                            } else {
-                                "Undo changes"
-                            },
-                            move || {
-                                store.revert_file(&root, &path);
-                                open.set(None);
-                            },
-                        );
-                    })
-                    .disabled(move || store.reverting()))
+                        let (title_path, detail_root, detail_path) =
+                            (path.clone(), root.clone(), path.clone());
+                        view().child(
+                            ui::destructive(
+                                "Undo changes",
+                                move || format!("Undo the changes to {title_path}?"),
+                                move || {
+                                    let new = file_status(store, &detail_root, &detail_path)
+                                        .is_some_and(|s| {
+                                            matches!(s, FileStatus::Untracked | FileStatus::Added)
+                                        });
+                                    if new {
+                                        "It is a new file: undoing deletes it. This cannot be undone here."
+                                    } else {
+                                        "It goes back to its last commit. The uncommitted changes are lost."
+                                    }
+                                    .to_owned()
+                                },
+                                "Undo changes",
+                                move || {
+                                    store.revert_file(&root, &path);
+                                    open.set(None);
+                                },
+                            )
+                            .disabled(move || store.reverting()),
+                        )
                     }
                 }),
         )
@@ -549,10 +518,7 @@ fn file_diff(
 /// Where a committed file's diff comes from: its commit's id and subject.
 fn commit_note(commit: RepoCommit) -> View {
     view().flex_1().min_w(px(0.0)).child(
-        text(format!("Committed in {}: {}", commit.id, commit.subject))
-            .number_of_lines(2)
-            .text_size(px(type_scale::XS))
-            .text_color(colors::FAINT),
+        ui::meta(format!("Committed in {}: {}", commit.id, commit.subject)).number_of_lines(2),
     )
 }
 

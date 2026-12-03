@@ -17,7 +17,7 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::store::Store;
-use crate::ui::{self, Glyph, Size, Variant, colors, type_scale};
+use crate::ui::{self, Glyph, WorkState, colors};
 
 /// What an exchange key starts with ([`teams::exchange_key`]).
 const EXCHANGE: &str = "team:";
@@ -130,7 +130,7 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .child(when(
                     move || running.with(|ids| ids.len() > 1),
                     move || {
-                        ui::btn("Stop all", Variant::Outline, Size::Sm, move || {
+                        ui::action("Stop all", move || {
                             for id in untracked(|| running.get()) {
                                 store.stop_run(&id);
                             }
@@ -141,7 +141,7 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
         .child(when(
             move || team.with(|t| t.as_ref().is_some_and(|t| heading_parts(t).len() > 2)),
             move || {
-                text(move || {
+                ui::note(move || {
                     store.tick();
                     team.with(|t| {
                         t.as_ref()
@@ -150,8 +150,6 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                     })
                 })
                 .pl(px(22.0))
-                .text_size(px(type_scale::XS))
-                .text_color(colors::MUTED)
             },
         ))
         .child(team_findings(store, team))
@@ -169,7 +167,7 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .child(when(
                     move || team.with(|t| t.as_ref().is_some_and(TeamView::is_team)),
                     move || {
-                        ui::nav_btn("Open agents", Glyph::Chevron, move || {
+                        ui::go("Open agents", move || {
                             if let Some(session) = store.selected() {
                                 store.open_agents(session);
                             }
@@ -249,33 +247,24 @@ pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View 
                     .items_center()
                     .gap_2()
                     .pl(px(24.0))
-                    .child(
-                        text(format!("Answer {}:", question.name))
-                            .text_size(px(type_scale::XS))
-                            .text_color(colors::MUTED),
-                    );
+                    .child(ui::note(format!("Answer {}:", question.name)));
                 for option in question.options.clone() {
                     let words = format!("On \"{}\": {option}", question.question);
                     let run = run.clone();
                     let peer = question.peer.clone();
-                    row = row.child(ui::btn(
-                        option.clone(),
-                        Variant::Outline,
-                        Size::Sm,
-                        move || {
-                            let Some(session) = store.selected() else {
-                                return;
-                            };
-                            // A member's question goes to that member (through
-                            // its team); the lead's, to the conversation.
-                            match run.as_deref() {
-                                Some(run) if peer != aidaemon_client_protocol::TEAM_LEAD => {
-                                    store.follow_up(&session, run, &words);
-                                }
-                                _ => store.ask(&session, words.clone()),
+                    row = row.child(ui::action(option.clone(), move || {
+                        let Some(session) = store.selected() else {
+                            return;
+                        };
+                        // A member's question goes to that member (through
+                        // its team); the lead's, to the conversation.
+                        match run.as_deref() {
+                            Some(run) if peer != aidaemon_client_protocol::TEAM_LEAD => {
+                                store.follow_up(&session, run, &words);
                             }
-                        },
-                    ));
+                            _ => store.ask(&session, words.clone()),
+                        }
+                    }));
                 }
                 // Its answers right under it.
                 view().w_full().gap_1().child(line).child(row)
@@ -346,7 +335,10 @@ fn heading_parts(team: &TeamView) -> Vec<String> {
             parts.push(format!("{waiting} waiting on others"));
         }
         if needs > 0 {
-            parts.push(format!("{needs} needs you"));
+            parts.push(match needs {
+                1 => "1 needs you".to_string(),
+                n => format!("{n} need you"),
+            });
         }
         if failed > 0 {
             parts.push(format!("{failed} failed"));
@@ -435,7 +427,11 @@ fn findings(team: &TeamView) -> Vec<(Glyph, AdaptiveColor, String)> {
         lines.push((
             Glyph::Approval,
             colors::WARNING,
-            format!("{} waits for your approval", lane.name),
+            format!(
+                "{} is {}",
+                lane.name,
+                ui::copy::WAITING_FOR_APPROVAL.to_lowercase()
+            ),
         ));
     }
     for overlap in &team.overlaps {
@@ -499,7 +495,7 @@ fn lane_detail(lane: &Lane) -> String {
     };
     let detail = match lane.state {
         LaneState::Queued => "Waiting to start".to_string(),
-        LaneState::NeedsYou => "Waiting on your approval".to_string(),
+        LaneState::NeedsYou => ui::copy::WAITING_FOR_APPROVAL.to_string(),
         LaneState::Waiting => match &lane.waiting_for {
             Some(on) => format!("Waiting for {on}"),
             None => "Waiting".to_string(),
@@ -555,27 +551,13 @@ fn quiet_for(store: Store, lane: &Lane) -> Option<u64> {
     (quiet >= 180).then_some(quiet)
 }
 
-/// A lane's mark: how it stands by its glyph as well as its colour.
-fn lane_mark(state: LaneState) -> (Glyph, AdaptiveColor) {
-    match state {
-        LaneState::Queued => (Glyph::Clock, colors::FAINT),
-        LaneState::Working => (Glyph::Work, colors::ACCENT),
-        LaneState::NeedsYou => (Glyph::Approval, colors::WARNING),
-        LaneState::Waiting => (Glyph::Clock, colors::MUTED),
-        LaneState::OutOfUsage => (Glyph::Clock, colors::WARNING),
-        LaneState::Finished => (Glyph::Check, colors::SUCCESS),
-        LaneState::Failed => (Glyph::Warning, colors::DANGER),
-        LaneState::StoppedByYou | LaneState::Stopped => (Glyph::Warning, colors::FAINT),
-    }
-}
-
 /// One agent of the team: its mark, name and what it is doing or how it
 /// ended, its time, and Stop while it runs. Pressing it opens its run.
 fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
     let depth = untracked(|| lane.with(|lane| lane.depth));
     let name = computed(move || lane.with(|lane| lane.name.clone()));
     let detail = computed(move || lane.with(lane_detail));
-    let mark = computed(move || lane.with(|lane| lane_mark(lane.state)));
+    let mark = computed(move || lane.with(|lane| WorkState::from(lane.state).mark()));
     let needs = computed(move || lane.with(|lane| lane.state == LaneState::NeedsYou));
     let run_id = computed(move || lane.with(|lane| lane.run.as_ref().map(|run| run.id.clone())));
     let stoppable = computed(move || {
@@ -645,13 +627,7 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                         // A reviewer reads only: it changed nothing.
                         .child(when(
                             move || lane.with(|lane| lane.read_only && !lane.is_lead()),
-                            || {
-                                text("read only")
-                                    .flex_shrink(0.0)
-                                    .number_of_lines(1)
-                                    .text_size(px(type_scale::XS))
-                                    .text_color(colors::FAINT)
-                            },
+                            || ui::meta("read only").flex_shrink(0.0).number_of_lines(1),
                         ))
                         .child(
                             text(move || {
@@ -686,7 +662,7 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
         )
         // How long it has run (a tick a second), or took once it ended.
         .child(
-            text(move || {
+            ui::meta(move || {
                 store.tick();
                 lane.with(|lane| {
                     lane.run
@@ -703,15 +679,12 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                         .unwrap_or_default()
                 })
             })
-            .number_of_lines(1)
-            .tabular_nums()
-            .text_size(px(type_scale::XS))
-            .text_color(colors::FAINT),
+            .number_of_lines(1),
         )
         .child(when(
             move || stoppable.get(),
             move || {
-                ui::btn("Stop", Variant::Outline, Size::Sm, move || {
+                ui::action("Stop", move || {
                     if let Some(id) = untracked(|| run_id.get()) {
                         store.stop_run(&id);
                     }
@@ -749,37 +722,28 @@ fn party(store: Store, name: &str, agent: Option<&str>) -> View {
         Some(glyph) => ui::icon(glyph)
             .text_color(colors::MUTED)
             .accessibility_elements_hidden(true),
-        None => view().child(
-            text(name.to_string())
-                .number_of_lines(1)
-                .text_size(px(type_scale::XS))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(colors::MUTED),
-        ),
+        None => view().child(ui::caption(name.to_string()).number_of_lines(1)),
     }
 }
 
 /// How a member's work stands, in a word or two and its mark.
 fn work_state(state: LaneState, outcome: &str, runs: usize) -> (Glyph, AdaptiveColor, String) {
+    let state = WorkState::from(state);
+    let (glyph, color) = state.mark();
     let again = if runs > 1 {
         format!(" · {runs} runs")
     } else {
         String::new()
     };
-    match state {
-        LaneState::Finished if outcome.is_empty() => {
-            (Glyph::Check, colors::SUCCESS, format!("finished{again}"))
+    let words = match state {
+        // What it delivered, not only that it ended.
+        WorkState::Finished if !outcome.is_empty() => format!("{outcome}{again}"),
+        WorkState::Finished | WorkState::Failed | WorkState::Working => {
+            format!("{}{again}", state.word())
         }
-        LaneState::Finished => (Glyph::Check, colors::SUCCESS, format!("{outcome}{again}")),
-        LaneState::Failed => (Glyph::Warning, colors::DANGER, format!("failed{again}")),
-        LaneState::OutOfUsage => (Glyph::Clock, colors::WARNING, "out of usage".to_string()),
-        LaneState::StoppedByYou => (Glyph::Warning, colors::FAINT, "stopped by you".to_string()),
-        LaneState::Stopped => (Glyph::Warning, colors::FAINT, "stopped".to_string()),
-        LaneState::NeedsYou => (Glyph::Approval, colors::WARNING, "needs you".to_string()),
-        LaneState::Queued => (Glyph::Clock, colors::FAINT, "waiting to start".to_string()),
-        LaneState::Waiting => (Glyph::Clock, colors::MUTED, "waiting".to_string()),
-        LaneState::Working => (Glyph::Work, colors::ACCENT, format!("working{again}")),
-    }
+        other => other.word().to_string(),
+    };
+    (glyph, color, words)
 }
 
 /// One moment of a team's timeline, on one line: a member's work (who gave
@@ -833,18 +797,14 @@ pub(super) fn moment_row(
                     // Who gave it, unless the lead (as most is).
                     if !by.is_empty() && !by_lead {
                         row = row.child(party(store, &by, by_agent.as_deref())).child(
-                            text("→")
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
+                            // A plain arrow between parties (a terminal draws it too).
+                            ui::meta("→"),
                         );
                     }
-                    let time = text(at)
+                    let time = ui::meta(at)
                         .min_w(px(if stacked { 34.0 } else { 52.0 }))
                         .text_right()
-                        .number_of_lines(1)
-                        .tabular_nums()
-                        .text_size(px(type_scale::XS))
-                        .text_color(colors::FAINT);
+                        .number_of_lines(1);
                     let standing_view = view()
                         .flex_row()
                         .items_center()
@@ -852,11 +812,10 @@ pub(super) fn moment_row(
                         .min_w(px(0.0))
                         .child(ui::icon(glyph).text_color(color))
                         .child(
-                            text(standing)
+                            ui::meta(standing)
                                 .flex_shrink(1.0)
                                 .min_w(px(0.0))
                                 .number_of_lines(1)
-                                .text_size(px(type_scale::XS))
                                 .text_color(color),
                         );
                     let row = row.child(party(store, &name, agent.as_deref())).child(
@@ -929,9 +888,8 @@ pub(super) fn posted(
                         .pl_1()
                         .child(party(store, &from.0, from.1.as_deref()))
                         .child(
-                            text("→")
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
+                            // A plain arrow between parties (a terminal draws it too).
+                            ui::meta("→"),
                         )
                         .child(party(store, &to.0, to.1.as_deref()))
                         .child(
@@ -943,13 +901,10 @@ pub(super) fn posted(
                                 .text_color(colors::TEXT),
                         )
                         .child(
-                            text(at)
+                            ui::meta(at)
                                 .min_w(px(if stacked { 34.0 } else { 52.0 }))
                                 .text_right()
-                                .number_of_lines(1)
-                                .tabular_nums()
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
+                                .number_of_lines(1),
                         ),
                 ),
         )

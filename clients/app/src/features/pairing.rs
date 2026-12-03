@@ -61,7 +61,7 @@ pub fn pairing(store: Store) -> View {
             )
             .child(
                 text("Ask your agent for a pairing code with /pair_device, then open its link here or enter the code. You confirm the pairing in that same chat.")
-                    .text_size(px(type_scale::SM))
+                    .text_size(px(ui::fit::small()))
                     .line_height(px(type_scale::LH_SM))
                     .text_color(colors::MUTED),
             )
@@ -267,26 +267,19 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
                             let link = offer.phone_link();
                             move || {
                                 let link = link.clone();
-                                btn(
-                                    "Send to my phone",
-                                    Variant::Secondary,
-                                    Size::Sm,
-                                    move || send_to_phone(link.clone()),
-                                )
+                                ui::action("Send to my phone", move || send_to_phone(link.clone()))
                             }
                         }))
-                        .child(btn("Copy link", Variant::Ghost, Size::Sm, {
+                        .child(ui::row_action("Copy link", {
                             let link = offer.phone_link();
                             move || drop(set_clipboard(link.clone()))
                         }))
-                        .child(btn("Cancel", Variant::Ghost, Size::Sm, move || {
-                            phase.set(Phone::Idle)
-                        })),
+                        .child(ui::row_action("Cancel", move || phase.set(Phone::Idle))),
                 )
             }
             Phone::Asking(_, name, shell) => ui::inset()
                 .gap_3()
-                .child(text(format!("Pair “{name}” with this AIDaemon?")))
+                .child(ui::card_title(format!("Pair “{name}” with this AIDaemon?")))
                 .child(hint(if shell {
                     "It will see your chats, send messages, answer approvals, and open a \
                      shell on this computer to run any command. Pair it only if you just \
@@ -299,24 +292,24 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
                     view()
                         .flex_row()
                         .gap_2()
-                        .child(btn("Pair", Variant::Primary, Size::Sm, move || {
-                            decide(true)
-                        }))
-                        .child(btn("Deny", Variant::Ghost, Size::Sm, move || decide(false))),
+                        .child(ui::submit("Pair", move || decide(true)))
+                        .child(btn("Deny", Variant::Danger, Size::Sm, move || {
+                            decide(false)
+                        })),
                 ),
             Phone::Ended(message, tone) => view()
                 .flex_row()
                 .items_center()
                 .gap_3()
                 .child(status_message(message, tone))
-                .child(btn("Pair another", Variant::Ghost, Size::Sm, start)),
+                .child(ui::action("Pair another", start)),
         }))
     }))
 }
 
 fn hint(words: impl Into<SharedString>) -> Text {
     text(words.into())
-        .text_size(px(type_scale::SM))
+        .text_size(px(ui::fit::small()))
         .line_height(px(type_scale::LH_SM))
         .text_color(colors::MUTED)
 }
@@ -469,7 +462,7 @@ pub fn pair_eink(store: Store) -> View {
         untracked(|| {
             ask.set(false);
             let answer = alert_dialog()
-                .title("Pair this Kindle?")
+                .title("Pair this e-ink device?")
                 .description(format!(
                     "Type the 4-character check code your Kindle shows beside the QR \
                      code. {EINK_AUTHORITY}"
@@ -506,19 +499,18 @@ pub fn pair_eink(store: Store) -> View {
         Some(untracked(move || match now {
             Eink::Closed => view()
                 .gap_2()
-                .child(view().flex_row().child(btn(
-                    "Pair an e-ink device",
-                    Variant::Secondary,
-                    Size::Sm,
-                    open,
-                )))
+                .child(
+                    view()
+                        .flex_row()
+                        .child(ui::action("Pair an e-ink device", open)),
+                )
                 .child(dynamic(move || {
                     let (message, tone) = note.get()?;
                     Some(untracked(move || status_message(message, tone)))
                 })),
             Eink::Typing => ui::inset()
                 .gap_3()
-                .child(text("Pair an e-ink device").font_weight(FontWeight::MEDIUM))
+                .child(ui::card_title("Pair an e-ink device"))
                 .child(hint(
                     "Open AIDaemon's e-ink page on your Kindle and type the code it shows, \
                      or point your phone's camera at its QR code. Turn on e-ink access \
@@ -535,15 +527,11 @@ pub fn pair_eink(store: Store) -> View {
                     view()
                         .flex_row()
                         .gap_2()
-                        .child(
-                            btn("Pair", Variant::Primary, Size::Sm, pair_typed).disabled(
-                                move || {
-                                    code.with(|c| c.trim().is_empty())
-                                        || store.eink_pairing() == EinkPairing::Pairing
-                                },
-                            ),
-                        )
-                        .child(btn("Cancel", Variant::Ghost, Size::Sm, close)),
+                        .child(ui::submit("Pair", pair_typed).disabled(move || {
+                            code.with(|c| c.trim().is_empty())
+                                || store.eink_pairing() == EinkPairing::Pairing
+                        }))
+                        .child(ui::row_action("Cancel", close)),
                 )
                 .child(dynamic(move || {
                     let (message, tone) = answer()?;
@@ -553,7 +541,7 @@ pub fn pair_eink(store: Store) -> View {
                 let shown = grouped(&link.code);
                 ui::inset()
                     .gap_3()
-                    .child(text("Pair this e-ink device?").font_weight(FontWeight::MEDIUM))
+                    .child(ui::card_title("Pair this e-ink device?"))
                     .child(hint(EINK_AUTHORITY))
                     .child(hint(format!("Code {shown}")))
                     .child(ui::labeled(
@@ -570,12 +558,10 @@ pub fn pair_eink(store: Store) -> View {
                         view()
                             .flex_row()
                             .gap_2()
-                            .child(btn("Pair", Variant::Primary, Size::Sm, pair_link).disabled(
-                                move || {
-                                    check.with(|typed| link.check_typed(typed)) != Check::Matches
-                                },
-                            ))
-                            .child(btn("Cancel", Variant::Ghost, Size::Sm, close)),
+                            .child(ui::submit("Pair", pair_link).disabled(move || {
+                                check.with(|typed| link.check_typed(typed)) != Check::Matches
+                            }))
+                            .child(ui::row_action("Cancel", close)),
                     )
             }
             Eink::Sent => ui::inset()
@@ -584,11 +570,7 @@ pub fn pair_eink(store: Store) -> View {
                     let (message, tone) = answer()?;
                     Some(untracked(move || status_message(message, tone)))
                 }))
-                .child(
-                    view()
-                        .flex_row()
-                        .child(btn("Done", Variant::Ghost, Size::Sm, close)),
-                ),
+                .child(view().flex_row().child(ui::action("Done", close))),
         }))
     }))
 }

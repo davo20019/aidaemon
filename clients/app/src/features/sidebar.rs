@@ -93,7 +93,10 @@ pub fn sidebar(store: Store) -> View {
                     .number_of_lines(1)
                     .text_size(px(ui::fit::body())),
                 )
-                .child(ui::kbd(key_label("mod+n"))),
+                .child(when(
+                    move || !store.is_compact(),
+                    || ui::kbd(key_label("mod+n")),
+                )),
             )
         }))
         // Pinned subview header (All projects, a project, or Archived) so deep
@@ -146,11 +149,9 @@ pub fn sidebar(store: Store) -> View {
                                 && matches!(store.search(), SearchRead::Idle)
                         },
                         || {
-                            text("No conversation matches.")
+                            ui::empty_line("No conversation matches")
                                 .px(px(ui::fit::sidebar_row_inset()))
                                 .py_2()
-                                .text_size(px(ui::fit::small()))
-                                .text_color(colors::FAINT)
                         },
                     )),
             ),
@@ -379,8 +380,13 @@ fn ask_line(store: Store, approval: Approval) -> View {
         );
     store.answer_shown(AnswerSurface::Line, &approval.id);
     for (decision, label, variant) in [
-        (ApprovalDecision::ApproveOnce, "Allow", ui::Variant::Primary),
-        (ApprovalDecision::Deny, "Deny", ui::Variant::Ghost),
+        // As the approval card words and styles them.
+        (
+            ApprovalDecision::ApproveOnce,
+            "Allow once",
+            ui::Variant::Primary,
+        ),
+        (ApprovalDecision::Deny, "Deny", ui::Variant::Danger),
     ] {
         if approval.options.contains(&decision) {
             let id = approval.id.clone();
@@ -487,13 +493,8 @@ fn rename_field(store: Store, id: String) -> View {
             view()
                 .flex_row()
                 .gap_1()
-                .child(ui::btn("Save", ui::Variant::Primary, ui::Size::Sm, save))
-                .child(ui::btn(
-                    "Cancel",
-                    ui::Variant::Ghost,
-                    ui::Size::Sm,
-                    move || store.set_renaming(None),
-                )),
+                .child(ui::submit("Save", save))
+                .child(ui::row_action("Cancel", move || store.set_renaming(None))),
         )
 }
 
@@ -589,7 +590,7 @@ fn top_line(store: Store, query: Signal<String>) -> View {
                                 .auto_focus(true)
                                 .flex_1(),
                         )
-                        .child(ui::btn("Cancel", ui::Variant::Ghost, ui::Size::Sm, close))
+                        .child(ui::row_action("Cancel", close))
                 },
             )
             .otherwise(move || {
@@ -777,11 +778,9 @@ fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View
         .child(when(
             move || recent.with(Vec::is_empty) && store.source_filter() != Source::All,
             || {
-                text("None from here.")
+                ui::empty_line("None from here")
                     .px(px(ui::fit::sidebar_row_inset()))
                     .py_1()
-                    .text_size(px(ui::fit::small()))
-                    .text_color(colors::FAINT)
             },
         ))
 }
@@ -1370,11 +1369,9 @@ fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
         .child(when(
             move || mine.with(Vec::is_empty),
             move || {
-                text("No conversations yet")
+                ui::empty_line("No conversations yet")
                     .px(px(ui::fit::sidebar_row_inset()))
                     .py_1()
-                    .text_size(px(ui::fit::small()))
-                    .text_color(colors::FAINT)
             },
         ))
         .child(when(
@@ -1618,12 +1615,9 @@ fn project_form(store: Store) -> View {
                         },
                     )
                 }))
-                .child(ui::btn(
-                    "Cancel",
-                    ui::Variant::Ghost,
-                    ui::Size::Sm,
-                    move || store.show_project_form(false),
-                )),
+                .child(ui::row_action("Cancel", move || {
+                    store.show_project_form(false)
+                })),
         )
 }
 
@@ -2235,9 +2229,9 @@ fn archived_page(store: Store, project: Option<String>, ids: Memo<Vec<String>>) 
         .pt_1()
         .gap(px(1.0))
         .child(
-            text(move || {
+            ui::empty_line(move || {
                 if ids.with(Vec::is_empty) {
-                    "Nothing is archived."
+                    "Nothing is archived"
                 } else if ui::touch() {
                     "Hold a conversation to bring it back."
                 } else {
@@ -2245,9 +2239,7 @@ fn archived_page(store: Store, project: Option<String>, ids: Memo<Vec<String>>) 
                 }
             })
             .px(px(ui::fit::sidebar_row_inset()))
-            .py_1()
-            .text_size(px(ui::fit::small()))
-            .text_color(colors::FAINT),
+            .py_1(),
         )
         .child(listed(store, ids))
 }

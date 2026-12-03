@@ -16,7 +16,7 @@ fn risk(risk: Risk) -> (&'static str, Tone) {
         Risk::Low => ("Low risk", Tone::Neutral),
         Risk::Medium => ("Medium risk", Tone::Warning),
         Risk::High => ("High risk", Tone::Danger),
-        Risk::Critical => ("Critical", Tone::Danger),
+        Risk::Critical => ("Critical risk", Tone::Danger),
     }
 }
 
@@ -238,12 +238,12 @@ pub fn card(store: Store, approval: Approval) -> View {
                 .child(
                     text(text_)
                         .flex_1()
-                        .text_size(px(type_scale::SM))
+                        .text_size(px(ui::fit::small()))
                         .text_color(colors::MUTED),
                 )
         }))
         .child({
-            let meta = text(
+            let meta = ui::meta(
                 [
                     asked_by.map(|who| format!("asked by {who}")),
                     expires(approval.expires_at_ms),
@@ -252,18 +252,13 @@ pub fn card(store: Store, approval: Approval) -> View {
                 .flatten()
                 .collect::<Vec<_>>()
                 .join(" · "),
-            )
-            .text_size(px(type_scale::XS))
-            .text_color(colors::FAINT);
+            );
             let terminal = idiom() == Idiom::Terminal;
             let handoff = approval.kind == aidaemon_client_protocol::ApprovalKind::Handoff;
             let open = live_view.clone().map(|surface| {
-                btn(
-                    "Open the live view",
-                    Variant::Primary,
-                    Size::Sm,
-                    move || store.watch_surface(&surface, true),
-                )
+                ui::action("Open the live view", move || {
+                    store.watch_surface(&surface, true)
+                })
             });
             let buttons = approval.options.iter().map(move |d| {
                 let (label, variant) = match (handoff, d) {
@@ -321,7 +316,7 @@ fn detail_text(value: String) -> View {
     view().child(
         text(value)
             .selectable(true)
-            .text_size(px(type_scale::SM))
+            .text_size(px(ui::fit::small()))
             .line_height(px(type_scale::LH_SM))
             .text_color(colors::MUTED),
     )

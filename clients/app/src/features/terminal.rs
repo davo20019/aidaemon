@@ -12,7 +12,7 @@ use nsh_core::element::ComponentRef;
 use nsh_core::prelude::*;
 
 use crate::store::{ShellSink, Store};
-use crate::ui::{self, Size, Variant, btn, colors, type_scale};
+use crate::ui::{self, colors};
 
 pub fn terminal_tab(store: Store) -> View {
     view().flex_1().min_h(px(0.0)).child(dynamic(move || {
@@ -25,11 +25,9 @@ fn shell_view(store: Store, session: String) -> View {
     // A terminal in a terminal adds nothing: the TUI build points at the
     // others.
     if idiom() == nsh_core::platform::Idiom::Terminal {
-        return view().p_4().child(
-            text("The conversation's terminal is in the desktop and web apps.")
-                .text_size(px(type_scale::SM))
-                .text_color(colors::MUTED),
-        );
+        return view().p_4().child(ui::note(
+            "The conversation's terminal is in the desktop and web apps.",
+        ));
     }
     // Ctrl on the phone's key bar: the next letter goes as its control key.
     let ctrl = signal(false);
@@ -68,7 +66,7 @@ fn shell_view(store: Store, session: String) -> View {
                         shell.title
                     }
                 })
-                .unwrap_or_else(|| "Starting the shell…".to_owned())
+                .unwrap_or_else(|| "Starting the terminal".to_owned())
         }
     };
     let error = {
@@ -91,42 +89,49 @@ fn shell_view(store: Store, session: String) -> View {
                 .px_3()
                 .py_1()
                 .child(
-                    text(folder)
+                    ui::meta(folder)
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1)
                         .font_family(ui::theme::MONO)
-                        .text_size(px(type_scale::XS))
                         .text_color(colors::MUTED),
                 )
                 .child(when(
                     move || ended.get().is_some() || dropped.get().is_some(),
                     move || {
                         let restart = restart.clone();
-                        btn("Restart", Variant::Ghost, Size::Sm, restart)
+                        ui::row_action("Start again", restart)
                     },
                 ))
                 .child(when(
                     move || ended.get().is_none() && dropped.get().is_none(),
                     move || {
                         let close = close.clone();
-                        btn("End", Variant::Ghost, Size::Sm, close)
+                        ui::destructive(
+                            "End",
+                            || "End this terminal?".to_owned(),
+                            || {
+                                "It stops this conversation's terminal and what it is running."
+                                    .to_owned()
+                            },
+                            "End",
+                            close,
+                        )
                     },
                 )),
         )
         .child(dynamic(move || {
             let line = match (error(), ended.get(), dropped.get()) {
                 (Some(why), ..) => why,
-                (None, Some(Some(code)), _) => format!("The shell exited ({code})."),
-                (None, Some(None), _) => "The shell exited.".to_owned(),
+                (None, Some(Some(code)), _) => format!("The terminal exited ({code})."),
+                (None, Some(None), _) => "The terminal exited".to_owned(),
                 (None, None, Some(why)) => format!("Disconnected: {why}."),
                 (None, None, None) => return None,
             };
             Some(untracked(move || {
-                text(line)
+                ui::meta(line)
                     .px_3()
                     .pb_1()
-                    .text_size(px(type_scale::XS))
                     .text_color(colors::MUTED)
                     .into_element()
             }))

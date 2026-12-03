@@ -13,7 +13,7 @@ use crate::store::{
     AGENTS_TAB, ActivityKind, BROWSER_TAB, CHANGES_TAB, FILES_TAB, STEPS_TAB, Store, TERMINAL_TAB,
     detail_tabs,
 };
-use crate::ui::{self, Glyph, Size, Tone, Variant, btn, colors, section_label, type_scale};
+use crate::ui::{self, Glyph, Tone, colors, section_label};
 
 /// The details pane. `shown`: whether this pane is in sight. Every layout
 /// builds its pane up front (a drawer slides in and out, a side pane
@@ -131,7 +131,7 @@ fn glyph(kind: ActivityKind) -> (Glyph, Tone) {
         ActivityKind::Thinking => (Glyph::Dot, Tone::Neutral),
         ActivityKind::Tool => (Glyph::Tool, Tone::Accent),
         ActivityKind::ToolDone => (Glyph::Check, Tone::Success),
-        ActivityKind::Output => (Glyph::Chevron, Tone::Neutral),
+        ActivityKind::Output => (Glyph::Tool, Tone::Neutral),
         ActivityKind::Plan => (Glyph::Dot, Tone::Info),
         ActivityKind::Note => (Glyph::Dot, Tone::Neutral),
     }
@@ -145,10 +145,8 @@ fn timeline(store: Store) -> View {
         .child(when(
             move || items.with(Vec::is_empty),
             || {
-                text("No turn is running. Each reply lists the tools it used under it.")
+                ui::empty_line("No turn is running. Each reply lists the tools it used under it.")
                     .px_2()
-                    .text_size(px(type_scale::SM))
-                    .text_color(colors::FAINT)
             },
         ))
         .child(each(
@@ -173,7 +171,7 @@ fn timeline(store: Store) -> View {
                                 text(move || item.with(|a| a.title.clone()))
                                     .number_of_lines(1)
                                     .font_family(ui::theme::MONO)
-                                    .text_size(px(type_scale::SM)),
+                                    .text_size(px(ui::fit::small())),
                             )
                             .child(when(
                                 move || item.with(|a| !a.detail.is_empty()),
@@ -188,13 +186,7 @@ fn timeline(store: Store) -> View {
                     )
             },
         ))
-        .child(when(done, || {
-            text("Turn finished.")
-                .px_2()
-                .pt_1()
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT)
-        }))
+        .child(when(done, || ui::meta("Turn finished").px_2().pt_1()))
 }
 
 /// A step's detail: three lines, and More (a button, so the keyboard
@@ -214,17 +206,17 @@ fn step_detail(detail: impl Fn() -> String + Clone + 'static) -> View {
             text(detail)
                 .number_of_lines(move || if all.get() { 0_u32 } else { 3_u32 })
                 .selectable(true)
-                .text_size(px(type_scale::XS))
+                .text_size(px(ui::fit::meta()))
                 .text_color(colors::MUTED),
         )
         .child(when(long, move || {
             view().flex_row().child(dynamic(move || {
-                let label = if all.get() { "Less" } else { "More" };
-                Some(untracked(move || {
-                    btn(label, Variant::Ghost, Size::Sm, move || {
-                        all.update(|a| *a = !*a)
-                    })
-                }))
+                let label = if all.get() {
+                    ui::copy::SHOW_LESS
+                } else {
+                    ui::copy::SHOW_MORE
+                };
+                Some(untracked(move || ui::quiet_disclosure(label, all)))
             }))
         }))
 }

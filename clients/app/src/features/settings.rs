@@ -15,7 +15,7 @@ use nsh_core::prelude::*;
 
 use crate::features::{chatgpt_sign_in, settings_general};
 use crate::store::{AnswerSurface, SettingsRead, SettingsTab, Store};
-use crate::ui::{self, Glyph, Size, Tone, Variant, colors, section_label, size, type_scale};
+use crate::ui::{self, Glyph, Size, Tone, Variant, colors, section_label, size};
 
 /// The page's tabs.
 const TABS: [&str; 4] = ["General", "Models", "Connections", "Advanced"];
@@ -144,17 +144,11 @@ fn pending_bar(store: Store) -> View {
         (reload || needs_restart).then(|| {
             untracked(move || {
                 let bar = if needs_restart {
-                    ui::banner("Some changes need a restart to take effect.", Tone::Warning).child(
-                        ui::btn("Restart now", Variant::Primary, Size::Sm, move || {
-                            restart(store)
-                        }),
-                    )
+                    ui::banner("Some changes need a restart to take effect.", Tone::Warning)
+                        .child(ui::submit("Restart now", move || restart(store)))
                 } else {
-                    ui::banner("Some changes need a reload to take effect.", Tone::Info).child(
-                        ui::btn("Reload", Variant::Primary, Size::Sm, move || {
-                            apply(store, ApplyHow::Reload)
-                        }),
-                    )
+                    ui::banner("Some changes need a reload to take effect.", Tone::Info)
+                        .child(ui::submit("Reload", move || apply(store, ApplyHow::Reload)))
                 };
                 view()
                     .items_center()
@@ -195,12 +189,9 @@ fn page_body(
                                 move || store.settings_error().unwrap_or_default(),
                                 Tone::Danger,
                             )
-                            .child(ui::btn(
-                                "Dismiss",
-                                Variant::Ghost,
-                                Size::Sm,
-                                move || store.dismiss_settings_error(),
-                            ))
+                            .child(ui::row_action("Dismiss", move || {
+                                store.dismiss_settings_error()
+                            }))
                         },
                     ))
                     .children((!terminal).then(|| ui::tab_bar(tab, &TABS)))
@@ -241,26 +232,18 @@ fn body(
 ) -> View {
     match read {
         SettingsRead::NotYet | SettingsRead::Loading => {
-            view().child(ui::working("Reading settings…"))
+            view().child(ui::loading("Reading settings"))
         }
-        SettingsRead::Failed(reason) => view().child(
-            ui::banner(
-                if store.settings_unsupported() {
-                    "This daemon is too old to show its settings here. Update aidaemon, then \
-                     try again."
-                        .to_string()
-                } else {
-                    reason
-                },
-                Tone::Danger,
-            )
-            .child(ui::btn(
-                "Try again",
-                Variant::Secondary,
-                Size::Sm,
-                move || store.refresh_settings(),
-            )),
-        ),
+        SettingsRead::Failed(reason) => view().child(ui::failed(
+            if store.settings_unsupported() {
+                "This daemon is too old to show its settings here. Update aidaemon, then \
+                 try again."
+                    .to_string()
+            } else {
+                reason
+            },
+            Some(Box::new(move || store.refresh_settings())),
+        )),
         SettingsRead::Ready(settings) => ready(store, *settings, query, tab, open, form),
     }
 }
@@ -272,9 +255,7 @@ fn muted(words: impl Into<SharedString>) -> Text {
 }
 
 fn faint(words: impl Into<SharedString>) -> Text {
-    text(words.into())
-        .text_size(px(type_scale::XS))
-        .text_color(colors::FAINT)
+    ui::meta(words.into())
 }
 
 fn ready(
@@ -392,10 +373,14 @@ fn ready(
             .child(apply_section(store))
             .child(
                 view().flex_row().child(
-                    ui::btn(
+                    ui::destructive(
                         "Undo the last config change",
-                        Variant::Ghost,
-                        Size::Sm,
+                        || "Undo the last config change?".to_owned(),
+                        || {
+                            "The config file goes back to how it was before the last change."
+                                .to_owned()
+                        },
+                        "Undo",
                         move || store.change_settings(SettingsChange::RestoreBackup),
                     )
                     .disabled(move || store.settings_busy()),
@@ -515,7 +500,7 @@ fn setting_row(store: Store, setting: Setting) -> View {
                 .child(when(move || guarded, || ui::badge("asks", Tone::Warning)))
                 .child(when(is_bool && can_reset, move || {
                     let k = reset_key.clone();
-                    ui::btn("Use the default", Variant::Ghost, Size::Sm, move || {
+                    ui::row_action("Use the default", move || {
                         store.change_settings(SettingsChange::Set {
                             key: k.clone(),
                             value: None,
@@ -537,14 +522,12 @@ fn setting_row(store: Store, setting: Setting) -> View {
                     .accessibility_label(format!("Turn {toggle_key} on or off"))
                 }))
                 .child(when(!is_bool, move || {
-                    ui::btn(
+                    ui::row_action(
                         if kind == SettingKind::Secret {
                             "Set"
                         } else {
                             "Edit"
                         },
-                        Variant::Ghost,
-                        Size::Sm,
                         move || editing.update(|e| *e = !*e),
                     )
                     .accessibility_label(format!("Edit {key}"))
@@ -588,7 +571,7 @@ fn editor(store: Store, setting: Setting, editing: Signal<bool>) -> View {
                 view()
                     .flex_row()
                     .gap_2()
-                    .child(ui::btn("Store", Variant::Primary, Size::Sm, move || {
+                    .child(ui::submit("Save", move || {
                         let value = secret.get_untracked();
                         if value.trim().is_empty() {
                             return;
@@ -600,7 +583,7 @@ fn editor(store: Store, setting: Setting, editing: Signal<bool>) -> View {
                         secret.set(String::new());
                         editing.set(false);
                     }))
-                    .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
+                    .child(ui::row_action("Cancel", move || {
                         secret.set(String::new());
                         editing.set(false);
                     })),
@@ -618,7 +601,7 @@ fn editor(store: Store, setting: Setting, editing: Signal<bool>) -> View {
     if setting.kind == SettingKind::Bool {
         for (label, value) in [("Turn on", "true"), ("Turn off", "false")] {
             let k = key.clone();
-            actions = actions.child(ui::btn(label, Variant::Secondary, Size::Sm, move || {
+            actions = actions.child(ui::action(label, move || {
                 store.change_settings(SettingsChange::Set {
                     key: k.clone(),
                     value: Some(value.to_string()),
@@ -627,7 +610,7 @@ fn editor(store: Store, setting: Setting, editing: Signal<bool>) -> View {
             }));
         }
     } else {
-        actions = actions.child(ui::btn("Save", Variant::Primary, Size::Sm, move || {
+        actions = actions.child(ui::submit("Save", move || {
             let value = draft.get_untracked();
             if value.trim().is_empty() {
                 return;
@@ -640,22 +623,15 @@ fn editor(store: Store, setting: Setting, editing: Signal<bool>) -> View {
         }));
     }
     if can_reset {
-        actions = actions.child(ui::btn(
-            "Use the default",
-            Variant::Ghost,
-            Size::Sm,
-            move || {
-                store.change_settings(SettingsChange::Set {
-                    key: reset_key.clone(),
-                    value: None,
-                });
-                editing.set(false);
-            },
-        ));
+        actions = actions.child(ui::row_action("Use the default", move || {
+            store.change_settings(SettingsChange::Set {
+                key: reset_key.clone(),
+                value: None,
+            });
+            editing.set(false);
+        }));
     }
-    actions = actions.child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
-        editing.set(false)
-    }));
+    actions = actions.child(ui::row_action("Cancel", move || editing.set(false)));
     let mut editor = view().gap_2().pt_1();
     if setting.kind != SettingKind::Bool {
         editor = editor
@@ -690,22 +666,18 @@ fn other_setting(store: Store, keys: Vec<String>) -> View {
             keys,
         ))
         .child(ui::code_editor(value, "toml", "Setting value", 8))
-        .child(
-            view()
-                .flex_row()
-                .child(ui::btn("Save", Variant::Secondary, Size::Sm, move || {
-                    let (k, v) = (key.get_untracked(), value.get_untracked());
-                    if k.trim().is_empty() || v.trim().is_empty() {
-                        return;
-                    }
-                    store.change_settings(SettingsChange::Set {
-                        key: k.trim().to_string(),
-                        value: Some(v.trim().to_string()),
-                    });
-                    key.set(String::new());
-                    value.set(String::new());
-                })),
-        )
+        .child(view().flex_row().child(ui::submit("Save", move || {
+            let (k, v) = (key.get_untracked(), value.get_untracked());
+            if k.trim().is_empty() || v.trim().is_empty() {
+                return;
+            }
+            store.change_settings(SettingsChange::Set {
+                key: k.trim().to_string(),
+                value: Some(v.trim().to_string()),
+            });
+            key.set(String::new());
+            value.set(String::new());
+        })))
 }
 
 /// Where the Providers tab's form puts the provider it connects.
@@ -865,7 +837,7 @@ fn credential_words(credential: CredentialState) -> (&'static str, Tone) {
     }
 }
 
-fn billing_words(billing: Billing) -> &'static str {
+pub(crate) fn billing_words(billing: Billing) -> &'static str {
     match billing {
         Billing::Plan => "Uses your subscription",
         Billing::Local => "Runs on your own machine",
@@ -923,12 +895,14 @@ fn in_use(store: Store, settings: &Settings, form: ProviderForm, known: Known) -
             .child(muted(
                 "This daemon does not list its providers. Update aidaemon to see them here.",
             ))
-            .child(view().flex_row().gap_2().child(ui::btn(
-                "Change the main provider",
-                Variant::Secondary,
-                Size::Sm,
-                move || form.open(Adding::Main, String::new(), BELOW),
-            )))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(ui::action("Change the main provider", move || {
+                        form.open(Adding::Main, String::new(), BELOW)
+                    })),
+            )
             .child(form_at(store, form, known, BELOW));
     }
     section = section.child(muted(
@@ -971,11 +945,7 @@ fn in_use(store: Store, settings: &Settings, form: ProviderForm, known: Known) -
                 view()
                     .gap_1()
                     .pt_2()
-                    .child(
-                        text("If the main provider can't answer")
-                            .text_size(px(ui::fit::small()))
-                            .font_weight(FontWeight::MEDIUM),
-                    )
+                    .child(ui::card_title("If the main provider can't answer"))
                     .child(faint(
                         "Each backup is tried in order, with the same kind of model (hard \
                          work stays on a strong model).",
@@ -988,7 +958,7 @@ fn in_use(store: Store, settings: &Settings, form: ProviderForm, known: Known) -
             move || form.adding.get() != Some(Adding::Failover),
             move || {
                 view().flex_row().child(
-                    ui::btn("Add a backup", Variant::Secondary, Size::Sm, move || {
+                    ui::action("Add a backup", move || {
                         form.open(Adding::Failover, String::new(), BELOW)
                     })
                     .disabled(move || store.settings_busy()),
@@ -1163,10 +1133,8 @@ fn model_pick(job: &'static str, value: Signal<String>, known: &[String]) -> Vie
         let model = model.clone();
         let label = format!("Use {model} for {}", job.to_lowercase());
         picks = picks.child(
-            ui::btn(model.clone(), Variant::Ghost, Size::Sm, move || {
-                value.set(model.clone())
-            })
-            .accessibility_label(label),
+            ui::chip(model.clone(), || false, move || value.set(model.clone()))
+                .accessibility_label(label),
         );
     }
     ui::labeled(
@@ -1255,16 +1223,13 @@ fn job_models_editor(
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            ui::btn("Save models", Variant::Primary, Size::Sm, save)
-                                .disabled(move || store.settings_busy()),
+                            ui::submit("Save models", save).disabled(move || store.settings_busy()),
                         )
                         .child(
-                            ui::btn("Use defaults", Variant::Ghost, Size::Sm, defaults)
+                            ui::row_action("Use the defaults", defaults)
                                 .disabled(move || store.settings_busy()),
                         )
-                        .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
-                            form.modeling.set(None)
-                        })),
+                        .child(ui::row_action("Cancel", move || form.modeling.set(None))),
                 )
         },
     ))
@@ -1298,7 +1263,7 @@ fn connected_row(
     let mut actions = view().flex_row().flex_wrap().gap_2();
     if main {
         actions = actions.child(
-            ui::btn("Change provider", Variant::Outline, Size::Sm, move || {
+            ui::action("Change provider", move || {
                 form.open(Adding::Main, String::new(), at)
             })
             .disabled(move || store.settings_busy())
@@ -1321,7 +1286,7 @@ fn connected_row(
             smart_model: provider.hard_model.clone(),
         };
         actions = actions.child(
-            ui::btn("Make main", Variant::Outline, Size::Sm, move || {
+            ui::action("Make main", move || {
                 if !ready {
                     form.open(Adding::Main, choice.preset.clone(), at);
                     return;
@@ -1337,16 +1302,14 @@ fn connected_row(
     }
     if provider.credential == CredentialState::SignedOut && !signed_in {
         actions = actions.child(
-            ui::btn("Sign in", Variant::Primary, Size::Sm, move || {
-                form.sign_in(store)
-            })
-            .disabled(move || store.settings_busy()),
+            ui::action("Sign in", move || form.sign_in(store))
+                .disabled(move || store.settings_busy()),
         );
     }
     {
         let (hard, quick) = (provider.hard_model.clone(), provider.quick_model.clone());
         actions = actions.child(
-            ui::btn("Change models", Variant::Outline, Size::Sm, move || {
+            ui::action("Change models", move || {
                 if form.modeling.get_untracked() == Some(at) {
                     form.modeling.set(None);
                     return;
@@ -1363,18 +1326,13 @@ fn connected_row(
         let name = provider.name.clone();
         let expect = name.clone();
         actions = actions.child(
-            ui::btn(
-                if off { "Turn on" } else { "Turn off" },
-                Variant::Outline,
-                Size::Sm,
-                move || {
-                    store.change_settings(SettingsChange::TurnFailover {
-                        index,
-                        on: off,
-                        expect: expect.clone(),
-                    })
-                },
-            )
+            ui::action(if off { "Turn on" } else { "Turn off" }, move || {
+                store.change_settings(SettingsChange::TurnFailover {
+                    index,
+                    on: off,
+                    expect: expect.clone(),
+                })
+            })
             .disabled(move || store.settings_busy())
             .accessibility_label(if off {
                 format!("Turn {name} back on as a backup")
@@ -1390,7 +1348,7 @@ fn connected_row(
         let missing = provider.credential == CredentialState::KeyMissing;
         let in_file = provider.credential == CredentialState::KeyInFile;
         actions = actions.child(
-            ui::btn(
+            ui::action(
                 if missing {
                     "Add key"
                 } else if in_file {
@@ -1398,12 +1356,6 @@ fn connected_row(
                 } else {
                     "Replace key"
                 },
-                if missing {
-                    Variant::Primary
-                } else {
-                    Variant::Outline
-                },
-                Size::Sm,
                 move || {
                     form.replacement.set(String::new());
                     form.replacing.update(|r| {
@@ -1461,25 +1413,16 @@ fn connected_row(
     let remove: Option<View> = provider.failover.map(|index| {
         let asked = format!("Remove {} ({role})?", provider.name);
         let removed_name = provider.name.clone();
-        view().child(ui::icon_btn(
-            Glyph::Close,
-            "Remove this backup",
-            Size::Sm,
+        view().child(ui::destructive(
+            "Remove",
+            move || asked.clone(),
+            || "It is no longer tried when the providers before it fail.".to_owned(),
+            "Remove",
             move || {
-                ui::confirm(
-                    asked.clone(),
-                    "It is no longer tried when the providers before it fail.",
-                    "Remove",
-                    {
-                        let removed_name = removed_name.clone();
-                        move || {
-                            store.change_settings(SettingsChange::RemoveFailover {
-                                index,
-                                expect: removed_name.clone(),
-                            })
-                        }
-                    },
-                )
+                store.change_settings(SettingsChange::RemoveFailover {
+                    index,
+                    expect: removed_name.clone(),
+                })
             },
         ))
     });
@@ -1560,15 +1503,10 @@ fn connected_row(
                     view()
                         .flex_row()
                         .gap_2()
-                        .child(
-                            ui::btn("Save key", Variant::Primary, Size::Sm, store_it).disabled(
-                                move || {
-                                    store.settings_busy()
-                                        || form.replacement.with(|k| k.trim().is_empty())
-                                },
-                            ),
-                        )
-                        .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
+                        .child(ui::submit("Save key", store_it).disabled(move || {
+                            store.settings_busy() || form.replacement.with(|k| k.trim().is_empty())
+                        }))
+                        .child(ui::row_action("Cancel", move || {
                             form.replacement.set(String::new());
                             form.replacing.set(None);
                         })),
@@ -1586,11 +1524,7 @@ fn sign_in_card(
     let mut card = ui::surface()
         .p_4()
         .gap_3()
-        .child(
-            text("Sign in to ChatGPT")
-                .text_size(px(ui::fit::body()))
-                .font_weight(FontWeight::MEDIUM),
-        )
+        .child(ui::card_title("Sign in to ChatGPT"))
         .child(muted(if sign_in.paste {
             chatgpt_sign_in::intro()
         } else {
@@ -1602,7 +1536,8 @@ fn sign_in_card(
                 .flex_row()
                 .flex_wrap()
                 .gap_2()
-                .child(ui::btn(
+                .child(ui::btn_icon(
+                    Glyph::External,
                     "Open the sign-in page",
                     Variant::Primary,
                     Size::Sm,
@@ -1610,7 +1545,7 @@ fn sign_in_card(
                         crate::features::links::open_https(url.clone());
                     },
                 ))
-                .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
+                .child(ui::row_action("Cancel", move || {
                     form.redirect.set(String::new());
                     store.change_settings(SettingsChange::CancelSignIn);
                 })),
@@ -1629,27 +1564,21 @@ fn sign_in_card(
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        ui::btn(
-                            "Paste and finish",
-                            Variant::Secondary,
-                            Size::Sm,
-                            move || {
-                                chatgpt_sign_in::paste_and_finish(
-                                    store,
-                                    form.redirect,
-                                    move |redirect| {
-                                        store.change_settings(SettingsChange::FinishSignIn {
-                                            redirect,
-                                        });
-                                        form.redirect.set(String::new());
-                                    },
-                                );
-                            },
-                        )
+                        ui::action("Paste and finish", move || {
+                            chatgpt_sign_in::paste_and_finish(
+                                store,
+                                form.redirect,
+                                move |redirect| {
+                                    store
+                                        .change_settings(SettingsChange::FinishSignIn { redirect });
+                                    form.redirect.set(String::new());
+                                },
+                            );
+                        })
                         .disabled(move || store.settings_busy()),
                     )
                     .child(
-                        ui::btn("Finish sign-in", Variant::Outline, Size::Sm, move || {
+                        ui::action("Finish sign-in", move || {
                             let redirect = form.redirect.get_untracked();
                             if redirect.trim().is_empty() {
                                 return;
@@ -1711,30 +1640,17 @@ fn add_form(store: Store, adding: Adding, form: ProviderForm, known: Known) -> V
     let card = ui::surface()
         .p_4()
         .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    text(title)
-                        .flex_1()
-                        .text_size(px(ui::fit::body()))
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
-                    form.close()
-                })),
-        )
+        .child(ui::card_title(title))
         .child(muted(lead));
     // A daemon before protocol 1.6 sends no list: the preset is typed.
     if options.is_empty() {
         return card
-            .child(
+            .child(ui::labeled(
+                "Preset",
                 ui::field("Preset", form.preset)
                     .label("Provider preset")
                     .w_full(),
-            )
+            ))
             .child(submit(store, adding, form, Rc::new(|| true)));
     }
     // A custom endpoint differs by address, so it may appear twice.
@@ -1774,12 +1690,9 @@ fn add_form(store: Store, adding: Adding, form: ProviderForm, known: Known) -> V
                                         )
                                         .child(faint(billing_words(option.billing))),
                                 )
-                                .child(ui::btn(
-                                    "Pick another",
-                                    Variant::Ghost,
-                                    Size::Sm,
-                                    move || form.pick(String::new()),
-                                )),
+                                .child(ui::action("Pick another", move || {
+                                    form.pick(String::new())
+                                })),
                         )
                         .child(provider_form(
                             store, adding, option, form, signed_in, checked, borrows,
@@ -1843,11 +1756,12 @@ fn provider_form(
     let mut body = view().gap_2();
     let ready: Rc<dyn Fn() -> bool> = if option.needs_key {
         if option.needs_base_url {
-            body = body.child(
+            body = body.child(ui::labeled(
+                "Address",
                 ui::field("https://api.example.com/v1", form.base_url)
                     .label("Provider address")
                     .w_full(),
-            );
+            ));
         }
         let preset = option.preset.clone();
         let check = move || {
@@ -1865,21 +1779,19 @@ fn provider_form(
             });
         };
         let mut key_row = view().flex_row().flex_wrap().items_center().gap_2().child(
-            ui::btn("Check key", Variant::Secondary, Size::Sm, check)
+            ui::action("Check key", check)
                 .disabled(move || store.settings_busy() || form.key.with(|k| k.trim().is_empty())),
         );
         if !option.key_url.is_empty() {
-            let url = option.key_url.clone();
-            key_row = key_row.child(ui::nav_btn("Get a key", ui::Glyph::External, move || {
-                crate::features::links::open_https(url.clone());
-            }));
+            key_row = key_row.child(ui::web_link("Get a key", option.key_url.clone()));
         }
         body = body
-            .child(
+            .child(ui::labeled(
+                "API key",
                 ui::secret_field("Paste the API key", form.key)
                     .label("API key")
                     .w_full(),
-            )
+            ))
             .child(key_row);
         if borrows {
             body = body.child(faint(
@@ -1903,13 +1815,16 @@ fn provider_form(
                         format!("The key works. {} models to pick from.", found.models.len()),
                         Tone::Success,
                     ))
-                    .child(view().flex_row().child(ui::choice(
+                    .child(ui::labeled(
                         "Model",
-                        "Choose a model",
-                        models,
-                        move || Some(form.primary.get()).filter(|m| !m.is_empty()),
-                        move |next: Option<String>| form.primary.set(next.unwrap_or_default()),
-                    )));
+                        view().flex_row().child(ui::choice(
+                            "Model",
+                            "Choose a model",
+                            models,
+                            move || Some(form.primary.get()).filter(|m| !m.is_empty()),
+                            move |next: Option<String>| form.primary.set(next.unwrap_or_default()),
+                        )),
+                    ));
             }
             None if !option.model.is_empty() => {
                 body = body.child(faint(format!(
@@ -1930,13 +1845,8 @@ fn provider_form(
             .child(muted("Sign in first: it uses your ChatGPT plan."))
             .child(
                 view().flex_row().child(
-                    ui::btn(
-                        "Sign in with ChatGPT",
-                        Variant::Primary,
-                        Size::Sm,
-                        move || form.sign_in(store),
-                    )
-                    .disabled(move || store.settings_busy()),
+                    ui::action("Sign in with ChatGPT", move || form.sign_in(store))
+                        .disabled(move || store.settings_busy()),
                 ),
             );
         Rc::new(|| false)
@@ -1956,27 +1866,31 @@ fn provider_form(
                 "Empty fields take the provider's own address and models.",
             ));
             if !needs_base_url {
-                more = more.child(
+                more = more.child(ui::labeled(
+                    "Address",
                     ui::field("Address", form.base_url)
                         .label("Base URL")
                         .w_full(),
-                );
+                ));
             }
-            more.child(
+            more.child(ui::labeled(
+                "Main model",
                 ui::field("Main model", form.primary)
                     .label("Main model")
                     .w_full(),
-            )
-            .child(
+            ))
+            .child(ui::labeled(
+                "Fast model",
                 ui::field("Fast model", form.fast)
                     .label("Fast model")
                     .w_full(),
-            )
-            .child(
+            ))
+            .child(ui::labeled(
+                "Smart model",
                 ui::field("Smart model", form.smart)
                     .label("Smart model")
                     .w_full(),
-            )
+            ))
         }));
     body.child(submit(store, adding, form, ready))
 }
@@ -2004,10 +1918,8 @@ fn submit(store: Store, adding: Adding, form: ProviderForm, ready: Rc<dyn Fn() -
         .items_center()
         .gap_3()
         .pt_1()
-        .child(
-            ui::btn(label, Variant::Primary, Size::Md, send)
-                .disabled(move || !ready() || store.settings_busy()),
-        )
+        .child(ui::submit(label, send).disabled(move || !ready() || store.settings_busy()))
+        .child(ui::row_action("Cancel", move || form.close()))
         .child(when(
             move || store.settings_busy(),
             || ui::working("Working"),
@@ -2019,14 +1931,15 @@ fn bots(store: Store, bots: &[BotInfo]) -> View {
         view()
             .gap_2()
             .child(section_label("Connected bots"))
-            .child(view().flex_row().child(ui::btn(
-                "Reach it from your phone",
-                Variant::Outline,
-                Size::Sm,
-                move || crate::features::setup::reach_from_phone(store),
-            )));
+            .child(
+                view()
+                    .flex_row()
+                    .child(ui::go("Reach it from your phone", move || {
+                        crate::features::setup::reach_from_phone(store)
+                    })),
+            );
     if bots.is_empty() {
-        return section.child(muted(
+        return section.child(ui::empty_line(
             "No bots yet. Connect a Telegram, Slack or Discord bot to talk to your agent from \
              your phone. Bots in config.toml are settings above.",
         ));
@@ -2056,14 +1969,13 @@ fn bots(store: Store, bots: &[BotInfo]) -> View {
             },
             view().child(muted(who).number_of_lines(2)),
             view().child(
-                ui::btn("Remove", Variant::Ghost, Size::Sm, move || {
-                    ui::confirm(
-                        format!("Remove {asked}?"),
-                        "It stops answering until it is connected again.",
-                        "Remove",
-                        move || store.change_settings(SettingsChange::RemoveBot { bot_id: id }),
-                    )
-                })
+                ui::destructive(
+                    "Remove",
+                    move || format!("Remove {asked}?"),
+                    || "It stops answering until it is connected again.".to_owned(),
+                    "Remove",
+                    move || store.change_settings(SettingsChange::RemoveBot { bot_id: id }),
+                )
                 .accessibility_label(format!("Remove bot {id}")),
             ),
         ]);
@@ -2098,7 +2010,9 @@ fn devices(store: Store) -> View {
                         list = list.child(crate::features::pairing::pair_phone(store));
                     }
                     if devices.is_empty() {
-                        return list.child(muted("No paired devices.")).into_element();
+                        return list
+                            .child(ui::empty_line("No paired devices"))
+                            .into_element();
                     }
                     if !can_change {
                         list = list.child(muted(
@@ -2156,16 +2070,17 @@ fn devices(store: Store) -> View {
                             let id = device.device_id.clone();
                             let asked = device.name.clone();
                             title = title.child(
-                                ui::btn("Remove", Variant::Ghost, Size::Sm, move || {
-                                    let id = id.clone();
-                                    ui::confirm(
-                                        format!("Remove {asked}?"),
+                                ui::destructive(
+                                    "Remove",
+                                    move || format!("Remove {asked}?"),
+                                    || {
                                         "It loses access at once and must pair again to come \
-                                         back.",
-                                        "Remove",
-                                        move || store.revoke_device(&id),
-                                    )
-                                })
+                                         back."
+                                            .to_owned()
+                                    },
+                                    "Remove",
+                                    move || store.revoke_device(&id),
+                                )
                                 .accessibility_label(format!("Remove {}", device.name)),
                             );
                         }
@@ -2193,8 +2108,10 @@ fn devices(store: Store) -> View {
                     }
                     list.into_element()
                 }
-                aidaemon_client_core::Read::Failed(why) => muted(why).into_element(),
-                _ => muted("Reading the devices…").into_element(),
+                aidaemon_client_core::Read::Failed(why) => {
+                    ui::failed(why, Some(Box::new(move || store.refresh_devices()))).into_element()
+                }
+                _ => ui::loading("Reading the devices").into_element(),
             }))
         }))
         .child(dynamic(move || {
@@ -2227,12 +2144,11 @@ fn eink_access(store: Store, settings: &Settings) -> View {
         Some(PROJECT_BRIDGE) => 1,
         Some(_) => 2,
     });
-    let custom = signal(
-        saved
-            .clone()
-            .filter(|url| url != PROJECT_BRIDGE)
-            .unwrap_or_default(),
-    );
+    let saved_custom = saved
+        .clone()
+        .filter(|url| url != PROJECT_BRIDGE)
+        .unwrap_or_default();
+    let custom = signal(saved_custom.clone());
     let set = move |url: Option<String>| {
         store.change_settings(SettingsChange::Set {
             key: EINK_BRIDGE_KEY.into(),
@@ -2279,21 +2195,28 @@ fn eink_access(store: Store, settings: &Settings) -> View {
                                 .label("E-ink bridge address"),
                         )),
                     )
-                    .child(
-                        ui::btn("Save", Variant::Primary, Size::Sm, move || {
-                            set(Some(custom.get_untracked().trim().to_owned()))
-                        })
-                        .disabled(move || {
-                            // Machine format: the bridge's URL scheme (the
-                            // daemon checks it again).
-                            custom.with(|url| {
-                                let url = url.trim();
-                                !["wss://", "ws://127.0.0.1", "ws://localhost"]
-                                    .iter()
-                                    .any(|scheme| url.starts_with(scheme))
+                    // Save shows once there is a change.
+                    .child(when(
+                        {
+                            let saved_custom = saved_custom.clone();
+                            move || custom.with(|url| url.trim() != saved_custom.trim())
+                        },
+                        move || {
+                            ui::submit("Save", move || {
+                                set(Some(custom.get_untracked().trim().to_owned()))
                             })
-                        }),
-                    )
+                            .disabled(move || {
+                                // Machine format: the bridge's URL scheme (the
+                                // daemon checks it again).
+                                custom.with(|url| {
+                                    let url = url.trim();
+                                    !["wss://", "ws://127.0.0.1", "ws://localhost"]
+                                        .iter()
+                                        .any(|scheme| url.starts_with(scheme))
+                                })
+                            })
+                        },
+                    ))
             },
         ))
 }
@@ -2415,7 +2338,7 @@ fn device_kind_label(kind: aidaemon_client_protocol::ClientKind) -> Option<&'sta
 fn mcp_servers(store: Store, servers: &[McpServerInfo]) -> View {
     let section = view().gap_2().child(section_label("MCP servers"));
     if servers.is_empty() {
-        return section.child(muted("No MCP servers."));
+        return section.child(ui::empty_line("No MCP servers"));
     }
     let mut rows = Vec::new();
     for server in servers.iter().cloned() {
@@ -2436,23 +2359,17 @@ fn mcp_servers(store: Store, servers: &[McpServerInfo]) -> View {
         let mut actions = view().flex_row().gap_1();
         actions = if server.enabled {
             actions
-                .child(ui::btn(
+                .child(ui::row_action(
                     "Restart",
-                    Variant::Ghost,
-                    Size::Sm,
                     mcp(name.clone(), McpAction::Restart),
                 ))
-                .child(ui::btn(
+                .child(ui::row_action(
                     "Disable",
-                    Variant::Ghost,
-                    Size::Sm,
                     mcp(name.clone(), McpAction::Disable),
                 ))
         } else {
-            actions.child(ui::btn(
+            actions.child(ui::row_action(
                 "Enable",
-                Variant::Secondary,
-                Size::Sm,
                 mcp(name.clone(), McpAction::Enable),
             ))
         };
@@ -2460,15 +2377,13 @@ fn mcp_servers(store: Store, servers: &[McpServerInfo]) -> View {
             let remove = mcp(name.clone(), McpAction::Remove);
             let asked = name.clone();
             actions = actions.child(
-                ui::btn("Remove", Variant::Ghost, Size::Sm, move || {
-                    let remove = remove.clone();
-                    ui::confirm(
-                        format!("Remove {asked}?"),
-                        "Its tools go away. Adding it back needs its command again.",
-                        "Remove",
-                        remove,
-                    )
-                })
+                ui::destructive(
+                    "Remove",
+                    move || format!("Remove {asked}?"),
+                    || "Its tools go away. Adding it back needs its command again.".to_owned(),
+                    "Remove",
+                    remove,
+                )
                 .accessibility_label(format!("Remove {name}")),
             );
         }
@@ -2509,28 +2424,30 @@ fn mcp_servers(store: Store, servers: &[McpServerInfo]) -> View {
 
 fn database(store: Store, settings: &Settings) -> View {
     let to = signal(String::new());
-    let mut actions = view().flex_row().flex_wrap().gap_2().child(ui::btn(
-        "Move at next restart",
-        Variant::Secondary,
-        Size::Sm,
+    // Moving shows once a path is typed, like any Save.
+    let mut actions = view().flex_row().flex_wrap().gap_2().child(when(
+        move || to.with(|path| !path.trim().is_empty()),
         move || {
-            let path = to.get_untracked();
-            if path.trim().is_empty() {
-                return;
-            }
-            store.change_settings(SettingsChange::Database {
-                action: DatabaseAction::MoveTo {
-                    path: path.trim().to_string(),
-                },
-            });
-            to.set(String::new());
+            ui::submit("Move at next restart", move || {
+                let path = to.get_untracked();
+                if path.trim().is_empty() {
+                    return;
+                }
+                store.change_settings(SettingsChange::Database {
+                    action: DatabaseAction::MoveTo {
+                        path: path.trim().to_string(),
+                    },
+                });
+                to.set(String::new());
+            })
         },
     ));
     if settings.database_encrypted {
-        actions = actions.child(ui::btn(
+        actions = actions.child(ui::destructive(
             "Rotate its key at next restart",
-            Variant::Secondary,
-            Size::Sm,
+            || "Rotate the database key?".to_owned(),
+            || "The database gets a new key at the next restart.".to_owned(),
+            "Rotate",
             move || {
                 store.change_settings(SettingsChange::Database {
                     action: DatabaseAction::RotateKey,
@@ -2539,10 +2456,14 @@ fn database(store: Store, settings: &Settings) -> View {
         ));
     }
     if !settings.notices.is_empty() {
-        actions = actions.child(ui::btn(
+        actions = actions.child(ui::destructive(
             "Cancel what is scheduled",
-            Variant::Ghost,
-            Size::Sm,
+            || "Cancel what is scheduled?".to_owned(),
+            || {
+                "The database move or key rotation planned for the next restart will not happen."
+                    .to_owned()
+            },
+            "Cancel plan",
             move || {
                 store.change_settings(SettingsChange::Database {
                     action: DatabaseAction::Cancel,
@@ -2582,12 +2503,8 @@ fn apply_section(store: Store) -> View {
             view()
                 .flex_row()
                 .gap_2()
-                .child(ui::btn("Reload", Variant::Secondary, Size::Sm, move || {
-                    apply(store, ApplyHow::Reload)
-                }))
-                .child(ui::btn("Restart", Variant::Outline, Size::Sm, move || {
-                    restart(store)
-                })),
+                .child(ui::action("Reload", move || apply(store, ApplyHow::Reload)))
+                .child(ui::action("Restart", move || restart(store))),
         )
 }
 

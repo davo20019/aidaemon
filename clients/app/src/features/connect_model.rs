@@ -52,9 +52,9 @@ pub fn step_page(store: Store) -> View {
         .flex_1()
         .min_h(px(0.0))
         .test_id("connect-model-step")
-        .child(view().flex_row().px_4().pt_3().child(btn(
+        .child(view().flex_row().px_4().pt_3().child(ui::icon_btn(
+            ui::Glyph::Back,
             "Back to the conversation",
-            Variant::Ghost,
             Size::Sm,
             move || store.open_connect(false),
         )))

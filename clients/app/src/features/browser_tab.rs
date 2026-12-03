@@ -9,7 +9,7 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use crate::store::Store;
-use crate::ui::{self, Size, Variant, btn};
+use crate::ui;
 
 pub fn browser_tab(store: Store) -> View {
     view().flex_1().min_h(px(0.0)).child(dynamic(move || {
@@ -91,7 +91,7 @@ fn browser_view(store: Store, session: String) -> View {
                         "The agent's browser",
                         "Watch it here; take control from the view when you need to.",
                     ))
-                    .child(btn("Watch", Variant::Primary, Size::Md, watch))
+                    .child(ui::submit("Watch", watch))
             },
         ))
         .child(when(

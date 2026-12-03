@@ -214,7 +214,7 @@ impl CodingAgent for AcpAgent {
     }
 
     fn note(&self) -> &str {
-        "It has no sandbox AIDaemon can rely on, so every action it takes is checked."
+        "It has no sandbox AIDaemon can rely on: checked, it asks before every action."
     }
 
     fn discovery(&self) -> Option<Discovery> {

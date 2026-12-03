@@ -12,7 +12,7 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::store::Store;
-use crate::ui::{self, Glyph, colors, section_label, type_scale};
+use crate::ui::{self, Glyph, WorkState, colors, section_label};
 
 pub fn participants(store: Store) -> View {
     let list = computed(move || store.participants());
@@ -97,19 +97,50 @@ pub fn participants(store: Store) -> View {
     )
 }
 
-/// What it is doing, or how it ended and whether it takes a follow-up.
-pub fn state_words(p: &Participant) -> &'static str {
+/// Where its work stands: waiting on the owner first, then out of usage
+/// while that lasts, else its latest run's phase. Finished and "can
+/// continue" are one state; a stop is quiet.
+fn work_state_of(p: &Participant, now_ms: u64) -> WorkState {
     if p.waiting {
-        return "waiting on you";
+        return WorkState::NeedsYou;
+    }
+    // Out of usage: a pause, not an error.
+    if paused(p, now_ms) == Some(true) {
+        return WorkState::OutOfUsage;
     }
     match p.latest.phase {
-        RunPhase::Running => "working",
-        _ if p.can_continue() => "can continue",
-        RunPhase::Succeeded => "finished",
-        RunPhase::Failed => "failed",
-        RunPhase::Stopped if p.latest.stopped_by_owner => "stopped by you",
-        RunPhase::Stopped => "stopped",
-        RunPhase::Unknown => "",
+        RunPhase::Running => WorkState::Working,
+        RunPhase::Failed => WorkState::Failed,
+        RunPhase::Stopped if p.latest.stopped_by_owner => WorkState::StoppedByYou,
+        RunPhase::Stopped => WorkState::Stopped,
+        RunPhase::Succeeded => WorkState::Finished,
+        RunPhase::Unknown => WorkState::Queued,
+    }
+}
+
+/// What it is doing, or how it ended and whether it takes a follow-up
+/// ("Finished · can continue").
+pub fn state_words(p: &Participant) -> String {
+    if p.waiting {
+        return WorkState::NeedsYou.word().to_string();
+    }
+    if p.latest.phase == RunPhase::Unknown {
+        return String::new();
+    }
+    let state = work_state_of(p, crate::store::now_ms());
+    let mut words = state.word().to_string();
+    if p.can_continue() && !p.working() {
+        words.push_str(" · can continue");
+    }
+    words
+}
+
+/// A sentence starts with a capital ("wrote a.rs" is "Wrote a.rs").
+fn sentence_case(words: String) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
     }
 }
 
@@ -172,13 +203,8 @@ fn rename_field(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>)
             view()
                 .flex_row()
                 .gap_1()
-                .child(ui::btn("Save", ui::Variant::Primary, ui::Size::Sm, save))
-                .child(ui::btn(
-                    "Cancel",
-                    ui::Variant::Ghost,
-                    ui::Size::Sm,
-                    move || editing.set(false),
-                )),
+                .child(ui::submit("Save", save))
+                .child(ui::row_action("Cancel", move || editing.set(false))),
         )
 }
 
@@ -186,16 +212,7 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
     let mark = computed(move || {
         store.tick();
         let now = crate::store::now_ms();
-        p.with(|p| match p.latest.phase {
-            _ if p.waiting => (Glyph::Approval, colors::WARNING),
-            // Out of usage: a pause, not an error.
-            _ if paused(p, now) == Some(true) => (Glyph::Clock, colors::WARNING),
-            RunPhase::Running => (Glyph::Work, colors::ACCENT),
-            RunPhase::Failed => (Glyph::Warning, colors::DANGER),
-            RunPhase::Stopped => (Glyph::Warning, colors::WARNING),
-            _ if p.can_continue() => (Glyph::Dot, colors::SUCCESS),
-            _ => (Glyph::Check, colors::MUTED),
-        })
+        p.with(|p| work_state_of(p, now).mark())
     });
     let title = computed(move || p.with(Participant::title));
     let detail = computed(move || {
@@ -204,17 +221,21 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
             let now = crate::store::now_ms();
             let mut words = match (paused(p, now), p.latest.out_of_usage) {
                 (Some(true), Some(out)) => match out.resets_at_ms {
-                    Some(at) => format!("out of usage until {}", ui::time::clock(at)),
-                    None => "out of usage".to_string(),
+                    Some(at) => format!(
+                        "{} until {}",
+                        WorkState::OutOfUsage.word(),
+                        ui::time::clock(at)
+                    ),
+                    None => WorkState::OutOfUsage.word().to_string(),
                 },
-                (Some(false), _) => "usage reset · can continue".to_string(),
+                (Some(false), _) => "Usage reset · can continue".to_string(),
                 // What it delivered, not only that it ended.
                 _ if p.latest.phase == RunPhase::Succeeded
                     && !aidaemon_client_core::teams::outcome(&p.latest).is_empty() =>
                 {
-                    aidaemon_client_core::teams::outcome(&p.latest)
+                    sentence_case(aidaemon_client_core::teams::outcome(&p.latest))
                 }
-                _ => state_words(p).to_string(),
+                _ => state_words(p),
             };
             if p.working() && !p.waiting && !p.latest.step.is_empty() {
                 words = format!("{words} · {}", p.latest.step);
@@ -222,9 +243,11 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
             if p.runs > 1 {
                 words.push_str(&format!(" · {} runs", p.runs));
             }
-            let ago = ui::time::ago(p.last_activity_ms, crate::store::now_ms());
-            if !p.working() && !ago.is_empty() {
-                words.push_str(&format!(" · {ago}"));
+            if !p.working() {
+                let ago = ui::time::ago_words(p.last_activity_ms, crate::store::now_ms());
+                if !ago.is_empty() {
+                    words.push_str(&format!(" · {ago}"));
+                }
             }
             words
         })
@@ -238,6 +261,10 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
             button()
                 .flex_1()
                 .min_w(px(0.0))
+                // As `ui::row`: a touch-sized target and a visible focus.
+                .min_h(px(ui::fit::row()))
+                .rounded(px(ui::radius::CONTROL))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(colors::ACCENT))
                 .accessibility_label(move || {
                     Some(SharedString::from(format!(
                         "{}, {}, open its thread",
@@ -247,39 +274,35 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
                 })
                 .on_press(move || store.open_run(&p.with_untracked(|p| p.latest.id.clone())))
                 .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_start()
-                        .gap_2()
-                        .px_2()
-                        .py_1p5()
-                        .rounded(px(ui::radius::CONTROL))
-                        .hover(|s| s.bg(colors::HOVER))
-                        .child(dynamic(move || {
-                            let (glyph, color) = mark.get();
-                            Some(untracked(move || {
-                                ui::icon(glyph).text_color(color).mt(px(2.0))
-                            }))
+                    quiet_row_hover(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_start()
+                            .gap_2()
+                            .px_2()
+                            .py_1p5()
+                            .rounded(px(ui::radius::CONTROL)),
+                    )
+                    .child(dynamic(move || {
+                        let (glyph, color) = mark.get();
+                        Some(untracked(move || {
+                            ui::icon(glyph).text_color(color).mt(px(2.0))
                         }))
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .gap(px(2.0))
-                                .child(
-                                    text(move || title.get())
-                                        .number_of_lines(1)
-                                        .text_size(px(type_scale::SM))
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(
-                                    text(move || detail.get())
-                                        .number_of_lines(1)
-                                        .text_size(px(type_scale::XS))
-                                        .text_color(colors::FAINT),
-                                ),
-                        ),
+                    }))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                text(move || title.get())
+                                    .number_of_lines(1)
+                                    .text_size(px(ui::fit::small()))
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(ui::meta(move || detail.get()).number_of_lines(1)),
+                    ),
                 ),
         )
         // Once its usage reset, one press has it go on where it stopped.
@@ -289,7 +312,7 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
                 p.with(|p| paused(p, crate::store::now_ms()) == Some(false) && p.can_continue());
             ready.then(|| {
                 untracked(move || {
-                    ui::btn("Continue", ui::Variant::Outline, ui::Size::Sm, move || {
+                    ui::action("Continue", move || {
                         let (session, run) = p
                             .with_untracked(|p| (p.latest.session_id.clone(), p.latest.id.clone()));
                         store.follow_up(&session, &run, GO_ON);
@@ -303,6 +326,16 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
             ui::Size::Sm,
             move || editing.set(true),
         ))
+}
+
+/// A row's wash on hover, as `ui::row`: not on touch, where a tap would
+/// leave it stuck on.
+fn quiet_row_hover(row: View) -> View {
+    if ui::touch() {
+        row
+    } else {
+        row.hover(|s| s.bg(colors::HOVER))
+    }
 }
 
 /// The conversation's board, when its agents posted to one: every post,
@@ -489,12 +522,7 @@ fn exchange_posts(
                     .gap_2()
                     .pt_1()
                     .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
-                    .child(
-                        text(at)
-                            .tabular_nums()
-                            .text_size(px(type_scale::XS))
-                            .text_color(colors::FAINT),
-                    )
+                    .child(ui::meta(at))
                     .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
             },
         ))

@@ -15,7 +15,7 @@ use nsh_core::prelude::*;
 
 use super::approvals;
 use crate::store::{ActivityMode, DraftFileState, Felt, Store};
-use crate::ui::{self, Glyph, Size, Variant, colors, radius, size, type_scale, working};
+use crate::ui::{self, Glyph, Size, Variant, colors, radius, size, working};
 
 /// A row of the transcript.
 #[derive(Debug, Clone, PartialEq)]
@@ -258,9 +258,13 @@ fn replies(store: Store, root: String) -> View {
     view().child(dynamic(move || {
         let (count, working, at, newest) = info.get()?;
         Some(untracked(move || {
-            let noun = if count == 1 { "reply" } else { "replies" };
+            let noun = if count == 1 {
+                "follow-up"
+            } else {
+                "follow-ups"
+            };
             let words = if working {
-                format!("{count} {noun} · working…")
+                format!("{count} {noun} · working")
             } else {
                 format!("{count} {noun} · last {}", ui::time::clock(at))
             };
@@ -277,9 +281,14 @@ fn replies(store: Store, root: String) -> View {
                         .child(ui::icon(Glyph::Chat).text_color(colors::ACCENT))
                         .child(
                             text(words)
-                                .text_size(px(type_scale::XS))
+                                .text_size(px(ui::fit::meta()))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::ACCENT),
+                        )
+                        .child(
+                            ui::icon(Glyph::Chevron)
+                                .text_color(colors::FAINT)
+                                .accessibility_elements_hidden(true),
                         ),
                 )
         }))
@@ -705,11 +714,10 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
     // How it ended by its mark as well as its colour: a check, a warning,
     // or the work mark while it runs.
     let mark = computed(move || {
-        run.with(|r| match r.as_ref().map(|r| r.phase) {
-            Some(RunPhase::Succeeded) => (Glyph::Check, colors::SUCCESS),
-            Some(RunPhase::Failed) => (Glyph::Warning, colors::DANGER),
-            Some(RunPhase::Stopped) => (Glyph::Warning, colors::WARNING),
-            _ => (Glyph::Work, colors::MUTED),
+        run.with(|r| {
+            r.as_ref()
+                .map_or(ui::WorkState::Working, |r| ui::WorkState::of_run(r, false))
+                .mark()
         })
     });
     let open = id.clone();
@@ -766,7 +774,7 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
             })
             .number_of_lines(1)
             .tabular_nums()
-            .text_size(px(type_scale::XS))
+            .text_size(px(ui::fit::meta()))
             .text_color(colors::FAINT),
         )
         .child(when(
@@ -927,20 +935,11 @@ fn direct_agent_answer(
                         .text_color(colors::MUTED),
                 );
             if !span.is_empty() {
-                header_row = header_row.child(
-                    text(span)
-                        .tabular_nums()
-                        .text_size(px(type_scale::XS))
-                        .text_color(colors::FAINT),
-                );
+                header_row = header_row.child(ui::meta(span));
             }
             header_row = header_row.child(when(
                 move || is_verbose && expanded.get(),
-                move || {
-                    ui::btn("Collapse", Variant::Ghost, Size::Sm, move || {
-                        expanded.set(false)
-                    })
-                },
+                move || ui::row_action(ui::copy::SHOW_LESS, move || expanded.set(false)),
             ));
             let mut col = view().w_full().gap_2().child(header_row);
 
@@ -949,9 +948,9 @@ fn direct_agent_answer(
                     Some((short, total_lines)) => {
                         let full = reply_text.clone();
                         let expand_label = if total_lines >= 6 {
-                            format!("Show full response ({total_lines} lines)")
+                            format!("{} ({total_lines} lines)", ui::copy::SHOW_MORE)
                         } else {
-                            "Show full response".to_string()
+                            ui::copy::SHOW_MORE.to_string()
                         };
                         col = col
                             .child(dynamic(move || {
@@ -967,22 +966,12 @@ fn direct_agent_answer(
                             .child(view().flex_row().items_center().child(dynamic(move || {
                                 if expanded.get() {
                                     Some(untracked(move || {
-                                        ui::btn(
-                                            "Collapse response",
-                                            Variant::Ghost,
-                                            Size::Sm,
-                                            move || expanded.set(false),
-                                        )
+                                        ui::action(ui::copy::SHOW_LESS, move || expanded.set(false))
                                     }))
                                 } else {
                                     let label = expand_label.clone();
                                     Some(untracked(move || {
-                                        ui::btn(
-                                            label.clone(),
-                                            Variant::Outline,
-                                            Size::Sm,
-                                            move || expanded.set(true),
-                                        )
+                                        ui::action(label.clone(), move || expanded.set(true))
                                     }))
                                 }
                             })));
@@ -1028,7 +1017,7 @@ fn direct_agent_answer(
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .number_of_lines(2)
-                                    .text_size(px(type_scale::XS))
+                                    .text_size(px(ui::fit::meta()))
                                     .text_color(colors::MUTED),
                             ),
                     );
@@ -1057,7 +1046,7 @@ fn direct_agent_answer(
                 .into_iter()
                 .find(|p| p.thread == reply_thread)
                 .is_some_and(|p| p.can_address());
-            let mut actions = view().flex_row().items_center().gap_3().pt_1();
+            let mut actions = view().flex_row().items_center().gap_4().pt_1();
             if !reply_text.is_empty() {
                 let copied = reply_text.clone();
                 let spoken = reply_text.clone();
@@ -1071,7 +1060,7 @@ fn direct_agent_answer(
             if can_reply {
                 let reply_head = head.get_untracked();
                 actions = actions.child(
-                    ui::btn("Reply", Variant::Ghost, Size::Sm, move || {
+                    ui::row_action("Reply", move || {
                         store.reply_to_agent(&reply_session, &reply_thread);
                     })
                     .accessibility_label(format!("Reply to {reply_head}")),
@@ -1109,7 +1098,7 @@ fn direct_agent_answer(
                                     "Steps & details"
                                 }
                             })
-                            .text_size(px(type_scale::XS))
+                            .text_size(px(ui::fit::meta()))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || {
                                 if selected.get() {
@@ -1166,7 +1155,7 @@ fn delegated_agent_card(
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(2)
-                        .text_size(px(type_scale::XS))
+                        .text_size(px(ui::fit::meta()))
                         .text_color(colors::MUTED),
                 )
         };
@@ -1201,7 +1190,7 @@ fn delegated_agent_card(
                 .pt_1()
                 .child(
                     text(hint)
-                        .text_size(px(type_scale::XS))
+                        .text_size(px(ui::fit::meta()))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::ACCENT),
                 )
@@ -1222,14 +1211,14 @@ fn delegated_agent_card(
     view().w_full().px_1().child(
         view()
             .w_full()
-            .rounded(px(ui::radius::CONTROL))
+            .rounded(px(ui::radius::SURFACE))
             .bg(colors::SURFACE)
             .border_1()
             .border_color(move || {
                 if selected.get() {
                     colors::ACCENT
                 } else {
-                    colors::EDGE
+                    colors::BORDER
                 }
             })
             .child(
@@ -1278,16 +1267,11 @@ fn delegated_agent_card(
                                             })
                                         })
                                         .tabular_nums()
-                                        .text_size(px(type_scale::XS))
+                                        .text_size(px(ui::fit::meta()))
                                         .text_color(colors::FAINT),
                                     ),
                             )
-                            .child(
-                                text(move || task.get())
-                                    .number_of_lines(1)
-                                    .text_size(px(type_scale::XS))
-                                    .text_color(colors::FAINT),
-                            )
+                            .child(ui::meta(move || task.get()).number_of_lines(1))
                             .child(dynamic(move || {
                                 let _ = run.get();
                                 Some(untracked(body))
@@ -1305,7 +1289,7 @@ fn delegated_agent_card(
                         .px_2()
                         .pb_2()
                         .child(
-                            ui::btn("Reply", Variant::Ghost, Size::Sm, move || {
+                            ui::action("Reply", move || {
                                 store.reply_to_agent(&reply_session, &reply_thread);
                             })
                             .accessibility_label(format!("Reply to {reply_head}")),
@@ -1359,12 +1343,10 @@ fn task_rows(store: Store, session: String) -> View {
                         ui::time::span(crate::store::now_ms().saturating_sub(started) / 1000)
                     })
                     .tabular_nums()
-                    .text_size(px(type_scale::XS))
+                    .text_size(px(ui::fit::meta()))
                     .text_color(colors::FAINT),
                 )
-                .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
-                    store.cancel(&id)
-                }))
+                .child(ui::action("Cancel", move || store.cancel(&id)))
         },
     ))
 }
@@ -1386,15 +1368,17 @@ fn group_gate(store: Store, session: String) -> View {
                     "Other people are in this chat. A message sent from here is \
                      posted there by {bot}, for everyone in it to see."
                 ))
-                .text_size(px(type_scale::SM))
+                .text_size(px(ui::fit::small()))
                 .text_color(colors::MUTED),
             )
-            .child(view().flex_row().gap_2().child(ui::btn(
-                "Post in this group",
-                Variant::Secondary,
-                ui::Size::Sm,
-                move || store.allow_posting(&session),
-            ))),
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(ui::action("Post in this group", move || {
+                        store.allow_posting(&session)
+                    })),
+            ),
     )
 }
 
@@ -1444,19 +1428,16 @@ fn offers(store: Store, session: Option<String>) -> View {
                                             == aidaemon_client_protocol::Feature::ComputerUse
                                             && cfg!(target_os = "macos")
                                         {
-                                            drop(open_url(
+                                            drop(open_url( // role: a System Settings pane, not a website
                                                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
                                             ));
                                         }
                                     }
                                 }
                             }))
-                            .child(ui::btn(
-                                "Not now",
-                                Variant::Ghost,
-                                ui::Size::Sm,
-                                move || store.dismiss_feature(feature),
-                            )),
+                            .child(ui::row_action(ui::copy::NOT_NOW, move || {
+                                store.dismiss_feature(feature)
+                            })),
                         );
                     }
                     list
@@ -1481,10 +1462,9 @@ fn offers(store: Store, session: Option<String>) -> View {
                     for prompt in prompts {
                         let session = session.clone();
                         let text = prompt.clone();
-                        row =
-                            row.child(ui::btn(prompt, Variant::Outline, ui::Size::Sm, move || {
-                                store.ask(&session, text.clone())
-                            }));
+                        row = row.child(ui::action(prompt, move || {
+                            store.ask(&session, text.clone())
+                        }));
                     }
                     row
                 })
@@ -1522,18 +1502,17 @@ fn notices(store: Store) -> View {
                     move || store.suggestion().unwrap_or_default(),
                     ui::Tone::Accent,
                 )
-                .child(ui::btn(
-                    format!("Go  {}", key_label("mod+g")),
-                    Variant::Primary,
-                    ui::Size::Sm,
-                    move || store.take_suggestion(),
-                ))
-                .child(ui::btn(
-                    "Dismiss",
-                    Variant::Ghost,
-                    ui::Size::Sm,
-                    move || store.dismiss_suggestion(),
-                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(ui::submit("Go", move || store.take_suggestion()))
+                        .child(ui::kbd(key_label("mod+g"))),
+                )
+                .child(ui::row_action("Dismiss", move || {
+                    store.dismiss_suggestion()
+                }))
             },
         ))
         // What the daemon refused or reported (a message it could not take).
@@ -1544,12 +1523,7 @@ fn notices(store: Store) -> View {
                     move || store.notice().unwrap_or_default(),
                     ui::Tone::Neutral,
                 )
-                .child(ui::btn(
-                    "Dismiss",
-                    Variant::Ghost,
-                    ui::Size::Sm,
-                    move || store.dismiss_notice(),
-                ))
+                .child(ui::action("Dismiss", move || store.dismiss_notice()))
             },
         ))
 }
@@ -1730,7 +1704,7 @@ fn header(store: Store, session: Option<String>) -> View {
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1)
-                        .text_size(px(type_scale::XS))
+                        .text_size(px(ui::fit::meta()))
                         .text_color(colors::FAINT);
                         let mut row = view().flex_row().items_center().gap_1();
                         if let Some(mark) = mark {
@@ -1809,7 +1783,7 @@ fn header(store: Store, session: Option<String>) -> View {
                         "Watch the agent's browser".to_owned()
                     };
                     let button = view().relative().child(ui::icon_btn(
-                        Glyph::External,
+                        Glyph::Inspector,
                         label,
                         Size::Md,
                         move || store.watch_surface(&id, waiting),
@@ -2064,7 +2038,7 @@ fn code_start(store: Store) -> View {
                     .child(
                         text("A project is a folder on the daemon's computer")
                             .number_of_lines(1)
-                            .text_size(px(type_scale::XS))
+                            .text_size(px(ui::fit::meta()))
                             .text_color(colors::FAINT),
                     );
             }
@@ -2208,7 +2182,7 @@ fn start_from(store: Store) -> View {
                     label,
                     text(label)
                         .number_of_lines(1)
-                        .text_size(px(type_scale::XS))
+                        .text_size(px(ui::fit::meta()))
                         .text_color(colors::MUTED),
                     false,
                 )
@@ -2297,7 +2271,7 @@ fn project_card(store: Store) -> View {
                         })
                     })
                     .number_of_lines(1)
-                    .text_size(px(type_scale::XS))
+                    .text_size(px(ui::fit::meta()))
                     .text_color(colors::FAINT),
                 ),
         )
@@ -2384,7 +2358,7 @@ fn transcript(store: Store, session: String) -> View {
                         Felt::Reconnecting => "Reconnecting…",
                         Felt::Down { .. } => "Offline",
                     })
-                    .text_size(px(type_scale::SM))
+                    .text_size(px(ui::fit::small()))
                     .text_color(colors::FAINT),
                 )
             },
@@ -2561,7 +2535,7 @@ fn transcript_list(
                                             .with(|r| matches!(r, Some(Row::Sending(_, _, true))));
                                         if accepted { "Sent" } else { "Sending…" }
                                     })
-                                    .text_size(px(type_scale::XS))
+                                    .text_size(px(ui::fit::meta()))
                                     .text_color(colors::FAINT),
                                 ),
                             1 => column
@@ -2766,7 +2740,7 @@ fn handed_off(content: impl Fn() -> String + 'static) -> View {
 fn retry(store: Store, session: String) -> View {
     view().flex_row().child(ui::btn_icon(
         Glyph::Retry,
-        "Retry",
+        ui::copy::TRY_AGAIN,
         Variant::Outline,
         Size::Sm,
         move || store.retry(&session),
@@ -2784,7 +2758,7 @@ fn stamp(at: impl Fn() -> u64 + 'static) -> Text {
         }
     })
     .tabular_nums()
-    .text_size(px(type_scale::XS))
+    .text_size(px(ui::fit::meta()))
     .text_color(colors::FAINT)
 }
 
@@ -2872,7 +2846,7 @@ fn served_by(served: ServedBy) -> View {
         text(served.model)
             .truncate()
             .min_w(px(0.0))
-            .text_size(px(type_scale::XS))
+            .text_size(px(ui::fit::meta()))
             .text_color(colors::FAINT),
     )
     // Kept when the model is cut short, so the time never reads as part
@@ -2880,7 +2854,7 @@ fn served_by(served: ServedBy) -> View {
     .child(
         text("·")
             .flex_shrink(0.0)
-            .text_size(px(type_scale::XS))
+            .text_size(px(ui::fit::meta()))
             .text_color(colors::FAINT)
             .accessibility_elements_hidden(true),
     )
@@ -2902,7 +2876,7 @@ fn message_footer(
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap_4()
         .child(stamp(at))
         .child(ui::icon_btn(Glyph::Copy, "Copy", Size::Sm, move || {
             drop(set_clipboard(copied()));
@@ -2939,7 +2913,7 @@ fn day_break(label: impl Fn() -> String + 'static) -> View {
         .child(
             text(label)
                 .role(AccessibilityRole::Header)
-                .text_size(px(type_scale::XS))
+                .text_size(px(ui::fit::meta()))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::FAINT),
         )
@@ -3044,7 +3018,7 @@ pub(crate) fn draft_files(store: Store) -> View {
 
 fn user_bubble(content: impl Fn() -> String + 'static) -> View {
     view()
-        .max_w(percentage(0.8))
+        .max_w(percentage(0.88))
         .rounded(px(radius::SURFACE))
         .bg(colors::BUBBLE)
         .px_3()
@@ -3060,7 +3034,7 @@ fn user_bubble(content: impl Fn() -> String + 'static) -> View {
 fn note(content: impl Fn() -> String + 'static) -> View {
     view().flex_row().gap_2().child(
         text(content)
-            .text_size(px(type_scale::SM))
+            .text_size(px(ui::fit::small()))
             .text_color(colors::MUTED),
     )
 }
@@ -3158,7 +3132,7 @@ fn live(store: Store, session: String) -> View {
             store
                 .live(&session)
                 .and_then(|l| l.status)
-                .unwrap_or_else(|| "Working…".into())
+                .unwrap_or_else(|| "Working".into())
         }
     });
     // The tools so far: a count at the row's end that opens to each, in
@@ -3416,7 +3390,7 @@ fn composer(store: Store, session: Option<String>) -> View {
                     || {
                         text("Drop to attach")
                             .px_1()
-                            .text_size(px(type_scale::XS))
+                            .text_size(px(ui::fit::meta()))
                             .text_color(colors::ACCENT)
                     },
                 ))
@@ -3623,7 +3597,7 @@ fn composer(store: Store, session: Option<String>) -> View {
                             } else {
                                 0.0
                             }))
-                            .text_size(px(type_scale::XS))
+                            .text_size(px(ui::fit::meta()))
                             .text_color(colors::FAINT),
                         )
                         .child(when(
@@ -3642,24 +3616,17 @@ fn composer(store: Store, session: Option<String>) -> View {
                                     let queues = !tv.working && store.enter_queues();
                                     Some(untracked(move || {
                                         let (label, name) = if queues {
-                                            ("Now", "Now: the running work reads it")
+                                            ("Send now", "Send now: the running work reads it")
                                         } else {
                                             ("Queue", "Queue: send after the running work")
                                         };
-                                        let btn = ui::btn(
-                                            label,
-                                            Variant::Ghost,
-                                            ui::Size::Sm,
-                                            move || {
-                                                if tv.working {
-                                                    store.submit_placed(Some(MidRun::Queue));
-                                                } else {
-                                                    store.submit_placed(Some(other_placement(
-                                                        store,
-                                                    )));
-                                                }
-                                            },
-                                        )
+                                        let btn = ui::row_action(label, move || {
+                                            if tv.working {
+                                                store.submit_placed(Some(MidRun::Queue));
+                                            } else {
+                                                store.submit_placed(Some(other_placement(store)));
+                                            }
+                                        })
                                         .disabled(move || !can_send())
                                         .accessibility_label(name);
                                         if touch { btn.px(px(10.0)) } else { btn }
@@ -3820,12 +3787,7 @@ fn queued_list(store: Store, session: String) -> View {
                                                 );
                                             },
                                         ))
-                                        .child(ui::btn(
-                                            "Cancel",
-                                            Variant::Ghost,
-                                            ui::Size::Sm,
-                                            move || editing.set(None),
-                                        )),
+                                        .child(ui::row_action("Cancel", move || editing.set(None))),
                                 )
                         },
                     )
@@ -3865,7 +3827,7 @@ fn queued_list(store: Store, session: String) -> View {
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .number_of_lines(2)
-                                    .text_size(px(type_scale::SM))
+                                    .text_size(px(ui::fit::small()))
                                     .text_color(colors::MUTED),
                             )
                             // A message waiting for its own turn can be given
@@ -3877,16 +3839,13 @@ fn queued_list(store: Store, session: String) -> View {
                                     let now_session = now_session.clone();
                                     ui::with_hint(
                                         "The running work reads it at its next step",
-                                        ui::btn(
-                                            "Send now",
-                                            Variant::Ghost,
-                                            ui::Size::Sm,
-                                            move || store.send_queued_now(&now_session, id),
-                                        ),
+                                        ui::row_action("Send now", move || {
+                                            store.send_queued_now(&now_session, id)
+                                        }),
                                     )
                                 },
                             ))
-                            .child(ui::btn("Edit", Variant::Ghost, ui::Size::Sm, move || {
+                            .child(ui::row_action("Edit", move || {
                                 draft.set(message.with_untracked(|m| m.text.clone()));
                                 editing.set(Some(id));
                             }))
@@ -3935,7 +3894,7 @@ fn slash_list(store: Store, matches: Memo<Vec<aidaemon_client_protocol::SlashCom
                         text(description)
                             .flex_1()
                             .number_of_lines(1)
-                            .text_size(px(type_scale::SM))
+                            .text_size(px(ui::fit::small()))
                             .text_color(colors::MUTED),
                     )
                     .child(when(move || index.get() == 0, || ui::kbd("Tab")))

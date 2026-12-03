@@ -24,7 +24,7 @@ fn heading(label: &'static str) -> Text {
 
 fn lead(label: impl IntoReactive<SharedString>) -> Text {
     text(label)
-        .text_size(px(type_scale::SM))
+        .text_size(px(ui::fit::small()))
         .line_height(px(type_scale::LH_SM))
         .text_color(colors::MUTED)
 }
@@ -68,14 +68,6 @@ fn frame(content: View) -> View {
                 ),
         ),
     )
-}
-
-fn billing_words(billing: Billing) -> &'static str {
-    match billing {
-        Billing::Plan => "uses your plan · has limits",
-        Billing::Local => "runs on your own machine · free",
-        _ => "pay per token",
-    }
 }
 
 /// The desktop app was opened to run the agent here: its first launch on
@@ -126,12 +118,11 @@ pub fn where_page(store: Store) -> View {
             .child(when(
                 move || auto && !elsewhere.get(),
                 move || {
-                    view().flex_row().child(btn(
-                        "Run it on another machine instead",
-                        Variant::Ghost,
-                        Size::Sm,
-                        move || elsewhere.set(true),
-                    ))
+                    view()
+                        .flex_row()
+                        .child(ui::go("Run it on another machine instead", move || {
+                            elsewhere.set(true)
+                        }))
                 },
             ))
             .child(when(
@@ -146,11 +137,7 @@ fn run_here(store: Store, auto: bool) -> View {
     ui::surface()
         .p_4()
         .gap_2()
-        .child(
-            text("On this computer")
-                .text_size(px(type_scale::BASE))
-                .font_weight(FontWeight::MEDIUM),
-        )
+        .child(ui::card_title("On this computer"))
         .child(lead(
             "Starts now and whenever you log in. No administrator password. It is offline while \
              this computer sleeps.",
@@ -249,15 +236,11 @@ fn pair_elsewhere(store: Store) -> View {
     ui::surface()
         .p_4()
         .gap_2()
-        .child(
-            text(if link::MOBILE {
-                "Pair this phone"
-            } else {
-                "On another machine"
-            })
-            .text_size(px(type_scale::BASE))
-            .font_weight(FontWeight::MEDIUM),
-        )
+        .child(ui::card_title(if link::MOBILE {
+            "Pair this phone"
+        } else {
+            "On another machine"
+        }))
         .child(lead(if link::MOBILE {
             "On the computer AIDaemon runs on, open the AIDaemon app, go to Settings → Paired \
              devices → Pair a phone and scan the code with this phone's camera. Or send \
@@ -450,9 +433,11 @@ pub(crate) fn model_step(store: Store, steps: Steps) -> View {
                             FontWeight::MEDIUM,
                         ))
                         .child(lead(format!(
-                            "{} · {}. It answered a test just now.",
-                            best.source,
-                            billing_words(best.billing)
+                            "{}. It answered a test just now.",
+                            ui::copy::line(&[
+                                &best.source,
+                                &ui::copy::fragment(super::settings::billing_words(best.billing)),
+                            ])
                         )))
                         .child(
                             view()
@@ -480,12 +465,9 @@ pub(crate) fn model_step(store: Store, steps: Steps) -> View {
             .child(when(
                 move || has_found.get() && !more.get(),
                 move || {
-                    view().flex_row().child(btn(
-                        "Use something else",
-                        Variant::Ghost,
-                        Size::Sm,
-                        move || more.set(true),
-                    ))
+                    view()
+                        .flex_row()
+                        .child(ui::action("Use something else", move || more.set(true)))
                 },
             ))
             .child(when(
@@ -541,7 +523,10 @@ fn choices(
                             continue;
                         }
                         let detail = if model.works {
-                            format!("{} · {}", model.source, billing_words(model.billing))
+                            ui::copy::line(&[
+                                &model.source,
+                                &ui::copy::fragment(super::settings::billing_words(model.billing)),
+                            ])
                         } else {
                             format!("{} · did not answer: {}", model.source, model.detail)
                         };
@@ -562,7 +547,7 @@ fn choices(
                                         .child(lead(detail)),
                                 )
                                 .child(when(model.works, move || {
-                                    btn("Use it", Variant::Primary, Size::Sm, move || {
+                                    ui::action("Use it", move || {
                                         (steps.step)(
                                             &store,
                                             SetupAction::UseFound {
@@ -586,12 +571,9 @@ fn choices(
                 let mut card = ui::surface()
                     .p_4()
                     .gap_2()
-                    .child(
-                        text("Sign in to ChatGPT")
-                            .text_size(px(type_scale::BASE))
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(btn(
+                    .child(ui::card_title("Sign in to ChatGPT"))
+                    .child(ui::btn_icon(
+                        ui::Glyph::External,
                         "Open the sign-in page",
                         Variant::Primary,
                         Size::Sm,
@@ -612,27 +594,22 @@ fn choices(
                                 .flex_wrap()
                                 .gap_2()
                                 .child(
-                                    btn(
-                                        "Paste and finish",
-                                        Variant::Secondary,
-                                        Size::Sm,
-                                        move || {
-                                            chatgpt_sign_in::paste_and_finish(
-                                                store,
-                                                redirect,
-                                                move |redirect| {
-                                                    (steps.step)(
-                                                        &store,
-                                                        SetupAction::FinishSignIn { redirect },
-                                                    )
-                                                },
-                                            );
-                                        },
-                                    )
+                                    ui::action("Paste and finish", move || {
+                                        chatgpt_sign_in::paste_and_finish(
+                                            store,
+                                            redirect,
+                                            move |redirect| {
+                                                (steps.step)(
+                                                    &store,
+                                                    SetupAction::FinishSignIn { redirect },
+                                                )
+                                            },
+                                        );
+                                    })
                                     .disabled(move || (steps.busy)(&store)),
                                 )
                                 .child(
-                                    btn("Finish sign-in", Variant::Outline, Size::Sm, move || {
+                                    ui::action("Finish sign-in", move || {
                                         (steps.step)(
                                             &store,
                                             SetupAction::FinishSignIn {
@@ -710,10 +687,12 @@ fn choices(
                                                 option.name.clone(),
                                                 FontWeight::NORMAL,
                                             ))
-                                            .child(lead(billing_words(option.billing))),
+                                            .child(lead(super::settings::billing_words(
+                                                option.billing,
+                                            ))),
                                     )
                                     .child(
-                                        btn(
+                                        ui::action(
                                             if sign_in {
                                                 "Sign in"
                                             } else if local {
@@ -721,12 +700,6 @@ fn choices(
                                             } else {
                                                 "Use a key"
                                             },
-                                            if sign_in {
-                                                Variant::Primary
-                                            } else {
-                                                Variant::Outline
-                                            },
-                                            Size::Sm,
                                             action,
                                         )
                                         .disabled(move || (steps.busy)(&store)),
@@ -736,15 +709,7 @@ fn choices(
                                 let key_url = key_url.clone();
                                 let mut form = view().gap_2().pl_3();
                                 if !key_url.is_empty() {
-                                    let url = key_url.clone();
-                                    form = form.child(btn(
-                                        "Get a key",
-                                        Variant::Ghost,
-                                        Size::Sm,
-                                        move || {
-                                            crate::features::links::open_https(url.clone());
-                                        },
-                                    ));
+                                    form = form.child(ui::web_link("Get a key", key_url.clone()));
                                 }
                                 if needs_base_url && local {
                                     // Its usual address unless another is named.
@@ -811,7 +776,7 @@ fn choices(
                                         .items_center()
                                         .gap_3()
                                         .child(
-                                            btn(
+                                            ui::action(
                                                 if local {
                                                     "Find its models"
                                                 } else if needs_base_url {
@@ -819,8 +784,6 @@ fn choices(
                                                 } else {
                                                     "Check key"
                                                 },
-                                                Variant::Secondary,
-                                                Size::Sm,
                                                 check,
                                             )
                                             .disabled(
@@ -865,8 +828,7 @@ fn choices(
                                                 )
                                             } else {
                                                 format!(
-                                                    "The key works. Its account offers {} \
-                                                         models.",
+                                                    "The key works. {} models to pick from.",
                                                     found.models.len()
                                                 )
                                             }))
@@ -950,13 +912,8 @@ fn phone_step(store: Store) -> View {
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(
-                        btn("Skip for now", Variant::Ghost, Size::Sm, done)
-                            .disabled(move || store.setup_busy()),
-                    )
-                    .child(btn("Advanced", Variant::Ghost, Size::Sm, move || {
-                        advanced.update(|open| *open = !*open)
-                    })),
+                    .child(ui::action(ui::copy::NOT_NOW, done).disabled(move || store.setup_busy()))
+                    .child(ui::disclosure("Advanced", advanced)),
             )
             .child(dynamic(move || {
                 advanced.get().then(|| {
@@ -967,12 +924,11 @@ fn phone_step(store: Store) -> View {
                                 "Your own relay, your own copy of the web app, or your own \
                                  tunnel (Tailscale, Cloudflare): set them in config.toml.",
                             ))
-                            .child(view().flex_row().child(btn(
-                                "How to set them up",
-                                Variant::Ghost,
-                                Size::Sm,
-                                move || drop(open_url(OWN_SETUP_URL.to_string())),
-                            )))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .child(ui::web_link("How to set them up", OWN_SETUP_URL)),
+                            )
                     })
                 })
             })),
@@ -981,7 +937,7 @@ fn phone_step(store: Store) -> View {
 
 fn hint_text(words: &'static str) -> Text {
     text(words)
-        .text_size(px(type_scale::SM))
+        .text_size(px(ui::fit::small()))
         .line_height(px(type_scale::LH_SM))
         .text_color(colors::MUTED)
 }
@@ -1041,18 +997,15 @@ fn channel_step(store: Store) -> View {
                         let mut choices = view().flex_row().gap_2();
                         for option in setup.channels.clone() {
                             let id = option.platform.clone();
-                            choices = choices.child(
-                                btn(option.name.clone(), Variant::Outline, Size::Sm, move || {
-                                    platform.set(Some(id.clone()))
-                                })
-                                .style_when(
-                                    {
-                                        let id = option.platform.clone();
-                                        move || platform.with(|p| p.as_deref() == Some(id.as_str()))
-                                    },
-                                    |s| s.border_color(colors::ACCENT),
-                                ),
-                            );
+                            // A signal is Copy, which `chip` asks of its test.
+                            let this = signal(option.platform.clone());
+                            choices = choices.child(ui::chip(
+                                option.name.clone(),
+                                move || {
+                                    platform.with(|p| p.as_deref() == Some(this.get().as_str()))
+                                },
+                                move || platform.set(Some(id.clone())),
+                            ));
                         }
                         let channels = setup.channels.clone();
                         view().gap_3().child(choices).child(dynamic(move || {
@@ -1062,14 +1015,7 @@ fn channel_step(store: Store) -> View {
                                 let help = option.help_url.clone();
                                 let mut form = view()
                                     .gap_2()
-                                    .child(btn(
-                                        format!("Make a {} bot", option.name),
-                                        Variant::Ghost,
-                                        Size::Sm,
-                                        move || {
-                                            crate::features::links::open_https(help.clone());
-                                        },
-                                    ))
+                                    .child(ui::web_link(format!("Make a {} bot", option.name), help))
                                     .child(ui::labeled(
                                         "Bot token",
                                         secret_field("Paste the bot's token", token),
@@ -1095,7 +1041,7 @@ fn channel_step(store: Store) -> View {
             }))
             .child(problem(store, FIRST_RUN))
             .child(
-                btn("Not now", Variant::Ghost, Size::Sm, move || {
+                ui::action(ui::copy::NOT_NOW, move || {
                     PHONE_ASKED.store(false, std::sync::atomic::Ordering::Relaxed);
                     store.setup_step_later(SetupAction::SkipChannel)
                 })

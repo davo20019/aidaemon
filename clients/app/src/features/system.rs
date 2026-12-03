@@ -8,9 +8,7 @@ use aidaemon_client_protocol::{CheckStatus, GoalRunInfo, NodeConnection, SystemS
 use nsh_core::prelude::*;
 
 use crate::store::{Store, SystemRead, now_ms};
-use crate::ui::{
-    self, Size, Tone, Variant, badge, colors, section_label, size, status, time, type_scale,
-};
+use crate::ui::{self, Size, Tone, badge, colors, section_label, size, status, time};
 
 pub fn page(store: Store) -> View {
     // Fresh while open (the interval stops with the page).
@@ -43,23 +41,21 @@ fn body(store: Store, read: SystemRead) -> View {
         .max_w(px(size::COLUMN))
         .px_4()
         .py_4()
-        .gap_4();
+        .gap_3();
     match read {
         SystemRead::NotYet | SystemRead::Loading => {
-            column.child(ui::working("Reading the daemon's status…"))
+            column.child(ui::loading("Reading the daemon's status"))
         }
-        SystemRead::Failed(reason) => column.child(ui::banner(reason, Tone::Danger).child(
-            ui::btn("Try again", Variant::Secondary, Size::Sm, move || {
-                store.refresh_system()
-            }),
+        SystemRead::Failed(reason) => column.child(ui::failed(
+            reason,
+            Some(Box::new(move || store.refresh_system())),
         )),
         SystemRead::Ready { status, at_ms } => column
             .child(
-                view().flex_row().justify_end().child(
-                    text(format!("Updated {}", time::clock(at_ms)))
-                        .text_size(px(ui::fit::meta()))
-                        .text_color(colors::FAINT),
-                ),
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .child(ui::meta(format!("Updated {}", time::clock(at_ms)))),
             )
             .child(attention(&status))
             .child(overview(&status))
@@ -140,11 +136,7 @@ fn bots(store: Store) -> View {
                                     .text_size(px(ui::fit::body())),
                             )
                         })
-                        .child(
-                            text(chats)
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
-                        ),
+                        .child(ui::meta(chats)),
                 )
                 .child({
                     let shown = move || {
@@ -203,13 +195,11 @@ fn bots(store: Store) -> View {
         );
     }
     section("Chat bots").child(list(rows)).child(
-        text(
+        ui::meta(
             "Direct messages to a bot work in its project's folder unless moved. \
              Group chats join a project only when you move them there.",
         )
-        .px_2()
-        .text_size(px(type_scale::XS))
-        .text_color(colors::FAINT),
+        .px_2(),
     )
 }
 
@@ -275,19 +265,9 @@ fn stat(value: String, label: &'static str, note: Option<(String, Tone)>) -> Vie
                 .text_size(px(ui::fit::title()))
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .child(
-            text(label)
-                .number_of_lines(1)
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT),
-        );
+        .child(ui::meta(label).number_of_lines(1));
     if let Some((note, tone)) = note {
-        tile = tile.child(
-            text(note)
-                .number_of_lines(1)
-                .text_size(px(type_scale::XS))
-                .text_color(tone.color()),
-        );
+        tile = tile.child(ui::meta(note).number_of_lines(1).text_color(tone.color()));
     }
     tile
 }
@@ -396,6 +376,29 @@ fn connection() -> View {
     }))
 }
 
+/// How often a job runs: "every day", "every 7 days", "every 30m", with no
+/// empty part ("1d 0h").
+fn every_words(secs: u64) -> String {
+    const DAY: u64 = 86_400;
+    if secs >= DAY && secs.is_multiple_of(DAY) {
+        match secs / DAY {
+            1 => "every day".to_owned(),
+            n => format!("every {n} days"),
+        }
+    } else {
+        format!("every {}", time::span(secs))
+    }
+}
+
+/// The first letter as a capital: a job's internal name for display.
+fn capitalise(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn seconds(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")
@@ -458,32 +461,14 @@ fn attention(s: &SystemStatus) -> View {
         return view().child(status("Everything is running normally", Tone::Success));
     }
     let mut list = view().gap_1();
-    // One row each, marked, so two problems never read as one sentence.
+    // One banner each, so two problems never read as one sentence.
     for problem in problems {
-        list = list.child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(ui::icon(ui::Glyph::Warning).text_color(Tone::Warning.color()))
-                .child(
-                    text(format!("{}.", problem.trim_end_matches('.')))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .selectable(true)
-                        .text_size(px(ui::fit::small()))
-                        .text_color(colors::TEXT),
-                ),
-        );
+        list = list.child(ui::banner(
+            format!("{}.", problem.trim_end_matches('.')),
+            Tone::Warning,
+        ));
     }
-    section("Needs a look").child(
-        view()
-            .gap_2()
-            .p_3()
-            .rounded(px(ui::radius::SURFACE))
-            .bg(Tone::Warning.tint())
-            .role(AccessibilityRole::Alert)
-            .child(list),
-    )
+    section("Needs a look").child(list)
 }
 
 fn tokens(n: u64) -> String {
@@ -497,12 +482,8 @@ fn tokens(n: u64) -> String {
 /// Tokens per day (all models), newest first, with a bar for scale.
 fn usage(s: &SystemStatus) -> View {
     if s.usage.is_empty() {
-        return section("Token use, last 7 days").child(
-            text("No model calls recorded.")
-                .px_2()
-                .text_size(px(type_scale::SM))
-                .text_color(colors::FAINT),
-        );
+        return section("Token use, last 7 days")
+            .child(ui::empty_line("No model calls recorded").px_2());
     }
     let mut days: Vec<(String, u64, u64, u64)> = Vec::new();
     for row in &s.usage {
@@ -543,11 +524,12 @@ fn usage(s: &SystemStatus) -> View {
         hovered,
     );
     let mut c = card().child(
-        view().px_2().pt_2().gap_1().child(chart).child(
-            text(readout)
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT),
-        ),
+        view()
+            .px_2()
+            .pt_2()
+            .gap_1()
+            .child(chart)
+            .child(ui::meta(readout)),
     );
     for (day, input, output, requests) in days {
         c = c.child(
@@ -558,8 +540,8 @@ fn usage(s: &SystemStatus) -> View {
                     .child(
                         text(day.clone())
                             .flex_1()
-                            .font_family(ui::theme::MONO)
-                            .text_size(px(type_scale::SM)),
+                            .tabular_nums()
+                            .text_size(px(ui::fit::small())),
                     )
                     .child(
                         text(format!(
@@ -567,7 +549,8 @@ fn usage(s: &SystemStatus) -> View {
                             tokens(input),
                             tokens(output)
                         ))
-                        .text_size(px(type_scale::SM))
+                        .tabular_nums()
+                        .text_size(px(ui::fit::small()))
                         .text_color(colors::MUTED),
                     ),
             ),
@@ -640,19 +623,18 @@ fn runs(store: Store, s: &SystemStatus) -> View {
                 )
                 .selectable(true)
                 .number_of_lines(4)
-                .text_size(px(type_scale::SM))
+                .text_size(px(ui::fit::small()))
                 .text_color(colors::MUTED),
             );
-        let meta = text(format!("{when}{took}"))
-            .flex_1()
-            .text_size(px(type_scale::XS))
-            .text_color(colors::FAINT);
+        let meta = ui::meta(format!("{when}{took}")).flex_1();
         entry = match run.session_id.clone() {
-            Some(session) => entry.child(view().flex_row().items_center().child(meta).child(
-                ui::btn("Open", Variant::Ghost, Size::Sm, move || {
-                    store.select(Some(session.clone()))
-                }),
-            )),
+            Some(session) => entry.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .child(meta)
+                    .child(ui::go("Open", move || store.select(Some(session.clone())))),
+            ),
             None => entry.child(meta),
         };
         rows.push(entry);
@@ -677,7 +659,7 @@ fn jobs(s: &SystemStatus) -> View {
         } else {
             (
                 job.last_success_ms
-                    .map(|at| format!("OK · {}", time::ago(at, now)))
+                    .map(|at| format!("OK · {}", time::ago_words(at, now)))
                     .unwrap_or_else(|| "Not run yet".into()),
                 Tone::Neutral,
             )
@@ -690,16 +672,12 @@ fn jobs(s: &SystemStatus) -> View {
                 .px_3()
                 .py_2()
                 .child(
-                    text(job.name.replace('_', " "))
+                    text(capitalise(&job.name.replace('_', " ")))
                         .flex_1()
                         .number_of_lines(1)
                         .text_size(px(ui::fit::body())),
                 )
-                .child(
-                    text(format!("every {}", time::span(job.every_secs)))
-                        .text_size(px(type_scale::XS))
-                        .text_color(colors::FAINT),
-                )
+                .child(ui::meta(every_words(job.every_secs)))
                 .child(badge(label, tone)),
         );
     }
@@ -749,7 +727,7 @@ fn devices(s: &SystemStatus) -> View {
                 .map(|v| format!("firmware {v}")),
             node.last_seen_ms
                 .filter(|_| !node.online)
-                .map(|at| format!("seen {}", time::ago(at, now))),
+                .map(|at| format!("Seen {}", time::ago_words(at, now))),
         ]
         .into_iter()
         .flatten()
@@ -771,12 +749,7 @@ fn devices(s: &SystemStatus) -> View {
                                 .number_of_lines(1)
                                 .text_size(px(ui::fit::body())),
                         )
-                        .child(
-                            text(detail)
-                                .number_of_lines(1)
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
-                        ),
+                        .child(ui::meta(detail).number_of_lines(1)),
                 )
                 .child(badge(label, tone)),
         );
@@ -802,7 +775,7 @@ fn checks(s: &SystemStatus) -> View {
             check.latency_ms.map(|ms| seconds(u64::from(ms))),
             check
                 .checked_ms
-                .map(|at| format!("checked {}", time::ago(at, now))),
+                .map(|at| format!("Checked {}", time::ago_words(at, now))),
         ]
         .into_iter()
         .flatten()
@@ -824,12 +797,7 @@ fn checks(s: &SystemStatus) -> View {
                                 .number_of_lines(1)
                                 .text_size(px(ui::fit::body())),
                         )
-                        .child(
-                            text(format!("{} · {detail}", check.target))
-                                .number_of_lines(1)
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
-                        ),
+                        .child(ui::meta(format!("{} · {detail}", check.target)).number_of_lines(1)),
                 )
                 .child(badge(label, tone)),
         );

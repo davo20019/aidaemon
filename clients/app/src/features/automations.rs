@@ -1,8 +1,8 @@
 //! The Automations page: everything that runs on its own (scheduled work
 //! and reminders, watching automations, health checks), next to run first,
 //! each with Pause or Resume, Run now (scheduled work), Details (its card
-//! and recent runs), Edit (scheduled work: name, when, what it does) or
-//! Change in chat, and Cancel (asked twice). New ones are made by asking
+//! and recent runs), Edit (scheduled work: name, when, what it does; the
+//! others by asking in the chat), and Cancel (asked first). New ones are made by asking
 //! the agent, so the page starts a conversation for that. Read on open,
 //! every 30 seconds while open and no form is open, on Refresh, and after
 //! each change (its answer brings the list).
@@ -13,7 +13,7 @@ use aidaemon_client_protocol::{
 use nsh_core::prelude::*;
 
 use crate::store::{AutomationsRead, Store, now_ms};
-use crate::ui::{self, Glyph, Size, Tone, Variant, badge, colors, size, time, type_scale};
+use crate::ui::{self, Tone, badge, colors, size, time};
 
 pub fn page(store: Store) -> View {
     set_interval(std::time::Duration::from_secs(30), move || {
@@ -56,12 +56,11 @@ fn body(store: Store, read: AutomationsRead) -> View {
         .gap_3();
     match read {
         AutomationsRead::NotYet | AutomationsRead::Loading => {
-            column.child(ui::working("Reading your automations…"))
+            column.child(ui::loading("Reading your automations"))
         }
-        AutomationsRead::Failed(reason) => column.child(ui::banner(reason, Tone::Danger).child(
-            ui::btn("Try again", Variant::Secondary, Size::Sm, move || {
-                store.refresh_automations()
-            }),
+        AutomationsRead::Failed(reason) => column.child(ui::failed(
+            reason,
+            Some(Box::new(move || store.refresh_automations())),
         )),
         AutomationsRead::Ready(list) if list.is_empty() => column
             .child(ui::empty(
@@ -69,12 +68,12 @@ fn body(store: Store, read: AutomationsRead) -> View {
                 "Ask in a conversation: \"every weekday at 8, summarize my inbox\", or \
                  \"watch the status page and tell me when it changes\".",
             ))
-            .child(view().flex_row().justify_center().child(ui::btn(
-                "New automation",
-                Variant::Primary,
-                Size::Sm,
-                move || new_automation(store),
-            ))),
+            .child(
+                view()
+                    .flex_row()
+                    .justify_center()
+                    .child(ui::submit("New automation", move || new_automation(store))),
+            ),
         AutomationsRead::Ready(list) => {
             let count = list.len();
             let mut column = column.child(
@@ -83,22 +82,14 @@ fn body(store: Store, read: AutomationsRead) -> View {
                     .items_center()
                     .gap_2()
                     .child(
-                        text(format!(
-                            "{count} automation{}, next to run first",
+                        ui::meta(format!(
+                            "{count} automation{} · next to run first",
                             if count == 1 { "" } else { "s" }
                         ))
                         .flex_1()
-                        .px_1()
-                        .text_size(px(ui::fit::meta()))
-                        .text_color(colors::FAINT),
+                        .px_1(),
                     )
-                    .child(ui::btn_icon(
-                        Glyph::Plus,
-                        "New",
-                        Variant::Ghost,
-                        Size::Sm,
-                        move || new_automation(store),
-                    )),
+                    .child(ui::action("New", move || new_automation(store))),
             );
             for automation in list {
                 column = column.child(card(store, automation));
@@ -143,6 +134,16 @@ fn outcome_word(outcome: RunOutcome) -> (&'static str, Tone) {
     }
 }
 
+/// A day word after "next": "Today" and "Tomorrow" lowercase ("next
+/// tomorrow 1:11 AM"); a weekday or date keeps its capital.
+fn lower_day_word(label: String) -> String {
+    // `time::day_label`'s own output (a machine format).
+    match label.as_str() {
+        "Today" | "Tomorrow" | "Yesterday" => label.to_lowercase(),
+        _ => label,
+    }
+}
+
 /// "Mon 9:02 AM".
 fn ran_at(at_ms: u64) -> String {
     format!(
@@ -167,14 +168,7 @@ fn last_run(run: &AutomationRun, new: bool) -> View {
         .items_center()
         .gap_2()
         .child(ui::badge_dot(word, tone))
-        .child(
-            text(when)
-                .flex_1()
-                .min_w(px(0.0))
-                .number_of_lines(1)
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT),
-        );
+        .child(ui::meta(when).flex_1().min_w(px(0.0)).number_of_lines(1));
     if new {
         head = head.child(badge("New since you last looked", Tone::Accent));
     }
@@ -205,17 +199,13 @@ fn history(runs: Vec<AutomationRun>) -> View {
                 .items_center()
                 .gap_2()
                 .child(ui::status(word, tone))
-                .child(
-                    text(ran_at(run.started_ms))
-                        .text_size(px(type_scale::XS))
-                        .text_color(colors::MUTED),
-                ),
+                .child(ui::meta(ran_at(run.started_ms)).text_color(colors::MUTED)),
         );
         if let Some(summary) = run.summary {
             row = row.child(
                 text(summary)
                     .number_of_lines(4)
-                    .text_size(px(type_scale::SM))
+                    .text_size(px(ui::fit::small()))
                     .text_color(colors::MUTED),
             );
         }
@@ -230,13 +220,13 @@ fn card(store: Store, automation: AutomationSummary) -> View {
         .name
         .clone()
         .unwrap_or_else(|| automation.what.clone());
-    // How often, then when next: "Every 8 hours · next Tomorrow 1:11 AM".
+    // How often, then when next: "Every 8 hours · next tomorrow 1:11 AM".
     let mut schedule = automation.how_often.clone();
     if let Some(next) = automation.next_run_ms {
         let now = now_ms();
         schedule.push_str(&format!(
             " · next {} {}",
-            time::day_label(next, now),
+            lower_day_word(time::day_label(next, now)),
             time::clock(next)
         ));
     }
@@ -245,7 +235,7 @@ fn card(store: Store, automation: AutomationSummary) -> View {
         let id = id.clone();
         move || store.automation_busy().as_deref() == Some(id.as_str())
     };
-    let confirming = signal(false);
+    let cancel_title = format!("Cancel “{title}”?");
     let mut heading = view().flex_row().items_start().gap_2().child(
         text(title)
             .flex_1()
@@ -287,12 +277,13 @@ fn card(store: Store, automation: AutomationSummary) -> View {
                 view()
                     .gap_2()
                     .child(ui::banner(what, Tone::Warning))
-                    .child(view().flex_row().child(ui::btn(
-                        "Open the live view",
-                        Variant::Primary,
-                        Size::Sm,
-                        move || store.watch_surface(&id, true),
-                    )))
+                    .child(
+                        view()
+                            .flex_row()
+                            .child(ui::go("Open the live view", move || {
+                                store.watch_surface(&id, true)
+                            })),
+                    )
                     .into_element()
             }))
         }));
@@ -340,11 +331,9 @@ fn card(store: Store, automation: AutomationSummary) -> View {
         "awaiting_input" | "pending_confirmation"
     );
     if waiting {
-        c = c.child(
-            text("It is waiting for your answer in the chat where it asked.")
-                .text_size(px(type_scale::XS))
-                .text_color(colors::FAINT),
-        );
+        c = c.child(ui::meta(
+            "It is waiting for your answer in the chat where it asked.",
+        ));
     }
     // Paused after failures: its next good run turns it back on.
     let held = automation.status == "held_after_failures";
@@ -352,44 +341,29 @@ fn card(store: Store, automation: AutomationSummary) -> View {
     let mut actions = view().flex_row().flex_wrap().items_center().gap_1();
     if held {
         actions = actions.child(
-            ui::btn(
-                "Try again",
-                Variant::Secondary,
-                Size::Sm,
-                act(AutomationChange::RunNow),
-            )
-            .disabled(busy.clone()),
+            ui::row_action(ui::copy::TRY_AGAIN, act(AutomationChange::RunNow))
+                .disabled(busy.clone()),
         );
     } else if !waiting {
         actions = actions.child(
             if paused {
-                ui::btn(
-                    if failed { "Try again" } else { "Resume" },
-                    Variant::Secondary,
-                    Size::Sm,
+                ui::row_action(
+                    if failed {
+                        ui::copy::TRY_AGAIN
+                    } else {
+                        "Resume"
+                    },
                     act(AutomationChange::Resume),
                 )
             } else {
-                ui::btn(
-                    "Pause",
-                    Variant::Secondary,
-                    Size::Sm,
-                    act(AutomationChange::Pause),
-                )
+                ui::row_action("Pause", act(AutomationChange::Pause))
             }
             .disabled(busy.clone()),
         );
     }
     if automation.kind == AutomationKind::Scheduled && !held {
-        actions = actions.child(
-            ui::btn(
-                "Run now",
-                Variant::Ghost,
-                Size::Sm,
-                act(AutomationChange::RunNow),
-            )
-            .disabled(busy.clone()),
-        );
+        actions = actions
+            .child(ui::row_action("Run now", act(AutomationChange::RunNow)).disabled(busy.clone()));
     }
     // Change it: here when it can be (scheduled work), else by asking.
     let editing = {
@@ -400,7 +374,7 @@ fn card(store: Store, automation: AutomationSummary) -> View {
         Some(_) => {
             let id = id.clone();
             actions = actions.child(
-                ui::btn("Edit", Variant::Ghost, Size::Sm, move || {
+                ui::row_action("Edit", move || {
                     store.set_automation_editing(Some(id.clone()))
                 })
                 .disabled(busy.clone()),
@@ -411,62 +385,30 @@ fn card(store: Store, automation: AutomationSummary) -> View {
                 .name
                 .clone()
                 .unwrap_or_else(|| automation.what.clone());
-            actions = actions.child(ui::btn(
-                "Change in chat",
-                Variant::Ghost,
-                Size::Sm,
-                move || store.change_automation_in_chat(&title),
-            ));
+            // It changes by asking: the edit is in the conversation, so it
+            // goes there (and says so).
+            actions = actions.child(ui::go("Edit in chat", move || {
+                store.change_automation_in_chat(&title)
+            }));
         }
     }
-    // Details is a chevron at the row's end, so the actions keep one row
-    // on a phone.
-    actions = actions.child(view().flex_1()).child(
-        when(showing, move || {
-            ui::icon_btn(Glyph::Up, "Hide details", Size::Sm, move || {
-                showing.set(false)
-            })
-        })
-        .otherwise(move || {
-            ui::icon_btn(Glyph::Down, "Details", Size::Sm, move || showing.set(true))
-        }),
-    );
+    // Details turns its chevron and sits at the row's end.
+    actions = actions
+        .child(view().flex_1())
+        .child(ui::disclosure("Details", showing));
     // Cancelling is rare and final: it sits at the foot of Details, and
-    // asks again before it happens.
+    // asks first.
     let cancel = act(AutomationChange::Cancel);
     let cancel_row = move || {
         let cancel = cancel.clone();
-        view().flex_row().pt_2().child(
-            when(confirming, move || {
-                let cancel = cancel.clone();
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        text("Cancel it for good?")
-                            .pr_1()
-                            .text_size(px(ui::fit::small()))
-                            .text_color(colors::MUTED),
-                    )
-                    .child(ui::btn("Yes, cancel", Variant::Danger, Size::Sm, {
-                        let cancel = cancel.clone();
-                        move || {
-                            confirming.set(false);
-                            cancel()
-                        }
-                    }))
-                    .child(ui::btn("Keep it", Variant::Ghost, Size::Sm, move || {
-                        confirming.set(false)
-                    }))
-            })
-            .otherwise(move || {
-                ui::btn("Cancel automation", Variant::Outline, Size::Sm, move || {
-                    confirming.set(true)
-                })
-            }),
-        )
+        let title = cancel_title.clone();
+        view().flex_row().pt_2().child(ui::destructive(
+            "Cancel automation",
+            move || title.clone(),
+            || "It will not run again. This cannot be undone.".to_owned(),
+            "Cancel it",
+            cancel,
+        ))
     };
     let runs = automation.recent_runs.clone();
     let lines = automation.details.clone();
@@ -498,14 +440,8 @@ fn details(lines: Vec<String>, runs: Vec<AutomationRun>) -> View {
     if runs.is_empty() {
         return list;
     }
-    list.child(
-        text("Recent runs")
-            .pt_2()
-            .text_size(px(type_scale::XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(colors::MUTED),
-    )
-    .child(history(runs))
+    list.child(ui::section_label("Recent runs").px_0())
+        .child(history(runs))
 }
 
 /// Change it in place: its name, when it runs (in words) and what its runs
@@ -604,18 +540,14 @@ fn edit_form(
             ),
         ));
     }
-    form.child(
-        text("Changes apply from its next run.")
-            .text_size(px(type_scale::XS))
-            .text_color(colors::FAINT),
-    )
-    .child(
-        view()
-            .flex_row()
-            .gap_1()
-            .child(ui::btn("Save", Variant::Primary, Size::Sm, save).disabled(unchanged))
-            .child(ui::btn("Discard", Variant::Ghost, Size::Sm, move || {
-                store.set_automation_editing(None)
-            })),
-    )
+    form.child(ui::meta("Changes apply from its next run"))
+        .child(
+            view()
+                .flex_row()
+                .gap_1()
+                .child(ui::submit("Save", save).disabled(unchanged))
+                .child(ui::row_action("Discard", move || {
+                    store.set_automation_editing(None)
+                })),
+        )
 }

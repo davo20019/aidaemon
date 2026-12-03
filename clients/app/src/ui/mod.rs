@@ -8,6 +8,7 @@ pub mod motion;
 pub mod pull;
 pub mod qr;
 pub mod rich;
+pub mod roles;
 pub mod theme;
 pub mod time;
 
@@ -16,4 +17,8 @@ pub use kit::*;
 pub use pull::{refreshable, refreshable_at_end};
 pub use qr::qr_code;
 pub use rich::*;
+pub use roles::{
+    WorkState, action, caption, card_title, copy, destructive, empty_line, failed, go, loading,
+    meta, note, row_action, submit, web_link,
+};
 pub use theme::{Tone, colors, fit, radius, size, text as type_scale, touch};

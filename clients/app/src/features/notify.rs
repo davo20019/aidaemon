@@ -133,10 +133,7 @@ pub fn questions(store: Store) {
             let session_of = |id: &str| id.split('#').next().unwrap_or_default().to_owned();
             if lifecycle() == Lifecycle::Active {
                 if let Some(id) = new.iter().find(|id| !on_screen(store, &session_of(id))) {
-                    store.say(format!(
-                        "An agent asks you in {}",
-                        store.title(&session_of(id))
-                    ));
+                    store.say(format!("Needs you in {}", store.title(&session_of(id))));
                 }
                 return;
             }
@@ -179,7 +176,7 @@ pub fn replies(store: Store) {
                 let _ = show_notification(Notification::new(
                     format!("{REPLY}{session}"),
                     format!("Done: {title}"),
-                    "The assistant finished. Tap to read the reply.".to_owned(),
+                    "Finished. Tap to read the reply.".to_owned(),
                 ))
                 .await;
             });

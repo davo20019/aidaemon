@@ -284,7 +284,7 @@ fn the_name_carries_the_connection_as_a_dot_only_when_something_is_wrong() -> Re
     let dot = "label:The daemon refused this app: synthetic key revoked, open System";
     app.wait_for(dot)?;
     app.press(dot)?;
-    app.wait_for("Reading the daemon's status…")?;
+    app.wait_for("Reading the daemon's status")?;
     Ok(())
 }
 
@@ -432,7 +432,7 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
     // Earlier tests' requests stay in the sent list: wait for this one's.
     let before = sent("get_settings");
     app.press("Settings: change how the daemon runs")?;
-    app.wait_for("Reading settings…")?;
+    app.wait_for("Reading settings")?;
     feed([frame(
         r#"{"type":"event","at_ms":1,"event":{"type":"settings_updated","ok":true,"message":"Updated memory.retention_days = 30"}}"#,
     )]);
@@ -756,15 +756,15 @@ fn first_run_connects_a_model_then_greets_with_the_phone_step_left_for_later() -
     app.wait_for("Found: OpenAI (ChatGPT subscription) · gpt-synthetic")?;
     app.wait_for("Continue")?;
     app.wait_for(
-        "ChatGPT sign-in on this computer · uses your plan · has limits. It answered a test just now.",
+        "ChatGPT sign-in on this computer · uses your subscription. It answered a test just now.",
     )?;
-    if app.shows("pay per token") {
+    if app.shows("Billed per use") {
         return Err("every provider shows before Use something else".into());
     }
     app.press("Use something else")?;
-    app.wait_for("pay per token")?;
+    app.wait_for("Billed per use")?;
     // A model server on this machine takes no key and no sign-in.
-    app.wait_for("runs on your own machine · free")?;
+    app.wait_for("Runs on your own machine")?;
     app.press("Use it")?;
     app.wait_for("Find its models")?;
     if app.shows("label:API key") || app.shows("Paste the key") {
@@ -777,7 +777,7 @@ fn first_run_connects_a_model_then_greets_with_the_phone_step_left_for_later() -
     feed([frame(
         r#"{"type":"event","at_ms":1,"event":{"type":"setup_updated","setup":{"step":"model","providers":[{"preset":"openrouter","name":"OpenRouter","billing":"per_token","needs_key":true,"model":"synthetic/model-1"}],"checked":{"preset":"openrouter","models":["synthetic/model-1","synthetic/model-2"],"suggested":"synthetic/model-1"}}}}"#,
     )]);
-    app.wait_for("The key works. Its account offers 2 models.")?;
+    app.wait_for("The key works. 2 models to pick from.")?;
     // The usual model is chosen in the picker.
     app.wait_for("synthetic/model-1")?;
     app.wait_for("Test and connect")?;
@@ -946,7 +946,7 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     app.wait_for("text:Fix both, then re-check.")?;
     // A member's work is one row that opens its run.
     app.wait_for(
-        "label:Claude Code gave Gemini: Draft the synthetic docs, working, show its steps",
+        "label:Claude Code gave Gemini: Draft the synthetic docs, Working, show its steps",
     )?;
     // A post opens to what it says.
     app.press("Codex to Claude Code: OSPREY: two edge cases are unhandled., show what it says")?;
@@ -958,10 +958,10 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     feed([frame(
         r#"{"type":"event","seq":10,"at_ms":4,"session_id":"app:synthetic-team","event":{"type":"approval_requested","approval":{"id":"ap-team","session_id":"app:synthetic-team","kind":"command","risk":"medium","summary":"Write /w/synthetic/docs.md","options":["approve_once","deny"],"requested_at_ms":4,"card":{"asked_by":"Gemini","run":"cli-agent-p2","action":{"kind":"command","line":"write"}}}}}"#,
     )]);
-    app.wait_for("text:Waiting on your approval")?;
+    app.wait_for("text:Waiting for your approval")?;
     app.wait_for("text:Claude Code + 2 agents · 2 working")?;
     app.wait_for("text:1 needs you · 2 posts")?;
-    app.wait_for("text:Gemini waits for your approval")?;
+    app.wait_for("text:Gemini is waiting for your approval")?;
     // A member asks the owner a question (typed, through its coordination
     // tool): it stays in sight with its options until the owner answers.
     let asked = team("running", "running", "running").replacen(
@@ -1007,13 +1007,13 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
     let before = sent("resolve_approval");
     // A click the moment the line appears answers nothing: it may have
     // been aimed at what was there before.
-    app.press("Allow")?;
+    app.press("Allow once")?;
     settle(&mut app)?;
     if sent("resolve_approval") != before {
         return Err("an approval answered the moment it appeared".into());
     }
     std::thread::sleep(std::time::Duration::from_millis(1_100));
-    app.press("Allow")?;
+    app.press("Allow once")?;
     wait_sent_new("resolve_approval", before)?;
     feed([frame(
         r#"{"type":"event","seq":9,"at_ms":3,"session_id":"app:synthetic-pair","event":{"type":"approval_resolved","approval_id":"ap-pair","outcome":"approved"}}"#,
@@ -1048,8 +1048,8 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
     app.wait_for("label:Claude Code, open its run")?;
     app.wait_for("label:Codex, open its run")?;
     app.press(fold)?;
-    app.wait_for("text:Editing slug.py · 2 edits")?;
-    app.wait_for("text:Editing test_slug.py")?;
+    app.wait_for("text:Changed slug.py · 2 edits")?;
+    app.wait_for("text:Changed test_slug.py")?;
     app.wait_for("text:Running pytest")?;
     app.wait_for("text:Checking on another agent")?;
     app.wait_for("text:Reading test_slug.py")?;
@@ -1064,7 +1064,7 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-a","task":"Add truncate_slug on branch a","steps":[{{"words":"Reading slug.py","state":"done","kind":"read","path":"/w/synthetic/slug.py"}},{{"words":"Reading test_slug.py","state":"done","kind":"read","path":"/w/synthetic/test_slug.py"}},{{"words":"Running ls","state":"done","kind":"run"}},{{"words":"Editing slug.py","state":"done","kind":"edit","path":"/w/synthetic/slug.py"}},{{"words":"Editing slug.py","state":"done","kind":"edit","path":"/w/synthetic/slug.py"}},{{"words":"Editing test_slug.py","state":"done","kind":"edit","path":"/w/synthetic/test_slug.py"}},{{"words":"Running pytest","state":"failed","kind":"run"}},{{"words":"Checking on another agent","state":"done","kind":"coordinate"}},{{"words":"Reading notes.md","state":"done","kind":"read","path":"/w/synthetic/notes.md"}}],"permissions":[{{"label":"write: /w/synthetic/slug.py","outcome":"allowed"}},{{"label":"write: /w/synthetic/test_slug.py","outcome":"allowed"}},{{"label":"command: rm -rf /w/synthetic/build","outcome":"refused","reason":"outside its folder"}}]}}}}}}"#
     ))]);
     app.wait_for("text:Reading notes.md")?;
-    app.wait_for("text:Editing slug.py · 2 edits")?;
+    app.wait_for("text:Changed slug.py · 2 edits")?;
     // Only what was not simply allowed gets a line; the rest is a count.
     app.wait_for("text:command: rm -rf /w/synthetic/build · refused: outside its folder")?;
     app.wait_for("text:2 other actions allowed")?;
@@ -1112,7 +1112,7 @@ fn a_stopped_run_offers_try_again_and_its_prompt_copy_and_edit() -> Result<(), S
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-r1","can_continue":true,"task":"Tidy the notes","steps":[]}}}}}}"#
     ))]);
-    app.wait_for("text:Ready for a follow-up")?;
+    app.wait_for("text:Stopped · can continue")?;
     app.wait_for("text:Tidy the notes in notes.md")?;
     app.press("label:Copy >> nth=0")?;
     app.press("Edit and send again")?;
@@ -1120,7 +1120,7 @@ fn a_stopped_run_offers_try_again_and_its_prompt_copy_and_edit() -> Result<(), S
     let before = sent("send_message");
     app.press("Try again")?;
     wait_sent_new("send_message", before)?;
-    app.wait_for("text:Sending to Codex…")?;
+    app.wait_for("text:Sending to Codex")?;
     Ok(())
 }
 
@@ -1152,19 +1152,19 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     ))]);
     // The agent's view is the owner's thread with it: aidaemon's ask, the
     // agent's reply, its steps folded.
-    app.wait_for("text:aidaemon asked")?;
+    app.wait_for("text:AIDaemon asked")?;
     app.wait_for("text:Fix the slug in slug.py")?;
     app.wait_for("text:Fixed the slug.")?;
     // The reply can be copied, as a model's can.
     app.press("label:Copy >> nth=0")?;
     app.wait_for("text:1 step")?;
-    app.wait_for("text:Ready for a follow-up")?;
+    app.wait_for("text:Finished · can continue")?;
     app.type_text("label:Follow-up for the agent", "Also add a test")?;
     let before = sent("send_message");
     app.press("Send to the agent")?;
     wait_sent_new("send_message", before)?;
     app.wait_for("text:Also add a test")?;
-    app.wait_for("text:Sending to Codex…")?;
+    app.wait_for("text:Sending to Codex")?;
     // The run that takes it starts: the view moves to it.
     let before = sent("get_run");
     feed([frame(
@@ -1181,22 +1181,22 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     app.wait_for("label:1 agent · 1 working")?;
     app.press("label:1 agent · 1 working")?;
     app.wait_for("text:Codex >> nth=0")?;
-    app.wait_for("text:working · 2 runs")?;
+    app.wait_for("text:Working · 2 runs")?;
     // Its agent asks for an approval: the card names its run, and its row
     // says it waits on the owner until answered.
     feed([frame(
         r#"{"type":"event","seq":9,"at_ms":4,"session_id":"app:synthetic-thread","event":{"type":"approval_requested","approval":{"id":"ap-thread","session_id":"app:synthetic-thread","kind":"command","risk":"medium","summary":"Run pytest","options":["approve_once","deny"],"requested_at_ms":4,"card":{"asked_by":"Codex","run":"cli-agent-t2","action":{"kind":"command","line":"pytest"}}}}}"#,
     )]);
-    app.wait_for("text:waiting on you · 2 runs")?;
+    app.wait_for("text:Needs you · 2 runs")?;
     app.wait_for("label:1 agent · 1 waiting on you")?;
     feed([frame(
         r#"{"type":"event","seq":10,"at_ms":4,"session_id":"app:synthetic-thread","event":{"type":"approval_resolved","approval_id":"ap-thread","outcome":"approved"}}"#,
     )]);
-    app.wait_for("text:working · 2 runs")?;
+    app.wait_for("text:Working · 2 runs")?;
     feed([frame(
         r#"{"type":"event","seq":11,"at_ms":4,"session_id":"app:synthetic-thread","event":{"type":"run_updated","run":{"id":"cli-agent-t2","session_id":"app:synthetic-thread","label":"Add a test","agent":"Codex","phase":"succeeded","background":true,"started_at_ms":9999999995000,"ended_at_ms":9999999999000,"group":"task-u","continues":"cli-agent-t1","thread":"cli-agent-t1","can_continue":true,"asked":{"text":"Also add a test","by_owner":true},"result":{"text":"Added a test for the slug.","report":{"summary":"Added a test for the slug.","changed_files":["tests/test_slug.py"],"checks":[{"command":"pytest -q","passed":true}]},"mismatches":[{"kind":"check_not_run","command":"pytest -q"}]}}}}"#,
     )]);
-    app.wait_for("text:can continue · 2 runs · now")?;
+    app.wait_for("text:Finished · can continue · 2 runs · just now")?;
     // The owner's exchange with it lives in its thread: the conversation
     // shows the first run's message and its reply count, which opens the
     // thread at the newest reply (what it said, its checks, and the claim
@@ -1204,7 +1204,7 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     app.wait_for("text:Fixed the slug.")?;
     assert!(app.wait_for("text:Added a test for the slug.").is_err());
     let before = sent("get_run");
-    app.press("1 reply, open the thread")?;
+    app.press("1 follow-up, open the thread")?;
     wait_sent_new("get_run", before)?;
     app.wait_for("text:Added a test for the slug.")?;
     // Its check the record doesn't show run: one warning, not a pass.
@@ -1224,7 +1224,7 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     app.wait_for("text:Designer · Codex")?;
     // Its row opens its latest run, where a follow-up goes to it.
     let before = sent("get_run");
-    app.press("Designer · Codex, can continue · 2 runs · now, open its thread")?;
+    app.press("Designer · Codex, Finished · can continue · 2 runs · just now, open its thread")?;
     wait_sent_new("get_run", before)?;
     // It opens on the latest exchange; the earlier one is folded above it,
     // a press away.
@@ -1241,13 +1241,15 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     )]);
     // The reset time in this machine's zone, by the app's own clock format.
     let until = nsh_app_aidaemon::ui::time::clock(99_999_999_999_000);
-    app.wait_for(&format!("text:out of usage until {until} · 2 runs · now"))?;
+    app.wait_for(&format!(
+        "text:Out of usage until {until} · 2 runs · just now"
+    ))?;
     assert!(app.wait_for("Continue").is_err());
     // Once its usage reset, one press has it go on where it stopped.
     feed([frame(
         r#"{"type":"event","seq":14,"at_ms":7,"session_id":"app:synthetic-thread","event":{"type":"run_updated","run":{"id":"cli-agent-t2","session_id":"app:synthetic-thread","label":"Add a test","agent":"Codex","phase":"stopped","background":true,"started_at_ms":9999999995000,"ended_at_ms":9999999999000,"group":"task-u","continues":"cli-agent-t1","thread":"cli-agent-t1","can_continue":true,"out_of_usage":{"resets_at_ms":1000}}}}"#,
     )]);
-    app.wait_for("text:usage reset · can continue · 2 runs · now")?;
+    app.wait_for("text:Usage reset · can continue · 2 runs · just now")?;
     let before = sent("send_message");
     app.press("Continue")?;
     wait_sent_new("send_message", before)?;
@@ -1293,12 +1295,12 @@ fn a_direct_agent_thread_marks_owner_prompts_collapses_verbose_replies_and_steps
     // (verbose replies collapsed cleanly in place, with Steps & details on the
     // side rather than hiding the whole reply behind a stub card).
     app.wait_for("text:Opening summary of the synthetic review.")?;
-    app.wait_for("Show full response (27 lines)")?;
+    app.wait_for("Show more (27 lines)")?;
     assert!(app.wait_for("text:Final synthetic conclusion.").is_err());
-    app.press("Show full response (27 lines)")?;
+    app.press("Show more (27 lines)")?;
     app.wait_for("text:Final synthetic conclusion.")?;
-    app.press("Collapse response")?;
-    app.wait_for("Show full response (27 lines)")?;
+    app.press("Show less >> nth=0")?;
+    app.wait_for("Show more (27 lines)")?;
     let before_run = sent("get_run");
     app.press("Antigravity CLI, show what it did >> nth=0")?;
     let run_id = wait_sent_new("get_run", before_run)?;
@@ -1307,7 +1309,7 @@ fn a_direct_agent_thread_marks_owner_prompts_collapses_verbose_replies_and_steps
     ))]);
     // Direct coding-agent prompt is attributed to "You", never "aidaemon asked".
     app.wait_for("text:You >> nth=0")?;
-    assert!(app.wait_for("text:aidaemon asked").is_err());
+    assert!(app.wait_for("text:AIDaemon asked").is_err());
     // Desktop direct-agent mode keeps one composer (in the center) and offers
     // a Wider/Narrower toggle on the right pane.
     assert!(app.wait_for("label:Follow-up for the agent").is_err());
@@ -1411,7 +1413,7 @@ fn a_file_write_gives_a_conversation_its_changes_tab() -> Result<(), String> {
             r#"{"type":"event","at_ms":2,"session_id":"app:synthetic-2","event":{"type":"turn_status","turn_id":"t2","status":{"kind":"tool_completed","name":"edit_file","summary":"src/contact.rs"}}}"#,
         ),
     ]);
-    app.wait_for("Reading changes…")?;
+    app.wait_for("Reading changes")?;
     // The changes arrive; a file opens on its diff, which fills the pane.
     let patch = r#"diff --git a/src/contact.rs b/src/contact.rs\n--- a/src/contact.rs\n+++ b/src/contact.rs\n@@ -1,2 +1,3 @@\n-fn send() {}\n+fn send() {\n+}\n fn main() {}\n"#;
     let id = wait_sent("get_changes")?;
@@ -1424,7 +1426,7 @@ fn a_file_write_gives_a_conversation_its_changes_tab() -> Result<(), String> {
     app.wait_for("fn main() {}")?;
     // Undo asks first; Cancel leaves the file as it is.
     app.answer_dialogs_myself();
-    app.press("Undo changes…")?;
+    app.press("Undo changes")?;
     let asked = app.pending_dialog().and_then(|d| d.title.clone());
     assert_eq!(
         asked.as_deref(),
@@ -1956,7 +1958,7 @@ fn a_missed_run_reads_as_missed_in_the_last_run_line_and_history() -> Result<(),
     app.press("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
-    app.wait_for("Reading your automations…")?;
+    app.wait_for("Reading your automations")?;
     feed([frame(
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every day at 9:00 AM ET","status":"active","edit":{"when":"every day at 9am","instructions":"Summarize the synthetic inbox"},"recent_runs":[{"started_ms":1767088800000,"finished_ms":1767092400000,"outcome":"missed","summary":"The daemon wasn't running when this was due."},{"started_ms":1767002400000,"finished_ms":1767002460000,"outcome":"done","summary":"3 new messages, 1 needs a reply."}]}]}}"#,
     )]);
@@ -1979,7 +1981,7 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     app.press("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
-    app.wait_for("Reading your automations…")?;
+    app.wait_for("Reading your automations")?;
     feed([frame(
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every weekday at 9:00 AM ET","status":"active","details":["Can do: Read only – makes no changes"],"edit":{"when":"every weekday at 9am","instructions":"Summarize the synthetic inbox"}},{"id":"mandate-1","kind":"watching","name":"Status watch","what":"Watch the synthetic status page","how_often":"Every hour","status":"paused","recent_runs":[{"started_ms":1767002400000,"finished_ms":1767002460000,"outcome":"done","summary":"No change on the synthetic status page."}]},{"id":"goal-2","kind":"scheduled","name":"Repo check","what":"Check the synthetic repo","how_often":"Every day at 8:00 AM ET","status":"held_after_failures","edit":{"when":"every day at 8am","instructions":"Check the synthetic repo"},"recent_runs":[{"started_ms":1767002400000,"outcome":"failed","summary":"The synthetic token expired."},{"started_ms":1766916000000,"outcome":"done","summary":"2 open PRs."}]}]}}"#,
     )]);
@@ -1994,16 +1996,16 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     app.press("Details >> nth=2")?;
     app.wait_for("2 open PRs.")?;
     app.wait_for("Recent runs")?;
-    app.press("Hide details")?;
+    app.press("Details >> nth=2")?;
     app.wait_for_gone("2 open PRs.", std::time::Duration::from_secs(5))?;
     // A watching automation changes by asking; scheduled work in place.
-    app.wait_for("Change in chat")?;
+    app.wait_for("Edit in chat")?;
     app.press("Edit >> nth=0")?;
-    app.wait_for("Changes apply from its next run.")?;
+    app.wait_for("Changes apply from its next run")?;
     app.wait_for("label:When it runs")?;
     app.press("Discard")?;
     app.wait_for_gone(
-        "Changes apply from its next run.",
+        "Changes apply from its next run",
         std::time::Duration::from_secs(5),
     )?;
     app.wait_for("Inbox digest")?;
@@ -2014,10 +2016,15 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     app.wait_for("Run now")?;
     // Cancelling sits under Details, and asks first.
     app.press("Details >> nth=0")?;
+    app.answer_dialogs_myself();
     app.press("Cancel automation")?;
-    app.wait_for("Cancel it for good?")?;
-    app.press("Keep it >> nth=0")?;
-    app.wait_for_gone("Cancel it for good?", std::time::Duration::from_secs(5))?;
+    // The platform's alert asks first, naming it; Cancel keeps it.
+    let asked = app.pending_dialog().map(|d| d.title.clone());
+    let Some(Some(title)) = asked else {
+        return Err(format!("no confirm dialog: {asked:?}"));
+    };
+    assert!(title.contains("Inbox digest"), "{title}");
+    app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel".into()))?;
     // A change's answer brings the list back, and says what happened.
     feed([frame(
         r#"{"type":"ack","request_id":"r10","result":{"type":"automations","automations":[],"note":"Cancelled \"Inbox digest\" (scheduled). It won't run again.","changed":true}}"#,
@@ -2037,20 +2044,20 @@ fn an_automation_is_edited_in_place_and_saved() -> Result<(), String> {
     app.press("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
-    app.wait_for("Reading your automations…")?;
+    app.wait_for("Reading your automations")?;
     feed([frame(
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every weekday at 9:00 AM ET","status":"active","edit":{"when":"every weekday at 9am","instructions":"Summarize the synthetic inbox","notify":"every_run"}}]}}"#,
     )]);
     app.wait_for("Inbox digest")?;
     app.press("Edit")?;
-    app.wait_for("Changes apply from its next run.")?;
+    app.wait_for("Changes apply from its next run")?;
     // What its runs tell you is part of it.
     app.wait_for("Every run")?;
     app.type_text("label:When it runs", " and saturdays")?;
     app.press("Save")?;
     // The form closes; the answer brings the list as it is now.
     app.wait_for_gone(
-        "Changes apply from its next run.",
+        "Changes apply from its next run",
         std::time::Duration::from_secs(5),
     )?;
     feed([frame(
@@ -2194,13 +2201,13 @@ fn the_composer_picks_a_model_and_an_effort_on_a_phone() -> Result<(), String> {
     // efforts of the model in effect.
     app.press("Model and effort: Auto")?;
     app.wait_for("Google Gemini")?;
-    app.wait_for("Low effort")?;
+    app.wait_for("Low")?;
     app.press("synthetic-gemini")?;
     app.wait_for("Model and effort: synthetic-gemini")?;
     // Gemini takes no effort: the picker drops the efforts.
     app.press("Model and effort: synthetic-gemini")?;
     app.wait_for("Google Gemini")?;
-    app.wait_for_gone("Low effort", std::time::Duration::from_secs(2))?;
+    app.wait_for_gone("Low", std::time::Duration::from_secs(2))?;
     // An existing conversation's pick goes to the daemon at once (in a
     // window, where the list of conversations shows).
     drop(app);
@@ -2225,7 +2232,7 @@ fn the_composer_picks_a_model_and_an_effort_on_a_phone() -> Result<(), String> {
     app.wait_for("Model and effort: synthetic-claude")?;
     wait_sent_new("set_session_model", None)?;
     app.press("Model and effort: synthetic-claude")?;
-    app.press("High effort")?;
+    app.press("High")?;
     app.wait_for("Model and effort: synthetic-claude · High")?;
     Ok(())
 }
@@ -2479,7 +2486,7 @@ fn an_automation_waiting_on_a_sign_in_says_so_on_its_card() -> Result<(), String
     app.press("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
-    app.wait_for("Reading your automations…")?;
+    app.wait_for("Reading your automations")?;
     feed([frame(
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-7","kind":"scheduled","name":"Statement download","what":"Download the synthetic statement","how_often":"Every month on the 1st","status":"active","session_id":"telegram:synthetic-user-1","recent_runs":[{"started_ms":1767002400000,"outcome":"running"}]}]}}"#,
     )]);
@@ -2556,7 +2563,7 @@ fn a_reply_starting_in_a_long_conversation_is_in_view() -> Result<(), String> {
         r#"{"type":"event","seq":1,"at_ms":5000,"session_id":"app:synthetic-long","event":{"type":"turn_started","turn_id":"t1","session_id":"app:synthetic-long","origin":"app"}}"#,
     )]);
     // The reply's working line, at the end, in view: not an old message.
-    app.wait_for("Working…")?;
+    app.wait_for("Working")?;
     Ok(())
 }
 
@@ -3506,7 +3513,7 @@ fn conversation_shells_show_under_terminals() -> Result<(), String> {
     app.answer_dialogs_myself();
     app.press("End")?;
     let asked = app.pending_dialog().and_then(|d| d.title.clone());
-    assert_eq!(asked.as_deref(), Some("End this shell?"));
+    assert_eq!(asked.as_deref(), Some("End this terminal?"));
     app.answer_dialog(nsh_testing::DialogAnswer::Press("End".into()))?;
     wait_sent_new("close_shell", before)?;
     feed([frame(
@@ -3567,6 +3574,6 @@ fn an_agents_question_elsewhere_is_said_in_the_app() -> Result<(), String> {
     feed([frame(
         r#"{"type":"event","seq":8,"at_ms":2,"session_id":"app:synthetic-team-q","event":{"type":"team_updated","team":{"tree":"tree-q","session_id":"app:synthetic-team-q","lead_agent":"claude","posts":1,"members":[],"questions":[{"seq":1,"from":"peer-root","question":"Tabs or spaces?","options":["Tabs","Spaces"],"lead_run":"cli-agent-q"}]}}}"#,
     )]);
-    app.wait_for("text:An agent asks you in Tidy the synthetic parser")?;
+    app.wait_for("text:Needs you in Tidy the synthetic parser")?;
     Ok(())
 }

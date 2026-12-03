@@ -24,7 +24,7 @@ use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
 use crate::store::{DraftFileState, Read, Store};
-use crate::ui::{self, Glyph, Size, Tone, Variant, colors, section_label, type_scale};
+use crate::ui::{self, Glyph, Size, Tone, WorkState, colors, section_label};
 
 /// Verbosity thresholds for collapsing long agent replies so verbose CLI
 /// agents (such as Antigravity CLI) never bury checks, steps or later turns.
@@ -147,19 +147,21 @@ pub fn run_view(store: Store, id: String) -> View {
                             1 => "1 earlier exchange".to_owned(),
                             n => format!("{n} earlier exchanges"),
                         };
-                        list = list.child(view().flex_row().justify_center().child(ui::btn(
-                            words,
-                            Variant::Outline,
-                            Size::Sm,
-                            move || earlier_shown.set(true),
-                        )));
+                        list = list.child(
+                            view()
+                                .flex_row()
+                                .justify_center()
+                                .child(ui::action(words, move || earlier_shown.set(true))),
+                        );
                     } else if at > 0 {
-                        list = list.child(view().flex_row().justify_center().child(ui::btn(
-                            "Hide earlier exchanges",
-                            Variant::Ghost,
-                            Size::Sm,
-                            move || earlier_shown.set(false),
-                        )));
+                        list = list.child(
+                            view()
+                                .flex_row()
+                                .justify_center()
+                                .child(ui::action("Hide earlier exchanges", move || {
+                                    earlier_shown.set(false)
+                                })),
+                        );
                     }
                     let mut first_visible = true;
                     for (index, run) in runs.into_iter().enumerate().skip(folded) {
@@ -215,11 +217,7 @@ fn header(
 ) -> View {
     let status_info = computed(move || {
         let waiting = who.with(|(_, _, waiting)| *waiting);
-        latest.with(|run| {
-            run.as_ref()
-                .map(|run| state_with_tone(run, waiting))
-                .unwrap_or_else(|| (String::new(), Tone::Neutral))
-        })
+        latest.with(|run| run.as_ref().and_then(|run| state_of(run, waiting)))
     });
     let stoppable = computed(move || {
         latest.with(|run| {
@@ -252,30 +250,37 @@ fn header(
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(when(
-                    move || status_info.with(|(words, _)| !words.is_empty()),
+                    move || status_info.with(Option::is_some),
                     move || {
                         view()
                             .flex_row()
                             .items_center()
                             .gap_1p5()
+                            .child(dynamic(move || {
+                                let (state, _) = status_info.get()?;
+                                let (glyph, color) = state.mark();
+                                Some(untracked(move || {
+                                    ui::icon_inline(glyph)
+                                        .text_color(color)
+                                        .accessibility_elements_hidden(true)
+                                }))
+                            }))
                             .child(
-                                view()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(move || status_info.with(|(_, tone)| tone.color()))
-                                    .accessibility_elements_hidden(true),
-                            )
-                            .child(
-                                text(move || status_info.with(|(words, _)| words.clone()))
-                                    .number_of_lines(1)
-                                    .text_size(px(type_scale::XS))
-                                    .text_color(move || {
-                                        status_info.with(|(_, tone)| match tone {
-                                            Tone::Neutral => colors::FAINT,
-                                            t => t.color(),
-                                        })
-                                    }),
+                                text(move || {
+                                    status_info.with(|info| {
+                                        info.as_ref()
+                                            .map(|(_, words)| words.clone())
+                                            .unwrap_or_default()
+                                    })
+                                })
+                                .number_of_lines(1)
+                                .text_size(px(ui::fit::meta()))
+                                .text_color(move || {
+                                    status_info.with(|info| {
+                                        info.as_ref()
+                                            .map_or(colors::FAINT, |(state, _)| state.mark().1)
+                                    })
+                                }),
                             )
                     },
                 )),
@@ -301,7 +306,7 @@ fn header(
         .child(when(
             move || stoppable.with(Option::is_some),
             move || {
-                ui::btn("Stop", Variant::Ghost, Size::Sm, move || {
+                ui::action("Stop", move || {
                     if let Some(run_id) = stoppable.get_untracked() {
                         store.stop_run(&run_id);
                     }
@@ -337,10 +342,7 @@ fn exchange_nav(store: Store, thread: Memo<Vec<RunSummary>>, id: String) -> View
             let has_next = next.is_some();
             let mut controls = view().flex_row().items_center().gap_1();
             if let Some(last_id) = last {
-                controls =
-                    controls.child(ui::btn("Latest", Variant::Outline, Size::Sm, move || {
-                        store.open_run(&last_id)
-                    }));
+                controls = controls.child(ui::action("Latest", move || store.open_run(&last_id)));
             }
             controls = controls
                 .child(ui::icon_btn_disabled(
@@ -388,20 +390,19 @@ fn exchange_nav(store: Store, thread: Memo<Vec<RunSummary>>, id: String) -> View
     }))
 }
 
-/// The agent's state and tone, under its name: what its latest run is doing.
-fn state_with_tone(run: &RunSummary, waiting: bool) -> (String, Tone) {
-    if waiting {
-        return ("Waiting on you".into(), Tone::Warning);
+/// The agent's state and its words, under its name: what its latest run is
+/// doing, and "can continue" once it ended and takes a follow-up. Nothing
+/// until its run's phase is known.
+fn state_of(run: &RunSummary, waiting: bool) -> Option<(WorkState, String)> {
+    if run.phase == RunPhase::Unknown && !waiting {
+        return None;
     }
-    match run.phase {
-        RunPhase::Running => ("Working".into(), Tone::Accent),
-        _ if run.can_continue => ("Ready for a follow-up".into(), Tone::Success),
-        RunPhase::Succeeded => ("Finished".into(), Tone::Neutral),
-        RunPhase::Failed => ("Failed".into(), Tone::Danger),
-        RunPhase::Stopped if run.stopped_by_owner => ("Stopped by you".into(), Tone::Warning),
-        RunPhase::Stopped => ("Stopped".into(), Tone::Warning),
-        RunPhase::Unknown => (String::new(), Tone::Neutral),
+    let state = WorkState::of_run(run, waiting);
+    let mut words = state.word().to_string();
+    if run.can_continue && !run.phase.is_running() && !waiting {
+        words.push_str(" · can continue");
     }
+    Some((state, words))
 }
 
 /// One run as an exchange: optional multi-exchange strip, what it was asked,
@@ -436,14 +437,8 @@ fn exchange(
 /// Quiet metadata strip over each exchange in a multi-exchange thread:
 /// index, status glyph, duration/clock time, and Open when viewing another.
 fn exchange_meta(store: Store, run: &RunSummary, index: usize, this: bool) -> View {
-    let (glyph, tone) = match run.phase {
-        RunPhase::Running => (Glyph::Work, Tone::Accent),
-        RunPhase::Succeeded => (Glyph::Check, Tone::Success),
-        RunPhase::Failed => (Glyph::Warning, Tone::Danger),
-        RunPhase::Stopped => (Glyph::Warning, Tone::Warning),
-        RunPhase::Unknown => (Glyph::Dot, Tone::Neutral),
-    };
-    let mut caption = format!("#{}", index + 1);
+    let (glyph, color) = WorkState::of_run(run, false).mark();
+    let mut caption = format!("Exchange {}", index + 1);
     if let Some(ended) = run.ended_at_ms {
         let dur = ui::time::span(ended.saturating_sub(run.started_at_ms) / 1000);
         if !dur.is_empty() {
@@ -462,28 +457,19 @@ fn exchange_meta(store: Store, run: &RunSummary, index: usize, this: bool) -> Vi
         .gap_1p5()
         .child(
             ui::icon_inline(glyph)
-                .text_color(tone.color())
+                .text_color(color)
                 .accessibility_elements_hidden(true),
         )
         .child(
-            text(caption)
+            ui::meta(caption)
                 .flex_1()
                 .min_w(px(0.0))
                 .number_of_lines(1)
-                .tabular_nums()
-                .text_size(px(type_scale::XS))
-                .font_weight(if this {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
                 .text_color(if this { colors::MUTED } else { colors::FAINT }),
         );
     if !this {
         let open_id = run.id.clone();
-        row = row.child(ui::nav_btn("Open", Glyph::Chevron, move || {
-            store.open_run(&open_id)
-        }));
+        row = row.child(ui::go("Open", move || store.open_run(&open_id)));
     }
     row
 }
@@ -564,13 +550,7 @@ fn asked(
             .w_full()
             .items_end()
             .gap_1()
-            .child(
-                text("You")
-                    .px_1()
-                    .text_size(px(type_scale::XS))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::FAINT),
-            )
+            .child(ui::caption("You").px_1().text_color(colors::FAINT))
             .child(
                 view()
                     .max_w(percentage(0.88))
@@ -600,7 +580,13 @@ fn asked(
                         move || long,
                         move || {
                             ui::quiet_disclosure(
-                                move || if open.get() { "Less" } else { "All of it" },
+                                move || {
+                                    if open.get() {
+                                        ui::copy::SHOW_LESS
+                                    } else {
+                                        ui::copy::SHOW_MORE
+                                    }
+                                },
                                 open,
                             )
                         },
@@ -630,33 +616,37 @@ fn asked_box(words: String, short: String, open: Signal<bool>, long: bool) -> Vi
         .px_3()
         .py_2()
         .gap_1()
-        .child(
-            text("aidaemon asked")
-                .text_size(px(type_scale::XS))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors::FAINT),
-        )
+        .child(ui::caption("AIDaemon asked").text_color(colors::FAINT))
         .child(
             when(move || open.get() || !long, {
                 let words = words.clone();
                 move || {
                     text(words.clone())
                         .selectable(true)
-                        .text_size(px(type_scale::SM))
+                        .text_size(px(ui::fit::small()))
                         .text_color(colors::MUTED)
                 }
             })
             .otherwise(move || {
                 text(short.clone())
                     .number_of_lines(4)
-                    .text_size(px(type_scale::SM))
+                    .text_size(px(ui::fit::small()))
                     .text_color(colors::MUTED)
             }),
         )
         .child(when(
             move || long,
             move || {
-                ui::quiet_disclosure(move || if open.get() { "Less" } else { "All of it" }, open)
+                ui::quiet_disclosure(
+                    move || {
+                        if open.get() {
+                            ui::copy::SHOW_LESS
+                        } else {
+                            ui::copy::SHOW_MORE
+                        }
+                    },
+                    open,
+                )
             },
         ))
 }
@@ -700,8 +690,8 @@ fn answer(
             let preview = markdown_preview(reply, budget);
             let is_verbose = preview.is_some();
             let expanded = signal(!is_verbose);
-            // Agent attribution row above the reply, with a quick Collapse
-            // button at the top when a verbose reply is expanded.
+            // Agent attribution row above the reply, with a quick Show less
+            // at the top when a verbose reply is expanded.
             said = said.child(
                 view()
                     .flex_row()
@@ -723,20 +713,16 @@ fn answer(
                     )
                     .child(when(
                         move || is_verbose && expanded.get(),
-                        move || {
-                            ui::btn("Collapse", Variant::Ghost, Size::Sm, move || {
-                                expanded.set(false)
-                            })
-                        },
+                        move || ui::quiet_disclosure(ui::copy::SHOW_LESS, expanded),
                     )),
             );
             match preview {
                 Some((short, total_lines)) => {
                     let full = reply.clone();
                     let expand_label = if total_lines >= 6 {
-                        format!("Show full response ({total_lines} lines)")
+                        format!("{} ({total_lines} lines)", ui::copy::SHOW_MORE)
                     } else {
-                        "Show full response".to_string()
+                        ui::copy::SHOW_MORE.to_string()
                     };
                     said = said
                         .child(dynamic(move || {
@@ -752,25 +738,16 @@ fn answer(
                                 )
                             }))
                         }))
-                        .child(view().flex_row().items_center().child(dynamic(move || {
-                            if expanded.get() {
-                                Some(untracked(move || {
-                                    ui::btn(
-                                        "Collapse response",
-                                        Variant::Ghost,
-                                        Size::Sm,
-                                        move || expanded.set(false),
-                                    )
-                                }))
-                            } else {
-                                let label = expand_label.clone();
-                                Some(untracked(move || {
-                                    ui::btn(label.clone(), Variant::Outline, Size::Sm, move || {
-                                        expanded.set(true)
-                                    })
-                                }))
-                            }
-                        })));
+                        .child(ui::quiet_disclosure(
+                            move || {
+                                if expanded.get() {
+                                    SharedString::from(ui::copy::SHOW_LESS)
+                                } else {
+                                    SharedString::from(expand_label.clone())
+                                }
+                            },
+                            expanded,
+                        ));
                 }
                 None => {
                     let shown = reply.clone();
@@ -787,7 +764,13 @@ fn answer(
                 RunPhase::Failed => "It failed.".into(),
                 _ => "It was stopped.".into(),
             });
-            said = said.child(line(Glyph::Warning, Tone::Danger, why, false));
+            // Stopped is quiet; only a failure is an error.
+            let (glyph, tone) = if run.phase == RunPhase::Failed {
+                (Glyph::Warning, Tone::Danger)
+            } else {
+                (Glyph::Stop, Tone::Neutral)
+            };
+            said = said.child(line(glyph, tone, why, false));
         }
         _ => {
             said = said.child(note("It ended without a reply.".into()));
@@ -950,7 +933,7 @@ fn prompt_actions(
         .gap_4()
         .child(ui::icon_btn(Glyph::Copy, "Copy", Size::Sm, move || {
             drop(set_clipboard(copied.clone()));
-            store.say("Copied your message");
+            store.say("Copied the message");
         }))
         .child(when(
             move || can_follow_up.get(),
@@ -993,16 +976,13 @@ fn try_again(
         move || has_words && shown.get(),
         move || {
             let words = words.clone();
-            view().flex_row().child(ui::btn(
-                "Try again",
-                Variant::Outline,
-                Size::Sm,
-                move || {
+            view()
+                .flex_row()
+                .child(ui::action(ui::copy::TRY_AGAIN, move || {
                     if let Some(latest) = latest.get_untracked() {
                         composer.send(store, &latest, &words);
                     }
-                },
-            ))
+                }))
         },
     ))
 }
@@ -1078,7 +1058,7 @@ pub(crate) fn result_facts(
             facts.push((Glyph::Dot, Tone::Info, format!("Open: {question}")));
         }
         if report.needs_owner {
-            facts.push((Glyph::Approval, Tone::Warning, "Needs you".into()));
+            facts.push((Glyph::Approval, Tone::Warning, ui::copy::NEEDS_YOU.into()));
         }
     }
     let reported = |command: &str| checks.iter().any(|check| check.command == command);
@@ -1132,7 +1112,7 @@ fn changed_file(store: Store, path: String, coding: bool) -> View {
                 .flex_1()
                 .min_w(px(0.0))
                 .number_of_lines(1)
-                .text_size(px(type_scale::SM))
+                .text_size(px(ui::fit::small()))
                 .text_color(tint),
         );
     if coding {
@@ -1154,17 +1134,7 @@ fn more(store: Store, run: &RunSummary) -> View {
         return view();
     }
     let id = run.id.clone();
-    view().child(
-        button()
-            .self_start()
-            .accessibility_label("Show its steps")
-            .on_press(move || store.open_run(&id))
-            .child(
-                text("Steps")
-                    .text_size(px(type_scale::XS))
-                    .text_color(colors::FAINT),
-            ),
-    )
+    view().child(ui::go("Steps", move || store.open_run(&id)).self_start())
 }
 
 /// The steps, plan, permissions and cost of the run the view was opened
@@ -1340,13 +1310,7 @@ fn follow_up(
                     .items_end()
                     .border_t_1()
                     .border_color(colors::LINE)
-                    .child(
-                        text("You")
-                            .px_1()
-                            .text_size(px(type_scale::XS))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors::FAINT),
-                    )
+                    .child(ui::caption("You").px_1().text_color(colors::FAINT))
                     .child(
                         view()
                             .max_w(percentage(0.88))
@@ -1365,11 +1329,7 @@ fn follow_up(
                                 .text_size(px(ui::fit::body())),
                             ),
                     )
-                    .child(
-                        text(move || format!("Sending to {}…", name.get()))
-                            .text_size(px(type_scale::XS))
-                            .text_color(colors::FAINT),
-                    )
+                    .child(ui::loading(move || format!("Sending to {}", name.get())))
             },
         ))
         .child(when(
@@ -1418,7 +1378,7 @@ fn follow_up(
                                 || {
                                     text("Drop to attach")
                                         .px_1()
-                                        .text_size(px(type_scale::XS))
+                                        .text_size(px(ui::fit::meta()))
                                         .text_color(colors::ACCENT)
                                 },
                             ))
@@ -1459,10 +1419,10 @@ fn follow_up(
                                                     if r.phase == RunPhase::Running
                                                         && r.accepts_mid_run =>
                                                 {
-                                                    format!("Added to {who}'s work")
+                                                    format!("Add to {who}'s work")
                                                 }
                                                 Some(r) if r.phase == RunPhase::Running => {
-                                                    format!("Sent when {who} finishes")
+                                                    format!("Send when {who} finishes")
                                                 }
                                                 _ => "Reply".to_owned(),
                                             })
@@ -1517,7 +1477,7 @@ fn follow_up(
 fn note(words: String) -> View {
     view().px_1().child(
         text(words)
-            .text_size(px(type_scale::SM))
+            .text_size(px(ui::fit::small()))
             .text_color(colors::FAINT),
     )
 }
@@ -1604,20 +1564,15 @@ fn body(store: Store, detail: RunDetail, coding: bool, folds: Folds, run_id: Str
         facts.push(tokens);
     }
     if let Some(dir) = &detail.working_dir {
-        facts.push(format!("In {dir}"));
+        facts.push(format!("Folder: {dir}"));
     }
     if let Some(session) = &detail.agent_session_id {
-        facts.push(format!("Its session: {session}"));
+        facts.push(format!("Session: {session}"));
     }
     if !facts.is_empty() {
         let mut list = view().gap_1();
         for fact in facts {
-            list = list.child(
-                text(fact)
-                    .selectable(true)
-                    .text_size(px(type_scale::XS))
-                    .text_color(colors::FAINT),
-            );
+            list = list.child(ui::meta(fact).selectable(true));
         }
         page = page.child(list);
     }
@@ -1778,11 +1733,11 @@ fn hand_off_row(store: Store, lead: String, runs: Vec<(String, String)>) -> View
                 .pr_1()
                 .child(ui::icon(Glyph::Check).text_color(Tone::Success.color())),
         )
-        .child(text(lead).text_size(px(type_scale::SM)));
+        .child(text(lead).text_size(px(ui::fit::small())));
     let count = runs.len();
     for (index, (run, agent)) in runs.into_iter().enumerate() {
         if index > 0 && index + 1 == count {
-            row = row.child(text("and").text_size(px(type_scale::SM)));
+            row = row.child(text("and").text_size(px(ui::fit::small())));
         }
         // "Claude Code, Codex and Gemini": a comma after each but the last two.
         let agent = if index + 2 < count {
@@ -1796,7 +1751,7 @@ fn hand_off_row(store: Store, lead: String, runs: Vec<(String, String)>) -> View
                 .on_press(move || store.open_run(&run))
                 .child(
                     text(agent)
-                        .text_size(px(type_scale::SM))
+                        .text_size(px(ui::fit::small()))
                         .text_color(colors::ACCENT),
                 ),
         );
@@ -1833,7 +1788,7 @@ fn step_row(store: Store, step: &RunStepItem, coding: bool) -> View {
 fn work(store: Store, steps: Vec<RunStepItem>, coding: bool, open: Signal<bool>) -> View {
     let files = files_changed(&steps);
     let file_row = move |(path, count): &(String, usize)| {
-        let mut words = format!("Editing {}", super::files::file_name(path));
+        let mut words = format!("Changed {}", super::files::file_name(path));
         if *count > 1 {
             words.push_str(&format!(" · {count} edits"));
         }
@@ -1968,7 +1923,7 @@ fn work_summary(steps: &[RunStepItem]) -> String {
         RunStepKind::Plan => "updated its plan".to_string(),
         RunStepKind::Coordinate => format!("coordinated {}", plural(n, "once", "times")),
         RunStepKind::Edit => format!("made {}", plural(n, "an edit", "edits")),
-        RunStepKind::Delegate => format!("asked {}", plural(n, "a helper", "helpers")),
+        RunStepKind::Delegate => format!("asked {}", plural(n, "another agent", "agents")),
         RunStepKind::HandOff => format!("handed off work {}", plural(n, "once", "times")),
         _ => format!("used {}", plural(n, "another tool", "other tools")),
     }));
@@ -2011,7 +1966,7 @@ fn line(glyph: Glyph, tone: Tone, words: String, nested: bool) -> View {
                 .min_w(px(0.0))
                 .number_of_lines(2)
                 .selectable(true)
-                .text_size(px(type_scale::SM)),
+                .text_size(px(ui::fit::small())),
         )
 }
 
@@ -2340,7 +2295,7 @@ mod tests {
         };
         assert_eq!(
             work_summary(folded),
-            "Coordinated once · used another tool · asked a helper · handed Codex work once"
+            "Coordinated once · used another tool · asked another agent · handed Codex work once"
         );
     }
     use aidaemon_client_protocol::{RunAsked, RunPhase, RunSummary};
