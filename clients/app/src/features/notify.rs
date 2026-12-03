@@ -1,4 +1,5 @@
-//! Telling the owner an approval is waiting, or a reply finished, while
+//! Telling the owner an approval or an agent's question is waiting, or a
+//! reply finished, while
 //! they look elsewhere: a note in the app when it is in front, else a
 //! system notification per new approval (closed once it is answered
 //! anywhere), and the waiting count on the app's icon. Pressing a
@@ -83,12 +84,79 @@ pub fn approvals(store: Store) {
                 store.show_approval(approval);
             } else if let Some(session) = id.strip_prefix(REPLY) {
                 store.select(Some(session.to_owned()));
+            } else if let Some(question) = id.strip_prefix(QUESTION) {
+                // Its conversation, where its card holds the answers.
+                if let Some(session) = question.split('#').next() {
+                    store.select(Some(session.to_owned()));
+                }
             }
         }
     });
 }
 
 const REPLY: &str = "reply:";
+const QUESTION: &str = "question:";
+
+/// An agent asked the owner a question (typed, through its team) while
+/// they look elsewhere: a missed question is what most often stalls a team.
+/// Like an approval: a note in the app when it is in front, else a system
+/// notification that names the conversation, never the question (it shows
+/// on a locked screen), closed once it is answered anywhere.
+pub fn questions(store: Store) {
+    let seen = stored(BTreeSet::<String>::new());
+    effect(move || {
+        let open = store.open_questions();
+        untracked(|| {
+            let ids: BTreeSet<String> = open
+                .iter()
+                .map(|(session, key, _)| format!("{session}#{key}"))
+                .collect();
+            // Only a question asked while connected is news: what was open
+            // when the app started is in sight on its card.
+            let live: BTreeSet<String> = open
+                .iter()
+                .filter(|(_, _, live)| *live)
+                .map(|(session, key, _)| format!("{session}#{key}"))
+                .collect();
+            for gone in seen.with(|s| s.difference(&ids).cloned().collect::<Vec<_>>()) {
+                close_notification(format!("{QUESTION}{gone}"));
+            }
+            let new: Vec<String> = ids
+                .iter()
+                .filter(|id| live.contains(*id) && !seen.with(|s| s.contains(*id)))
+                .cloned()
+                .collect();
+            seen.with(|s| *s = ids);
+            if new.is_empty() {
+                return;
+            }
+            let session_of = |id: &str| id.split('#').next().unwrap_or_default().to_owned();
+            if lifecycle() == Lifecycle::Active {
+                if let Some(id) = new.iter().find(|id| !on_screen(store, &session_of(id))) {
+                    store.say(format!(
+                        "An agent asks you in {}",
+                        store.title(&session_of(id))
+                    ));
+                }
+                return;
+            }
+            spawn(async move {
+                if notification_permission().await != NotificationPermission::Granted {
+                    return;
+                }
+                for id in new {
+                    let body = format!("In {} · tap to answer", store.title(&session_of(&id)));
+                    let _ = show_notification(Notification::new(
+                        format!("{QUESTION}{id}"),
+                        "Question for you".to_owned(),
+                        body,
+                    ))
+                    .await;
+                }
+            });
+        });
+    });
+}
 
 /// Long or background work that finished while the app is in the
 /// background: "Done: …". Pressing it opens that conversation. While the

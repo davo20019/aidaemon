@@ -10,8 +10,53 @@ llvm="$(brew --prefix llvm 2>/dev/null || echo /usr)"
 export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-$llvm/bin/clang}"
 export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$llvm/bin/llvm-ar}"
 (cd "$app" && nsh package --target web)
+# A page loaded before this release (an open tab, or the service worker's
+# copy) still asks for the files its build named: the content-named files of
+# the last two builds stay served beside this one's (they never change, so
+# keeping them is safe), until a third release has gone out.
+kept="$here/kept"
+keep_builds() {
+  python3 - "$here/dist" "$kept" "$1" <<'PY'
+import os, re, shutil, sys, time
+dist, kept, phase = sys.argv[1:4]
+# nsh names files by a 10-hex digest of their content (machine format).
+named = re.compile(r"\.[0-9a-f]{10}(\.|$)")
+os.makedirs(os.path.join(kept, "files"), exist_ok=True)
+lists = os.path.join(kept, "builds")
+os.makedirs(lists, exist_ok=True)
+if phase == "save":
+    if not os.path.isdir(dist):
+        sys.exit(0)
+    names = sorted(n for n in os.listdir(dist) if named.search(n))
+    for name in names:
+        src, dst = os.path.join(dist, name), os.path.join(kept, "files", name)
+        if os.path.exists(dst):
+            continue
+        (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)
+    with open(os.path.join(lists, f"{time.time_ns()}.list"), "w") as f:
+        f.write("\n".join(names))
+    builds = sorted(os.listdir(lists))
+    for old in builds[:-2]:
+        os.remove(os.path.join(lists, old))
+    wanted = set()
+    for b in sorted(os.listdir(lists)):
+        wanted.update(open(os.path.join(lists, b)).read().split())
+    for name in os.listdir(os.path.join(kept, "files")):
+        if name not in wanted:
+            path = os.path.join(kept, "files", name)
+            (shutil.rmtree if os.path.isdir(path) else os.remove)(path)
+else:
+    for name in os.listdir(os.path.join(kept, "files")):
+        dst = os.path.join(dist, name)
+        if not os.path.exists(dst):
+            src = os.path.join(kept, "files", name)
+            (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)
+PY
+}
+keep_builds save
 rm -rf "$here/dist"
 cp -R "$app/.nsh/out/AIDaemon" "$here/dist"
+keep_builds restore
 # Workers compress on their own; the precompressed copies are not needed.
 find "$here/dist" \( -name '*.br' -o -name '*.gz' \) -delete
 "$app/remote/build.sh" "$here/dist"

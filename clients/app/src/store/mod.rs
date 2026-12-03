@@ -3337,6 +3337,12 @@ impl Store {
         self.row(id, |r| r.running)
     }
 
+    /// Questions agents asked the owner that are still open, in every
+    /// conversation: (its conversation, `tree:seq`, asked while connected).
+    pub fn open_questions(&self) -> Vec<(String, String, bool)> {
+        self.client.with(|c| c.open_questions())
+    }
+
     pub fn approvals(&self) -> Vec<Approval> {
         self.reads.approvals.get()
     }

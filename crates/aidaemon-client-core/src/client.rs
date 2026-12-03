@@ -588,6 +588,9 @@ pub struct Client {
     next_upload: u64,
     /// Conversations that got a reply the owner has not looked at.
     pub unread: BTreeSet<String>,
+    /// Questions agents asked the owner while the app was connected (a
+    /// live `team_updated`, not a snapshot), by `tree:seq`: what is news.
+    asked_live: BTreeSet<String>,
     /// Conversations asked to stop, until their turn ends.
     stopping: BTreeSet<String>,
     /// The latest turn whose end is worth a notification (a long turn, or
@@ -1727,6 +1730,23 @@ impl Client {
                 self.note_activity(event, cx.now_ms);
                 self.note_code(event, cx, out);
                 self.note_reply(session_id.as_deref(), event, *at_ms, cx);
+                // A question new to its team, as it is asked (read before the
+                // reducer applies it).
+                if let Event::TeamUpdated { team } = event {
+                    let known: Vec<u64> = self
+                        .state
+                        .teams
+                        .get(&team.tree)
+                        .map(|before| before.questions.iter().map(|q| q.seq).collect())
+                        .unwrap_or_default();
+                    for q in team
+                        .questions
+                        .iter()
+                        .filter(|q| !q.answered && !known.contains(&q.seq))
+                    {
+                        self.asked_live.insert(format!("{}:{}", team.tree, q.seq));
+                    }
+                }
             }
             // After a reload or a dropped connection: what running turns
             // have got to, so the turn's activity is not empty.
@@ -3165,6 +3185,25 @@ impl Client {
     }
 
     /// Team `tree`'s roster, when known.
+    /// The questions agents asked the owner that are still open, in every
+    /// conversation, oldest first: (its conversation, a key that names it,
+    /// `tree:seq`).
+    /// The third: it was asked while the app was connected (news), not
+    /// read with the rest at start.
+    pub fn open_questions(&self) -> Vec<(String, String, bool)> {
+        self.state
+            .teams
+            .values()
+            .flat_map(|team| {
+                team.questions.iter().filter(|q| !q.answered).map(move |q| {
+                    let key = format!("{}:{}", team.tree, q.seq);
+                    let live = self.asked_live.contains(&key);
+                    (team.session_id.clone(), key, live)
+                })
+            })
+            .collect()
+    }
+
     pub fn team(&self, tree: &str) -> Option<aidaemon_client_protocol::TeamSummary> {
         self.state.teams.get(tree).cloned()
     }
@@ -4947,6 +4986,47 @@ mod tests {
                 )
             })
             .expect("a surface command")
+    }
+
+    /// A question an agent asks while the app is connected is news; one
+    /// read with the rest at start is not (it is in sight on its card), and
+    /// an answered one is not open.
+    #[test]
+    fn only_a_question_asked_while_connected_is_news() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        let team = |questions: &str| {
+            format!(
+                r#"{{"tree":"t1","session_id":"app:s1","lead_agent":"claude","posts":1,"members":[],"questions":[{questions}]}}"#
+            )
+        };
+        let old = r#"{"seq":1,"from":"peer-root","question":"Keep it?","lead_run":"r1"}"#;
+        client.update(
+            frame(&format!(
+                r#"{{"type":"snapshot","seq":1,"state":{{"sessions":[],"running_tasks":[],"pending_approvals":[],"teams":[{}]}}}}"#,
+                team(old)
+            )),
+            &cx(None),
+        );
+        assert_eq!(
+            client.open_questions(),
+            vec![("app:s1".to_string(), "t1:1".to_string(), false)]
+        );
+        let new = r#"{"seq":2,"from":"peer-1","question":"Drop it?","lead_run":"r1"}"#;
+        client.update(
+            frame(&format!(
+                r#"{{"type":"event","seq":2,"at_ms":5,"session_id":"app:s1","event":{{"type":"team_updated","team":{}}}}}"#,
+                team(&format!("{old},{new}"))
+            )),
+            &cx(None),
+        );
+        assert_eq!(
+            client.open_questions(),
+            vec![
+                ("app:s1".to_string(), "t1:1".to_string(), false),
+                ("app:s1".to_string(), "t1:2".to_string(), true),
+            ]
+        );
     }
 
     /// Only an end worth telling an owner who left the app is a "finished":

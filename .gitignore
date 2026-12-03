@@ -131,6 +131,7 @@ crates/aidaemon-eval/RESULTS.md
 *.ps
 # The web app's build and wrangler's state (deploy/web).
 deploy/web/dist/
+deploy/web/kept/
 deploy/web/.wrangler/
 
 # Local e-ink browser capability probe (not shipped)
