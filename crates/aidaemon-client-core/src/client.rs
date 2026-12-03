@@ -817,6 +817,17 @@ impl Client {
             // The daemon says up front whether this device may connect a
             // model; an older one does not, and a refused step tells.
             self.model_setup_forbidden = *may_connect_model == Some(false);
+            // A history read before the daemon said what it speaks (the
+            // conversation open at start) went without its board: read
+            // each one now (live 2026-12-03: an open conversation's cards
+            // had no posts after a reload).
+            if self.has_teams() {
+                let mut read: Vec<String> = self.fetched.iter().cloned().collect();
+                read.sort();
+                for session_id in read {
+                    self.send(Command::GetBoard { session_id });
+                }
+            }
         }
         if self.live_answer(&frame, &mut effects) {
             return effects;
@@ -6219,6 +6230,30 @@ mod tests {
         assert_eq!(channel_name("", "app:x"), "App");
         assert_eq!(platform_of("", "aidaemon:slack:T1"), Source::Slack);
         assert_eq!(platform_name("synthetic_bot:7"), "Telegram");
+    }
+
+    /// A conversation open at start reads its history before the daemon
+    /// says what it speaks: its board is read once it does (live
+    /// 2026-12-03: after a reload a team's card had no posts).
+    #[test]
+    fn a_board_skipped_before_the_welcome_is_read_after_it() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.load_history("app:s1");
+        let before: Vec<_> = client.take_outgoing();
+        assert!(
+            !before
+                .iter()
+                .any(|(_, c)| matches!(c, Command::GetBoard { .. })),
+            "no board asked of a daemon not yet known"
+        );
+        client.update(welcome_may_connect(None), &cx(None));
+        let after = client.take_outgoing();
+        assert!(
+            after.iter().any(
+                |(_, c)| matches!(c, Command::GetBoard { session_id } if session_id == "app:s1")
+            )
+        );
     }
 
     fn no_model_welcome() -> Update {

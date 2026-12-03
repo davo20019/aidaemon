@@ -106,26 +106,32 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(view().flex_1().min_w(px(0.0)).child(ui::quiet_disclosure(
-                    move || {
-                        store.tick();
-                        // A narrow screen keeps the heading to who it is;
-                        // how they stand wraps on its own line under it, so
-                        // "needs you" is never cut off.
-                        SharedString::from(team.with(|t| {
-                            t.as_ref()
-                                .map(|t| {
-                                    if store.is_compact() {
-                                        heading_parts(t).swap_remove(0)
-                                    } else {
-                                        heading(t)
-                                    }
-                                })
-                                .unwrap_or_default()
-                        }))
-                    },
-                    open,
-                )))
+                .child(
+                    view().flex_1().min_w(px(0.0)).child(
+                        ui::quiet_disclosure(
+                            move || {
+                                store.tick();
+                                // A narrow screen keeps the heading to who it is;
+                                // how they stand wraps on its own line under it, so
+                                // "needs you" is never cut off.
+                                SharedString::from(team.with(|t| {
+                                    t.as_ref()
+                                        .map(|t| {
+                                            if store.is_compact() {
+                                                heading_parts(t).swap_remove(0)
+                                            } else {
+                                                heading(t)
+                                            }
+                                        })
+                                        .unwrap_or_default()
+                                }))
+                            },
+                            open,
+                        )
+                        // The whole heading opens and folds it, not only its words.
+                        .w_full(),
+                    ),
+                )
                 .child(when(
                     move || running.with(|ids| ids.len() > 1),
                     move || {

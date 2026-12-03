@@ -235,10 +235,18 @@ pub fn team_view(
             .collect(),
     };
     let lane_of = |member: &TeamMember, depth: usize| -> Option<Lane> {
-        let run = in_exchange
+        // Its run in this exchange: the one the roster says is current (a
+        // member resumed in the same exchange has run again), else its
+        // latest.
+        let mine: Vec<&&RunSummary> = in_exchange
             .iter()
-            .find(|run| run.team.as_ref().is_some_and(|t| t.peer == member.peer))
-            .map(|run| (*run).clone());
+            .filter(|run| run.team.as_ref().is_some_and(|t| t.peer == member.peer))
+            .collect();
+        let run = mine
+            .iter()
+            .find(|run| member.run.as_deref() == Some(run.id.as_str()))
+            .or_else(|| mine.iter().max_by_key(|run| run.started_at_ms))
+            .map(|run| (**run).clone());
         // A member with no run in this exchange is not in it, unless this is
         // the latest exchange and it is about to start.
         if run.is_none() && !(latest && member.peer != TEAM_LEAD && !member.state.is_terminal()) {
@@ -596,6 +604,49 @@ mod tests {
             second,
             vec![("Helper", "Lead Agent"), ("You", "Lead Agent")]
         );
+    }
+
+    #[test]
+    fn a_member_resumed_in_the_same_exchange_shows_its_new_run() {
+        let team = TeamSummary {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            lead_agent: "lead-agent".into(),
+            members: vec![
+                member(TEAM_LEAD, None, TeamMemberState::Running, "lead"),
+                member(
+                    "peer-1",
+                    Some(TEAM_LEAD),
+                    TeamMemberState::Running,
+                    "r1-again",
+                ),
+            ],
+            posts: 0,
+        };
+        let mut again = run("r1-again", "peer-1", RunPhase::Running, "lead");
+        again.started_at_ms = 5;
+        let runs = vec![
+            run("lead", TEAM_LEAD, RunPhase::Running, "lead"),
+            run("r1", "peer-1", RunPhase::Succeeded, "lead"),
+            again,
+        ];
+        let view = team_view(
+            "tree-1",
+            "lead",
+            Some(&team),
+            &runs,
+            &[],
+            &[],
+            &BTreeSet::new(),
+            &|id: &str| id.to_string(),
+        )
+        .unwrap();
+        assert_eq!(view.lanes.len(), 2);
+        assert_eq!(
+            view.lanes[1].run.as_ref().map(|r| r.id.as_str()),
+            Some("r1-again")
+        );
+        assert_eq!(view.lanes[1].state, LaneState::Working);
     }
 
     #[test]
