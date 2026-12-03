@@ -1762,7 +1762,7 @@ mod team_demo {
                         "claude coding agent",
                         Running,
                         "demo-lead-2",
-                        TeamWorkspace::Subpath,
+                        TeamWorkspace::Scoped,
                     ),
                     member(
                         "peer-1",
@@ -1798,7 +1798,7 @@ mod team_demo {
                         "Draft the parser docs",
                         Completed,
                         "demo-p4",
-                        TeamWorkspace::Worktree,
+                        TeamWorkspace::Isolated,
                     ),
                     member(
                         "peer-5",
@@ -1807,7 +1807,7 @@ mod team_demo {
                         "Add tests for the new edge cases",
                         Queued,
                         "demo-p5",
-                        TeamWorkspace::Subpath,
+                        TeamWorkspace::Scoped,
                     ),
                 ],
             }],

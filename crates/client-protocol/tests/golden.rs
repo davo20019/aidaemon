@@ -219,7 +219,7 @@ fn team() -> TeamSummary {
                 title: "claude coding agent".into(),
                 state: TeamMemberState::Running,
                 run: Some("run-3f2a".into()),
-                workspace: TeamWorkspace::Subpath,
+                workspace: TeamWorkspace::Scoped,
                 branch: None,
                 started_at_ms: Some(1_767_225_600_000),
                 ended_at_ms: None,

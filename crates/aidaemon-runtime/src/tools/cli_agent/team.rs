@@ -273,8 +273,8 @@ fn team_member(peer: &PeerRecord) -> TeamMember {
         run: peer.run_id.clone(),
         workspace: match peer.workspace {
             PeerWorkspaceMode::ReadOnly => "read_only",
-            PeerWorkspaceMode::Worktree => "worktree",
-            PeerWorkspaceMode::Subpath => "subpath",
+            PeerWorkspaceMode::Worktree => "isolated",
+            PeerWorkspaceMode::Subpath => "scoped",
         }
         .to_string(),
         branch: peer.branch.clone(),

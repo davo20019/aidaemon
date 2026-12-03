@@ -1453,7 +1453,7 @@ mod tests {
                 title: "Lead".into(),
                 state,
                 run: Some("r1".into()),
-                workspace: TeamWorkspace::Subpath,
+                workspace: TeamWorkspace::Scoped,
                 branch: None,
                 started_at_ms: Some(1),
                 ended_at_ms: None,

@@ -189,7 +189,7 @@
               "started_at_ms": 1767225600000,
               "state": "running",
               "title": "claude coding agent",
-              "workspace": "subpath"
+              "workspace": "scoped"
             },
             {
               "agent": "codex",

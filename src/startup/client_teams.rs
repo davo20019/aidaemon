@@ -86,8 +86,8 @@ fn member(peer: &PeerRecord) -> TeamMember {
         run: peer.run_id.clone(),
         workspace: match peer.workspace {
             PeerWorkspaceMode::ReadOnly => TeamWorkspace::ReadOnly,
-            PeerWorkspaceMode::Worktree => TeamWorkspace::Worktree,
-            PeerWorkspaceMode::Subpath => TeamWorkspace::Subpath,
+            PeerWorkspaceMode::Worktree => TeamWorkspace::Isolated,
+            PeerWorkspaceMode::Subpath => TeamWorkspace::Scoped,
         },
         branch: peer.branch.clone(),
         started_at_ms: peer.started_at_ms,

@@ -671,8 +671,8 @@ pub(crate) fn team_summary(
                 // A machine format the runtime writes (`PeerWorkspaceMode`).
                 workspace: match member.workspace.as_str() {
                     "read_only" => TeamWorkspace::ReadOnly,
-                    "worktree" => TeamWorkspace::Worktree,
-                    "subpath" => TeamWorkspace::Subpath,
+                    "isolated" => TeamWorkspace::Isolated,
+                    "scoped" => TeamWorkspace::Scoped,
                     _ => TeamWorkspace::Unknown,
                 },
                 branch: member.branch.clone(),

@@ -884,7 +884,7 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     app.wait_for("What can I help you with?")?;
     let team = |lead: &str, review: &str, docs: &str| {
         format!(
-            r#"{{"tree":"tree-syn","session_id":"app:synthetic-team","lead_agent":"claude","posts":2,"members":[{{"peer":"peer-root","agent":"claude","title":"claude coding agent","state":"{lead}","run":"cli-agent-lead","workspace":"subpath","started_at_ms":9999999950000}},{{"peer":"peer-1","parent":"peer-root","agent":"codex","title":"Review the synthetic parser","state":"{review}","run":"cli-agent-p1","workspace":"read_only","started_at_ms":9999999951000}},{{"peer":"peer-2","parent":"peer-root","agent":"gemini","title":"Draft the synthetic docs","state":"{docs}","run":"cli-agent-p2","workspace":"worktree","started_at_ms":9999999952000}}]}}"#
+            r#"{{"tree":"tree-syn","session_id":"app:synthetic-team","lead_agent":"claude","posts":2,"members":[{{"peer":"peer-root","agent":"claude","title":"claude coding agent","state":"{lead}","run":"cli-agent-lead","workspace":"scoped","started_at_ms":9999999950000}},{{"peer":"peer-1","parent":"peer-root","agent":"codex","title":"Review the synthetic parser","state":"{review}","run":"cli-agent-p1","workspace":"read_only","started_at_ms":9999999951000}},{{"peer":"peer-2","parent":"peer-root","agent":"gemini","title":"Draft the synthetic docs","state":"{docs}","run":"cli-agent-p2","workspace":"isolated","started_at_ms":9999999952000}}]}}"#
         )
     };
     let run = |id: &str, peer: &str, agent: &str, phase: &str, step: &str| {

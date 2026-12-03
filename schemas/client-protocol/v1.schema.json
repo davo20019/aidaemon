@@ -10089,7 +10089,7 @@
           "type": "string"
         },
         "branch": {
-          "description": "The branch it works on, in a worktree of its own.",
+          "description": "Where its separate work lives, when it keeps it apart (a branch).",
           "type": [
             "string",
             "null"
@@ -10209,7 +10209,7 @@
       "type": "object"
     },
     "TeamWorkspace": {
-      "description": "How a [`TeamMember`] works on the conversation's folder.",
+      "description": "How a [`TeamMember`] works on the conversation's files, whatever the\ndaemon uses to keep agents apart.",
       "oneOf": [
         {
           "const": "read_only",
@@ -10217,13 +10217,13 @@
           "type": "string"
         },
         {
-          "const": "worktree",
-          "description": "Edits a worktree of its own, on its own branch.",
+          "const": "isolated",
+          "description": "Edits a copy of its own, apart from the others (today, a git\nworktree on its own branch).",
           "type": "string"
         },
         {
-          "const": "subpath",
-          "description": "Edits only the paths it was given.",
+          "const": "scoped",
+          "description": "Edits only the paths it was given, in the shared folder.",
           "type": "string"
         }
       ]

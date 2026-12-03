@@ -3719,7 +3719,7 @@ pub struct TeamMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
     pub workspace: TeamWorkspace,
-    /// The branch it works on, in a worktree of its own.
+    /// Where its separate work lives, when it keeps it apart (a branch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3751,16 +3751,18 @@ impl TeamMemberState {
     }
 }
 
-/// How a [`TeamMember`] works on the conversation's folder.
+/// How a [`TeamMember`] works on the conversation's files, whatever the
+/// daemon uses to keep agents apart.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TeamWorkspace {
     /// Reads only.
     ReadOnly,
-    /// Edits a worktree of its own, on its own branch.
-    Worktree,
-    /// Edits only the paths it was given.
-    Subpath,
+    /// Edits a copy of its own, apart from the others (today, a git
+    /// worktree on its own branch).
+    Isolated,
+    /// Edits only the paths it was given, in the shared folder.
+    Scoped,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,

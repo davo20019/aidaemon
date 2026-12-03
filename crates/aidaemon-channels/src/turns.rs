@@ -435,7 +435,8 @@ pub struct TeamMember {
     pub state: TeamMemberState,
     /// Its current run, once one began.
     pub run: Option<String>,
-    /// How it works: `read_only`, `worktree` or `subpath`.
+    /// How it works on the files: `read_only`, `isolated` (a copy of its
+    /// own) or `scoped` (only the paths it was given).
     pub workspace: String,
     pub branch: Option<String>,
     pub started_at_ms: Option<u64>,
