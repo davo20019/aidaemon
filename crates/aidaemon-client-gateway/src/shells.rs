@@ -32,6 +32,7 @@ use aidaemon_client_protocol::{
 use aidaemon_shells::{
     Launch, ShellChange, ShellError, ShellId, ShellInfo, ShellOutput, ShellRegistry, TerminalSpec,
 };
+use aidaemon_store_sqlite::SqliteClientEventLog;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, State};
 use axum::response::Response;
@@ -89,6 +90,8 @@ pub struct ShellDesk {
     /// The terminals e-ink readers opened, by shell id: who opened each,
     /// as they were then (their live access is asked of the pairing).
     readers: Mutex<HashMap<String, Principal>>,
+    /// Persisted reader ownership across daemon restarts when backed by SQLite.
+    log: Option<SqliteClientEventLog>,
     /// Which socket a shell's size is, by shell id: the one that last
     /// attached or typed. A shell has one size; screens that show it at
     /// another (a phone and a computer on one shell) only watch.
@@ -139,6 +142,14 @@ pub fn wire_shell(info: &ShellInfo) -> wire::ShellInfo {
 
 impl ShellDesk {
     pub fn new(registry: ShellRegistry) -> Arc<Self> {
+        Self::make(registry, None)
+    }
+
+    pub(crate) fn with_log(registry: ShellRegistry, log: SqliteClientEventLog) -> Arc<Self> {
+        Self::make(registry, Some(log))
+    }
+
+    fn make(registry: ShellRegistry, log: Option<SqliteClientEventLog>) -> Arc<Self> {
         Arc::new(Self {
             registry,
             tickets: Mutex::new(Vec::new()),
@@ -148,7 +159,36 @@ impl ShellDesk {
             resized: broadcast::channel(64).0,
             sockets: std::sync::atomic::AtomicU64::new(0),
             readers: Mutex::new(HashMap::new()),
+            log,
         })
+    }
+
+    fn persist_reader(&self, shell_id: &str, device_id: &str) {
+        let Some(log) = self.log.clone() else {
+            return;
+        };
+        let (shell_id, device_id) = (shell_id.to_owned(), device_id.to_owned());
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Err(error) = log.record_shell_reader(&shell_id, &device_id).await {
+                    debug!(%error, shell = %shell_id, "Could not persist reader terminal owner");
+                }
+            });
+        }
+    }
+
+    fn forget_reader(&self, shell_id: &str) {
+        let Some(log) = self.log.clone() else {
+            return;
+        };
+        let shell_id = shell_id.to_owned();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Err(error) = log.delete_shell_reader(&shell_id).await {
+                    debug!(%error, shell = %shell_id, "Could not forget reader terminal owner");
+                }
+            });
+        }
     }
 
     pub fn registry(&self) -> &ShellRegistry {
@@ -192,18 +232,28 @@ impl ShellDesk {
     ) -> Result<CommandResult, ProtocolError> {
         // A reader's count and its new terminal are one step: two opens at
         // once never pass the cap together.
+        let mut ended_readers = Vec::new();
         let mut readers = lock(&self.readers);
         if principal.eink {
             readers.retain(|id, _| {
-                self.registry
+                let keep = self
+                    .registry
                     .get(&ShellId::from_string(id.as_str()))
-                    .is_some_and(|info| info.running())
+                    .is_some_and(|info| info.running());
+                if !keep {
+                    ended_readers.push(id.clone());
+                }
+                keep
             });
             let mine = readers
                 .values()
                 .filter(|p| p.device_id == principal.device_id)
                 .count();
             if mine >= READER_TERMINALS {
+                drop(readers);
+                for id in ended_readers {
+                    self.forget_reader(&id);
+                }
                 return Err(ProtocolError::new(
                     ErrorCode::RateLimited,
                     format!(
@@ -224,8 +274,14 @@ impl ShellDesk {
             .map_err(refusal)?;
         if principal.eink {
             readers.insert(shell.id.to_string(), principal.clone());
+            if let Some(device_id) = principal.device_id.as_deref() {
+                self.persist_reader(shell.id.as_str(), device_id);
+            }
         }
         drop(readers);
+        for id in ended_readers {
+            self.forget_reader(&id);
+        }
         Ok(self.opened(principal, shell, "Terminal opened from an app"))
     }
 
@@ -246,6 +302,7 @@ impl ShellDesk {
             lost
         };
         for (id, device) in lost {
+            self.forget_reader(&id);
             if self
                 .registry
                 .close(&ShellId::from_string(id.as_str()))
@@ -258,6 +315,81 @@ impl ShellDesk {
                 );
             }
         }
+    }
+
+    /// Restore persisted e-ink reader ownership for terminals that survived a
+    /// daemon restart, closing any whose owning device lost terminal access.
+    pub(crate) async fn adopt_readers(&self, pairing: &crate::pairing::Pairing) {
+        let Some(log) = self.log.clone() else {
+            return;
+        };
+        let rows = match log.list_shell_readers().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                debug!(%error, "Could not load persisted reader terminal owners");
+                return;
+            }
+        };
+        for (shell_id, device_id) in rows {
+            let running = self
+                .registry
+                .get(&ShellId::from_string(shell_id.as_str()))
+                .is_some_and(|info| info.running());
+            if !running {
+                let _ = log.delete_shell_reader(&shell_id).await;
+                continue;
+            }
+            let allowed = pairing
+                .active_principal(&device_id)
+                .await
+                .filter(|p| pairing.may_use_terminals_now(p));
+            if let Some(principal) = allowed {
+                lock(&self.readers).insert(shell_id, principal);
+            } else {
+                let _ = log.delete_shell_reader(&shell_id).await;
+                if self
+                    .registry
+                    .close(&ShellId::from_string(shell_id.as_str()))
+                    .is_ok()
+                {
+                    info!(
+                        shell = %shell_id,
+                        device = %device_id,
+                        "Closed a surviving terminal its e-ink device may no longer use"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Close reader terminals using live persisted device records too, so an
+    /// e-ink reader that has not signed back in after a restart still loses its
+    /// surviving terminals when its access is revoked or lowered.
+    pub(crate) async fn close_lost_live(&self, pairing: &crate::pairing::Pairing) {
+        let entries: Vec<(String, Principal)> = lock(&self.readers)
+            .iter()
+            .map(|(id, p)| (id.clone(), p.clone()))
+            .collect();
+        let mut allowed_devices: HashMap<String, bool> = HashMap::new();
+        for (_, opener) in &entries {
+            if let Some(device_id) = opener.device_id.as_deref()
+                && !allowed_devices.contains_key(device_id)
+            {
+                let allowed = pairing
+                    .active_principal(device_id)
+                    .await
+                    .is_some_and(|p| pairing.may_use_terminals_now(&p));
+                allowed_devices.insert(device_id.to_owned(), allowed);
+            }
+        }
+        self.close_lost(|opener| {
+            let live_ok = opener
+                .device_id
+                .as_deref()
+                .and_then(|id| allowed_devices.get(id).copied())
+                .unwrap_or(true);
+            live_ok && pairing.may_use_terminals_now(opener)
+        });
     }
 
     /// `attach_shell`: a running shell, resized to this terminal, and a
@@ -405,6 +537,8 @@ impl ShellDesk {
         self.registry
             .close(&ShellId::from_string(shell_id))
             .map_err(refusal)?;
+        lock(&self.readers).remove(shell_id);
+        self.forget_reader(shell_id);
         Ok(CommandResult::Reply {
             text: "The shell was closed".into(),
         })
@@ -515,19 +649,29 @@ impl ShellDesk {
                 let change = changes.recv().await;
                 let Some(desk) = desk.upgrade() else { return };
                 match change {
-                    Ok(ShellChange::Updated(info)) => publisher.publish(
-                        conversation(&info.session_id),
-                        Event::ShellUpdated {
-                            shell: wire_shell(&info),
-                        },
-                    ),
-                    Ok(ShellChange::Closed { id, session_id }) => publisher.publish(
-                        conversation(&session_id),
-                        Event::ShellClosed {
-                            shell_id: id.to_string(),
-                            session_id,
-                        },
-                    ),
+                    Ok(ShellChange::Updated(info)) => {
+                        if !info.running() {
+                            lock(&desk.readers).remove(info.id.as_str());
+                            desk.forget_reader(info.id.as_str());
+                        }
+                        publisher.publish(
+                            conversation(&info.session_id),
+                            Event::ShellUpdated {
+                                shell: wire_shell(&info),
+                            },
+                        );
+                    }
+                    Ok(ShellChange::Closed { id, session_id }) => {
+                        lock(&desk.readers).remove(id.as_str());
+                        desk.forget_reader(id.as_str());
+                        publisher.publish(
+                            conversation(&session_id),
+                            Event::ShellClosed {
+                                shell_id: id.to_string(),
+                                session_id,
+                            },
+                        );
+                    }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         for info in desk.registry.list() {
                             publisher.publish(
@@ -891,6 +1035,62 @@ mod reader_terminal_tests {
         assert!(running(&others), "another reader's stays");
         for id in [owners, others] {
             let _ = desk.close(&id);
+        }
+    }
+
+    /// Surviving terminals retain their e-ink reader quota and revocation
+    /// cleanup across a daemon restart (a fresh `ShellDesk` backed by the same
+    /// SQLite event log and surviving `ShellRegistry`).
+    #[tokio::test]
+    async fn reader_terminal_ownership_survives_restart_and_honors_revocation() {
+        let folder = tempfile::tempdir().unwrap();
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let log = SqliteClientEventLog::open(pool).await.unwrap();
+        let pairing = crate::pairing::Pairing::new(
+            log.clone(),
+            None,
+            crate::PublicUrl {
+                endpoints: aidaemon_core::EndpointSource::fixed(Vec::new()),
+                fallback: "http://127.0.0.1:0".into(),
+            },
+            aidaemon_client_protocol::Risk::Low,
+            "synthetic-fingerprint".into(),
+        );
+        let device_id = pairing
+            .add_bridge_device("Synthetic Kindle", b"synthetic-pubkey-1")
+            .await
+            .unwrap();
+        pairing.set_eink_terminal(&device_id, true).await.unwrap();
+        let kindle = pairing.active_principal(&device_id).await.unwrap();
+
+        let registry = ShellRegistry::new(aidaemon_shells::ShellsConfig::default());
+        let first_desk = ShellDesk::with_log(registry.clone(), log.clone());
+        let opened: Vec<String> = (0..READER_TERMINALS)
+            .map(|_| open(&first_desk, &kindle, folder.path()).unwrap())
+            .collect();
+        // Let the spawned DB inserts settle.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Simulate daemon restart: brand-new ShellDesk with empty in-memory maps
+        // adopting the surviving registry and persisted ownership rows.
+        let restarted_desk = ShellDesk::with_log(registry.clone(), log.clone());
+        restarted_desk.adopt_readers(&pairing).await;
+
+        let refused = open(&restarted_desk, &kindle, folder.path()).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::RateLimited);
+
+        // Revoking the reader's terminal grant before it ever signs back in
+        // must still close its surviving terminals.
+        pairing.set_eink_terminal(&device_id, false).await.unwrap();
+        restarted_desk.close_lost_live(&pairing).await;
+
+        for id in opened {
+            assert!(
+                !registry
+                    .get(&ShellId::from_string(&id))
+                    .is_some_and(|i| i.running()),
+                "surviving terminal {id} should have closed after grant removal"
+            );
         }
     }
 }

@@ -1016,9 +1016,19 @@ impl ClientGateway {
     /// Offer conversation shells to the owner's apps (protocol 1.42):
     /// their events, the shell commands and the shell socket. Once only.
     pub fn attach_shells(&self, registry: aidaemon_shells::ShellRegistry) {
-        let desk = shells::ShellDesk::new(registry);
+        let desk = shells::ShellDesk::with_log(registry, self.pairing.log().clone());
         if self.shells.set(desk.clone()).is_ok() {
             desk.spawn_pump(self.publisher.clone());
+            // Restore persisted e-ink reader terminal ownership for shells that
+            // outlived a restart, and close any whose reader lost access while
+            // the daemon was down.
+            {
+                let desk = desk.clone();
+                let pairing = self.pairing.clone();
+                tokio::spawn(async move {
+                    desk.adopt_readers(&pairing).await;
+                });
+            }
             // An unpaired reader's terminals close with it, however it was
             // unpaired (an app, the CLI).
             let pairing = self.pairing.clone();
@@ -1027,7 +1037,7 @@ impl ClientGateway {
             tokio::spawn(async move {
                 while seen.changed().await.is_ok() {
                     let Some(desk) = weak.upgrade() else { return };
-                    desk.close_lost(|p| pairing.may_use_terminals_now(p));
+                    desk.close_lost_live(&pairing).await;
                 }
             });
         }
@@ -1035,9 +1045,9 @@ impl ClientGateway {
 
     /// Close the terminals readers opened that they may no longer use,
     /// after a change to a device's access.
-    fn close_lost_terminals(&self) {
+    async fn close_lost_terminals(&self) {
         if let Some(desk) = self.shells.get() {
-            desk.close_lost(|p| self.pairing.may_use_terminals_now(p));
+            desk.close_lost_live(&self.pairing).await;
         }
     }
 
@@ -2065,7 +2075,7 @@ impl ClientGateway {
                 if !self.pairing.set_scopes(&device_id, &scopes).await? {
                     return Err(ProtocolError::new(ErrorCode::NotFound, "No such device"));
                 }
-                self.close_lost_terminals();
+                self.close_lost_terminals().await;
                 self.devices_for(caller).await
             }
             Command::PairEinkDevice { code } => {
@@ -2076,7 +2086,7 @@ impl ClientGateway {
             Command::SetEinkAccess { device_id, level } => {
                 eink::may_pair(&caller.principal)?;
                 let changed = self.set_eink_access(device_id, level).await;
-                self.close_lost_terminals();
+                self.close_lost_terminals().await;
                 changed
             }
             Command::RevokeDevice { device_id } => {
@@ -2085,7 +2095,7 @@ impl ClientGateway {
                 if !self.pairing.revoke(&device_id).await? {
                     return Err(ProtocolError::new(ErrorCode::NotFound, "No such device"));
                 }
-                self.close_lost_terminals();
+                self.close_lost_terminals().await;
                 self.devices_for(caller).await
             }
             Command::ListSurfaces => Ok(CommandResult::Surfaces {
@@ -2201,7 +2211,7 @@ impl ClientGateway {
                         "No such e-ink device",
                     ));
                 }
-                self.close_lost_terminals();
+                self.close_lost_terminals().await;
                 self.devices_for(caller).await
             }
             Command::GetTerminalOptions => {

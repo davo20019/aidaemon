@@ -1312,6 +1312,24 @@ impl Pairing {
         }
     }
 
+    /// The SQLite store backing paired devices and gateway metadata.
+    pub(crate) fn log(&self) -> &SqliteClientEventLog {
+        &self.log
+    }
+
+    /// Current active principal for `device_id` from the persisted device
+    /// record: `None` if unknown or revoked.
+    pub(crate) async fn active_principal(&self, device_id: &str) -> Option<Principal> {
+        match self.log.device(device_id).await {
+            Ok(Some(device)) if device.revoked_at_ms.is_none() => Some(self.principal_of(&device)),
+            Ok(_) => None,
+            Err(error) => {
+                warn!(%error, device_id, "Could not read a device record");
+                None
+            }
+        }
+    }
+
     /// The device that dials with endpoint key `endpoint` (hex) over the
     /// peer-to-peer transport, as recorded now: `None` unless an active
     /// device has that key on record (an open pairing admits any key to the

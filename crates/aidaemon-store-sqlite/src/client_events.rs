@@ -77,6 +77,10 @@ CREATE TABLE IF NOT EXISTS client_endpoint_admission (
 CREATE TABLE IF NOT EXISTS client_upgrades (
     name TEXT PRIMARY KEY NOT NULL
 );
+CREATE TABLE IF NOT EXISTS client_shell_readers (
+    shell_id  TEXT PRIMARY KEY NOT NULL,
+    device_id TEXT NOT NULL
+) WITHOUT ROWID;
 "#;
 
 /// Device kinds that get the `control` scope (watching and controlling live
@@ -727,6 +731,39 @@ impl SqliteClientEventLog {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Record which e-ink reader device opened a standalone terminal so
+    /// per-device quotas and revocation cleanup survive daemon restarts.
+    pub async fn record_shell_reader(&self, shell_id: &str, device_id: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO client_shell_readers (shell_id, device_id) VALUES (?1, ?2)",
+        )
+        .bind(shell_id)
+        .bind(device_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Forget a terminal's persisted e-ink reader ownership once it ends or closes.
+    pub async fn delete_shell_reader(&self, shell_id: &str) -> Result<(), Error> {
+        sqlx::query("DELETE FROM client_shell_readers WHERE shell_id = ?1")
+            .bind(shell_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Persisted `(shell_id, device_id)` ownership records for e-ink terminals.
+    pub async fn list_shell_readers(&self) -> Result<Vec<(String, String)>, Error> {
+        let rows = sqlx::query("SELECT shell_id, device_id FROM client_shell_readers")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| (row.get("shell_id"), row.get("device_id")))
+            .collect())
     }
 }
 
