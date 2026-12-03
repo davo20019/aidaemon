@@ -767,6 +767,13 @@ async fn end_unstarted(
         success,
         text: report.to_string(),
     });
+    // Its place in a coordination tree ends with it: a lead that never
+    // started must not leave its conversation's tree reading as running.
+    if let Some(binding) = call.peer_binding.as_ref() {
+        binding
+            .never_started(&cli_run_id(&call.task_id), &phase, report)
+            .await;
+    }
     // Finished before its chat hears of it, as a run that ran is.
     shared.finished.store(true, Ordering::Release);
     shared.done_notify.notify_waiters();

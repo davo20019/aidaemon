@@ -89,6 +89,7 @@ pub(super) fn ended_run(
         edited: Vec::new(),
         continues: None,
         thread: None,
+        team: None,
         keeps_session: false,
         accepts_mid_run: false,
         last_note_at: None,

@@ -5713,3 +5713,69 @@ async fn a_resumed_cli_run_records_its_own_cost() {
     assert_eq!(cost_of(resumed).await, (3.5, 7.5));
     assert_eq!(cost_of(other).await, (2.0, 2.0));
 }
+
+#[tokio::test]
+async fn a_team_is_kept_as_it_changes_and_erased_with_its_conversation() {
+    use aidaemon_tools::services::{DynamicCliAgentStore, TeamPostRecord, TeamRecord};
+    let (store, _db) = setup_test_store().await;
+    let team = |tree: &str, member_state: &str| TeamRecord {
+        tree_id: tree.to_string(),
+        session_id: "app:synthetic-team".to_string(),
+        lead_agent: "lead-agent".to_string(),
+        data: r#"{"next_peer_num":2,"next_seq":3,"owner_seen":0}"#.to_string(),
+        members: vec![
+            (
+                "peer-root".to_string(),
+                r#"{"state":"running"}"#.to_string(),
+            ),
+            ("peer-1".to_string(), member_state.to_string()),
+        ],
+    };
+    store.save_team(&team("tree-a", "queued")).await.unwrap();
+    store.save_team(&team("tree-a", "completed")).await.unwrap();
+    for seq in 1..=3 {
+        let post = TeamPostRecord {
+            tree_id: "tree-a".to_string(),
+            seq,
+            lead_run: Some("run-1".to_string()),
+            at_ms: Some(1_000 + seq),
+            data: format!(r#"{{"seq":{seq}}}"#),
+        };
+        store.add_team_post(&post).await.unwrap();
+        // Kept once.
+        store.add_team_post(&post).await.unwrap();
+    }
+    let saved = store
+        .conversation_team("app:synthetic-team", "lead-agent", 2)
+        .await
+        .unwrap()
+        .expect("kept");
+    assert_eq!(saved.team.members.len(), 2);
+    assert_eq!(saved.team.members[1].1, "completed");
+    assert_eq!(
+        saved.posts.iter().map(|p| p.seq).collect::<Vec<_>>(),
+        vec![2, 3],
+        "the newest posts, oldest first"
+    );
+    assert!(
+        store
+            .conversation_team("app:synthetic-team", "other-agent", 10)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    store.clear_session("app:synthetic-team").await.unwrap();
+    assert!(
+        store
+            .conversation_team("app:synthetic-team", "lead-agent", 10)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_posts")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}

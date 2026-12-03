@@ -1,0 +1,292 @@
+//! A coding agents' team as its owner sees it and as it is kept: every
+//! change to a [`PeerTree`] (a member joining, starting, ending; a post on
+//! its board) is written to the store as it happens and reported to the
+//! runtime's watcher (the Client Gateway), so the owner's apps show the team
+//! live and a restart or a crash loses none of it.
+//!
+//! One writer task handles every tree's changes in the order they came, and
+//! reads the tree's roster when it writes: a change that raced another is
+//! written as the tree stands, never as an older copy.
+
+use std::sync::{Arc, Weak};
+
+use aidaemon_channels::turns::{BoardPostChange, TeamChange, TeamMember, TeamMemberState};
+use aidaemon_coding_agents::peer::{
+    BoardMessage, PeerRecord, PeerState, PeerTree, PeerTreeObserver, PeerTreeSnapshot,
+    PeerWorkspaceMode, ROOT_PEER_ID,
+};
+use aidaemon_tools::services::{TeamPostRecord, TeamRecord};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tracing::warn;
+
+use super::CliAgentTool;
+
+/// A tree's own bookkeeping, as kept in its team's record.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct TeamBookkeeping {
+    pub(super) next_peer_num: usize,
+    pub(super) next_seq: u64,
+    pub(super) owner_seen: u64,
+}
+
+/// One change for the writer.
+enum TeamWrite {
+    /// Write and report the tree's roster as it stands when written.
+    Roster(Arc<TeamWatch>),
+    /// Keep and report one post, then the roster (its count changed).
+    Post(Arc<TeamWatch>, BoardMessage, Option<String>),
+    /// Every change before this one is written.
+    Flushed(tokio::sync::oneshot::Sender<()>),
+}
+
+/// Where one tree's changes go: its conversation and lead, for the record.
+pub(super) struct TeamWatch {
+    tree: Weak<PeerTree>,
+    session_id: String,
+    lead_agent: String,
+    writes: mpsc::UnboundedSender<TeamWrite>,
+}
+
+/// The observer set on a tree ([`TeamWriter::watch`]).
+struct TeamObserver(Arc<TeamWatch>);
+
+impl PeerTreeObserver for TeamObserver {
+    fn posted(&self, tree: &PeerTree, message: &BoardMessage) {
+        let lead_run = tree.peer(ROOT_PEER_ID).and_then(|root| root.run_id);
+        let _ = self
+            .0
+            .writes
+            .send(TeamWrite::Post(self.0.clone(), message.clone(), lead_run));
+    }
+
+    fn member_changed(&self, _tree: &PeerTree, _peer: &PeerRecord) {
+        let _ = self.0.writes.send(TeamWrite::Roster(self.0.clone()));
+    }
+}
+
+/// The daemon's team writer: owns the ordered queue of every tree's changes.
+pub(super) struct TeamWriter {
+    writes: mpsc::UnboundedSender<TeamWrite>,
+}
+
+impl TeamWriter {
+    /// Start the writer task for `tool`'s trees.
+    pub(super) fn start(tool: Weak<CliAgentTool>) -> Self {
+        let (writes, mut queue) = mpsc::unbounded_channel::<TeamWrite>();
+        tokio::spawn(async move {
+            while let Some(write) = queue.recv().await {
+                let Some(tool) = tool.upgrade() else {
+                    break;
+                };
+                match write {
+                    TeamWrite::Roster(watch) => watch.roster(&tool).await,
+                    TeamWrite::Post(watch, message, lead_run) => {
+                        watch.post(&tool, &message, lead_run).await;
+                        watch.roster(&tool).await;
+                    }
+                    TeamWrite::Flushed(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        Self { writes }
+    }
+
+    /// Keep and report `tree`'s changes from now on, as a team of
+    /// conversation `session_id` led by `lead_agent`.
+    pub(super) fn watch(&self, tree: &Arc<PeerTree>, session_id: &str, lead_agent: &str) {
+        let watch = Arc::new(TeamWatch {
+            tree: Arc::downgrade(tree),
+            session_id: session_id.to_string(),
+            lead_agent: lead_agent.to_string(),
+            writes: self.writes.clone(),
+        });
+        tree.set_observer(Arc::new(TeamObserver(watch)));
+    }
+
+    /// Keep `tree`'s roster as it stands now, and return once it and
+    /// every change before it are written.
+    pub(super) async fn keep_roster(
+        &self,
+        tree: &Arc<PeerTree>,
+        session_id: &str,
+        lead_agent: &str,
+    ) {
+        let watch = Arc::new(TeamWatch {
+            tree: Arc::downgrade(tree),
+            session_id: session_id.to_string(),
+            lead_agent: lead_agent.to_string(),
+            writes: self.writes.clone(),
+        });
+        let _ = self.writes.send(TeamWrite::Roster(watch));
+        self.flushed().await;
+    }
+
+    /// Return once every change sent so far is written.
+    pub(super) async fn flushed(&self) {
+        let (done, written) = tokio::sync::oneshot::channel();
+        if self.writes.send(TeamWrite::Flushed(done)).is_ok() {
+            let _ = written.await;
+        }
+    }
+
+    /// Keep `tree` whole now (its roster and every post it holds): a tree
+    /// read back from an older record, written once in the new one.
+    pub(super) fn keep_whole(&self, tree: &Arc<PeerTree>, session_id: &str, lead_agent: &str) {
+        let watch = Arc::new(TeamWatch {
+            tree: Arc::downgrade(tree),
+            session_id: session_id.to_string(),
+            lead_agent: lead_agent.to_string(),
+            writes: self.writes.clone(),
+        });
+        for message in tree.snapshot().board {
+            let _ = self
+                .writes
+                .send(TeamWrite::Post(watch.clone(), message, None));
+        }
+        let _ = self.writes.send(TeamWrite::Roster(watch));
+    }
+}
+
+/// Whether a tree is a team yet: its lead delegated or posted. A lead alone
+/// is no team, and is neither kept nor shown.
+fn is_team(snapshot: &PeerTreeSnapshot) -> bool {
+    snapshot.peers.len() > 1 || snapshot.next_seq > 1
+}
+
+impl TeamWatch {
+    async fn roster(&self, tool: &CliAgentTool) {
+        let Some(tree) = self.tree.upgrade() else {
+            return;
+        };
+        let snapshot = tree.roster_snapshot();
+        if !is_team(&snapshot) {
+            return;
+        }
+        let runs = tool.run_handles().runs;
+        for peer in &snapshot.peers {
+            if let Some(run) = &peer.run_id {
+                runs.set_team(run, &snapshot.id, &peer.peer_id);
+            }
+        }
+        runs.report_team(&team_change(&self.session_id, &self.lead_agent, &snapshot));
+        let record = TeamRecord {
+            tree_id: snapshot.id.clone(),
+            session_id: self.session_id.clone(),
+            lead_agent: self.lead_agent.clone(),
+            data: serde_json::to_string(&TeamBookkeeping {
+                next_peer_num: snapshot.next_peer_num,
+                next_seq: snapshot.next_seq,
+                owner_seen: snapshot.owner_seen.unwrap_or(0),
+            })
+            .unwrap_or_default(),
+            members: snapshot
+                .peers
+                .iter()
+                .map(|peer| {
+                    (
+                        peer.peer_id.clone(),
+                        serde_json::to_string(peer).unwrap_or_default(),
+                    )
+                })
+                .collect(),
+        };
+        if let Err(error) = tool.state.save_team(&record).await {
+            warn!(%error, tree = %snapshot.id, "Could not keep a coding agents' team");
+        }
+    }
+
+    async fn post(&self, tool: &CliAgentTool, message: &BoardMessage, lead_run: Option<String>) {
+        let Some(tree) = self.tree.upgrade() else {
+            return;
+        };
+        let record = TeamPostRecord {
+            tree_id: tree.id().to_string(),
+            seq: message.seq,
+            lead_run: lead_run.clone(),
+            at_ms: message.at_ms,
+            data: serde_json::to_string(message).unwrap_or_default(),
+        };
+        if let Err(error) = tool.state.add_team_post(&record).await {
+            warn!(%error, tree = %tree.id(), "Could not keep a post on a team's board");
+        }
+        tool.run_handles().runs.report_post(&BoardPostChange {
+            session_id: self.session_id.clone(),
+            tree: tree.id().to_string(),
+            seq: message.seq,
+            from: message.from_peer.clone(),
+            to: message.to_peer.clone(),
+            topic: message.topic.clone(),
+            body: message.body.clone(),
+            untrusted: message.untrusted,
+            at_ms: message.at_ms,
+            lead_run,
+        });
+    }
+}
+
+/// The team as its watcher reads it.
+fn team_change(session_id: &str, lead_agent: &str, snapshot: &PeerTreeSnapshot) -> TeamChange {
+    TeamChange {
+        session_id: session_id.to_string(),
+        tree: snapshot.id.clone(),
+        lead_agent: lead_agent.to_string(),
+        posts: snapshot.next_seq.saturating_sub(1),
+        members: snapshot.peers.iter().map(team_member).collect(),
+    }
+}
+
+fn team_member(peer: &PeerRecord) -> TeamMember {
+    TeamMember {
+        peer: peer.peer_id.clone(),
+        parent: peer.parent_peer_id.clone(),
+        agent: peer.agent.clone(),
+        title: peer.title.clone(),
+        state: match peer.state {
+            PeerState::Queued => TeamMemberState::Queued,
+            PeerState::Running => TeamMemberState::Running,
+            PeerState::Completed => TeamMemberState::Completed,
+            PeerState::Failed => TeamMemberState::Failed,
+            PeerState::Cancelled => TeamMemberState::Cancelled,
+        },
+        run: peer.run_id.clone(),
+        workspace: match peer.workspace {
+            PeerWorkspaceMode::ReadOnly => "read_only",
+            PeerWorkspaceMode::Worktree => "worktree",
+            PeerWorkspaceMode::Subpath => "subpath",
+        }
+        .to_string(),
+        branch: peer.branch.clone(),
+        started_at_ms: peer.started_at_ms,
+        ended_at_ms: peer.ended_at_ms,
+    }
+}
+
+/// A tree's snapshot from its kept team record: its members, its newest
+/// posts and its bookkeeping. `None` when the record cannot be read.
+pub(super) fn snapshot_from_record(
+    saved: &aidaemon_tools::services::SavedTeam,
+) -> Option<PeerTreeSnapshot> {
+    let bookkeeping: TeamBookkeeping = serde_json::from_str(&saved.team.data).ok()?;
+    let peers: Vec<PeerRecord> = saved
+        .team
+        .members
+        .iter()
+        .filter_map(|(_, data)| serde_json::from_str(data).ok())
+        .collect();
+    let board: Vec<BoardMessage> = saved
+        .posts
+        .iter()
+        .filter_map(|post| serde_json::from_str(&post.data).ok())
+        .collect();
+    Some(PeerTreeSnapshot {
+        id: saved.team.tree_id.clone(),
+        peers,
+        board,
+        next_peer_num: bookkeeping.next_peer_num,
+        next_seq: bookkeeping.next_seq,
+        owner_seen: Some(bookkeeping.owner_seen),
+    })
+}

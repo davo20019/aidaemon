@@ -21,4 +21,12 @@ impl crate::state::types::SettingsStore for SqliteStateStore {
         .await?;
         Ok(())
     }
+
+    async fn delete_setting(&self, key: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }

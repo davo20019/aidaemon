@@ -341,6 +341,12 @@ pub trait TurnObserver: Send + Sync {
     /// started, took a step or ended, from the runtime's record of it. Its
     /// updates go on after the turn that started it is over.
     fn run_changed(&self, _change: &RunChange) {}
+    /// A team of coding agents (a lead and the peers it delegated to)
+    /// changed: a member joined, started, ended or was stopped. The whole
+    /// roster as it stands.
+    fn team_changed(&self, _team: &TeamChange) {}
+    /// A post reached a team's board.
+    fn board_posted(&self, _post: &BoardPostChange) {}
     /// Conversation `session_id` was erased (`/wipe`, or deleted from a
     /// client): whoever keeps a copy of what it said drops it.
     fn session_erased(&self, _session_id: &str) {}
@@ -383,6 +389,84 @@ pub struct RunChange {
     pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Only its current step changed: it started or ended earlier.
     pub step_only: bool,
+    /// The team of coding agents it is a member of: its tree and its id
+    /// there.
+    pub team: Option<RunTeam>,
+}
+
+/// A run's place in a team of coding agents ([`TeamChange`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTeam {
+    pub tree: String,
+    pub peer: String,
+}
+
+/// A team of coding agents as it stands after a change, for a
+/// [`TurnObserver`]: the lead run of a conversation and every peer it (or
+/// one of its peers) delegated to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamChange {
+    pub session_id: String,
+    /// The team's coordination tree: stable across the conversation's
+    /// exchanges with the same lead.
+    pub tree: String,
+    /// The lead's coding agent (its tool name).
+    pub lead_agent: String,
+    /// The lead first, then each peer in the order it joined.
+    pub members: Vec<TeamMember>,
+    /// How many posts its board holds.
+    pub posts: u64,
+}
+
+/// One member of a [`TeamChange`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamMember {
+    /// Its id in the team (`peer-root` for the lead).
+    pub peer: String,
+    /// The member that delegated to it; `None` for the lead.
+    pub parent: Option<String>,
+    /// Its coding agent (tool name).
+    pub agent: String,
+    /// What it was given to do, in its delegator's words.
+    pub title: String,
+    pub state: TeamMemberState,
+    /// Its current run, once one began.
+    pub run: Option<String>,
+    /// How it works: `read_only`, `worktree` or `subpath`.
+    pub workspace: String,
+    pub branch: Option<String>,
+    pub started_at_ms: Option<u64>,
+    pub ended_at_ms: Option<u64>,
+}
+
+/// Where a [`TeamMember`] stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamMemberState {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// One post on a team's board, for a [`TurnObserver`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardPostChange {
+    pub session_id: String,
+    pub tree: String,
+    /// Its place on the board, from 1.
+    pub seq: u64,
+    /// The member that posted it, or `owner`.
+    pub from: String,
+    /// The member it was addressed to; `None`: to everyone.
+    pub to: Option<String>,
+    pub topic: String,
+    pub body: String,
+    /// Written by an agent whose words are untrusted (any but the lead).
+    pub untrusted: bool,
+    pub at_ms: Option<u64>,
+    /// The lead's run it was posted during: which exchange it belongs to.
+    pub lead_run: Option<String>,
 }
 
 /// What a run was asked: the task as given (without the daemon's rules),

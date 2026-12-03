@@ -184,6 +184,118 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
         Ok(())
     }
 
+    async fn save_team(&self, team: &aidaemon_tools::services::TeamRecord) -> anyhow::Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO team_boards (tree_id, session_id, lead_agent, created_at_ms, updated_at_ms, data)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(tree_id) DO UPDATE SET
+                updated_at_ms = excluded.updated_at_ms, data = excluded.data",
+        )
+        .bind(&team.tree_id)
+        .bind(&team.session_id)
+        .bind(&team.lead_agent)
+        .bind(now)
+        .bind(now)
+        .bind(&team.data)
+        .execute(&mut *tx)
+        .await?;
+        for (peer_id, data) in &team.members {
+            sqlx::query(
+                "INSERT INTO team_members (tree_id, peer_id, data) VALUES (?, ?, ?)
+                 ON CONFLICT(tree_id, peer_id) DO UPDATE SET data = excluded.data",
+            )
+            .bind(&team.tree_id)
+            .bind(peer_id)
+            .bind(data)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn add_team_post(
+        &self,
+        post: &aidaemon_tools::services::TeamPostRecord,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO team_posts (tree_id, seq, lead_run, at_ms, data) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&post.tree_id)
+        .bind(post.seq as i64)
+        .bind(&post.lead_run)
+        .bind(post.at_ms.map(|at| at as i64))
+        .bind(&post.data)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn conversation_team(
+        &self,
+        session_id: &str,
+        lead_agent: &str,
+        max_posts: usize,
+    ) -> anyhow::Result<Option<aidaemon_tools::services::SavedTeam>> {
+        use aidaemon_tools::services::{SavedTeam, TeamPostRecord, TeamRecord};
+        use sqlx::Row;
+        let Some(board) = sqlx::query(
+            "SELECT tree_id, data FROM team_boards WHERE session_id = ? AND lead_agent = ?
+             ORDER BY updated_at_ms DESC, rowid DESC LIMIT 1",
+        )
+        .bind(session_id)
+        .bind(lead_agent)
+        .fetch_optional(&self.pool)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let tree_id: String = board.get("tree_id");
+        let members =
+            sqlx::query("SELECT peer_id, data FROM team_members WHERE tree_id = ? ORDER BY rowid")
+                .bind(&tree_id)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.get::<String, _>("peer_id"),
+                        row.get::<String, _>("data"),
+                    )
+                })
+                .collect();
+        let mut posts: Vec<TeamPostRecord> = sqlx::query(
+            "SELECT seq, lead_run, at_ms, data FROM team_posts WHERE tree_id = ?
+             ORDER BY seq DESC LIMIT ?",
+        )
+        .bind(&tree_id)
+        .bind(max_posts as i64)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| TeamPostRecord {
+            tree_id: tree_id.clone(),
+            seq: row.get::<i64, _>("seq") as u64,
+            lead_run: row.get("lead_run"),
+            at_ms: row.get::<Option<i64>, _>("at_ms").map(|at| at as u64),
+            data: row.get("data"),
+        })
+        .collect();
+        posts.reverse();
+        Ok(Some(SavedTeam {
+            team: TeamRecord {
+                tree_id,
+                session_id: session_id.to_string(),
+                lead_agent: lead_agent.to_string(),
+                data: board.get("data"),
+                members,
+            },
+            posts,
+        }))
+    }
+
     async fn record_cli_agent_event(
         &self,
         id: i64,

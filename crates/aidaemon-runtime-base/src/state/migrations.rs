@@ -506,6 +506,49 @@ pub(crate) async fn migrate_state(pool: &SqlitePool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    // Coding agents' teams: each coordination tree a conversation's lead
+    // ran (its bookkeeping), its members and its board, kept as they
+    // change so a restart or a crash loses none of it.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS team_boards (
+            tree_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            lead_agent TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            data TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_team_boards_session
+         ON team_boards(session_id, lead_agent, updated_at_ms)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS team_members (
+            tree_id TEXT NOT NULL,
+            peer_id TEXT NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY (tree_id, peer_id)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS team_posts (
+            tree_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            lead_run TEXT,
+            at_ms INTEGER,
+            data TEXT NOT NULL,
+            PRIMARY KEY (tree_id, seq)
+        )",
+    )
+    .execute(pool)
+    .await?;
     // The names the owner gave a conversation's agents, by thread (the
     // agent session's first run).
     sqlx::query(

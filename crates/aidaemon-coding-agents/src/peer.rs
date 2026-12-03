@@ -212,6 +212,13 @@ pub struct PeerRecord {
     /// True once this peer's output or inputs are treated as untrusted
     /// external content (propagated to downstream readers).
     pub untrusted: bool,
+    /// When its current run started, in milliseconds since the Unix epoch
+    /// ([`PeerTree::begin_run`]); `None` until one starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// When its current run ended; `None` while it runs or before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
 }
 
 /// One entry posted to a [`PeerTree`]'s shared message board or directed inbox.
@@ -224,6 +231,30 @@ pub struct BoardMessage {
     pub body: String,
     /// True if written by a peer whose output is treated as untrusted.
     pub untrusted: bool,
+    /// When it was posted, in milliseconds since the Unix epoch (`None` in
+    /// a board saved before posts carried it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+}
+
+/// Told of every change to a [`PeerTree`] as it happens, so a host can show
+/// the tree live and keep it durably. Called after the tree's lock is
+/// released, in the order the changes were made by one caller; a host that
+/// writes elsewhere must keep that order itself.
+pub trait PeerTreeObserver: Send + Sync {
+    /// A post reached the board (a broadcast, a directed message, or the
+    /// owner's message to the lead).
+    fn posted(&self, tree: &PeerTree, message: &BoardMessage);
+    /// A peer joined the tree or its record changed (state, run, branch…).
+    fn member_changed(&self, tree: &PeerTree, peer: &PeerRecord);
+}
+
+/// Milliseconds since the Unix epoch, now.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Host-framework adapter that executes peer CLI launches under the host's own
@@ -320,6 +351,11 @@ pub struct PeerTreeSnapshot {
     pub board: Vec<BoardMessage>,
     pub next_peer_num: usize,
     pub next_seq: u64,
+    /// The last owner message the lead was shown, by seq. `None` in a tree
+    /// saved before it was kept: every owner message in it then counts as
+    /// shown (its lead ended with the chat answered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_seen: Option<u64>,
 }
 
 /// Shared coordination state for one top-level CLI request and all peer CLIs it
@@ -330,6 +366,7 @@ pub struct PeerTree {
     cancel: CancellationToken,
     board_notify: Notify,
     inner: Mutex<TreeInner>,
+    observer: Mutex<Option<Arc<dyn PeerTreeObserver>>>,
 }
 
 impl PeerTree {
@@ -358,12 +395,15 @@ impl PeerTree {
             resumable: false,
             last_output: None,
             untrusted: false,
+            started_at_ms: Some(now_ms()),
+            ended_at_ms: None,
         };
         Arc::new(Self {
             id: Uuid::new_v4().to_string()[..8].to_string(),
             limits,
             cancel,
             board_notify: Notify::new(),
+            observer: Mutex::new(None),
             inner: Mutex::new(TreeInner {
                 peers: vec![root],
                 tokens,
@@ -381,6 +421,34 @@ impl PeerTree {
     /// Unique short identifier of this coordination tree.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Tell `observer` of every change from now on (replacing any earlier
+    /// one). A host sets it where it creates or restores the tree.
+    pub fn set_observer(&self, observer: Arc<dyn PeerTreeObserver>) {
+        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = Some(observer);
+    }
+
+    fn observer(&self) -> Option<Arc<dyn PeerTreeObserver>> {
+        self.observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Tell the observer `peers` changed (called with the lock released).
+    fn members_changed(&self, peers: &[PeerRecord]) {
+        if let Some(observer) = self.observer() {
+            for peer in peers {
+                observer.member_changed(self, peer);
+            }
+        }
+    }
+
+    fn post_observed(&self, message: &BoardMessage) {
+        if let Some(observer) = self.observer() {
+            observer.posted(self, message);
+        }
     }
 
     /// Tree guardrail limits.
@@ -408,6 +476,21 @@ impl PeerTree {
             board: inner.board.clone(),
             next_peer_num: inner.next_peer_num,
             next_seq: inner.next_seq,
+            owner_seen: Some(inner.owner_seen),
+        }
+    }
+
+    /// [`Self::snapshot`] without the board: the roster and bookkeeping,
+    /// cheap to take on every change.
+    pub fn roster_snapshot(&self) -> PeerTreeSnapshot {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        PeerTreeSnapshot {
+            id: self.id.clone(),
+            peers: inner.peers.clone(),
+            board: Vec::new(),
+            next_peer_num: inner.next_peer_num,
+            next_seq: inner.next_seq,
+            owner_seen: Some(inner.owner_seen),
         }
     }
 
@@ -428,6 +511,7 @@ impl PeerTree {
         for peer in &mut peers {
             if !peer.state.is_terminal() {
                 peer.state = PeerState::Cancelled;
+                peer.ended_at_ms.get_or_insert_with(now_ms);
             }
             let parent = peer
                 .parent_peer_id
@@ -441,11 +525,21 @@ impl PeerTree {
         let next_seq = snapshot
             .next_seq
             .max(snapshot.board.iter().map(|m| m.seq + 1).max().unwrap_or(1));
+        let owner_seen = snapshot.owner_seen.unwrap_or_else(|| {
+            snapshot
+                .board
+                .iter()
+                .filter(|m| m.from_peer == OWNER_PEER_ID)
+                .map(|m| m.seq)
+                .max()
+                .unwrap_or(0)
+        });
         Some(Arc::new(Self {
             id: snapshot.id,
             limits,
             cancel,
             board_notify: Notify::new(),
+            observer: Mutex::new(None),
             inner: Mutex::new(TreeInner {
                 peers,
                 tokens,
@@ -455,7 +549,7 @@ impl PeerTree {
                 epoch_peers: 0,
                 epoch_board: 0,
                 ended_at: HashMap::new(),
-                owner_seen: 0,
+                owner_seen,
             }),
         }))
     }
@@ -487,16 +581,23 @@ impl PeerTree {
         }
         inner.tokens = tokens;
         let run_id = run_id.into();
-        if let Some(root) = inner.peers.iter_mut().find(|p| p.peer_id == "peer-root") {
+        let mut root_now = None;
+        if let Some(root) = inner.peers.iter_mut().find(|p| p.peer_id == ROOT_PEER_ID) {
             root.state = PeerState::Running;
             root.run_id = Some(run_id);
+            root.started_at_ms = Some(now_ms());
+            root.ended_at_ms = None;
+            root_now = Some(root.clone());
         }
+        inner.ended_at.remove(ROOT_PEER_ID);
         // What carries over is bounded like one run's board: the newest
         // posts, so reading it stays cheap however long the conversation.
         let carried = inner.board.len().saturating_sub(self.limits.max_messages);
         inner.board.drain(..carried);
         inner.epoch_peers = inner.peers.len() - 1;
         inner.epoch_board = inner.board.len();
+        drop(inner);
+        self.members_changed(&root_now.into_iter().collect::<Vec<_>>());
         true
     }
 
@@ -504,9 +605,95 @@ impl PeerTree {
     /// the lead CLI starts).
     pub fn set_peer_run_id(&self, peer_id: &str, run_id: impl Into<String>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = None;
         if let Some(peer) = inner.peers.iter_mut().find(|p| p.peer_id == peer_id) {
             peer.run_id = Some(run_id.into());
+            changed = Some(peer.clone());
         }
+        drop(inner);
+        self.members_changed(&changed.into_iter().collect::<Vec<_>>());
+    }
+
+    /// The host started run `run_id` for `peer_id` (a delegated peer, or a
+    /// finished one resumed): from now on only that run's updates count
+    /// ([`Self::update_peer`]). Call it as soon as the run exists, before
+    /// its process can end, so no end is reported for a run the tree does
+    /// not know yet.
+    pub fn begin_run(&self, peer_id: &str, run_id: impl Into<String>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = None;
+        if let Some(peer) = inner.peers.iter_mut().find(|p| p.peer_id == peer_id) {
+            peer.run_id = Some(run_id.into());
+            peer.state = PeerState::Running;
+            peer.started_at_ms = Some(now_ms());
+            peer.ended_at_ms = None;
+            changed = Some(peer.clone());
+        }
+        inner.ended_at.remove(peer_id);
+        drop(inner);
+        self.board_notify.notify_waiters();
+        self.members_changed(&changed.into_iter().collect::<Vec<_>>());
+    }
+
+    /// Hold a finished peer for a resume, so a second resume of it cannot
+    /// launch it again. Its state before, for [`Self::launch_failed`];
+    /// `Err` while it still runs or is held.
+    pub fn claim_relaunch(&self, peer_id: &str) -> Result<PeerState, String> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let peer = inner
+            .peers
+            .iter_mut()
+            .find(|p| p.peer_id == peer_id)
+            .ok_or_else(|| format!("unknown peer `{peer_id}`"))?;
+        if !peer.state.is_terminal() {
+            return Err(format!("peer `{peer_id}` is still running"));
+        }
+        let before = peer.state;
+        peer.state = PeerState::Queued;
+        Ok(before)
+    }
+
+    /// A launch of `peer_id` failed. `before` is the run and state it had
+    /// before the launch (`None` for a peer just reserved). When no new run
+    /// began, the peer goes back to how it was (a reserved one is removed);
+    /// once one began, that run failed with `error`, unless it already
+    /// ended (a cancel stays a cancel).
+    pub fn launch_failed(
+        &self,
+        peer_id: &str,
+        before: Option<(Option<String>, PeerState)>,
+        error: &str,
+    ) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = inner.peers.iter().position(|p| p.peer_id == peer_id) else {
+            return;
+        };
+        let prior_run = before.as_ref().and_then(|(run, _)| run.clone());
+        let began = inner.peers[index].run_id != prior_run;
+        if !began {
+            match before {
+                None => {
+                    inner.peers.remove(index);
+                    inner.tokens.remove(peer_id);
+                }
+                Some((_, state)) => inner.peers[index].state = state,
+            }
+            return;
+        }
+        let peer = &mut inner.peers[index];
+        if peer.state.is_terminal() {
+            return;
+        }
+        peer.state = PeerState::Failed;
+        peer.ended_at_ms = Some(now_ms());
+        peer.last_output = Some(error.to_string());
+        let changed = peer.clone();
+        inner
+            .ended_at
+            .insert(peer_id.to_string(), std::time::Instant::now());
+        drop(inner);
+        self.board_notify.notify_waiters();
+        self.members_changed(&[changed]);
     }
 
     /// Snapshot of every peer in the tree.
@@ -594,6 +781,8 @@ impl PeerTree {
             last_output: None,
             // External CLI outputs are treated as untrusted when consumed by siblings.
             untrusted: true,
+            started_at_ms: None,
+            ended_at_ms: None,
         });
         Ok((peer_id, depth, child_token))
     }
@@ -605,35 +794,63 @@ impl PeerTree {
         inner.tokens.remove(peer_id);
     }
 
-    /// Update a peer's state and metadata after launch or completion.
-    pub fn update_peer(&self, peer_id: &str, update: PeerUpdate) {
+    /// Update a peer's state and metadata after launch or completion. Only
+    /// its current run's updates count: one naming another run is stale
+    /// and ignored, an ended run never reads as running again, and a
+    /// cancel stays a cancel when the stopped run then reports its end.
+    /// Whether the record changed.
+    pub fn update_peer(&self, peer_id: &str, update: PeerUpdate) -> bool {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if update.state.is_terminal() {
+        let Some(index) = inner.peers.iter().position(|p| p.peer_id == peer_id) else {
+            return false;
+        };
+        let peer = &mut inner.peers[index];
+        // A peer held for a resume ([`Self::claim_relaunch`]) takes its new
+        // run even from a host that does not call [`Self::begin_run`].
+        if let (Some(new), Some(current)) = (update.run_id.as_deref(), peer.run_id.as_deref())
+            && new != current
+            && peer.state != PeerState::Queued
+        {
+            return false;
+        }
+        if peer.state.is_terminal() && !update.state.is_terminal() {
+            return false;
+        }
+        let ends = update.state.is_terminal() && !peer.state.is_terminal();
+        if peer.state != PeerState::Cancelled {
+            peer.state = update.state;
+        }
+        if peer.run_id.is_none() && update.run_id.is_some() {
+            peer.started_at_ms.get_or_insert_with(now_ms);
+        }
+        if ends {
+            peer.ended_at_ms = Some(now_ms());
+        }
+        if let Some(run_id) = update.run_id {
+            peer.run_id = Some(run_id);
+        }
+        if let Some(dir) = update.working_dir {
+            peer.working_dir = Some(dir);
+        }
+        if let Some(branch) = update.branch {
+            peer.branch = Some(branch);
+        }
+        if let Some(output) = update.output {
+            peer.last_output = Some(output);
+        }
+        if let Some(resumable) = update.resumable {
+            peer.resumable = resumable;
+        }
+        let changed = peer.clone();
+        if ends {
             inner
                 .ended_at
                 .insert(peer_id.to_string(), std::time::Instant::now());
-        } else {
-            inner.ended_at.remove(peer_id);
         }
-        if let Some(peer) = inner.peers.iter_mut().find(|p| p.peer_id == peer_id) {
-            peer.state = update.state;
-            if let Some(run_id) = update.run_id {
-                peer.run_id = Some(run_id);
-            }
-            if let Some(dir) = update.working_dir {
-                peer.working_dir = Some(dir);
-            }
-            if let Some(branch) = update.branch {
-                peer.branch = Some(branch);
-            }
-            if let Some(output) = update.output {
-                peer.last_output = Some(output);
-            }
-            if let Some(resumable) = update.resumable {
-                peer.resumable = resumable;
-            }
-        }
+        drop(inner);
         self.board_notify.notify_waiters();
+        self.members_changed(&[changed]);
+        true
     }
 
     /// Whether `ancestor` is an ancestor of (or equal to) `target`.
@@ -675,15 +892,26 @@ impl PeerTree {
             }
         }
         let mut runs = Vec::new();
+        let mut changed = Vec::new();
+        let now = now_ms();
         for peer in &mut inner.peers {
             if to_cancel.contains(&peer.peer_id) && !peer.state.is_terminal() {
                 peer.state = PeerState::Cancelled;
+                peer.ended_at_ms = Some(now);
+                changed.push(peer.clone());
                 if let Some(run_id) = peer.run_id.clone() {
                     runs.push((peer.peer_id.clone(), run_id));
                 }
             }
         }
+        for peer in &changed {
+            inner
+                .ended_at
+                .insert(peer.peer_id.clone(), std::time::Instant::now());
+        }
+        drop(inner);
         self.board_notify.notify_waiters();
+        self.members_changed(&changed);
         runs
     }
 
@@ -728,11 +956,13 @@ impl PeerTree {
             },
             body,
             untrusted,
+            at_ms: Some(now_ms()),
         };
         inner.next_seq += 1;
         inner.board.push(entry.clone());
         drop(inner);
         self.board_notify.notify_waiters();
+        self.post_observed(&entry);
         Ok(entry)
     }
 
@@ -754,11 +984,13 @@ impl PeerTree {
             topic: "owner".to_string(),
             body,
             untrusted: false,
+            at_ms: Some(now_ms()),
         };
         inner.next_seq += 1;
         inner.board.push(entry.clone());
         drop(inner);
         self.board_notify.notify_waiters();
+        self.post_observed(&entry);
         Ok(entry)
     }
 
@@ -1226,7 +1458,7 @@ mod mcp_bridge {
                     }))
                 }
                 Err(error) => {
-                    self.tree.rollback_reserved(&peer_id);
+                    self.tree.launch_failed(&peer_id, None, &error);
                     ServerToolResult::error(error)
                 }
             }
@@ -1379,6 +1611,19 @@ mod mcp_bridge {
                 }));
             };
 
+            // Held before launching: a second resume of the same peer finds
+            // it taken instead of launching it twice.
+            let before = match self.tree.claim_relaunch(&target.peer_id) {
+                Ok(state) => (target.run_id.clone(), state),
+                Err(_) => {
+                    return ServerToolResult::json(&json!({
+                        "delivered": "inbox",
+                        "resumed": false,
+                        "note": "Target peer is already running again; message was posted to its inbox for `read_board`.",
+                        "message": posted,
+                    }));
+                }
+            };
             let (child_mcp, mcp_guard) = self.child_endpoint(&target.peer_id);
             let wait_guard = if parsed.wait {
                 self.launcher
@@ -1459,12 +1704,16 @@ mod mcp_bridge {
                         "untrusted": true,
                     }))
                 }
-                Err(error) => ServerToolResult::json(&json!({
-                    "delivered": "inbox",
-                    "resumed": false,
-                    "resume_error": error,
-                    "message": posted,
-                })),
+                Err(error) => {
+                    self.tree
+                        .launch_failed(&target.peer_id, Some(before), &error);
+                    ServerToolResult::json(&json!({
+                        "delivered": "inbox",
+                        "resumed": false,
+                        "resume_error": error,
+                        "message": posted,
+                    }))
+                }
             }
         }
 
@@ -2253,7 +2502,8 @@ mod tests {
         assert!(tree.idle_secs().is_empty());
         ended(&tree, "peer-root", PeerState::Completed);
         assert_eq!(tree.idle_secs().get("peer-root"), Some(&0));
-        ended(&tree, "peer-root", PeerState::Running);
+        // Resumed: a new run, no longer idle.
+        tree.begin_run("peer-root", "run-2");
         assert!(tree.idle_secs().is_empty());
     }
 
@@ -2389,6 +2639,151 @@ mod tests {
                 limits
             )
             .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    fn update(state: PeerState, run: &str) -> PeerUpdate {
+        PeerUpdate {
+            state,
+            run_id: Some(run.to_string()),
+            working_dir: None,
+            branch: None,
+            output: None,
+            resumable: None,
+        }
+    }
+
+    fn tree_with_child() -> (Arc<PeerTree>, String) {
+        let tree = PeerTree::new("lead-agent", "lead", None, PeerLimits::default());
+        let (peer, _, _) = tree
+            .reserve_child(
+                ROOT_PEER_ID,
+                "helper",
+                "Review",
+                PeerWorkspaceMode::ReadOnly,
+            )
+            .unwrap();
+        (tree, peer)
+    }
+
+    #[test]
+    fn an_ended_run_never_reads_as_running_again() {
+        let (tree, peer) = tree_with_child();
+        tree.begin_run(&peer, "run-1");
+        // The run's end lands before its launch report.
+        assert!(tree.update_peer(&peer, update(PeerState::Completed, "run-1")));
+        assert!(!tree.update_peer(&peer, update(PeerState::Running, "run-1")));
+        let record = tree.peer(&peer).unwrap();
+        assert_eq!(record.state, PeerState::Completed);
+        assert!(record.started_at_ms.is_some() && record.ended_at_ms.is_some());
+    }
+
+    #[test]
+    fn a_cancel_stays_a_cancel_when_the_stopped_run_reports_its_end() {
+        let (tree, peer) = tree_with_child();
+        tree.begin_run(&peer, "run-1");
+        let runs = tree.cancel_subtree(&peer);
+        assert_eq!(runs, vec![(peer.clone(), "run-1".to_string())]);
+        tree.update_peer(&peer, update(PeerState::Completed, "run-1"));
+        assert_eq!(tree.peer(&peer).unwrap().state, PeerState::Cancelled);
+    }
+
+    #[test]
+    fn another_runs_update_is_ignored() {
+        let (tree, peer) = tree_with_child();
+        tree.begin_run(&peer, "run-1");
+        tree.update_peer(&peer, update(PeerState::Completed, "run-1"));
+        tree.begin_run(&peer, "run-2");
+        // The first run's late report does not end the second.
+        assert!(!tree.update_peer(&peer, update(PeerState::Failed, "run-1")));
+        let record = tree.peer(&peer).unwrap();
+        assert_eq!(record.state, PeerState::Running);
+        assert_eq!(record.run_id.as_deref(), Some("run-2"));
+    }
+
+    #[test]
+    fn a_peer_held_for_a_resume_cannot_be_resumed_twice() {
+        let (tree, peer) = tree_with_child();
+        tree.begin_run(&peer, "run-1");
+        tree.update_peer(&peer, update(PeerState::Completed, "run-1"));
+        let before = tree.claim_relaunch(&peer).unwrap();
+        assert_eq!(before, PeerState::Completed);
+        assert!(tree.claim_relaunch(&peer).is_err());
+        // The launch failed before a run began: it is as it was.
+        tree.launch_failed(&peer, Some((Some("run-1".into()), before)), "no slot");
+        assert_eq!(tree.peer(&peer).unwrap().state, PeerState::Completed);
+    }
+
+    #[test]
+    fn a_failed_launch_removes_a_peer_only_when_no_run_began() {
+        let (tree, never) = tree_with_child();
+        tree.launch_failed(&never, None, "unknown agent");
+        assert!(tree.peer(&never).is_none());
+
+        let (tree, began) = tree_with_child();
+        tree.begin_run(&began, "run-1");
+        tree.launch_failed(&began, None, "spawn failed");
+        let record = tree.peer(&began).unwrap();
+        assert_eq!(record.state, PeerState::Failed);
+        assert_eq!(record.last_output.as_deref(), Some("spawn failed"));
+    }
+
+    #[test]
+    fn owner_messages_shown_before_a_restart_are_not_shown_again() {
+        let tree = PeerTree::new("lead-agent", "lead", None, PeerLimits::default());
+        tree.post_owner_message("first").unwrap();
+        assert_eq!(tree.take_owner_messages().len(), 1);
+        let restored = PeerTree::restore(tree.snapshot(), PeerLimits::default()).unwrap();
+        assert!(restored.take_owner_messages().is_empty());
+
+        // A tree saved before it kept what was shown counts all as shown.
+        let mut old = tree.snapshot();
+        old.owner_seen = None;
+        let restored = PeerTree::restore(old, PeerLimits::default()).unwrap();
+        assert!(restored.take_owner_messages().is_empty());
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        posts: Mutex<Vec<u64>>,
+        members: Mutex<Vec<(String, PeerState)>>,
+    }
+
+    impl PeerTreeObserver for Seen {
+        fn posted(&self, _tree: &PeerTree, message: &BoardMessage) {
+            self.posts.lock().unwrap().push(message.seq);
+        }
+        fn member_changed(&self, _tree: &PeerTree, peer: &PeerRecord) {
+            self.members
+                .lock()
+                .unwrap()
+                .push((peer.peer_id.clone(), peer.state));
+        }
+    }
+
+    #[test]
+    fn the_observer_hears_posts_and_member_changes() {
+        let (tree, peer) = tree_with_child();
+        let seen = Arc::new(Seen::default());
+        tree.set_observer(seen.clone());
+        tree.begin_run(&peer, "run-1");
+        let posted = tree
+            .post_message(&peer, None, "findings", "all good")
+            .unwrap();
+        assert!(posted.at_ms.is_some());
+        tree.update_peer(&peer, update(PeerState::Completed, "run-1"));
+        assert_eq!(*seen.posts.lock().unwrap(), vec![posted.seq]);
+        assert_eq!(
+            *seen.members.lock().unwrap(),
+            vec![
+                (peer.clone(), PeerState::Running),
+                (peer.clone(), PeerState::Completed)
+            ]
         );
     }
 }

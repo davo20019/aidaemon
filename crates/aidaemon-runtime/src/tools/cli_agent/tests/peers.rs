@@ -327,6 +327,7 @@ async fn enable_peer_coordination_and_run_child_peer_in_direct_agent_session() {
             may_send_files: false,
             lead_task: None,
             owner_watches: false,
+            turn: None,
         },
         &["bash-agent".into()],
         None,
@@ -413,6 +414,7 @@ async fn a_peer_sends_files_only_to_a_private_owner_chat_from_its_folders() {
         may_send_files,
         lead_task: None,
         owner_watches: false,
+        turn: None,
     };
 
     let shared = coord.start_root_tree("bash-agent", "Lead", root(false), &[], None);
@@ -498,6 +500,7 @@ async fn a_peer_shares_files_into_the_recipients_folder() {
             may_send_files: false,
             lead_task: None,
             owner_watches: false,
+            turn: None,
         },
         &[],
         None,
@@ -599,6 +602,7 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         may_send_files: false,
         lead_task: None,
         owner_watches: false,
+        turn: None,
     };
     let continuity = |fresh: bool, run: &str| {
         Some(peer_mod::TreeContinuity {
@@ -895,6 +899,7 @@ async fn a_conversations_tree_survives_a_restart() {
         may_send_files: false,
         lead_task: None,
         owner_watches: false,
+        turn: None,
     };
     let lead = peer_mod::ConversationLead {
         session_id: "app:synthetic-restart".into(),
@@ -1081,6 +1086,7 @@ async fn peers_of_a_direct_agent_lead_writing_one_file_never_escalate() {
             may_send_files: false,
             lead_task: None,
             owner_watches: false,
+            turn: None,
         },
         &["bash-agent".into()],
         None,
@@ -1167,6 +1173,7 @@ async fn a_lead_that_took_the_owners_message_makes_its_queued_run_unneeded() {
         may_send_files: false,
         lead_task: owner_message.map(str::to_string),
         owner_watches: owner_message.is_some(),
+        turn: None,
     };
     let continuity = |session: &str, run: &str| {
         Some(peer_mod::TreeContinuity {
@@ -1280,4 +1287,185 @@ fn only_files_created_since_the_run_started_count_as_its_own() {
     // Made before the run started: not the run's.
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     assert!(peer_mod::created_since(&paths(&["shot.png"]), None, later).is_empty());
+}
+
+/// A team is kept as it changes, not only when its lead ends: a crash mid-run
+/// loses none of its board or roster.
+#[tokio::test]
+async fn a_team_is_kept_while_its_lead_still_runs() {
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits("echo", vec![], PeerLimits::default())
+        .await
+        .unwrap();
+    let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    let root = peer_mod::PeerRootContext {
+        lead_mode: Some(aidaemon_coding_agents::PermissionMode::FullAccess),
+        session_id: "app:synthetic-live-team".into(),
+        grant_session: "app:synthetic-live-team".into(),
+        working_dir: Some("/w/live".into()),
+        read_paths: vec!["/w/live".into()],
+        write_paths: Vec::new(),
+        enforce_native_access: false,
+        project: None,
+        detached_judge: None,
+        spawn_family: None,
+        status_tx: None,
+        may_send_files: false,
+        lead_task: None,
+        owner_watches: false,
+        turn: None,
+    };
+    let lead = peer_mod::ConversationLead {
+        session_id: "app:synthetic-live-team".into(),
+        agent: "bash-agent".into(),
+    };
+    let session = coord.start_root_tree(
+        "bash-agent",
+        "Lead",
+        root,
+        &[],
+        Some(peer_mod::TreeContinuity {
+            lead: lead.clone(),
+            fresh: false,
+            run_id: "run-live".into(),
+        }),
+    );
+    session.tree.set_peer_run_id("peer-root", "run-live");
+    // A lead alone is no team: nothing kept.
+    coord.team.flushed().await;
+    assert!(
+        tool.state
+            .conversation_team(&lead.session_id, &lead.agent, 64)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    session
+        .tree
+        .post_message("peer-root", None, "plan", "OSPREY mid-run")
+        .unwrap();
+    coord.team.flushed().await;
+    let saved = tool
+        .state
+        .conversation_team(&lead.session_id, &lead.agent, 64)
+        .await
+        .unwrap()
+        .expect("kept while the lead runs");
+    assert_eq!(saved.team.tree_id, session.tree.id());
+    assert_eq!(saved.posts.len(), 1);
+    assert_eq!(saved.posts[0].lead_run.as_deref(), Some("run-live"));
+    assert!(saved.posts[0].data.contains("OSPREY mid-run"));
+
+    // A restart while it ran: the kept team comes back, its lead stopped.
+    coord.forget_conversation_trees();
+    coord.load_conversation_tree(&lead).await;
+    let next = coord.start_root_tree(
+        "bash-agent",
+        "Lead",
+        peer_mod::PeerRootContext {
+            lead_mode: Some(aidaemon_coding_agents::PermissionMode::FullAccess),
+            session_id: "app:synthetic-live-team".into(),
+            grant_session: "app:synthetic-live-team".into(),
+            working_dir: Some("/w/live".into()),
+            read_paths: vec!["/w/live".into()],
+            write_paths: Vec::new(),
+            enforce_native_access: false,
+            project: None,
+            detached_judge: None,
+            spawn_family: None,
+            status_tx: None,
+            may_send_files: false,
+            lead_task: None,
+            owner_watches: false,
+            turn: None,
+        },
+        &[],
+        Some(peer_mod::TreeContinuity {
+            lead: lead.clone(),
+            fresh: false,
+            run_id: "run-after".into(),
+        }),
+    );
+    assert_eq!(next.tree.id(), session.tree.id());
+    assert_eq!(
+        next.tree.read_messages("peer-root", 0, false)[0].body,
+        "OSPREY mid-run"
+    );
+}
+
+/// A tree saved the old way (one settings entry) moves into the team
+/// records the first time it is read, and the old entry goes.
+#[tokio::test]
+async fn a_tree_saved_the_old_way_moves_into_the_team_records() {
+    use aidaemon_coding_agents::peer::PeerTree;
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits("echo", vec![], PeerLimits::default())
+        .await
+        .unwrap();
+    let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    let lead = peer_mod::ConversationLead {
+        session_id: "app:synthetic-legacy".into(),
+        agent: "bash-agent".into(),
+    };
+    let old = PeerTree::new(
+        "bash-agent",
+        "Lead",
+        Some("/w/old".into()),
+        PeerLimits::default(),
+    );
+    old.post_message("peer-root", None, "plan", "KESTREL kept the old way")
+        .unwrap();
+    old.post_owner_message("an owner note").unwrap();
+    let mut snapshot = old.snapshot();
+    snapshot.owner_seen = None;
+    let key = crate::state::peer_tree_settings_key(&lead.session_id, &lead.agent);
+    tool.state
+        .set_setting(&key, &serde_json::to_string(&snapshot).unwrap())
+        .await
+        .unwrap();
+
+    coord.load_conversation_tree(&lead).await;
+    assert!(tool.state.get_setting(&key).await.unwrap().is_none());
+    let saved = tool
+        .state
+        .conversation_team(&lead.session_id, &lead.agent, 64)
+        .await
+        .unwrap()
+        .expect("moved");
+    assert_eq!(saved.team.tree_id, old.id());
+    assert_eq!(saved.posts.len(), 2);
+    // The owner's note it carried was answered before: not shown again.
+    coord.forget_conversation_trees();
+    coord.load_conversation_tree(&lead).await;
+    let restored = coord.start_root_tree(
+        "bash-agent",
+        "Lead",
+        peer_mod::PeerRootContext {
+            lead_mode: Some(aidaemon_coding_agents::PermissionMode::FullAccess),
+            session_id: lead.session_id.clone(),
+            grant_session: lead.session_id.clone(),
+            working_dir: Some("/w/old".into()),
+            read_paths: vec!["/w/old".into()],
+            write_paths: Vec::new(),
+            enforce_native_access: false,
+            project: None,
+            detached_judge: None,
+            spawn_family: None,
+            status_tx: None,
+            may_send_files: false,
+            lead_task: None,
+            owner_watches: false,
+            turn: None,
+        },
+        &[],
+        Some(peer_mod::TreeContinuity {
+            lead: lead.clone(),
+            fresh: false,
+            run_id: "run-next".into(),
+        }),
+    );
+    assert_eq!(restored.tree.id(), old.id());
+    assert!(restored.tree.take_owner_messages().is_empty());
 }

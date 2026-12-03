@@ -193,11 +193,13 @@ impl CliAgentTool {
 
         for (task_id, agent) in finished {
             let final_result = Self::build_finished_result(&self.backend, &agent).await;
+            let success = agent.verdict.get().map(|verdict| verdict.success);
             let mut completed = self.completed.lock().await;
             completed.insert(
                 task_id.clone(),
                 CompletedCliAgent {
                     result: final_result,
+                    success,
                     completed_at: Instant::now(),
                     session_id: agent.session_id.clone(),
                 },

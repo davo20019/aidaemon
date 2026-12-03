@@ -98,6 +98,11 @@ pub trait SettingsStore: Send + Sync {
     async fn set_setting(&self, _key: &str, _value: &str) -> anyhow::Result<()> {
         Ok(())
     }
+
+    /// Remove a setting; nothing happens when it is unset.
+    async fn delete_setting(&self, _key: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 /// OAuth-connected external services persistence.
@@ -243,9 +248,69 @@ pub struct CliAgentRun {
     pub started_at: Option<String>,
 }
 
+/// A coding agents' team (one coordination tree of a conversation's lead)
+/// as kept: the tree's own bookkeeping and each member, as JSON the
+/// coordinating code writes and reads back
+/// ([`DynamicCliAgentStore::save_team`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamRecord {
+    pub tree_id: String,
+    pub session_id: String,
+    /// The lead's agent (its tool name): a conversation keeps one team per
+    /// lead agent.
+    pub lead_agent: String,
+    /// The tree's bookkeeping (next peer number, next post, what the
+    /// owner's messages the lead was shown).
+    pub data: String,
+    /// Each member's record, by peer id.
+    pub members: Vec<(String, String)>,
+}
+
+/// One post on a team's board as kept ([`DynamicCliAgentStore::add_team_post`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamPostRecord {
+    pub tree_id: String,
+    pub seq: u64,
+    /// The lead's run when it was posted: which exchange it belongs to.
+    pub lead_run: Option<String>,
+    pub at_ms: Option<u64>,
+    /// The post, as JSON.
+    pub data: String,
+}
+
+/// A team as read back: its record and its newest posts, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedTeam {
+    pub team: TeamRecord,
+    pub posts: Vec<TeamPostRecord>,
+}
+
 /// Runtime-managed CLI agents persistence + invocation logs.
 #[async_trait]
 pub trait DynamicCliAgentStore: Send + Sync {
+    /// Keep `team` as it stands now: its bookkeeping and every member
+    /// (replacing what was kept of them).
+    async fn save_team(&self, _team: &TeamRecord) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Keep one post of a team's board (once; a post kept again is left as
+    /// it was).
+    async fn add_team_post(&self, _post: &TeamPostRecord) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// The team conversation `session_id`'s lead `lead_agent` coordinated
+    /// most recently, with its newest `max_posts` posts.
+    async fn conversation_team(
+        &self,
+        _session_id: &str,
+        _lead_agent: &str,
+        _max_posts: usize,
+    ) -> anyhow::Result<Option<SavedTeam>> {
+        Ok(None)
+    }
+
     /// Store a dynamically added CLI agent.
     async fn save_dynamic_cli_agent(&self, _agent: &DynamicCliAgent) -> anyhow::Result<i64> {
         Ok(0)

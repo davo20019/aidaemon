@@ -60,6 +60,7 @@ mod registry;
 mod run;
 mod shared_files;
 mod state;
+mod team;
 #[cfg(test)]
 mod tests;
 mod tool_impl;

@@ -788,6 +788,38 @@ CREATE TABLE client_runs (
 index idx_client_runs_session on client_runs
 CREATE INDEX idx_client_runs_session ON client_runs(session_id, ended_at_ms)
 
+table team_boards on team_boards
+CREATE TABLE team_boards (
+            tree_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            lead_agent TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            data TEXT NOT NULL
+        )
+
+index idx_team_boards_session on team_boards
+CREATE INDEX idx_team_boards_session
+         ON team_boards(session_id, lead_agent, updated_at_ms)
+
+table team_members on team_members
+CREATE TABLE team_members (
+            tree_id TEXT NOT NULL,
+            peer_id TEXT NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY (tree_id, peer_id)
+        )
+
+table team_posts on team_posts
+CREATE TABLE team_posts (
+            tree_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            lead_run TEXT,
+            at_ms INTEGER,
+            data TEXT NOT NULL,
+            PRIMARY KEY (tree_id, seq)
+        )
+
 table agent_names on agent_names
 CREATE TABLE agent_names (
             thread_id TEXT PRIMARY KEY,
@@ -1648,6 +1680,9 @@ rows dynamic_mcp_servers = 0
 rows dynamic_cli_agents = 0
 rows cli_agent_invocations = 0
 rows client_runs = 0
+rows team_boards = 0
+rows team_members = 0
+rows team_posts = 0
 rows agent_names = 0
 rows cli_agent_events = 0
 rows oauth_connections = 0

@@ -116,6 +116,8 @@ pub(super) struct PeerCoordinator {
     /// conversation's next run of that lead continues: its board and finished
     /// peers carry over from one exchange to the next.
     conversation_trees: StdMutex<HashMap<ConversationLead, Arc<PeerTree>>>,
+    /// Keeps and reports every tree's changes ([`super::team`]).
+    pub(super) team: super::team::TeamWriter,
 }
 
 /// The most conversations whose trees are kept for a later exchange.
@@ -153,7 +155,9 @@ impl PeerCoordinator {
         )
         .await?;
         let mcp = PeerMcpContext::new(server, bridge_exe, bridge_args);
+        let team = super::team::TeamWriter::start(tool.clone());
         Ok(Arc::new(Self {
+            team,
             tool,
             mcp,
             limits,
@@ -193,12 +197,14 @@ impl PeerCoordinator {
             info!(tree_id = %tree.id(), session_id = %root_ctx.session_id, agent = %root_agent, "A lead run continues its conversation's peer tree");
         }
         let tree = continued.unwrap_or_else(|| {
-            PeerTree::new(
+            let tree = PeerTree::new(
                 root_agent,
                 root_title,
                 root_ctx.working_dir.clone(),
                 self.limits,
-            )
+            );
+            self.team.watch(&tree, &root_ctx.session_id, root_agent);
+            tree
         });
         // A run queued behind its conversation's running lead takes that
         // tree when it starts ([`ActivePeerBinding::adopt_conversation_tree`]):
@@ -279,15 +285,20 @@ impl PeerCoordinator {
         tree: Arc<PeerTree>,
     ) {
         if kept.len() >= KEPT_CONVERSATION_TREES && !kept.contains_key(&lead) {
-            // Drop one whose lead is not running; failing that, any.
+            // Drop the one whose lead ended longest ago: it is on record and
+            // comes back when its conversation goes on. A tree whose lead
+            // still runs is never dropped (it saves when its lead ends), so
+            // with every lead running the bound gives way instead.
             let idle = kept
                 .iter()
-                .find(|(_, tree)| {
-                    tree.peer("peer-root")
-                        .is_none_or(|root| root.state.is_terminal())
+                .filter_map(|(lead, tree)| {
+                    let root = tree.peer("peer-root")?;
+                    root.state
+                        .is_terminal()
+                        .then(|| (root.ended_at_ms.unwrap_or(0), lead.clone()))
                 })
-                .or_else(|| kept.iter().next())
-                .map(|(lead, _)| lead.clone());
+                .min_by_key(|(ended, _)| *ended)
+                .map(|(_, lead)| lead);
             if let Some(idle) = idle {
                 kept.remove(&idle);
             }
@@ -300,10 +311,11 @@ impl PeerCoordinator {
         crate::state::peer_tree_settings_key(&lead.session_id, &lead.agent)
     }
 
-    /// Bring `lead`'s saved tree back after a restart, when none is kept in
-    /// memory: a later run of the lead continues it. A tree kept in memory
-    /// whose lead ended is saved; with nothing saved, the conversation was
-    /// wiped, and the tree goes too.
+    /// Bring `lead`'s kept team back after a restart, when no tree is kept
+    /// in memory: a later run of the lead continues it. A tree kept in
+    /// memory whose team has no record (its conversation was wiped) goes.
+    /// A tree saved the old way (one settings entry) is moved into the
+    /// team records the first time it is read.
     pub(super) async fn load_conversation_tree(&self, lead: &ConversationLead) {
         let kept = self
             .conversation_trees
@@ -323,12 +335,33 @@ impl PeerCoordinator {
         };
         let saved = match tool
             .state
-            .get_setting(&Self::conversation_tree_key(lead))
+            .conversation_team(&lead.session_id, &lead.agent, self.limits.max_messages)
             .await
         {
-            Ok(Some(_)) if kept.is_some() => return,
-            Ok(Some(saved)) => saved,
-            Ok(None) => {
+            Ok(saved) => saved,
+            Err(error) => {
+                tracing::warn!(%error, "Could not read a conversation's coding agents' team");
+                return;
+            }
+        };
+        let legacy_key = Self::conversation_tree_key(lead);
+        let legacy = if saved.is_none() {
+            tool.state.get_setting(&legacy_key).await.ok().flatten()
+        } else {
+            None
+        };
+        if saved.is_some() && kept.is_some() {
+            return;
+        }
+        let snapshot = match (saved, legacy) {
+            (Some(saved), _) => super::team::snapshot_from_record(&saved),
+            (None, Some(legacy)) => {
+                serde_json::from_str::<aidaemon_coding_agents::peer::PeerTreeSnapshot>(&legacy).ok()
+            }
+            (None, None) => {
+                // A kept tree that is a team has a record; one without was
+                // wiped with its conversation. A lead alone has none and
+                // nothing to continue.
                 if let Some(kept) = kept {
                     let mut trees = self
                         .conversation_trees
@@ -336,25 +369,34 @@ impl PeerCoordinator {
                         .unwrap_or_else(|e| e.into_inner());
                     if trees.get(lead).is_some_and(|tree| Arc::ptr_eq(tree, &kept)) {
                         trees.remove(lead);
-                        info!(session_id = %lead.session_id, "A wiped conversation's peer tree is dropped");
+                        info!(session_id = %lead.session_id, "A conversation's tree with no team on record is dropped");
                     }
                 }
                 return;
             }
-            Err(error) => {
-                tracing::warn!(%error, "Could not read a conversation's saved peer tree");
-                return;
-            }
         };
-        let Some(tree) =
-            serde_json::from_str::<aidaemon_coding_agents::peer::PeerTreeSnapshot>(&saved)
-                .ok()
-                .and_then(|snapshot| PeerTree::restore(snapshot, self.limits))
+        let Some(tree) = snapshot.and_then(|snapshot| PeerTree::restore(snapshot, self.limits))
         else {
-            tracing::warn!(session_id = %lead.session_id, "A conversation's saved peer tree could not be read back");
+            tracing::warn!(session_id = %lead.session_id, "A conversation's kept team could not be read back");
             return;
         };
-        info!(tree_id = %tree.id(), session_id = %lead.session_id, agent = %lead.agent, "Restored a conversation's peer tree");
+        self.team.watch(&tree, &lead.session_id, &lead.agent);
+        if tool
+            .state
+            .get_setting(&legacy_key)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            // Moved into the team records, whole, once.
+            self.team.keep_whole(&tree, &lead.session_id, &lead.agent);
+            self.team.flushed().await;
+            if let Err(error) = tool.state.delete_setting(&legacy_key).await {
+                tracing::warn!(%error, "Could not drop a conversation's old peer-tree entry");
+            }
+        }
+        info!(tree_id = %tree.id(), session_id = %lead.session_id, agent = %lead.agent, "Restored a conversation's coding agents' team");
         let mut kept = self
             .conversation_trees
             .lock()
@@ -364,8 +406,8 @@ impl PeerCoordinator {
         }
     }
 
-    /// Save `tree` as `lead`'s, when it is the one the conversation keeps,
-    /// so a restart does not lose it.
+    /// Keep `tree` as `lead`'s now (its record is otherwise written as it
+    /// changes): a lead run ended.
     pub(super) async fn save_conversation_tree(
         &self,
         lead: &ConversationLead,
@@ -377,21 +419,10 @@ impl PeerCoordinator {
             .unwrap_or_else(|e| e.into_inner())
             .get(lead)
             .is_some_and(|kept| Arc::ptr_eq(kept, tree));
-        if !current {
-            return;
-        }
-        let Some(tool) = self.tool.upgrade() else {
-            return;
-        };
-        let Ok(body) = serde_json::to_string(&tree.snapshot()) else {
-            return;
-        };
-        if let Err(error) = tool
-            .state
-            .set_setting(&Self::conversation_tree_key(lead), &body)
-            .await
-        {
-            tracing::warn!(%error, "Could not save a conversation's peer tree");
+        if current {
+            self.team
+                .keep_roster(tree, &lead.session_id, &lead.agent)
+                .await;
         }
     }
 
@@ -487,6 +518,11 @@ pub(super) struct PeerRootContext {
     /// The lead is the owner's own conversation with its agent (Code mode):
     /// the owner drives and watches what its peers are handed.
     pub(super) owner_watches: bool,
+    /// The chat turn the lead runs in, when it runs in one: its peers are
+    /// part of it (timed from its request, drawn on its card, answered
+    /// after it), though the coordination server starts them on a task of
+    /// its own.
+    pub(super) turn: Option<aidaemon_channels::turns::TurnOver>,
 }
 
 /// Active peer-coordination session attached to a root CLI run.
@@ -692,6 +728,37 @@ impl ActivePeerBinding {
         {
             slot.release();
         }
+    }
+
+    /// Run `run_id` of this binding's peer ended without starting (stopped
+    /// while queued, its process could not start, or a lead it waited
+    /// behind took its message): its record ends with it, and a lead's
+    /// tree is kept as one whose lead is not running.
+    pub(super) async fn never_started(
+        &self,
+        run_id: &str,
+        end: &crate::run_state::RunEnd,
+        report: &str,
+    ) {
+        use aidaemon_coding_agents::peer::{PeerState, PeerUpdate};
+        self.unregister_permit();
+        let state = match end {
+            crate::run_state::RunEnd::Succeeded => PeerState::Completed,
+            crate::run_state::RunEnd::Stopped(_) => PeerState::Cancelled,
+            crate::run_state::RunEnd::Failed(_) => PeerState::Failed,
+        };
+        self.tree.update_peer(
+            &self.peer_id,
+            PeerUpdate {
+                state,
+                run_id: Some(run_id.to_string()),
+                working_dir: None,
+                branch: None,
+                output: Some(report.to_string()),
+                resumable: Some(false),
+            },
+        );
+        self.save_conversation_tree().await;
     }
 
     /// A lead run ended: keep its conversation's tree across a restart.
@@ -1262,37 +1329,40 @@ impl PeerLauncher for RuntimePeerLauncher {
             _ => Vec::new(),
         };
 
-        let launched = tool
-            .launch_peer_run(PeerLaunchSpec {
-                tool_name: request.agent,
-                prompt: full_prompt,
-                task_prompt: prompt,
-                working_dir: working_dir.clone(),
-                session_id: self.root.session_id.clone(),
-                grant_session: self.root.grant_session.clone(),
-                workspace_mode,
-                read_paths,
-                write_paths,
-                enforce_native_access: self.root.enforce_native_access,
-                wait: request.wait,
-                status_tx: self.root.status_tx.clone(),
-                spec,
-                project: self.root.project.clone(),
-                detached_judge: self.root.detached_judge.clone(),
-                spawn_family: self.root.spawn_family.clone(),
-                mcp_endpoints: request.mcp_endpoint.into_iter().collect(),
-                mcp_keep_alive: request.mcp_keep_alive,
-                peer_binding: binding,
-                cancel: request.cancel,
-                nests_in,
-                owner_watches: self.root.owner_watches,
-                mode_cap: Some(
-                    self.root
-                        .lead_mode
-                        .ok_or("the lead agent may not run delegated work, so its peers may not")?,
-                ),
-            })
-            .await?;
+        let turn = self.root.turn.clone();
+        let launch = tool.launch_peer_run(PeerLaunchSpec {
+            tool_name: request.agent,
+            prompt: full_prompt,
+            task_prompt: prompt,
+            working_dir: working_dir.clone(),
+            session_id: self.root.session_id.clone(),
+            grant_session: self.root.grant_session.clone(),
+            workspace_mode,
+            read_paths,
+            write_paths,
+            enforce_native_access: self.root.enforce_native_access,
+            wait: request.wait,
+            status_tx: self.root.status_tx.clone(),
+            spec,
+            project: self.root.project.clone(),
+            detached_judge: self.root.detached_judge.clone(),
+            spawn_family: self.root.spawn_family.clone(),
+            mcp_endpoints: request.mcp_endpoint.into_iter().collect(),
+            mcp_keep_alive: request.mcp_keep_alive,
+            peer_binding: binding,
+            cancel: request.cancel,
+            nests_in,
+            owner_watches: self.root.owner_watches,
+            mode_cap: Some(
+                self.root
+                    .lead_mode
+                    .ok_or("the lead agent may not run delegated work, so its peers may not")?,
+            ),
+        });
+        let launched = match turn {
+            Some(turn) => turn.within(launch).await?,
+            None => launch.await?,
+        };
         self.record_hand_off(&tool, &handed_off, &launched.run_id)
             .await;
 
@@ -1369,18 +1439,24 @@ impl PeerLauncher for RuntimePeerLauncher {
         }
         drop(running);
 
-        if let Some(done) = tool.completed.lock().await.get(task_id).cloned() {
-            let state = if done.result.trim_start().starts_with("ERROR: CLI agent") {
-                PeerState::Failed
-            } else {
-                PeerState::Completed
+        let done = tool.completed.lock().await.get(task_id).cloned();
+        let recorded = tool
+            .state
+            .cli_agent_run(&cli_run_id(task_id))
+            .await
+            .ok()
+            .flatten();
+        if let Some(done) = done {
+            // Its typed verdict, else its durable record's.
+            let success = done
+                .success
+                .or_else(|| recorded.as_ref().and_then(|run| run.success));
+            let state = match success {
+                Some(false) => PeerState::Failed,
+                _ => PeerState::Completed,
             };
-            let resumable = tool
-                .state
-                .cli_agent_run(&cli_run_id(task_id))
-                .await
-                .ok()
-                .flatten()
+            let resumable = recorded
+                .as_ref()
                 .is_some_and(|r| r.keeps_session && r.agent_session.is_some());
             return Ok(PeerRunStatus {
                 run_id: cli_run_id(task_id),
@@ -1393,11 +1469,13 @@ impl PeerLauncher for RuntimePeerLauncher {
             });
         }
 
-        if let Ok(Some(found)) = tool.state.cli_agent_run(&cli_run_id(task_id)).await {
+        if let Some(found) = recorded {
+            // Neither running nor reaped here, with no verdict on record: a
+            // run a restart cut off, which ended without one.
             let state = match found.success {
                 Some(true) => PeerState::Completed,
                 Some(false) => PeerState::Failed,
-                None => PeerState::Running,
+                None => PeerState::Cancelled,
             };
             return Ok(PeerRunStatus {
                 run_id: cli_run_id(task_id),

@@ -669,6 +669,7 @@ impl CliAgentTool {
                 // What the run was asked, as recorded (the owner's message
                 // for a direct agent; a helper's mission otherwise).
                 owner_watches: direct_agent,
+                turn: aidaemon_channels::turns::TurnOver::current(),
                 lead_task: [task_prompt, spec.mission.as_str()]
                     .into_iter()
                     .find(|task| !task.trim().is_empty())
@@ -1233,6 +1234,11 @@ impl CliAgentTool {
     ) -> Result<peers::PeerLaunched, String> {
         let task_id = Uuid::new_v4().to_string()[..8].to_string();
         let run_id = cli_run_id(&task_id);
+        // The tree knows this run before anything can end it: its end (or
+        // a cancel) then counts, and a late launch report cannot undo it.
+        spec.peer_binding
+            .tree
+            .begin_run(&spec.peer_binding.peer_id, run_id.clone());
         let mut prep = self
             .prepare_run(
                 &spec.tool_name,

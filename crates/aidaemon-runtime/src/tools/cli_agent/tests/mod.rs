@@ -37,6 +37,9 @@ struct TestStore {
     settings: std::sync::Mutex<HashMap<String, String>>,
     /// The tag each invocation's processes carry, as kept at its spawn.
     run_tags: std::sync::Mutex<HashMap<i64, String>>,
+    /// Kept teams, in the order last saved, and their posts.
+    teams: std::sync::Mutex<Vec<aidaemon_tools::services::TeamRecord>>,
+    team_posts: std::sync::Mutex<Vec<aidaemon_tools::services::TeamPostRecord>>,
 }
 
 /// A kept run's metadata: (run_id, mode, keeps_session, thread).
@@ -52,6 +55,8 @@ impl TestStore {
             run_meta: Default::default(),
             settings: Default::default(),
             run_tags: Default::default(),
+            teams: Default::default(),
+            team_posts: Default::default(),
         }
     }
 }
@@ -69,6 +74,11 @@ impl aidaemon_tools::services::SettingsStore for TestStore {
             .lock()
             .unwrap()
             .insert(key.to_string(), value.to_string());
+        Ok(())
+    }
+
+    async fn delete_setting(&self, key: &str) -> anyhow::Result<()> {
+        self.settings.lock().unwrap().remove(key);
         Ok(())
     }
 }
@@ -100,6 +110,60 @@ impl aidaemon_events::stores::MessageStore for TestStore {
 
 #[async_trait]
 impl crate::tools::traits::DynamicCliAgentStore for TestStore {
+    async fn save_team(&self, team: &aidaemon_tools::services::TeamRecord) -> anyhow::Result<()> {
+        let mut teams = self.teams.lock().unwrap();
+        teams.retain(|kept| kept.tree_id != team.tree_id);
+        teams.push(team.clone());
+        Ok(())
+    }
+
+    async fn add_team_post(
+        &self,
+        post: &aidaemon_tools::services::TeamPostRecord,
+    ) -> anyhow::Result<()> {
+        let mut posts = self.team_posts.lock().unwrap();
+        if !posts
+            .iter()
+            .any(|kept| kept.tree_id == post.tree_id && kept.seq == post.seq)
+        {
+            posts.push(post.clone());
+        }
+        Ok(())
+    }
+
+    async fn conversation_team(
+        &self,
+        session_id: &str,
+        lead_agent: &str,
+        max_posts: usize,
+    ) -> anyhow::Result<Option<aidaemon_tools::services::SavedTeam>> {
+        let Some(team) = self
+            .teams
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|team| team.session_id == session_id && team.lead_agent == lead_agent)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let mut posts: Vec<_> = self
+            .team_posts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|post| post.tree_id == team.tree_id)
+            .cloned()
+            .collect();
+        posts.sort_by_key(|post| post.seq);
+        let skip = posts.len().saturating_sub(max_posts);
+        Ok(Some(aidaemon_tools::services::SavedTeam {
+            team,
+            posts: posts.split_off(skip),
+        }))
+    }
+
     async fn set_cli_agent_run_tag(&self, id: i64, run_tag: &str) -> anyhow::Result<()> {
         self.run_tags
             .lock()

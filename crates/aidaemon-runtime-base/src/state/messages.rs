@@ -388,6 +388,17 @@ impl crate::state::types::MessageStore for SqliteStateStore {
         .bind(&prefix)
         .execute(&mut *tx)
         .await?;
+        // Its coding agents' teams: members, boards, then the teams.
+        for query in [
+            "DELETE FROM team_posts WHERE tree_id IN (SELECT tree_id FROM team_boards WHERE session_id = ?)",
+            "DELETE FROM team_members WHERE tree_id IN (SELECT tree_id FROM team_boards WHERE session_id = ?)",
+            "DELETE FROM team_boards WHERE session_id = ?",
+        ] {
+            sqlx::query(query)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         // The kernel's run journal and checkpoints hold the same text.
         aidaemon_store_sqlite::erase_session_in_tx(&mut tx, session_id).await?;
         tx.commit().await?;

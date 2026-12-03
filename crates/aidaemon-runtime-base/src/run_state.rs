@@ -505,6 +505,8 @@ pub struct RunState {
     /// The first run of its thread: the agent session it is part of (one
     /// participant of the conversation). `None`: it starts its own.
     pub thread: Option<String>,
+    /// The team of coding agents it is a member of ([`RunStates::set_team`]).
+    pub team: Option<aidaemon_channels::turns::RunTeam>,
     /// Its coding agent keeps its session where a follow-up can continue it.
     pub keeps_session: bool,
     /// While running, its live host accepts mid-run notes directly.
@@ -850,6 +852,7 @@ impl RunStates {
             edited: Vec::new(),
             continues: None,
             thread: None,
+            team: None,
             keeps_session: false,
             accepts_mid_run: false,
             last_note_at: None,
@@ -977,7 +980,40 @@ impl RunStates {
             started_at: state.started_at,
             ended_at: state.ended_at,
             step_only,
+            team: state.team.clone(),
         });
+    }
+
+    /// Run `id` is member `peer` of the coding agents' team `tree`.
+    pub fn set_team(&self, id: &str, tree: &str, peer: &str) {
+        let team = aidaemon_channels::turns::RunTeam {
+            tree: tree.to_string(),
+            peer: peer.to_string(),
+        };
+        let set = match self.lock().get_mut(id) {
+            Some(entry) if entry.state.team.as_ref() != Some(&team) => {
+                entry.state.team = Some(team);
+                true
+            }
+            _ => false,
+        };
+        if set {
+            self.report(id, false);
+        }
+    }
+
+    /// Tell the watcher, if any, how a team of coding agents stands now.
+    pub fn report_team(&self, team: &aidaemon_channels::turns::TeamChange) {
+        if let Some(observer) = self.watch.get().and_then(|watch| watch.observer()) {
+            observer.team_changed(team);
+        }
+    }
+
+    /// Tell the watcher, if any, of a post on a team's board.
+    pub fn report_post(&self, post: &aidaemon_channels::turns::BoardPostChange) {
+        if let Some(observer) = self.watch.get().and_then(|watch| watch.observer()) {
+            observer.board_posted(post);
+        }
     }
 
     /// Run `id` was started by the chat turn `request` (its task id).
@@ -1946,6 +1982,7 @@ mod tests {
             edited: Vec::new(),
             continues: None,
             thread: None,
+            team: None,
             keeps_session: false,
             accepts_mid_run: false,
             last_note_at: None,

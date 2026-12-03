@@ -246,6 +246,8 @@ impl RunningCliAgent {
 #[derive(Clone)]
 pub(super) struct CompletedCliAgent {
     pub(super) result: String,
+    /// Its typed verdict (`None` when it recorded none).
+    pub(super) success: Option<bool>,
     pub(super) completed_at: Instant,
     pub(super) session_id: String,
 }
