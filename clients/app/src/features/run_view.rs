@@ -1266,8 +1266,17 @@ fn follow_up(
     // composer right next to this pane already talks to the same agent: skip
     // the duplicate footer input there while keeping it for delegated threads
     // and compact (mobile) full-screen sheets.
+    // A team member is not the conversation's agent: the main composer
+    // reaches its lead, so its own footer stays.
+    let member = computed(move || {
+        latest.with(|run| {
+            run.as_ref()
+                .and_then(|run| run.team.as_ref())
+                .is_some_and(|team| team.peer != aidaemon_client_protocol::TEAM_LEAD)
+        })
+    });
     let open = computed(move || {
-        if direct_agent.get() && !store.is_compact() {
+        if direct_agent.get() && !store.is_compact() && !member.get() {
             return false;
         }
         latest.with(|run| {

@@ -182,6 +182,65 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                     )
             },
         ))
+        // A question's offered answers, one press each: the answer goes to
+        // whoever asked, as the owner's words.
+        .child(each(
+            computed(move || {
+                team.with(|t| {
+                    t.as_ref()
+                        .map(|t| {
+                            t.questions
+                                .iter()
+                                .filter(|q| !q.options.is_empty())
+                                .map(|q| {
+                                    let run = t
+                                        .lanes
+                                        .iter()
+                                        .find(|lane| lane.peer == q.peer)
+                                        .and_then(|lane| lane.run.as_ref())
+                                        .map(|run| run.id.clone());
+                                    (q.clone(), run)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+            }),
+            |(q, _): &(teams::Question, Option<String>)| format!("{}:{}", q.peer, q.question),
+            move |entry, _| {
+                let (question, run) = entry.get_untracked();
+                let mut row = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(24.0))
+                    .child(
+                        text(format!("Answer {}:", question.name))
+                            .text_size(px(type_scale::XS))
+                            .text_color(colors::MUTED),
+                    );
+                for option in question.options.clone() {
+                    let words = format!("On \"{}\": {option}", question.question);
+                    let run = run.clone();
+                    let peer = question.peer.clone();
+                    row = row.child(ui::btn(option.clone(), Variant::Secondary, Size::Sm, move || {
+                        let Some(session) = store.selected() else {
+                            return;
+                        };
+                        // A member's question goes to that member (through
+                        // its team); the lead's, to the conversation.
+                        match run.as_deref() {
+                            Some(run) if peer != aidaemon_client_protocol::TEAM_LEAD => {
+                                store.follow_up(&session, run, &words);
+                            }
+                            _ => store.ask(&session, words.clone()),
+                        }
+                    }));
+                }
+                row
+            },
+        ))
         .child(ui::unfold(open, move || {
             view()
                 .gap_1()

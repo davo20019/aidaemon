@@ -962,6 +962,7 @@ impl CliAgentTool {
                                     && let Some(prompt) = args.run_prompt()
                                     && let Some(reply) = self
                                         .owner_to_member(
+                                            &session_id,
                                             &chat_runs,
                                             target,
                                             &canonical_thread,
@@ -1018,7 +1019,13 @@ impl CliAgentTool {
                             && !args.queue_only
                             && let Some(prompt) = args.run_prompt()
                             && let Some(reply) = self
-                                .owner_to_member(&chat_runs, target, &canonical_thread, &prompt)
+                                .owner_to_member(
+                                    &session_id,
+                                    &chat_runs,
+                                    target,
+                                    &canonical_thread,
+                                    &prompt,
+                                )
                                 .await
                         {
                             return Ok(reply);
@@ -1507,6 +1514,7 @@ impl CliAgentTool {
     /// way; `None` when the run is no team member's or its team is gone.
     async fn owner_to_member(
         &self,
+        session_id: &str,
         chat_runs: &[crate::run_state::RunState],
         target: &str,
         thread: &str,
@@ -1523,7 +1531,18 @@ impl CliAgentTool {
                 Some((team, agent)) => (team.tree, team.peer, agent),
                 // A run that ended may be gone from memory: its tree knows it.
                 None => {
-                    let (tree, peer) = coord.member_of_run(&[target, thread])?;
+                    // The thread's latest run is the member's current one.
+                    let latest = self
+                        .state
+                        .latest_cli_agent_run_in_thread(session_id, thread)
+                        .await
+                        .ok()
+                        .flatten();
+                    let mut runs = vec![target, thread];
+                    if let Some(latest) = latest.as_deref() {
+                        runs.push(latest);
+                    }
+                    let (tree, peer) = coord.member_of_run(&runs)?;
                     (tree, peer, None)
                 }
             };

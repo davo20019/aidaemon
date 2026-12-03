@@ -163,6 +163,8 @@ pub struct Overlap {
 pub struct Question {
     /// Who asked, by name.
     pub name: String,
+    /// Who asked ([`TeamMember::peer`](aidaemon_client_protocol::TeamMember::peer)).
+    pub peer: String,
     /// The question, as the member asked it (agent-written).
     pub question: String,
     /// The answers it offered.
@@ -593,6 +595,7 @@ pub fn team_view(
                 .filter(|q| !q.answered && q.lead_run.as_deref() == Some(lead_run))
                 .map(|q| Question {
                     name: name_of(&q.from),
+                    peer: q.from.clone(),
                     question: q.question.clone(),
                     options: q.options.clone(),
                 })
@@ -1159,6 +1162,7 @@ mod tests {
             v.questions,
             vec![Question {
                 name: "Helper".into(),
+                peer: "peer-1".into(),
                 question: "Keep the old API?".into(),
                 options: vec!["Yes".into(), "No".into()],
             }]

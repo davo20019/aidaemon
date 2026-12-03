@@ -962,6 +962,10 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     ))]);
     app.wait_for("text:Codex asks you: Keep the old parse API? (Keep it / Drop it)")?;
     app.wait_for("text:Claude Code + 2 agents · a question for you")?;
+    // Its offered answers are one press each, sent to the member that asked.
+    let before = sent("send_message");
+    app.press("Keep it")?;
+    wait_sent_new("send_message", before)?;
     // Stop all stops every agent still running.
     let before = sent("cancel_task");
     app.press("Stop all")?;
