@@ -183,6 +183,7 @@ pub fn asked_line(run: &RunSummary) -> String {
 /// team's roster, the conversation's runs and participants, the board's
 /// posts and the runs waiting on the owner. `None` when nothing of it is
 /// known.
+#[allow(clippy::too_many_arguments)]
 pub fn team_view(
     tree: &str,
     lead_run: &str,
