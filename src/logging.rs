@@ -2,11 +2,11 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::fmt::writer::BoxMakeWriter;
+use tracing_subscriber::fmt::writer::{BoxMakeWriter, MakeWriter};
 use tracing_subscriber::layer::{Context as LayerContext, Layer, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -312,12 +312,65 @@ fn rotating_file_writer() -> anyhow::Result<BoxMakeWriter> {
         bounded_env_u64("AIDAEMON_LOG_BACKUPS", DEFAULT_LOG_BACKUPS as u64, 1, 20) as usize;
     let file = SizeRotatingFile::open(log_dir.join("stdout.log"), max_bytes, backup_count)
         .context("failed to initialize rotating daemon log")?;
-    Ok(BoxMakeWriter::new(Mutex::new(file)))
+    Ok(BoxMakeWriter::new(SharedWriter(Mutex::new(file))))
+}
+
+/// A writer every thread logs through. tracing-subscriber's own
+/// `Mutex<W>` writer panics on a poisoned lock, so one panic while a thread
+/// held it (seen after the disk filled) made every later log line panic
+/// too, and with it whatever task wrote one. A log line is never worth a
+/// panic: a poisoned lock is taken as it stands, since the file needs no
+/// invariant restored (at worst a line is cut short).
+struct SharedWriter<W>(Mutex<W>);
+
+struct SharedWriterGuard<'a, W>(MutexGuard<'a, W>);
+
+impl<'a, W: Write + 'a> MakeWriter<'a> for SharedWriter<W> {
+    type Writer = SharedWriterGuard<'a, W>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        SharedWriterGuard(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl<W: Write> Write for SharedWriterGuard<'_, W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+
+    fn write_all(&mut self, buffer: &[u8]) -> io::Result<()> {
+        self.0.write_all(buffer)
+    }
+
+    fn write_fmt(&mut self, arguments: std::fmt::Arguments<'_>) -> io::Result<()> {
+        self.0.write_fmt(arguments)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_poisoned_log_writer_still_writes() {
+        let writer = SharedWriter(Mutex::new(Vec::<u8>::new()));
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = writer.make_writer();
+            panic!("a thread panics while it holds the log writer");
+        }));
+        assert!(poisoned.is_err());
+        assert!(writer.0.is_poisoned());
+        writer
+            .make_writer()
+            .write_all(b"still logged\n")
+            .expect("write after poison");
+        let written = writer.0.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(&written[..], b"still logged\n");
+    }
 
     #[test]
     fn sqlcipher_key_pragma_events_are_suppressed() {
