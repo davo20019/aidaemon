@@ -922,10 +922,12 @@ mod tests {
             }
             _ => panic!("expected Document media"),
         }
-        assert!(
-            inbox.join("latency_results.txt").exists(),
-            "copy must land in inbox"
-        );
+        // Each copy lands in a folder of its own under inbox/sent.
+        let copied = std::fs::read_dir(inbox.join("sent"))
+            .expect("inbox/sent exists")
+            .filter_map(Result::ok)
+            .any(|e| e.path().join("latency_results.txt").exists());
+        assert!(copied, "copy must land in inbox/sent");
     }
 
     #[tokio::test]

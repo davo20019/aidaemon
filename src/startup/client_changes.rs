@@ -1265,6 +1265,13 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("acme")).unwrap();
         let checkout = canonical(&dir.path().join("acme"));
         run(&checkout, &["init", "-q", "-b", "main"]);
+        // The product's own git calls (a merge's commit) need an identity,
+        // which a CI runner has none of.
+        run(&checkout, &["config", "user.name", "Alice Rivera"]);
+        run(
+            &checkout,
+            &["config", "user.email", "alice@example.invalid"],
+        );
         std::fs::write(checkout.join("README.md"), "acme\n").unwrap();
         run(&checkout, &["add", "."]);
         run(&checkout, &["commit", "-q", "-m", "initial"]);

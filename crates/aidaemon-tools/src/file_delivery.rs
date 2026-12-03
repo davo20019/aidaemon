@@ -154,12 +154,18 @@ pub fn is_path_blocked(path: &Path) -> bool {
 // ── Allowed-dir check ──────────────────────────────────────────────────────
 
 pub fn is_path_allowed(canonical: &Path, inbox_dir: &Path, outbox_dirs: &[PathBuf]) -> bool {
+    // `canonical` is canonical, so compare with each folder's canonical form
+    // too (on macOS a temp inbox under /var is /private/var).
+    let within = |dir: &Path| {
+        canonical.starts_with(dir)
+            || dunce::canonicalize(dir).is_ok_and(|d| canonical.starts_with(d))
+    };
     // Allow files in inbox dir (agent returning processed files)
-    if canonical.starts_with(inbox_dir) {
+    if within(inbox_dir) {
         return true;
     }
     // Check against allowed outbox dirs
-    outbox_dirs.iter().any(|d| canonical.starts_with(d))
+    outbox_dirs.iter().any(|d| within(d))
 }
 
 // ── Recoverable-source check ───────────────────────────────────────────────
