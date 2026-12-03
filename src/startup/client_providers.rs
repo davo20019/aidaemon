@@ -182,6 +182,9 @@ fn connected_of(
             key_setting
         },
         usage: None,
+        // Only a failover can be off (`ProviderConfig::enabled`).
+        off: failover.is_some()
+            && table.get("enabled").and_then(toml::Value::as_bool) == Some(false),
     }
 }
 

@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 71;
+pub const PROTOCOL_MINOR: u16 = 72;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -2090,6 +2090,10 @@ pub struct ConnectedProvider {
     /// (protocol 1.37): a ChatGPT plan's limits, an OpenRouter balance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ProviderUsage>,
+    /// A failover the owner turned off (protocol 1.72): kept with its key,
+    /// models and place, but never tried. Always false for the main one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 /// What a provider reports of its account's use (protocol 1.37).
@@ -2311,6 +2315,15 @@ pub enum SettingsChange {
         index: u32,
         to: u32,
         /// As `RemoveFailover`'s `expect` (protocol 1.23).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        expect: String,
+    },
+    /// Turn failover `index` off (`on: false`) or back on, keeping its
+    /// key, models and place: an off one is never tried (protocol 1.72).
+    TurnFailover {
+        index: u32,
+        on: bool,
+        /// As `RemoveFailover`'s `expect`.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         expect: String,
     },

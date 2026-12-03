@@ -350,7 +350,12 @@ impl AppConfig {
             if provider.kind == ProviderKind::GoogleGenai && !provider.api_key.trim().is_empty() {
                 return Some(provider.api_key.trim().to_string());
             }
-            provider.fallbacks.iter().find_map(find)
+            // A failover the owner turned off lends its key to nothing.
+            provider
+                .fallbacks
+                .iter()
+                .filter(|f| f.enabled)
+                .find_map(find)
         }
         find(&self.provider)
     }
@@ -376,7 +381,12 @@ impl AppConfig {
             {
                 return Some(provider.api_key.trim().to_string());
             }
-            provider.fallbacks.iter().find_map(find)
+            // A failover the owner turned off lends its key to nothing.
+            provider
+                .fallbacks
+                .iter()
+                .filter(|f| f.enabled)
+                .find_map(find)
         }
         find(&self.provider)
     }
@@ -396,7 +406,12 @@ impl AppConfig {
             {
                 return Some(provider.api_key.trim().to_string());
             }
-            provider.fallbacks.iter().find_map(find)
+            // A failover the owner turned off lends its key to nothing.
+            provider
+                .fallbacks
+                .iter()
+                .filter(|f| f.enabled)
+                .find_map(find)
         }
         find(&self.provider)
     }
@@ -642,6 +657,11 @@ pub struct ProviderConfig {
     /// `src/model_upgrade.rs`. On by default.
     #[serde(default = "default_true")]
     pub auto_upgrade: bool,
+    /// A failover the owner turned off: kept with its key, models and
+    /// place, but left out of the failover chain. Read only on
+    /// `[[provider.fallbacks]]` entries; the main provider is always used.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 /// No model connected: what an absent `[provider]` table means. The kind's
@@ -664,6 +684,7 @@ impl Default for ProviderConfig {
             fallbacks: Vec::new(),
             slot_routing: SlotRoutingConfig::default(),
             auto_upgrade: false,
+            enabled: true,
         }
     }
 }

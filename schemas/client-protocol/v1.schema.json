@@ -3956,6 +3956,10 @@
           "description": "In plain words (\"Anthropic\", \"OpenAI-compatible · example.com\").",
           "type": "string"
         },
+        "off": {
+          "description": "A failover the owner turned off (protocol 1.72): kept with its key,\nmodels and place, but never tried. Always false for the main one.",
+          "type": "boolean"
+        },
         "offered_models": {
           "description": "The models its provider offers, from the daemon's catalog, for the\nclient to offer as choices besides `models` (protocol 1.21). Empty\nwhen the catalog cannot know them (an OpenAI-compatible server,\nwhose models depend on its address) or the daemon is older.",
           "items": {
@@ -8382,6 +8386,33 @@
             "kind",
             "index",
             "to"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn failover `index` off (`on: false`) or back on, keeping its\nkey, models and place: an off one is never tried (protocol 1.72).",
+          "properties": {
+            "expect": {
+              "description": "As `RemoveFailover`'s `expect`.",
+              "type": "string"
+            },
+            "index": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "turn_failover",
+              "type": "string"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "index",
+            "on"
           ],
           "type": "object"
         },

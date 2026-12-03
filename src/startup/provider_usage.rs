@@ -216,6 +216,7 @@ mod tests {
             credential,
             key_setting: "provider.fallbacks[0].api_key".into(),
             usage: None,
+            off: false,
         }
     }
 

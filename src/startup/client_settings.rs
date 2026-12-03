@@ -706,6 +706,10 @@ impl SettingsHost {
                 "failover_index": index,
                 "failover_to_index": to,
             }),
+            SettingsChange::TurnFailover { index, on, .. } => json!({
+                "action": if *on { "enable_failover_provider" } else { "disable_failover_provider" },
+                "failover_index": index,
+            }),
             SettingsChange::RestoreBackup => json!({"action": "restore"}),
             _ => return Ok(None),
         }))
@@ -722,7 +726,8 @@ impl SettingsHost {
         // provider there (the order changed since it was read) is refused:
         // it would move or remove the wrong one.
         if let SettingsChange::MoveFailover { index, expect, .. }
-        | SettingsChange::RemoveFailover { index, expect } = change
+        | SettingsChange::RemoveFailover { index, expect }
+        | SettingsChange::TurnFailover { index, expect, .. } = change
             && !expect.is_empty()
         {
             let current = self.current().map_err(|e| e.to_string())?;
@@ -1019,9 +1024,15 @@ impl SettingsHost {
     /// ("OpenRouter is now Failover 2 after a reload."); `None` for other changes, or
     /// when the provider is not found.
     fn failover_words(&self, change: &SettingsChange) -> Option<String> {
-        let (index, to) = match change {
-            SettingsChange::MoveFailover { index, to, .. } => (*index, Some(*to)),
-            SettingsChange::RemoveFailover { index, .. } => (*index, None),
+        enum Did {
+            Move(u32),
+            Remove,
+            Turn(bool),
+        }
+        let (index, did) = match change {
+            SettingsChange::MoveFailover { index, to, .. } => (*index, Did::Move(*to)),
+            SettingsChange::RemoveFailover { index, .. } => (*index, Did::Remove),
+            SettingsChange::TurnFailover { index, on, .. } => (*index, Did::Turn(*on)),
             _ => return None,
         };
         let current = self.current().ok()?;
@@ -1029,9 +1040,11 @@ impl SettingsHost {
             .into_iter()
             .find(|p| p.failover == Some(index))?
             .name;
-        Some(match to {
-            Some(to) => format!("{name} is now Failover {} after a reload.", to + 1),
-            None => format!("Removed {name}; it stops being tried after a reload."),
+        Some(match did {
+            Did::Move(to) => format!("{name} is now Failover {} after a reload.", to + 1),
+            Did::Remove => format!("Removed {name}; it stops being tried after a reload."),
+            Did::Turn(true) => format!("{name} is tried again after a reload."),
+            Did::Turn(false) => format!("{name} is off; it stops being tried after a reload."),
         })
     }
 
@@ -2525,6 +2538,54 @@ api_key = "keychain"
             .unwrap(),
             format!("Removed {first}; it stops being tried after a reload.")
         );
+    }
+
+    #[tokio::test]
+    async fn a_failover_turned_off_from_settings_shows_off_and_comes_back() {
+        let _keychain = crate::testing::KeychainIsolation::acquire();
+        let (_dir, host) = host(
+            r#"
+[provider]
+kind = "anthropic"
+api_key = "keychain"
+
+[[provider.fallbacks]]
+kind = "openai_compatible"
+base_url = "https://openrouter.ai/api/v1"
+api_key = "keychain"
+"#,
+        )
+        .await;
+        let name = host.settings().await.unwrap().connected[1].name.clone();
+        let off = SettingsChange::TurnFailover {
+            index: 0,
+            on: false,
+            expect: name.clone(),
+        };
+        // No card: it only chooses among providers already connected.
+        assert_eq!(host.gate(&off).await.unwrap(), SettingsGate::Free);
+        let done = host.change(off, false).await.unwrap();
+        assert_eq!(
+            done.message,
+            format!("{name} is off; it stops being tried after a reload.")
+        );
+        let shown = host.settings().await.unwrap().connected;
+        assert!(!shown[0].off);
+        assert!(shown[1].off);
+        let on = SettingsChange::TurnFailover {
+            index: 0,
+            on: true,
+            expect: name.clone(),
+        };
+        host.change(on, false).await.unwrap();
+        assert!(!host.settings().await.unwrap().connected[1].off);
+        // A stale page is refused, as for a move.
+        let stale = SettingsChange::TurnFailover {
+            index: 0,
+            on: false,
+            expect: "Somewhere else".into(),
+        };
+        assert_eq!(host.gate(&stale).await.unwrap_err(), STALE_FAILOVERS);
     }
 
     #[tokio::test]

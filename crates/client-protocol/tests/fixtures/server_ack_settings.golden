@@ -147,6 +147,7 @@
             "gpt-x"
           ],
           "name": "OpenAI",
+          "off": true,
           "preset": "openai",
           "usage": {
             "balance": {

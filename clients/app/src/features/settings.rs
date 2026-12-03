@@ -1281,8 +1281,11 @@ fn connected_row(
     failovers: usize,
 ) -> View {
     let main = provider.failover.is_none();
+    // A failover the owner turned off keeps its place but is never tried.
+    let off = provider.off && !main;
     let role = match provider.failover {
         None => "Main".to_string(),
+        Some(_) if off => "Off".to_string(),
         Some(index) => format!("Backup {}", index + 1),
     };
     let (credential, tone) = credential_words(provider.credential);
@@ -1354,6 +1357,30 @@ fn connected_row(
             })
             .disabled(move || store.settings_busy())
             .accessibility_label(format!("Change the models {} uses", provider.name)),
+        );
+    }
+    if let Some(index) = provider.failover {
+        let name = provider.name.clone();
+        let expect = name.clone();
+        actions = actions.child(
+            ui::btn(
+                if off { "Turn on" } else { "Turn off" },
+                Variant::Outline,
+                Size::Sm,
+                move || {
+                    store.change_settings(SettingsChange::TurnFailover {
+                        index,
+                        on: off,
+                        expect: expect.clone(),
+                    })
+                },
+            )
+            .disabled(move || store.settings_busy())
+            .accessibility_label(if off {
+                format!("Turn {name} back on as a backup")
+            } else {
+                format!("Turn {name} off without removing it")
+            }),
         );
     }
     let job_models = job_models_editor(store, &provider, form, checked, at);
@@ -1485,12 +1512,21 @@ fn connected_row(
                 )
                 .child(ui::badge(
                     role,
-                    if main { Tone::Accent } else { Tone::Neutral },
+                    if main {
+                        Tone::Accent
+                    } else if off {
+                        Tone::Warning
+                    } else {
+                        Tone::Neutral
+                    },
                 ))
                 .children(order)
                 .children(remove),
         )
         .child(models)
+        .children(
+            off.then(|| faint("Turned off: never tried, even when the providers before it fail.")),
+        )
         .child(ui::status(credential, tone))
         .children(usage)
         .child(actions)

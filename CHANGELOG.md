@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Turn a backup model provider off without removing it.** Settings → Models: each backup provider has **Turn off** / **Turn on**. An off provider keeps its key, models and place in the order, shows "Off", and is never tried (nor lends its key to decisions or image generation) until it is turned back on; it takes effect on a reload. The assistant can do the same (`manage_config` `disable_failover_provider` / `enable_failover_provider`); in `config.toml` it is `enabled = false` on a `[[provider.fallbacks]]` entry. Client protocol 1.72.
+
 ## [0.27.3] - 2026-12-02
 
 ### Added

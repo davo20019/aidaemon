@@ -491,7 +491,9 @@ impl ConfigManagerTool {
                 };
                 json!({"action": args.action, "key": args.key, "value": value})
             }
-            "remove_failover_provider" => json!({
+            "remove_failover_provider"
+            | "disable_failover_provider"
+            | "enable_failover_provider" => json!({
                 "action": args.action,
                 "failover_index": args.failover_index,
             }),
@@ -1038,15 +1040,17 @@ impl ConfigManagerTool {
             fallback_models.join(", ")
         };
 
+        let off = provider_table.get("enabled").and_then(toml::Value::as_bool) == Some(false);
         format!(
-            "[{}] kind=`{}`, base_url=`{}`, default=`{}`, fallback=`{}`, api_key=`{}`, gateway_token=`{}`",
+            "[{}] kind=`{}`, base_url=`{}`, default=`{}`, fallback=`{}`, api_key=`{}`, gateway_token=`{}`{}",
             index,
             kind,
             base_url,
             default_model,
             fallback_summary,
             api_key_state,
-            gateway_token_state
+            gateway_token_state,
+            if off { ", turned off (not tried)" } else { "" }
         )
     }
 
@@ -1317,7 +1321,7 @@ impl ConfigManagerTool {
         }
         lines.push(String::new());
         lines.push(
-            "Use action='add_failover_provider' to append another, or action='remove_failover_provider' with `failover_index` to remove one."
+            "Use action='add_failover_provider' to append another, action='remove_failover_provider' with `failover_index` to remove one, or action='disable_failover_provider' / 'enable_failover_provider' to turn one off or back on while keeping it."
                 .to_string(),
         );
         Ok(lines.join("\n"))
@@ -1542,6 +1546,74 @@ impl ConfigManagerTool {
         response.push(String::new());
         response.push("Config validated and saved. Run `/reload` to apply.".to_string());
         Ok(response.join("\n"))
+    }
+
+    /// Turn failover `failover_index` off (`on: false`) or back on. Its
+    /// key, models and place stay; an off one is left out of the failover
+    /// chain. No approval: as a move, it only chooses among providers the
+    /// owner already connected.
+    async fn turn_failover_provider(&self, args: &ConfigArgs, on: bool) -> anyhow::Result<String> {
+        let action = if on {
+            "enable_failover_provider"
+        } else {
+            "disable_failover_provider"
+        };
+        let Some(index) = args.failover_index else {
+            return Ok(format!(
+                "Error: 'failover_index' is required for action='{action}'."
+            ));
+        };
+        let content = self.config.read().await?;
+        let mut doc: toml::Table = content.parse()?;
+        let provider_table = doc
+            .get_mut("provider")
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| anyhow::anyhow!("`provider` is not a table"))?;
+        let Some(entries) = Self::normalize_failover_array_mut_if_present(provider_table)? else {
+            return Ok("No failover providers configured.".to_string());
+        };
+        if index >= entries.len() {
+            return Ok(format!(
+                "Failover provider index {} is out of range. Current count: {}.",
+                index,
+                entries.len()
+            ));
+        }
+        let label = Self::failover_label(entries, index);
+        let table = entries[index]
+            .as_table_mut()
+            .ok_or_else(|| anyhow::anyhow!("fallback provider entry is not a table"))?;
+        let was_on = table.get("enabled").and_then(toml::Value::as_bool) != Some(false);
+        if was_on == on {
+            return Ok(format!(
+                "Failover {label} is already {}.",
+                if on { "on" } else { "off" }
+            ));
+        }
+        // On is the default: the key goes away rather than reading `true`.
+        if on {
+            table.remove("enabled");
+        } else {
+            table.insert("enabled".to_string(), toml::Value::Boolean(false));
+        }
+
+        let new_content = toml::to_string_pretty(&toml::Value::Table(doc))?;
+        if let Err(e) = self.config.validate(&new_content) {
+            return Ok(format!(
+                "Refused to change failover provider: {}.\n\nThe config was NOT modified.",
+                e
+            ));
+        }
+        if let Err(e) = self.create_backup().await {
+            warn!("Failed to create backup: {}", e);
+        }
+        self.config.write_checked(&new_content).await?;
+        Ok(format!(
+            "Turned {} failover {label}: it is {} now; its key, models and place are kept.\n\n\
+             Config validated and saved. Run `/reload` to apply.",
+            if on { "on" } else { "off" },
+            if on { "tried again" } else { "no longer tried" },
+        ))
     }
 
     async fn remove_failover_provider(&self, args: &ConfigArgs) -> anyhow::Result<String> {
@@ -2170,7 +2242,7 @@ fn manage_config_schema() -> Value {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["read", "get", "set", "unset", "restore", "list_provider_presets", "switch_provider", "list_failover_providers", "add_failover_provider", "remove_failover_provider", "move_failover_provider", "enable_stt", "enable_client_gateway", "enable_exposure"]
+                    "enum": ["read", "get", "set", "unset", "restore", "list_provider_presets", "switch_provider", "list_failover_providers", "add_failover_provider", "remove_failover_provider", "move_failover_provider", "disable_failover_provider", "enable_failover_provider", "enable_stt", "enable_client_gateway", "enable_exposure"]
                 },
                 "key": { "type": "string" },
                 "value": { "type": "string" },
@@ -2313,6 +2385,14 @@ impl ConfigManagerTool {
                 self.remove_failover_provider(&args).await.map(Into::into)
             }
             "move_failover_provider" => self.move_failover_provider(&args).await.map(Into::into),
+            "disable_failover_provider" => self
+                .turn_failover_provider(&args, false)
+                .await
+                .map(Into::into),
+            "enable_failover_provider" => self
+                .turn_failover_provider(&args, true)
+                .await
+                .map(Into::into),
             "enable_stt" => self.enable_stt(&args).await.map(Into::into),
             "enable_client_gateway" => self.enable_client_gateway(&args).await,
             "enable_exposure" => self.enable_exposure(&args).await,
@@ -2334,7 +2414,7 @@ impl ConfigManagerTool {
                 Err(e) => Ok(ConfigReply::refused(format!("Restore failed: {}", e))),
             },
             _ => Ok(ConfigReply::refused(format!(
-                "Unknown action: {}. Use 'read', 'get', 'set', 'unset', 'restore', 'list_provider_presets', 'switch_provider', 'list_failover_providers', 'add_failover_provider', 'remove_failover_provider', 'enable_stt', 'enable_client_gateway', or 'enable_exposure'.",
+                "Unknown action: {}. Use 'read', 'get', 'set', 'unset', 'restore', 'list_provider_presets', 'switch_provider', 'list_failover_providers', 'add_failover_provider', 'remove_failover_provider', 'move_failover_provider', 'disable_failover_provider', 'enable_failover_provider', 'enable_stt', 'enable_client_gateway', or 'enable_exposure'.",
                 args.action
             ))),
         }
@@ -3123,6 +3203,40 @@ default = "synthetic-c"
                 (f["models"]["default"].as_str().unwrap().to_string(), key)
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_failover_turned_off_keeps_its_key_and_place_and_moves_off() {
+        let (_dir, path) = write_temp_config(THREE_KEYCHAIN_FAILOVERS);
+        let (tool, store) = tool_with_secrets(path.clone(), &THREE_KEYS);
+        let mut args = test_args();
+        args.action = "disable_failover_provider".to_string();
+        args.failover_index = Some(1);
+        let reply = tool.turn_failover_provider(&args, false).await.unwrap();
+        assert!(reply.starts_with("Turned off failover"), "{reply}");
+        let enabled = |path: &std::path::Path| -> Vec<Option<bool>> {
+            fallbacks(&fs::read_to_string(path).unwrap())
+                .iter()
+                .map(|f| f.get("enabled").and_then(toml::Value::as_bool))
+                .collect()
+        };
+        assert_eq!(enabled(&path), vec![None, Some(false), None]);
+        // Turning it off again changes nothing.
+        let again = tool.turn_failover_provider(&args, false).await.unwrap();
+        assert!(again.contains("is already off"), "{again}");
+        // It moves with its key, still off.
+        args.failover_to_index = Some(0);
+        tool.move_failover_provider(&args).await.unwrap();
+        assert_eq!(enabled(&path), vec![Some(false), None, None]);
+        assert_eq!(failover_keys(&path, &store)[0].1, "key-b");
+        // Back on: the key goes away, as on is the default.
+        args.failover_index = Some(0);
+        let reply = tool.turn_failover_provider(&args, true).await.unwrap();
+        assert!(reply.starts_with("Turned on failover"), "{reply}");
+        assert_eq!(enabled(&path), vec![None, None, None]);
+        args.failover_index = Some(7);
+        let out = tool.turn_failover_provider(&args, true).await.unwrap();
+        assert!(out.contains("out of range"), "{out}");
     }
 
     #[tokio::test]

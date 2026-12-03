@@ -13,7 +13,7 @@ list_checkpoints 500 125
 manage_api 1342 336
 manage_auth 1980 495
 manage_automations 2217 555
-manage_config 1079 270
+manage_config 1134 284
 manage_goal_tasks 1928 482
 manage_mandates 4575 1144
 manage_mcp 971 243
@@ -47,5 +47,5 @@ use_skill 483 121
 web_fetch 647 162
 web_search 1326 332
 write_file 1068 267
-TOTAL 83404 20851 (48 tools)
+TOTAL 83459 20865 (48 tools)
 PER_CALL 35705 8927 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)

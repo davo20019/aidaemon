@@ -1469,6 +1469,7 @@ fn server_samples() -> Vec<ServerFrame> {
                             balance: None,
                             read_at_ms: 1_700_000_000_000,
                         }),
+                        off: false,
                     },
                     ConnectedProvider {
                         failover: Some(0),
@@ -1490,6 +1491,7 @@ fn server_samples() -> Vec<ServerFrame> {
                             read_at_ms: 1_700_000_000_000,
                             ..ProviderUsage::default()
                         }),
+                        off: true,
                     },
                 ],
                 chatgpt_signed_in: true,

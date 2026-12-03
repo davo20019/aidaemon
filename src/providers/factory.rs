@@ -301,6 +301,10 @@ pub(crate) fn build_provider_router(config: &AppConfig) -> anyhow::Result<Provid
         .iter()
         .enumerate()
         .filter(|(index, fallback)| {
+            if !fallback.enabled {
+                tracing::info!(fallback = index, kind = ?fallback.kind, "fallback provider is turned off; left out of the failover chain");
+                return false;
+            }
             // Local OpenAI-compatible servers need no key; ChatGPT uses OAuth.
             let keyless = fallback.api_key.trim().is_empty()
                 && matches!(
@@ -399,6 +403,26 @@ mod keyless_fallback_tests {
         let bundle = build_provider_router(&config).expect("the daemon still starts");
         // The keyless Gemini entry is left out; the keyless local server stays.
         assert_eq!(bundle.failover_targets.len(), 1);
+    }
+
+    #[test]
+    fn a_failover_turned_off_is_left_out_and_lends_no_key() {
+        let config = config(
+            r#"
+            [provider]
+            api_key = "synthetic-primary-key"
+            [[provider.fallbacks]]
+            kind = "google_genai"
+            api_key = "synthetic-gemini-key"
+            enabled = false
+            [[provider.fallbacks]]
+            kind = "anthropic"
+            api_key = "synthetic-anthropic-key"
+            "#,
+        );
+        let bundle = build_provider_router(&config).expect("builds");
+        assert_eq!(bundle.failover_targets.len(), 1);
+        assert_eq!(config.gemini_provider_api_key(), None);
     }
 
     #[test]

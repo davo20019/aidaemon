@@ -402,6 +402,24 @@ fn the_terminal_settings_are_one_page_of_models_reached_by_keyboard() -> Result<
     }
     pressed?;
     app.wait_for("label:Hard work model")?;
+    // A backup turns off without being removed.
+    app.press("label:Turn Anthropic off without removing it")?;
+    let mut turned = false;
+    for _ in 0..100 {
+        turned = nsh_app_aidaemon::settings_sent().iter().any(|c| {
+            serde_json::from_str::<serde_json::Value>(c).is_ok_and(|c| {
+                c["change"]
+                    == serde_json::json!({"kind": "turn_failover", "index": 1, "on": false, "expect": "Anthropic"})
+            })
+        });
+        if turned {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if !turned {
+        return Err("no turn_failover was sent".into());
+    }
     Ok(())
 }
 

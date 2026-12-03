@@ -20,6 +20,8 @@
             "add_failover_provider",
             "remove_failover_provider",
             "move_failover_provider",
+            "disable_failover_provider",
+            "enable_failover_provider",
             "enable_stt",
             "enable_client_gateway",
             "enable_exposure"

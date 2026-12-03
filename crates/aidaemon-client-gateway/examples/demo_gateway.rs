@@ -1039,6 +1039,7 @@ impl ClientHost for Host {
                     balance: None,
                     read_at_ms: now_ms(),
                 }),
+                off: false,
             }
         };
         let message = match change {
@@ -1084,6 +1085,20 @@ impl ClientHost for Host {
                 }
                 settings.reload_pending = true;
                 format!("{name} is now Failover {} after a reload.", to + 1)
+            }
+            SettingsChange::TurnFailover { index, on, .. } => {
+                let provider = settings
+                    .connected
+                    .get_mut(index as usize + 1)
+                    .ok_or("No such failover")?;
+                provider.off = !on;
+                let name = provider.name.clone();
+                settings.reload_pending = true;
+                if on {
+                    format!("{name} is tried again after a reload.")
+                } else {
+                    format!("{name} is off; it stops being tried after a reload.")
+                }
             }
             SettingsChange::CheckKey { provider, key } => {
                 if key.0.contains("bad") {
@@ -1167,6 +1182,7 @@ fn demo_settings() -> &'static std::sync::Mutex<Settings> {
                     credential,
                     key_setting: key.into(),
                     usage: None,
+                    off: false,
                 }
             };
         std::sync::Mutex::new(Settings {

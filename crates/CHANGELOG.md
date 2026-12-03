@@ -12,6 +12,11 @@ stability promise.
 
 ## [Unreleased]
 
+### Added
+
+- `aidaemon-client-protocol` 1.72: `SettingsChange::TurnFailover` turns a failover provider off or back on, and `ConnectedProvider::off` says one is off.
+- `aidaemon-runtime`: `manage_config` actions `disable_failover_provider` and `enable_failover_provider`.
+
 ## [0.27.3] - 2026-12-02
 
 ### Added
