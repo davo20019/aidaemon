@@ -268,7 +268,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(out.status, RunStatus::Completed { .. }),
+            matches!(out.status, RunStatus::Completed),
             "{:?}",
             out.status
         );
