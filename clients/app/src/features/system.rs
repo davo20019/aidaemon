@@ -390,6 +390,35 @@ fn every_words(secs: u64) -> String {
     }
 }
 
+/// A background job as the owner reads it. Its name is the daemon's own
+/// identifier (a machine format), so known jobs get plain words; one added
+/// later reads as its name with spaces until it is named here.
+fn job_words(name: &str) -> String {
+    match name {
+        "goal_review" => "Automation review",
+        "job" => "Scheduled work",
+        "event_task_reconciliation" => "Task status sync",
+        "history_projection_repair" => "Conversation history repair",
+        "retention_cleanup" => "Old data cleanup",
+        "sqlite_optimize" => "Database tune-up",
+        "skill_promotion" => "Skill updates",
+        "people_intelligence" => "People notes",
+        "tool_result_cleanup" => "Tool output cleanup",
+        "daily_budget_reset" => "Daily budget reset",
+        "cli_agent_invocation_cleanup" => "Coding agent run cleanup",
+        "node_environment_monitoring" => "Connected computers check",
+        "terminal_idle_reap" => "Idle terminal cleanup",
+        "event_pruning" => "Event log cleanup",
+        "inbox_cleanup" => "Inbox cleanup",
+        "oauth_cleanup" => "Sign-in cleanup",
+        "policy_autotune" => "Policy tuning",
+        "consolidation" | "memory_consolidation" => "Memory consolidation",
+        "pubext_session_consolidation" => "Session consolidation",
+        other => return capitalise(&other.replace('_', " ")),
+    }
+    .to_string()
+}
+
 /// The first letter as a capital: a job's internal name for display.
 fn capitalise(name: &str) -> String {
     let mut chars = name.chars();
@@ -672,7 +701,7 @@ fn jobs(s: &SystemStatus) -> View {
                 .px_3()
                 .py_2()
                 .child(
-                    text(capitalise(&job.name.replace('_', " ")))
+                    text(job_words(&job.name))
                         .flex_1()
                         .number_of_lines(1)
                         .text_size(px(ui::fit::body())),

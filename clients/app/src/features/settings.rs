@@ -666,18 +666,22 @@ fn other_setting(store: Store, keys: Vec<String>) -> View {
             keys,
         ))
         .child(ui::code_editor(value, "toml", "Setting value", 8))
-        .child(view().flex_row().child(ui::submit("Save", move || {
-            let (k, v) = (key.get_untracked(), value.get_untracked());
-            if k.trim().is_empty() || v.trim().is_empty() {
-                return;
-            }
-            store.change_settings(SettingsChange::Set {
-                key: k.trim().to_string(),
-                value: Some(v.trim().to_string()),
-            });
-            key.set(String::new());
-            value.set(String::new());
-        })))
+        .child(view().flex_row().child(ui::submit_when(
+            "Save",
+            move || key.with(|k| !k.trim().is_empty()) && value.with(|v| !v.trim().is_empty()),
+            move || {
+                let (k, v) = (key.get_untracked(), value.get_untracked());
+                if k.trim().is_empty() || v.trim().is_empty() {
+                    return;
+                }
+                store.change_settings(SettingsChange::Set {
+                    key: k.trim().to_string(),
+                    value: Some(v.trim().to_string()),
+                });
+                key.set(String::new());
+                value.set(String::new());
+            },
+        )))
 }
 
 /// Where the Providers tab's form puts the provider it connects.

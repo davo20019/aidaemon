@@ -69,6 +69,17 @@ pub fn submit(
     btn(label, Variant::Primary, Size::Sm, on_press)
 }
 
+/// A form's main action that shows only once there is something to do
+/// (a field differs from what is saved, a key was typed): never a filled
+/// button that does nothing, nor a greyed one on an empty form.
+pub fn submit_when(
+    label: &'static str,
+    ready: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + Clone + 'static,
+) -> View {
+    view().child(when(ready, move || submit(label, on_press.clone())))
+}
+
 /// An action inside a row of controls (the bar under a reply, a list row's
 /// actions) or beside a primary (Cancel next to Save): quiet, as its row
 /// already says these are actions.

@@ -465,7 +465,7 @@ pub fn data_table(
     for (index, title) in heads.iter().copied().enumerate() {
         let cell = table_head().child(
             text(title)
-                .text_size(px(type_scale::XS))
+                .text_size(px(fit::meta()))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::FAINT),
         );
@@ -488,6 +488,13 @@ pub fn data_table(
             row = row.border_b_1().border_color(colors::LINE);
         }
         for (index, content) in cells.into_iter().enumerate() {
+            // A cell keeps to its column: its words wrap there instead of
+            // running under the next one's (a narrow phone row).
+            let content = view()
+                .w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(content);
             row = row.child(cell_style(index, table_cell().child(content)));
         }
         body = body.child(row);

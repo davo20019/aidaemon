@@ -698,10 +698,11 @@ fn agent_sign_in(store: Store, agent: &CodingAgent) -> View {
                         .flex_wrap()
                         .items_center()
                         .gap_2()
-                        .child(
-                            ui::submit("Save key", save)
-                                .disabled(move || key.with(|k| k.trim().is_empty())),
-                        )
+                        .child(ui::submit_when(
+                            "Save key",
+                            move || key.with(|k| !k.trim().is_empty()),
+                            save,
+                        ))
                         .child(ui::web_link("Get a key", GEMINI_KEY_URL)),
                 )
         }))
@@ -1052,97 +1053,101 @@ pub fn decisions(store: Store, settings: &Settings) -> View {
                 },
             )),
     );
-    card = card.child(dynamic(move || {
-        let chosen = backend.get();
-        let model_now = model_now.clone();
-        Some(untracked(move || {
-            let mut more = view().gap_3().child(faint(backend_words(&chosen)));
-            if chosen == "off" {
-                return more;
-            }
-            let placeholder = match chosen.as_str() {
-                "gemini" => "gemini-decision-1",
-                "typesafe" => "jev-latest",
-                "subq" => "subq-snap-latest",
-                _ => "Your fast model",
-            };
-            let saved = model_now.clone();
-            more = more
-                .child(ui::caption(format!("Model (empty: {placeholder})")))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            ui::field(placeholder, model)
-                                .label("Decision model name")
-                                .flex_1()
-                                .min_w(px(0.0)),
-                        )
-                        // Save shows once there is a change.
-                        .child(when(
-                            {
-                                let saved = saved.clone();
-                                move || model.with(|m| m.trim() != saved.trim())
-                            },
-                            move || {
-                                ui::submit("Save", move || {
-                                    let value = model.get_untracked();
-                                    if value.trim().is_empty() {
-                                        store.change_settings(SettingsChange::Set {
-                                            key: "decisions.model".into(),
-                                            value: None,
-                                        });
-                                    } else {
-                                        set(store, "decisions.model", quoted(&value));
-                                    }
-                                })
-                            },
-                        )),
-                );
-            if chosen != "provider" {
-                let status = if key_set {
-                    ui::status("Key in the keychain", Tone::Success)
-                } else if chosen == "gemini" {
-                    ui::status("Uses your Google Gemini provider's key", Tone::Neutral)
-                } else if chosen == "subq" {
-                    ui::status("Uses your SubQ provider's key", Tone::Neutral)
-                } else {
-                    ui::status("No key: it cannot answer", Tone::Danger)
+    card =
+        card.child(dynamic(move || {
+            let chosen = backend.get();
+            let model_now = model_now.clone();
+            Some(untracked(move || {
+                let mut more = view().gap_3().child(faint(backend_words(&chosen)));
+                if chosen == "off" {
+                    return more;
+                }
+                let placeholder = match chosen.as_str() {
+                    "gemini" => "gemini-decision-1",
+                    "typesafe" => "jev-latest",
+                    "subq" => "subq-snap-latest",
+                    _ => "Your fast model",
                 };
-                let mut keys = view().flex_row().flex_wrap().items_center().gap_2().child(
-                    ui::submit("Save key", move || {
-                        let value = key.get_untracked();
-                        if value.trim().is_empty() {
-                            return;
-                        }
-                        store.change_settings(SettingsChange::Secret {
-                            key: "decisions.api_key".into(),
-                            value: SecretText(value.trim().to_string()),
-                        });
-                        key.set(String::new());
-                    })
-                    .disabled(move || key.with(|k| k.trim().is_empty())),
-                );
-                let url = match chosen.as_str() {
-                    "gemini" => GEMINI_KEY_URL,
-                    "subq" => SUBQ_KEY_URL,
-                    _ => TYPESAFE_KEY_URL,
-                };
-                keys = keys.child(ui::web_link("Get a key", url));
+                let saved = model_now.clone();
                 more = more
-                    .child(status)
+                    .child(ui::caption(format!("Model (empty: {placeholder})")))
                     .child(
-                        ui::secret_field("Paste its API key", key)
-                            .label("Decision API key")
-                            .w_full(),
-                    )
-                    .child(keys);
-            }
-            more
-        }))
-    }));
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                ui::field(placeholder, model)
+                                    .label("Decision model name")
+                                    .flex_1()
+                                    .min_w(px(0.0)),
+                            )
+                            // Save shows once there is a change.
+                            .child(when(
+                                {
+                                    let saved = saved.clone();
+                                    move || model.with(|m| m.trim() != saved.trim())
+                                },
+                                move || {
+                                    ui::submit("Save", move || {
+                                        let value = model.get_untracked();
+                                        if value.trim().is_empty() {
+                                            store.change_settings(SettingsChange::Set {
+                                                key: "decisions.model".into(),
+                                                value: None,
+                                            });
+                                        } else {
+                                            set(store, "decisions.model", quoted(&value));
+                                        }
+                                    })
+                                },
+                            )),
+                    );
+                if chosen != "provider" {
+                    let status = if key_set {
+                        ui::status("Key in the keychain", Tone::Success)
+                    } else if chosen == "gemini" {
+                        ui::status("Uses your Google Gemini provider's key", Tone::Neutral)
+                    } else if chosen == "subq" {
+                        ui::status("Uses your SubQ provider's key", Tone::Neutral)
+                    } else {
+                        ui::status("No key: it cannot answer", Tone::Danger)
+                    };
+                    let mut keys = view().flex_row().flex_wrap().items_center().gap_2().child(
+                        ui::submit_when(
+                            "Save key",
+                            move || key.with(|k| !k.trim().is_empty()),
+                            move || {
+                                let value = key.get_untracked();
+                                if value.trim().is_empty() {
+                                    return;
+                                }
+                                store.change_settings(SettingsChange::Secret {
+                                    key: "decisions.api_key".into(),
+                                    value: SecretText(value.trim().to_string()),
+                                });
+                                key.set(String::new());
+                            },
+                        ),
+                    );
+                    let url = match chosen.as_str() {
+                        "gemini" => GEMINI_KEY_URL,
+                        "subq" => SUBQ_KEY_URL,
+                        _ => TYPESAFE_KEY_URL,
+                    };
+                    keys = keys.child(ui::web_link("Get a key", url));
+                    more = more
+                        .child(status)
+                        .child(
+                            ui::secret_field("Paste its API key", key)
+                                .label("Decision API key")
+                                .w_full(),
+                        )
+                        .child(keys);
+                }
+                more
+            }))
+        }));
     // What each decision may do.
     let rows: Vec<(String, &'static str, Signal<String>)> = DECISIONS
         .iter()
