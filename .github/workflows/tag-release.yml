@@ -1,13 +1,17 @@
 name: Tag release
 
-# A push to master whose Cargo.toml version has no tag yet is a release: once
-# CI has passed on that commit (its pull request run or the master run), tag
-# it vX.Y.Z and start release.yml. Nobody has to wait for CI and push the tag
-# by hand. A tag pushed by hand still starts release.yml as before.
+# A push to master whose Cargo.toml version has no tag yet is a release: tag
+# it vX.Y.Z and start release.yml at once. Its builds run while CI is still
+# going on the commit; its quality gate waits for CI, and nothing is
+# published until CI passes. If CI fails, release.yml deletes the tag again,
+# and the next push to master (the fix) tags that commit instead. Every
+# master push runs this (a no-op once the version is tagged), so a fix needs
+# no hand step. Run it by hand to tag again after rerunning CI's failed jobs.
+# A tag pushed by hand still starts release.yml as before.
 on:
   push:
     branches: [master]
-    paths: [Cargo.toml]
+  workflow_dispatch:
 
 concurrency:
   group: tag-release
@@ -21,8 +25,7 @@ jobs:
   tag:
     name: Tag the new version
     runs-on: ubuntu-latest
-    # CI takes about an hour; allow for a slow run or a rerun.
-    timeout-minutes: 240
+    timeout-minutes: 10
     permissions:
       contents: write
       actions: write
@@ -37,7 +40,7 @@ jobs:
           test -n "$version"
           echo "tag=v${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Wait for CI on this commit, then tag and release
+      - name: Tag and release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -45,29 +48,6 @@ jobs:
           set -euo pipefail
           if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
             echo "${TAG} already exists; nothing to release."
-            exit 0
-          fi
-
-          # A failed CI job can be rerun; this keeps waiting while any run on
-          # the commit is still going, and stops once all have finished
-          # without a pass.
-          for i in $(seq 1 220); do
-            runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
-              -q '[.workflow_runs[] | {status, conclusion}]')"
-            if echo "$runs" | jq -e 'any(.conclusion == "success")' >/dev/null; then
-              break
-            fi
-            if [ "$i" -gt 5 ] && ! echo "$runs" | jq -e 'any(.status != "completed")' >/dev/null; then
-              echo "::error::CI did not pass on ${GITHUB_SHA}; not tagging ${TAG}. Rerun CI's failed jobs, then rerun this workflow."
-              exit 1
-            fi
-            sleep 60
-          done
-          echo "$runs" | jq -e 'any(.conclusion == "success")' >/dev/null \
-            || { echo "::error::Timed out waiting for CI on ${GITHUB_SHA}."; exit 1; }
-
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
-            echo "${TAG} was pushed by hand meanwhile; its push started the release."
             exit 0
           fi
           gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" >/dev/null

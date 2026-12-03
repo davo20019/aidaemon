@@ -60,6 +60,12 @@ jobs:
             # A run still going on this commit (master pushed with the tag):
             # wait for it rather than repeating it.
             if ! echo "$runs" | jq -e 'any(.status != "completed")' >/dev/null; then
+              # CI ran and did not pass: stop here rather than repeat it (the
+              # builds started beside this gate; `untag` cleans up).
+              if echo "$runs" | jq -e 'length > 0' >/dev/null; then
+                echo "::error::CI did not pass on ${GITHUB_SHA}. Fix it on master (the next push tags again), or rerun CI's failed jobs and then the Tag release workflow."
+                exit 1
+              fi
               break
             fi
             sleep 60
@@ -125,13 +131,38 @@ jobs:
         if: steps.ci.outputs.green != 'true'
         run: cargo test --all-features
 
+  # tag-release.yml tags a new version as soon as it reaches master, so the
+  # builds overlap CI. If CI then fails, the tag goes (the next push to master
+  # tags again) and this run stops. A tag with a published release, or one
+  # pushed by hand, is left alone.
+  untag:
+    name: Remove the tag (CI failed)
+    needs: [quality-gate]
+    if: failure() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Delete the tag and cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$GITHUB_REF_NAME already has a release; keeping the tag."
+          else
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${GITHUB_REF_NAME}"
+            echo "Deleted ${GITHUB_REF_NAME}."
+          fi
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+
   # The daemon and the app are separate Cargo workspaces, each a 15-30 minute
   # release build: one job each, side by side, so a platform takes as long
   # as its slower build rather than both in a row. `package` joins the two
   # binaries into the downloads.
   build:
     name: Build ${{ matrix.platform.name }} ${{ matrix.part }}
-    needs: [quality-gate]
     runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
@@ -296,7 +327,6 @@ jobs:
   # for SQLCipher), daemon and app side by side as above.
   build-windows:
     name: Build windows-x86_64 ${{ matrix.part }}
-    needs: [quality-gate]
     runs-on: windows-latest
     timeout-minutes: 120
     strategy:
@@ -389,7 +419,6 @@ jobs:
   # ~/.aidaemon/app-web at /client/v1/next/ (install.sh puts it there).
   web-app:
     name: Build web app
-    needs: [quality-gate]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -453,7 +482,9 @@ jobs:
 
   release:
     name: Create Release
-    needs: [package, package-windows, web-app]
+    # The builds run beside the quality gate (it waits for CI on this
+    # commit); nothing is published until it passes.
+    needs: [quality-gate, package, package-windows, web-app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -515,7 +546,6 @@ jobs:
   # a throwaway debug key could never be updated in place.
   android-app:
     name: Android app
-    needs: [quality-gate]
     runs-on: ubuntu-24.04
     env:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -528,7 +558,7 @@ jobs:
         if: env.ANDROID_KEYSTORE_BASE64 != ''
         run: |
           rustup toolchain install
-          rustup target add aarch64-linux-android armv7-linux-androideabi
+          rustup target add aarch64-linux-android
 
       - name: Install a JDK
         if: env.ANDROID_KEYSTORE_BASE64 != ''
@@ -554,6 +584,20 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: libgtk-4-dev clang pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwayland-dev
+
+      # What ci.yml's Android job saved on master (same shared key and
+      # paths, or the restore misses): a tag's own cache would never be read
+      # again, so nothing is saved here.
+      - name: Restore the Android build cache
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-android-app
+          shared-key: android-app
+          workspaces: |
+            clients/app/.nsh/rust
+            .nsh-src
+          save-if: false
 
       # No Play key here: android-publish uploads once the release exists.
       - name: Package the app

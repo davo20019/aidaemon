@@ -28,16 +28,18 @@ export AIDAEMON_APP_VERSION="$version" AIDAEMON_APP_BUILD="$build"
 python3 "$root/scripts/ci-nsh-pin.py"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
 # nsh's Java runtime from the same commit as that Rust (NSH_RUNTIME), for
-# the ABIs `nsh package` takes with no --abi; the CLI's prebuilt one, from
+# the ABI built below; the CLI's prebuilt one, from
 # its release, crashes a pinned build at launch. Without a pin it prints
 # nothing and the CLI adds its own (component `android`) when packaging.
-runtime="$("$root/scripts/ci-nsh-runtime.sh" arm64-v8a armeabi-v7a)"
+runtime="$("$root/scripts/ci-nsh-runtime.sh" arm64-v8a)"
 [ -z "$runtime" ] || export "${runtime?}"  # NSH_RUNTIME=<dir>
 keystore="$RUNNER_TEMP/release.jks"
 trap 'rm -f "$keystore"' EXIT
 echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+# 64-bit ARM only: it halves the build; phones that run only 32-bit
+# armeabi-v7a are a small, shrinking share (dropped 2026-12).
 args=(--keystore "$keystore" --key-alias "${ANDROID_KEY_ALIAS:-upload}"
-      --app-version "$version" --build "$build")
+      --app-version "$version" --build "$build" --abi arm64-v8a)
 nsh package --target android "${args[@]}"
 nsh package --target android --format aab "${args[@]}"
 

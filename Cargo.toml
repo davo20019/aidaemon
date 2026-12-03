@@ -235,10 +235,11 @@ debug = false
 opt-level = 3
 
 [profile.release]
-# Thin LTO with the default codegen units: fat LTO with one unit optimized the
-# whole daemon on one core (62-70 minutes on GitHub's 3-core Mac runners) and
-# ran the ARM Linux runner out of memory.
-lto = "thin"
+# No cross-crate LTO (Cargo's default: thin LTO within each crate), to shorten
+# the release builds; the daemon waits on the network and models, not its own
+# code. Fat LTO with one unit took 62-70 minutes on GitHub's 3-core Mac
+# runners and ran the ARM Linux runner out of memory; thin cross-crate LTO
+# was used until 2026-12.
 strip = true
 
 [dev-dependencies]

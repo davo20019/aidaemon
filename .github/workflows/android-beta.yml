@@ -39,7 +39,7 @@ jobs:
       - name: Install Rust
         run: |
           rustup toolchain install
-          rustup target add aarch64-linux-android armv7-linux-androideabi
+          rustup target add aarch64-linux-android
 
       - name: Install a JDK
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
