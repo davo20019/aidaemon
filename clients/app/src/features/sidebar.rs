@@ -59,6 +59,15 @@ pub fn sidebar(store: Store) -> View {
         });
     });
     let searching = move || !store.filter().trim().is_empty();
+    // On touch, All projects shows its drag handles only while the owner
+    // has turned on Reorder (a handle on every row would take the scrolls
+    // meant for the list); leaving the page turns it off.
+    let reordering = signal(false);
+    effect(move || {
+        if !matches!(store.sidebar_view(), SidebarView::Projects) {
+            untracked(|| reordering.set(false));
+        }
+    });
     view()
         .w_full()
         .flex_1()
@@ -101,7 +110,7 @@ pub fn sidebar(store: Store) -> View {
         }))
         // Pinned subview header (All projects, a project, or Archived) so deep
         // scrolling never loses the Back button or page title.
-        .child(subview_head(store))
+        .child(subview_head(store, reordering))
         .child(ui::refreshable(
             scroll().flex_1().child(
                 view()
@@ -133,7 +142,7 @@ pub fn sidebar(store: Store) -> View {
                             }
                             match shown {
                                 SidebarView::Home => home(store, needs, rest),
-                                SidebarView::Projects => all_projects(store, ids),
+                                SidebarView::Projects => all_projects(store, ids, reordering),
                                 SidebarView::Project(id) => project_page(store, id, ids),
                             }
                         }))
@@ -716,7 +725,9 @@ fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View
     });
     let more = computed(move || all.with(Vec::len) > shown.with(Vec::len));
     let total_projects = computed(move || all.with(Vec::len));
-    let reorder = Reorder::new(shown, false);
+    // A finger reorders Home's projects from the row's menu (Move up,
+    // Move down): a handle on each row would take the list's scrolls.
+    let reorder = Reorder::new(shown, false, signal(!ui::touch()));
     view()
         .gap(px(1.0))
         .child(group(store, "Needs you", needs))
@@ -796,13 +807,15 @@ struct Reorder {
     order: Memo<Vec<String>>,
     detailed: bool,
     measured_row: Signal<f32>,
+    /// Whether the rows show their drag handles (always with a pointer).
+    handles: Signal<bool>,
 }
 
 /// The gap between two project rows.
 const ROW_GAP: f32 = 1.0;
 
 impl Reorder {
-    fn new(order: Memo<Vec<String>>, detailed: bool) -> Self {
+    fn new(order: Memo<Vec<String>>, detailed: bool, handles: Signal<bool>) -> Self {
         let initial = ui::fit::compact_row()
             + if detailed {
                 if ui::touch() { 18.0 } else { 14.0 }
@@ -814,6 +827,7 @@ impl Reorder {
             order,
             detailed,
             measured_row: signal(initial),
+            handles,
         }
     }
 
@@ -983,7 +997,14 @@ fn project_row(store: Store, id: String, reorder: Option<Reorder>) -> View {
     };
     // Tighten inner right padding before the sibling drag handle so the count
     // sits closer to the grip and the grip centres on the chevron rail.
-    line = line.pr_0().min_h(px(reorder.min_row()));
+    // Without a handle the row ends in its chevron, as any other.
+    line = line
+        .min_h(px(reorder.min_row()))
+        .style_when(move || reorder.handles.get(), |s| s.pr_0())
+        .child(when(
+            move || !reorder.handles.get(),
+            || ui::icon_inline(Glyph::Chevron).text_color(colors::FAINT),
+        ));
     let (moving, offset_id, handle_id) = (id.clone(), id.clone(), id.clone());
     let lifted = move || {
         reorder
@@ -1009,7 +1030,10 @@ fn project_row(store: Store, id: String, reorder: Option<Reorder>) -> View {
                         .min_w(px(0.0))
                         .child(ui::with_menu_about(about_name, about, line, actions)),
                 )
-                .child(drag_handle(store, reorder, handle_id)),
+                .child(when(
+                    move || reorder.handles.get(),
+                    move || drag_handle(store, reorder, handle_id.clone()),
+                )),
         )
 }
 
@@ -1129,7 +1153,7 @@ fn new_project_row(store: Store) -> View {
 /// Pinned subview header rendered above the scroll area for All projects,
 /// a project page, or Archived, so deep scrolling keeps Back and the title
 /// in view.
-fn subview_head(store: Store) -> View {
+fn subview_head(store: Store, reordering: Signal<bool>) -> View {
     view().child(dynamic(move || {
         if !store.filter().trim().is_empty() {
             return None;
@@ -1155,7 +1179,28 @@ fn subview_head(store: Store) -> View {
         match shown {
             SidebarView::Home => None,
             SidebarView::Projects => Some(untracked(move || {
-                page_head(store, || "Projects".to_owned(), view())
+                // A finger drags a project only after asking to: Reorder
+                // shows the handles, Done puts them away.
+                let tools = view();
+                let tools = if ui::touch() {
+                    tools.child(dynamic(move || {
+                        let on = reordering.get();
+                        if !on && store.projects().len() < 2 {
+                            return None;
+                        }
+                        Some(untracked(move || {
+                            ui::btn(
+                                if on { "Done" } else { "Reorder" },
+                                ui::Variant::Ghost,
+                                ui::Size::Sm,
+                                move || reordering.set(!on),
+                            )
+                        }))
+                    }))
+                } else {
+                    tools
+                };
+                page_head(store, || "Projects".to_owned(), tools)
             })),
             SidebarView::Project(id) => Some(untracked(move || {
                 let (name, edit, put_away) = (id.clone(), id.clone(), id.clone());
@@ -1267,8 +1312,13 @@ fn page_head(store: Store, title: impl Fn() -> String + 'static, tools: View) ->
 
 /// Every project, each with its folder, the pinned first and each dragged
 /// into place by its handle, then New project.
-fn all_projects(store: Store, _ids: Memo<Vec<String>>) -> View {
-    let reorder = Reorder::new(computed(move || store.sorted_projects()), true);
+fn all_projects(store: Store, _ids: Memo<Vec<String>>, reordering: Signal<bool>) -> View {
+    let handles = if ui::touch() {
+        reordering
+    } else {
+        signal(true)
+    };
+    let reorder = Reorder::new(computed(move || store.sorted_projects()), true, handles);
     view()
         .pt_1()
         .gap(px(1.0))
@@ -1878,20 +1928,31 @@ fn row_names(
         let id = mark_id.clone();
         dynamic(move || {
             let glyph = row_glyph(store, &id)?;
-            let group = store.is_group(&id);
+            // The platform's name beside its mark ("Telegram", "Slack
+            // group"), so a lone icon never floats on the line.
             let said = store.source_tag(&id);
             Some(untracked(move || {
-                let mut marks = view()
+                view()
                     .flex_row()
                     .items_center()
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
                     .role(AccessibilityRole::Image)
-                    .label(said)
+                    .label(said.clone())
                     .gap_1()
-                    .child(ui::icon_inline(glyph).text_color(colors::FAINT));
-                if group {
-                    marks = marks.child(ui::icon_inline(Glyph::Group).text_color(colors::FAINT));
-                }
-                marks
+                    .child(
+                        ui::icon_inline(glyph)
+                            .flex_shrink(0.0)
+                            .text_color(colors::FAINT),
+                    )
+                    .child(
+                        text(said.clone())
+                            .min_w(px(0.0))
+                            .number_of_lines(1)
+                            .text_size(px(ui::fit::meta()))
+                            .text_color(colors::MUTED)
+                            .accessibility_elements_hidden(true),
+                    )
             }))
         })
     };
@@ -2016,14 +2077,36 @@ fn settings_button(store: Store, size: ui::Size) -> impl IntoElement {
             Page::Settings | Page::Automations | Page::Memory | Page::System
         )
     };
-    ui::icon_nav_btn(
-        Glyph::Settings,
-        "Settings: change how the daemon runs",
-        size,
-        active,
-        move || store.automation_news() > 0,
-        move || store.leave_drawer(move || store.open_settings()),
-    )
+    // Its dot is automations' news, so while there is some a press reads
+    // it (Automations) and the button says so; else it opens Settings.
+    let news = computed(move || store.automation_news());
+    dynamic(move || {
+        let n = news.get();
+        Some(untracked(move || {
+            if n == 0 {
+                ui::icon_nav_btn(
+                    Glyph::Settings,
+                    "Settings: change how the daemon runs",
+                    size,
+                    active,
+                    || false,
+                    move || store.leave_drawer(move || store.open_settings()),
+                )
+            } else {
+                ui::icon_nav_btn(
+                    Glyph::Settings,
+                    format!(
+                        "Automations: {n} new {} to read",
+                        if n == 1 { "run" } else { "runs" }
+                    ),
+                    size,
+                    active,
+                    || true,
+                    move || store.leave_drawer(move || store.open_automations()),
+                )
+            }
+        }))
+    })
 }
 
 /// A titled group of conversations, shown only when it has any.
