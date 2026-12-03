@@ -193,33 +193,7 @@ pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View 
     view()
         .w_full()
         .gap_1()
-        .child(each(
-            computed(move || {
-                team.with(|t| {
-                    t.as_ref()
-                        .map(|t| findings(t).into_iter().enumerate().collect::<Vec<_>>())
-                        .unwrap_or_default()
-                })
-            }),
-            |(n, (_, _, words)): &(usize, (Glyph, AdaptiveColor, String))| format!("{n}:{words}"),
-            |line, _| {
-                let (_, (glyph, color, words)) = line.get_untracked();
-                view()
-                    .flex_row()
-                    .items_start()
-                    .gap_2()
-                    .pl_1()
-                    .child(ui::icon(glyph).text_color(color))
-                    .child(
-                        text(words)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(ui::fit::small()))
-                            .text_color(color),
-                    )
-            },
-        ))
-        // A question's offered answers, one press each: the answer goes to
+        // Each open question, its offered answers under it, one press each: the answer goes to
         // whoever asked, as the owner's words.
         .child(each(
             computed(move || {
@@ -228,7 +202,6 @@ pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View 
                         .map(|t| {
                             t.questions
                                 .iter()
-                                .filter(|q| !q.options.is_empty())
                                 .map(|q| {
                                     let run = t
                                         .lanes
@@ -246,6 +219,30 @@ pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View 
             |(q, _): &(teams::Question, Option<String>)| format!("{}:{}", q.peer, q.question),
             move |entry, _| {
                 let (question, run) = entry.get_untracked();
+                let options = if question.options.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", question.options.join(" / "))
+                };
+                let line = view()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .pl_1()
+                    .child(ui::icon(Glyph::Approval).text_color(colors::WARNING))
+                    .child(
+                        text(format!(
+                            "{} asks you: {}{options}",
+                            question.name, question.question
+                        ))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(ui::fit::small()))
+                        .text_color(colors::WARNING),
+                    );
+                if question.options.is_empty() {
+                    return view().w_full().child(line);
+                }
                 let mut row = view()
                     .flex_row()
                     .flex_wrap()
@@ -280,7 +277,34 @@ pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View 
                         },
                     ));
                 }
-                row
+                // Its answers right under it.
+                view().w_full().gap_1().child(line).child(row)
+            },
+        ))
+        .child(each(
+            computed(move || {
+                team.with(|t| {
+                    t.as_ref()
+                        .map(|t| findings(t).into_iter().enumerate().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                })
+            }),
+            |(n, (_, _, words)): &(usize, (Glyph, AdaptiveColor, String))| format!("{n}:{words}"),
+            |line, _| {
+                let (_, (glyph, color, words)) = line.get_untracked();
+                view()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .pl_1()
+                    .child(ui::icon(glyph).text_color(color))
+                    .child(
+                        text(words)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(ui::fit::small()))
+                            .text_color(color),
+                    )
             },
         ))
 }
@@ -412,20 +436,6 @@ fn findings(team: &TeamView) -> Vec<(Glyph, AdaptiveColor, String)> {
             Glyph::Approval,
             colors::WARNING,
             format!("{} waits for your approval", lane.name),
-        ));
-    }
-    // Asked through the coordination tool (typed), open until the owner
-    // writes to the team.
-    for question in &team.questions {
-        let options = if question.options.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", question.options.join(" / "))
-        };
-        lines.push((
-            Glyph::Approval,
-            colors::WARNING,
-            format!("{} asks you: {}{options}", question.name, question.question),
         ));
     }
     for overlap in &team.overlaps {
