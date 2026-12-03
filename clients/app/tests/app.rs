@@ -3392,3 +3392,32 @@ fn conversation_shells_show_under_terminals() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A phone keeps the details drawer built while it is out of sight, and on
+/// a phone a chat's details open on its Terminal: opening a chat must not
+/// start its shell until the owner opens the details.
+#[test]
+fn a_chat_on_a_phone_starts_no_shell_unseen() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start_at(390.0, 844.0);
+    feed([
+        Update::Connected,
+        frame(NO_MODEL_WELCOME),
+        frame(MODEL_CONNECTED),
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-unseen","channel":"app","title":"Plan the synthetic trip","writable":true}]}}"#,
+        ),
+    ]);
+    settle(&mut app)?;
+    let before = sent("open_shell");
+    app.press("label:Conversations >> nth=0").ok();
+    app.wait_for("Plan the synthetic trip")?;
+    app.press("Plan the synthetic trip >> nth=0")?;
+    settle(&mut app)?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    settle(&mut app)?;
+    if sent("open_shell") != before {
+        return Err("opening a chat on a phone started its shell unseen".into());
+    }
+    Ok(())
+}

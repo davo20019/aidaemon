@@ -15,18 +15,23 @@ use crate::store::{
 };
 use crate::ui::{self, Glyph, Size, Tone, Variant, btn, colors, section_label, type_scale};
 
-pub fn inspector(store: Store) -> View {
+/// The details pane. `shown`: whether this pane is in sight. Every layout
+/// builds its pane up front (a drawer slides in and out, a side pane
+/// folds), so a tab that starts something on the daemon (the Terminal
+/// starts the conversation's shell) is built only while it is seen.
+pub fn inspector(store: Store, shown: impl Fn() -> bool + 'static) -> View {
+    let shown = computed(shown);
     view().w_full().flex_1().child(dynamic(move || {
         // A run's view, opened from its row, takes the pane until closed.
         let run = store.open_run_id();
         Some(untracked(move || match run {
             Some(id) => super::run_view::run_view(store, id),
-            None => tabs(store),
+            None => tabs(store, shown),
         }))
     }))
 }
 
-fn tabs(store: Store) -> View {
+fn tabs(store: Store, shown: Memo<bool>) -> View {
     let coding = computed(move || store.coding_on_screen());
     let agents = computed(move || store.has_participants());
     // A medium window's drawer (narrower than the page's side pane): a
@@ -89,6 +94,11 @@ fn tabs(store: Store) -> View {
             } else {
                 tabs.first().map_or(STEPS_TAB, |(i, _)| *i)
             };
+            // Out of sight the Terminal is not built: building it opens
+            // the conversation's shell.
+            if tab == TERMINAL_TAB && !shown.get() {
+                return Some(untracked(view));
+            }
             Some(untracked(move || match tab {
                 CHANGES_TAB => super::code::code(store),
                 FILES_TAB => super::files::files(store),

@@ -181,7 +181,7 @@ pub fn shell(store: Store) -> View {
                         move || store.details_open(),
                         move || store.close_panes(),
                         move || store.drawer_gone(),
-                        inspector(store),
+                        inspector(store, move || store.details_open()),
                     ))
             },
         ))
@@ -200,7 +200,9 @@ pub fn shell(store: Store) -> View {
                         store.close_panes();
                     },
                     move || store.drawer_gone(),
-                    inspector(store),
+                    inspector(store, move || {
+                        store.open_run_id().is_some() || store.details_drawer()
+                    }),
                 )
             },
         ))
@@ -249,7 +251,7 @@ pub fn shell(store: Store) -> View {
                             // Room for a terminal, a wide run thread, or the agent's browser.
                             1100.0,
                             move || store.details_open() && wide.get(),
-                            inspector(store),
+                            inspector(store, move || store.details_open() && wide.get()),
                         )),
                 )
             }))
