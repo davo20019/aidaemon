@@ -31,6 +31,9 @@ pub(super) struct TeamBookkeeping {
     /// Members writing the same files, as the daemon saw it.
     #[serde(default)]
     pub(super) overlaps: Vec<aidaemon_coding_agents::peer::PeerOverlap>,
+    /// What each member wrote, by exchange.
+    #[serde(default)]
+    pub(super) writes: Vec<aidaemon_coding_agents::peer::PeerWrites>,
 }
 
 /// One change for the writer.
@@ -220,6 +223,7 @@ impl TeamWatch {
                 next_seq: snapshot.next_seq,
                 owner_seen: snapshot.owner_seen.unwrap_or(0),
                 overlaps: snapshot.overlaps.clone(),
+                writes: snapshot.writes.clone(),
             })
             .unwrap_or_default(),
             members: snapshot
@@ -267,10 +271,13 @@ impl TeamWatch {
     }
 }
 
-/// Member `peer_id`'s run `run_id` ended: post to the board each file it
-/// wrote that another member of the same exchange wrote too (paths
-/// compared under each member's own folder, so members working in copies
-/// of their own compare alike). The daemon's post, once per pair.
+/// Member `peer_id`'s run `run_id` ended: keep on the tree the files it
+/// wrote (each relative to the top of its repository, a copy of its own
+/// having its own top, else to its member's folder; resolved first, as the
+/// same folder can be written two ways: macOS's `/tmp` is `/private/tmp`),
+/// and post to the board each file another member of the same exchange
+/// wrote too. The tree keeps what each member wrote, as a run's own record
+/// goes once it ends; each overlap is kept once.
 pub(super) fn note_overlaps(
     runs: &crate::run_state::RunStates,
     tree: &PeerTree,
@@ -284,123 +291,47 @@ pub(super) fn note_overlaps(
         return;
     };
     let exchange = mine.team.as_ref().and_then(|t| t.lead_run.clone());
-    // Each path relative to the top of its repository (a worktree's own
-    // top for a member working in a copy), else to its member's folder;
-    // resolved first, as the same folder can be written two ways (macOS's
-    // `/tmp` is `/private/tmp`).
     let resolve = |path: &str| -> std::path::PathBuf {
         std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
     };
-    let repository_top = |path: &std::path::Path| -> Option<std::path::PathBuf> {
-        path.ancestors()
-            .skip(1)
-            .find(|dir| dir.join(".git").exists())
-            .map(std::path::Path::to_path_buf)
-    };
-    let relative = |paths: &[String], dir: Option<&str>| -> Vec<String> {
-        let dir = dir.map(resolve);
-        paths
-            .iter()
-            .map(|path| {
-                let resolved = resolve(path);
-                repository_top(&resolved)
-                    .or_else(|| dir.clone())
-                    .and_then(|top| {
-                        resolved
-                            .strip_prefix(&top)
-                            .ok()
-                            .map(|p| p.to_string_lossy().into_owned())
-                    })
-                    .unwrap_or_else(|| path.clone())
-            })
-            .collect()
-    };
-    let my_files = relative(&mine.wrote, me.working_dir.as_deref());
-    let my_files: Vec<String> = {
-        let mut all = my_files;
-        for run in runs.for_chat(&mine.chat).into_iter().filter(|run| {
-            run.id != mine.id
-                && run.team.as_ref().is_some_and(|t| {
-                    t.tree == tree.id() && t.peer == peer_id && t.lead_run == exchange
+    let folder = me.working_dir.as_deref().map(resolve);
+    let files: Vec<String> = mine
+        .wrote
+        .iter()
+        .map(|path| {
+            let resolved = resolve(path);
+            resolved
+                .ancestors()
+                .skip(1)
+                .find(|dir| dir.join(".git").exists())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| folder.clone())
+                .and_then(|top| {
+                    resolved
+                        .strip_prefix(&top)
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned())
                 })
-        }) {
-            for file in relative(&run.wrote, me.working_dir.as_deref()) {
-                if !all.contains(&file) {
-                    all.push(file);
-                }
-            }
-        }
-        all
-    };
-    if my_files.is_empty() {
-        return;
-    }
-    // A member by the name its agent goes by ("Codex") and its id on the
-    // board, which the agents use.
-    let name = |peer: &PeerRecord, run: &crate::run_state::RunState| {
-        format!(
-            "{} ({})",
-            run.agent.clone().unwrap_or_else(|| peer.agent.clone()),
-            aidaemon_coding_agents::peer::shown_peer_id(&peer.peer_id)
-        )
-    };
-    // Every run of the exchange, a member's earlier ones too (one resumed
-    // to re-check what it wrote).
-    let exchange_runs: Vec<crate::run_state::RunState> = runs
-        .for_chat(&mine.chat)
-        .into_iter()
-        .filter(|run| {
-            run.team
-                .as_ref()
-                .is_some_and(|t| t.tree == tree.id() && t.lead_run == exchange)
+                .unwrap_or_else(|| path.clone())
         })
         .collect();
-    for other in tree.peers() {
-        if other.peer_id == peer_id {
-            continue;
-        }
-        let wrote: Vec<String> = exchange_runs
-            .iter()
-            .filter(|run| run.team.as_ref().is_some_and(|t| t.peer == other.peer_id))
-            .flat_map(|run| run.wrote.iter().cloned())
-            .collect();
-        let Some(theirs) = exchange_runs
-            .iter()
-            .filter(|run| run.team.as_ref().is_some_and(|t| t.peer == other.peer_id))
-            .max_by_key(|run| run.started_at)
-        else {
-            continue;
+    let name = |peer: &str| -> String {
+        let agent = if peer == peer_id {
+            mine.agent.clone().unwrap_or_else(|| me.agent.clone())
+        } else {
+            tree.peer(peer).map(|p| p.agent).unwrap_or_default()
         };
-        let their_files = relative(&wrote, other.working_dir.as_deref());
-        let both: Vec<&String> = my_files
-            .iter()
-            .filter(|file| their_files.contains(file))
-            .collect();
-        if both.is_empty() {
-            continue;
-        }
-        let files = both
-            .iter()
-            .map(|f| f.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        // The typed record the owner's apps show; the post is the agents'
-        // copy, in words they read.
-        let mut peers = vec![me.peer_id.clone(), other.peer_id.clone()];
-        peers.sort();
-        let fresh = tree.note_overlap(aidaemon_coding_agents::peer::PeerOverlap {
-            files: both.iter().map(|f| (*f).clone()).collect(),
-            peers,
-            lead_run: exchange.clone(),
-        });
-        if !fresh {
-            continue;
-        }
+        format!(
+            "{agent} ({})",
+            aidaemon_coding_agents::peer::shown_peer_id(peer)
+        )
+    };
+    for overlap in tree.note_writes(peer_id, exchange, &files) {
+        let names: Vec<String> = overlap.peers.iter().map(|p| name(p)).collect();
         let body = format!(
-            "{files} written by both {} and {}. Before building on it, each should read the \
-             other's change.",
-            name(&me, &mine),
-            name(&other, &theirs)
+            "{} written by both {}. Before building on it, each should read the other's change.",
+            overlap.files.join(", "),
+            names.join(" and ")
         );
         if let Err(why) = tree.post_system_message(None, OVERLAP_TOPIC, body) {
             warn!(%why, "Could not post an overlap to a team's board");
@@ -516,5 +447,6 @@ pub(super) fn snapshot_from_record(
         next_seq: bookkeeping.next_seq,
         owner_seen: Some(bookkeeping.owner_seen),
         overlaps: bookkeeping.overlaps,
+        writes: bookkeeping.writes,
     })
 }

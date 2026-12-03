@@ -247,6 +247,17 @@ pub struct PeerOverlap {
     pub lead_run: Option<String>,
 }
 
+/// The files one member wrote in one exchange, as its runs ended
+/// ([`PeerTree::note_writes`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerWrites {
+    pub peer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_run: Option<String>,
+    /// Each relative to the top of its writer's own copy.
+    pub files: Vec<String>,
+}
+
 /// While alive, its member reads as waiting on what it was made for
 /// ([`PeerTree::mark_waiting`]).
 pub struct WaitingMark {
@@ -382,6 +393,8 @@ struct TreeInner {
     owner_seen: u64,
     /// Members writing the same files, as the daemon saw it.
     overlaps: Vec<PeerOverlap>,
+    /// What each member wrote, by exchange ([`PeerTree::note_writes`]).
+    writes: Vec<PeerWrites>,
 }
 
 /// A tree's state as kept across a host restart, for a later run of its
@@ -401,6 +414,9 @@ pub struct PeerTreeSnapshot {
     /// Members writing the same files ([`PeerTree::note_overlap`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<PeerOverlap>,
+    /// What each member wrote, by exchange ([`PeerTree::note_writes`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<PeerWrites>,
 }
 
 /// Shared coordination state for one top-level CLI request and all peer CLIs it
@@ -461,6 +477,7 @@ impl PeerTree {
                 ended_at: HashMap::new(),
                 owner_seen: 0,
                 overlaps: Vec::new(),
+                writes: Vec::new(),
             }),
         })
     }
@@ -525,6 +542,7 @@ impl PeerTree {
             next_seq: inner.next_seq,
             owner_seen: Some(inner.owner_seen),
             overlaps: inner.overlaps.clone(),
+            writes: inner.writes.clone(),
         }
     }
 
@@ -540,6 +558,7 @@ impl PeerTree {
             next_seq: inner.next_seq,
             owner_seen: Some(inner.owner_seen),
             overlaps: inner.overlaps.clone(),
+            writes: inner.writes.clone(),
         }
     }
 
@@ -600,6 +619,7 @@ impl PeerTree {
                 ended_at: HashMap::new(),
                 owner_seen,
                 overlaps: snapshot.overlaps,
+                writes: snapshot.writes,
             }),
         }))
     }
@@ -1091,6 +1111,71 @@ impl PeerTree {
         drop(inner);
         self.members_changed(&root.into_iter().collect::<Vec<_>>());
         true
+    }
+
+    /// Member `peer` wrote `files` in exchange `lead_run` (each relative to
+    /// the top of its own copy), as one of its runs ended: kept with what
+    /// it wrote before there, and compared with what every other member of
+    /// the exchange wrote. Each new overlap is kept ([`Self::note_overlap`])
+    /// and returned, with the other member.
+    pub fn note_writes(
+        &self,
+        peer: &str,
+        lead_run: Option<String>,
+        files: &[String],
+    ) -> Vec<PeerOverlap> {
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let others: Vec<PeerWrites> = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match inner
+                .writes
+                .iter_mut()
+                .find(|w| w.peer == peer && w.lead_run == lead_run)
+            {
+                Some(mine) => {
+                    for file in files {
+                        if !mine.files.contains(file) {
+                            mine.files.push(file.clone());
+                        }
+                    }
+                }
+                None => inner.writes.push(PeerWrites {
+                    peer: peer.to_string(),
+                    lead_run: lead_run.clone(),
+                    files: files.to_vec(),
+                }),
+            }
+            inner
+                .writes
+                .iter()
+                .filter(|w| w.peer != peer && w.lead_run == lead_run)
+                .cloned()
+                .collect()
+        };
+        let mut found = Vec::new();
+        for other in others {
+            let both: Vec<String> = files
+                .iter()
+                .filter(|file| other.files.contains(file))
+                .cloned()
+                .collect();
+            if both.is_empty() {
+                continue;
+            }
+            let mut peers = vec![peer.to_string(), other.peer.clone()];
+            peers.sort();
+            let overlap = PeerOverlap {
+                files: both,
+                peers,
+                lead_run: lead_run.clone(),
+            };
+            if self.note_overlap(overlap.clone()) {
+                found.push(overlap);
+            }
+        }
+        found
     }
 
     /// The overlaps the daemon saw, in order.

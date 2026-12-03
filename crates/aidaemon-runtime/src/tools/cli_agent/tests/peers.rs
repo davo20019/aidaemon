@@ -1507,6 +1507,8 @@ async fn members_writing_the_same_file_are_told_on_the_board() {
         runs.set_team(run, tree.id(), member, Some("run-lead"));
         runs.wrote(run, file);
     }
+    // Each run ends in turn; the second sees the first's files.
+    super::super::team::note_overlaps(&runs, &tree, "peer-root", "run-lead");
     super::super::team::note_overlaps(&runs, &tree, &peer, "run-peer");
     let board = tree.read_messages("peer-root", 0, false);
     assert_eq!(board.len(), 1, "{board:?}");
@@ -1581,6 +1583,9 @@ async fn an_overlap_is_seen_through_a_linked_folder() {
         runs.set_team(run, tree.id(), member, Some("run-lead"));
         runs.wrote(run, &file);
     }
+    // The peer's run ends and its record goes before the lead's ends.
+    super::super::team::note_overlaps(&runs, &tree, &peer, "run-peer");
+    runs.forget("run-peer");
     super::super::team::note_overlaps(&runs, &tree, "peer-root", "run-lead");
     let overlaps = tree.overlaps();
     assert_eq!(overlaps.len(), 1, "{overlaps:?}");
@@ -1615,6 +1620,8 @@ async fn an_overlap_is_seen_from_each_repositorys_top() {
         runs.set_team(run, tree.id(), member, Some("run-lead"));
         runs.wrote(run, &dir.join("src/tokens.py").to_string_lossy());
     }
+    super::super::team::note_overlaps(&runs, &tree, &peer, "run-peer");
+    runs.forget("run-peer");
     super::super::team::note_overlaps(&runs, &tree, "peer-root", "run-lead");
     let overlaps = tree.overlaps();
     assert_eq!(overlaps.len(), 1, "{overlaps:?}");
