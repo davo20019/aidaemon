@@ -889,34 +889,45 @@ pub(super) fn moment_row(
                                 .text_color(colors::FAINT),
                         );
                     }
-                    let row = row
-                        .child(party(store, &name, agent.as_deref()))
-                        .child(
-                            text(task)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .number_of_lines(if stacked { 2 } else { 1 })
-                                .text_size(px(ui::fit::small()))
-                                .text_color(colors::TEXT),
-                        )
+                    let time = text(at)
+                        .min_w(px(52.0))
+                        .text_right()
+                        .number_of_lines(1)
+                        .tabular_nums()
+                        .text_size(px(type_scale::XS))
+                        .text_color(colors::FAINT);
+                    let standing_view = view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .min_w(px(0.0))
                         .child(ui::icon(glyph).text_color(color))
                         .child(
                             text(standing)
                                 .flex_shrink(1.0)
-                                .max_w(px(if stacked { 120.0 } else { 260.0 }))
+                                .min_w(px(0.0))
                                 .number_of_lines(1)
                                 .text_size(px(type_scale::XS))
                                 .text_color(color),
-                        )
-                        .child(
-                            text(at)
-                                .min_w(px(52.0))
-                                .text_right()
-                                .number_of_lines(1)
-                                .tabular_nums()
-                                .text_size(px(type_scale::XS))
-                                .text_color(colors::FAINT),
                         );
+                    let row = row.child(party(store, &name, agent.as_deref())).child(
+                        text(task)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .number_of_lines(1)
+                            .text_size(px(ui::fit::small()))
+                            .text_color(colors::TEXT),
+                    );
+                    // A narrow pane: how it stands on a line of its own, under
+                    // its task; else beside it.
+                    let row = if stacked {
+                        view()
+                            .w_full()
+                            .child(row.child(time))
+                            .child(standing_view.pl(px(28.0)))
+                    } else {
+                        row.child(standing_view.max_w(px(260.0))).child(time)
+                    };
                     // Its run opens on a press.
                     button()
                         .w_full()
