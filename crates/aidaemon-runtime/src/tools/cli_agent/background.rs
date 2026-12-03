@@ -641,7 +641,7 @@ impl Draining {
 
 /// Wait for every one of `runs` to end, at most `limit`; returns the ones
 /// that have not.
-async fn wait_for_ends<'a>(runs: &'a [Draining], limit: Duration) -> Vec<&'a Draining> {
+async fn wait_for_ends(runs: &[Draining], limit: Duration) -> Vec<&Draining> {
     let all = futures::future::join_all(runs.iter().map(Draining::ended));
     let _ = tokio::time::timeout(limit, all).await;
     runs.iter()

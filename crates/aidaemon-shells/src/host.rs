@@ -1032,11 +1032,7 @@ impl ToHostMessage {
 /// What the host sends, into the daemon's mirror, until the connection goes.
 fn read_host(mut reader: BufReader<UnixStream>, weak_link: Weak<Link>, weak_inner: Weak<Inner>) {
     let mut replaced = false;
-    loop {
-        let message = match read_message(&mut reader) {
-            Ok(Some(message)) => message,
-            _ => break,
-        };
+    while let Ok(Some(message)) = read_message(&mut reader) {
         let (Some(link), Some(inner)) = (weak_link.upgrade(), weak_inner.upgrade()) else {
             return;
         };
