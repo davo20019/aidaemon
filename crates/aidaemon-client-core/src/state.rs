@@ -1497,6 +1497,7 @@ mod tests {
             }],
             posts: 1,
             overlaps: Vec::new(),
+            questions: Vec::new(),
         };
         let post = |seq: u64| BoardPost {
             tree: "tree-1".into(),

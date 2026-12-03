@@ -10270,6 +10270,49 @@
       ],
       "type": "object"
     },
+    "TeamQuestion": {
+      "description": "A question a member asked the owner (protocol 1.73).",
+      "properties": {
+        "answered": {
+          "description": "The owner wrote to the team since.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "The member that asked ([`TeamMember::peer`]).",
+          "type": "string"
+        },
+        "lead_run": {
+          "description": "The lead's run it was asked during.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "description": "The answers it offered, when it offered some.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "The question, as the member asked it (agent-written: show as text).",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Its post on the board ([`BoardPost::seq`]).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "from",
+        "question"
+      ],
+      "type": "object"
+    },
     "TeamSummary": {
       "description": "A team of coding agents (protocol 1.73): a conversation's lead agent and\nevery agent it, or one of its agents, delegated to, coordinating through\na shared board. One team per conversation and lead agent carries on from\nexchange to exchange.",
       "properties": {
@@ -10297,6 +10340,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "questions": {
+          "description": "Questions members asked the owner (protocol 1.73): a decision only\nthe owner can make, open until the owner writes to the team again.",
+          "items": {
+            "$ref": "#/$defs/TeamQuestion"
+          },
+          "type": "array"
         },
         "session_id": {
           "type": "string"

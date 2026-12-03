@@ -715,6 +715,18 @@ pub(crate) fn team_summary(
                 lead_run: o.lead_run.clone(),
             })
             .collect(),
+        questions: team
+            .questions
+            .iter()
+            .map(|q| aidaemon_client_protocol::TeamQuestion {
+                seq: q.seq,
+                from: q.from.clone(),
+                question: q.question.clone(),
+                options: q.options.clone(),
+                lead_run: q.lead_run.clone(),
+                answered: q.answered,
+            })
+            .collect(),
     }
 }
 

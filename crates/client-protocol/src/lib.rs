@@ -3761,6 +3761,30 @@ pub struct TeamSummary {
     /// Members writing the same files, as the daemon saw it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<TeamOverlap>,
+    /// Questions members asked the owner (protocol 1.73): a decision only
+    /// the owner can make, open until the owner writes to the team again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<TeamQuestion>,
+}
+
+/// A question a member asked the owner (protocol 1.73).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TeamQuestion {
+    /// Its post on the board ([`BoardPost::seq`]).
+    pub seq: u64,
+    /// The member that asked ([`TeamMember::peer`]).
+    pub from: String,
+    /// The question, as the member asked it (agent-written: show as text).
+    pub question: String,
+    /// The answers it offered, when it offered some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// The lead's run it was asked during.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_run: Option<String>,
+    /// The owner wrote to the team since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
 }
 
 /// One member of a [`TeamSummary`].

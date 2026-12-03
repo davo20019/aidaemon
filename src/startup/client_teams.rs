@@ -32,6 +32,8 @@ pub(crate) async fn board(
         struct Kept {
             #[serde(default)]
             overlaps: Vec<aidaemon_coding_agents::peer::PeerOverlap>,
+            #[serde(default)]
+            questions: Vec<aidaemon_coding_agents::peer::OwnerQuestion>,
         }
         let kept: Kept = serde_json::from_str(data).unwrap_or_default();
         let members: Vec<(String,)> =
@@ -60,6 +62,18 @@ pub(crate) async fn board(
                     files: o.files,
                     peers: o.peers,
                     lead_run: o.lead_run,
+                })
+                .collect(),
+            questions: kept
+                .questions
+                .into_iter()
+                .map(|q| aidaemon_client_protocol::TeamQuestion {
+                    seq: q.seq,
+                    from: q.from,
+                    question: q.question,
+                    options: q.options,
+                    lead_run: q.lead_run,
+                    answered: q.answered,
                 })
                 .collect(),
         });

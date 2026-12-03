@@ -1618,13 +1618,24 @@ impl RunHandles {
         {
             warn!(%error, "Could not note which thread a coding agent's run continues");
         }
-        let events = crate::tools::cli_agent_events::AgentEventRecorder::new(
+        let mut events = crate::tools::cli_agent_events::AgentEventRecorder::new(
             prep.coding_agent.clone(),
             self.state.clone(),
             invocation_id,
             self.runs.clone(),
             cli_run_id(task_id),
         );
+        // A team member's write is compared with the other members' as it
+        // happens, not only when its run ends.
+        if let Some(binding) = call.peer_binding.as_ref() {
+            let tree = binding.tree.clone();
+            let peer = binding.peer_id.clone();
+            let runs = self.runs.clone();
+            let run = cli_run_id(task_id);
+            events = events.on_write(Arc::new(move |path: &str| {
+                super::team::note_files(&runs, &tree, &peer, &run, &[path.to_string()]);
+            }));
+        }
 
         let mut command_args = prep.args.clone();
         if prep.prompt_placement == aidaemon_coding_agents::PromptPlacement::LastArgument {

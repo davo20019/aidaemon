@@ -241,6 +241,7 @@ fn team() -> TeamSummary {
         ],
         posts: 1,
         overlaps: Vec::new(),
+        questions: Vec::new(),
     }
 }
 

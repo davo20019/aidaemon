@@ -279,6 +279,7 @@ fn coordination_words(name: &str) -> Option<&'static str> {
         "post_board" => "Posting to the agents' board",
         "read_board" => "Reading the agents' board",
         "send_file" => "Sending you a file",
+        "ask_owner" => "Asking you a question",
         _ => return None,
     })
 }

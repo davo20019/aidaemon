@@ -34,6 +34,9 @@ pub(super) struct TeamBookkeeping {
     /// What each member wrote, by exchange.
     #[serde(default)]
     pub(super) writes: Vec<aidaemon_coding_agents::peer::PeerWrites>,
+    /// Questions members asked the owner.
+    #[serde(default)]
+    pub(super) questions: Vec<aidaemon_coding_agents::peer::OwnerQuestion>,
 }
 
 /// One change for the writer.
@@ -224,6 +227,7 @@ impl TeamWatch {
                 owner_seen: snapshot.owner_seen.unwrap_or(0),
                 overlaps: snapshot.overlaps.clone(),
                 writes: snapshot.writes.clone(),
+                questions: snapshot.questions.clone(),
             })
             .unwrap_or_default(),
             members: snapshot
@@ -284,6 +288,22 @@ pub(super) fn note_overlaps(
     peer_id: &str,
     run_id: &str,
 ) {
+    let Some(mine) = runs.get(run_id) else {
+        return;
+    };
+    note_files(runs, tree, peer_id, run_id, &mine.wrote);
+}
+
+/// Member `peer_id`'s run `run_id` wrote `paths`: keep them on the tree
+/// and post each new overlap ([`note_overlaps`]), as the write happens or
+/// as the run ends.
+pub(super) fn note_files(
+    runs: &crate::run_state::RunStates,
+    tree: &PeerTree,
+    peer_id: &str,
+    run_id: &str,
+    paths: &[String],
+) {
     let Some(me) = tree.peer(peer_id) else {
         return;
     };
@@ -295,8 +315,7 @@ pub(super) fn note_overlaps(
         std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
     };
     let folder = me.working_dir.as_deref().map(resolve);
-    let files: Vec<String> = mine
-        .wrote
+    let files: Vec<String> = paths
         .iter()
         .map(|path| {
             let resolved = resolve(path);
@@ -386,6 +405,18 @@ fn team_change(session_id: &str, lead_agent: &str, snapshot: &PeerTreeSnapshot) 
                 lead_run: o.lead_run.clone(),
             })
             .collect(),
+        questions: snapshot
+            .questions
+            .iter()
+            .map(|q| aidaemon_channels::turns::TeamQuestion {
+                seq: q.seq,
+                from: q.from.clone(),
+                question: q.question.clone(),
+                options: q.options.clone(),
+                lead_run: q.lead_run.clone(),
+                answered: q.answered,
+            })
+            .collect(),
     }
 }
 
@@ -448,5 +479,6 @@ pub(super) fn snapshot_from_record(
         owner_seen: Some(bookkeeping.owner_seen),
         overlaps: bookkeeping.overlaps,
         writes: bookkeeping.writes,
+        questions: bookkeeping.questions,
     })
 }

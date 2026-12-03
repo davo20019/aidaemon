@@ -111,6 +111,9 @@ pub struct TeamView {
     /// Members of this exchange writing the same files, as the daemon saw
     /// it, with their names.
     pub overlaps: Vec<Overlap>,
+    /// Questions members asked the owner that the owner has not answered
+    /// yet, oldest first.
+    pub questions: Vec<Question>,
     /// Tokens the members used, when any counted them.
     pub tokens: Option<u64>,
     /// The members whose run ended without counting its tokens (their
@@ -153,6 +156,17 @@ pub struct Overlap {
     pub files: Vec<String>,
     /// The members that wrote them, by name.
     pub names: Vec<String>,
+}
+
+/// A question a member asked the owner ([`TeamView::questions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// Who asked, by name.
+    pub name: String,
+    /// The question, as the member asked it (agent-written).
+    pub question: String,
+    /// The answers it offered.
+    pub options: Vec<String>,
 }
 
 /// A build or test as a person reads the command: "cargo test",
@@ -572,6 +586,19 @@ pub fn team_view(
                 .collect()
         })
         .unwrap_or_default();
+    let questions = team
+        .map(|team| {
+            team.questions
+                .iter()
+                .filter(|q| !q.answered && q.lead_run.as_deref() == Some(lead_run))
+                .map(|q| Question {
+                    name: name_of(&q.from),
+                    question: q.question.clone(),
+                    options: q.options.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     // Every run of the exchange counts, a member's earlier ones too.
     let counted: Vec<u64> = in_exchange.iter().filter_map(|run| run.tokens).collect();
     let tokens = (!counted.is_empty()).then(|| counted.iter().sum());
@@ -659,6 +686,7 @@ pub fn team_view(
         posts_in_all: team.map(|team| team.posts).unwrap_or(0),
         verdict,
         overlaps,
+        questions,
         tokens,
         uncounted,
         moments,
@@ -865,6 +893,7 @@ mod tests {
             ],
             posts: 3,
             overlaps: Vec::new(),
+            questions: Vec::new(),
         };
         let runs = vec![
             // An earlier exchange's run: not in this one.
@@ -948,6 +977,7 @@ mod tests {
             ],
             posts: 3,
             overlaps: Vec::new(),
+            questions: Vec::new(),
         };
         let runs = vec![
             run("lead-1", TEAM_LEAD, RunPhase::Succeeded, "lead-1"),
@@ -993,6 +1023,7 @@ mod tests {
             ],
             posts: 0,
             overlaps: Vec::new(),
+            questions: Vec::new(),
         };
         let mut again = run("r1-again", "peer-1", RunPhase::Running, "lead");
         again.started_at_ms = 5;
@@ -1057,6 +1088,14 @@ mod tests {
                 peers: vec![TEAM_LEAD.into(), "peer-1".into()],
                 lead_run: Some("lead".into()),
             }],
+            questions: vec![aidaemon_client_protocol::TeamQuestion {
+                seq: 2,
+                from: "peer-1".into(),
+                question: "Keep the old API?".into(),
+                options: vec!["Yes".into(), "No".into()],
+                lead_run: Some("lead".into()),
+                answered: false,
+            }],
         };
         let mut lead = run("lead", TEAM_LEAD, RunPhase::Running, "lead");
         lead.wrote = vec!["/w/a.py".into()];
@@ -1114,6 +1153,14 @@ mod tests {
             vec![Overlap {
                 files: vec!["a.py".into()],
                 names: vec!["Lead Agent".into(), "Helper".into()],
+            }]
+        );
+        assert_eq!(
+            v.questions,
+            vec![Question {
+                name: "Helper".into(),
+                question: "Keep the old API?".into(),
+                options: vec!["Yes".into(), "No".into()],
             }]
         );
 

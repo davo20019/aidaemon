@@ -950,6 +950,18 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     app.wait_for("text:Claude Code + 2 agents · 2 working")?;
     app.wait_for("text:1 needs you · 2 posts")?;
     app.wait_for("text:Gemini waits for your approval")?;
+    // A member asks the owner a question (typed, through its coordination
+    // tool): it stays in sight with its options until the owner answers.
+    let asked = team("running", "running", "running").replacen(
+        r#""members":"#,
+        r#""questions":[{"seq":3,"from":"peer-1","question":"Keep the old parse API?","options":["Keep it","Drop it"],"lead_run":"cli-agent-lead"}],"members":"#,
+        1,
+    );
+    feed([frame(&format!(
+        r#"{{"type":"event","seq":11,"at_ms":5,"session_id":"app:synthetic-team","event":{{"type":"team_updated","team":{asked}}}}}"#
+    ))]);
+    app.wait_for("text:Codex asks you: Keep the old parse API? (Keep it / Drop it)")?;
+    app.wait_for("text:Claude Code + 2 agents · a question for you")?;
     // Stop all stops every agent still running.
     let before = sent("cancel_task");
     app.press("Stop all")?;

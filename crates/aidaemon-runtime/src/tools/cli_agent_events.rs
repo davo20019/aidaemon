@@ -50,6 +50,9 @@ impl RecordedRun {
     }
 }
 
+/// Told each file an agent writes, as it writes it.
+pub(crate) type OnWrite = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub(super) struct AgentEventRecorder {
     agent: Arc<dyn CodingAgent>,
     store: Arc<dyn CliAgentStore>,
@@ -69,6 +72,9 @@ pub(super) struct AgentEventRecorder {
     ran: Vec<RecordedRun>,
     /// What it ended its run with ([`AgentEvent::Reported`]).
     reported: Option<(String, Option<aidaemon_coding_agents::Report>)>,
+    /// Told of each file it writes with an edit step, as it writes it
+    /// ([`Self::on_write`]).
+    on_write: Option<OnWrite>,
 }
 
 impl AgentEventRecorder {
@@ -90,7 +96,16 @@ impl AgentEventRecorder {
             structured: false,
             ran: Vec::new(),
             reported: None,
+            on_write: None,
         }
+    }
+
+    /// Tell `on_write` of each file the agent writes with an edit step, as
+    /// it writes it (a team member's write, compared with the others'
+    /// at once).
+    pub(super) fn on_write(mut self, on_write: OnWrite) -> Self {
+        self.on_write = Some(on_write);
+        self
     }
 
     /// `judge`, keeping each decision it makes as one of this run's events.
@@ -164,6 +179,9 @@ impl AgentEventRecorder {
                     aidaemon_coding_agents::StepTool::Edit { path: Some(path) } => {
                         self.runs.edited(&self.run_id, path);
                         self.runs.wrote(&self.run_id, path);
+                        if let Some(on_write) = &self.on_write {
+                            on_write(path);
+                        }
                     }
                     aidaemon_coding_agents::StepTool::Run {
                         program,

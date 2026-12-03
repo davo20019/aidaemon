@@ -222,6 +222,11 @@ fn heading_parts(team: &TeamView) -> Vec<String> {
         1 => format!("{lead} + 1 agent"),
         n => format!("{lead} + {n} agents"),
     }];
+    match team.questions.len() {
+        0 => {}
+        1 => parts.push("a question for you".to_string()),
+        n => parts.push(format!("{n} questions for you")),
+    }
     let needs = team.count(LaneState::NeedsYou);
     let failed = team.count(LaneState::Failed);
     if team.live() > 0 {
@@ -328,6 +333,20 @@ fn findings(team: &TeamView) -> Vec<(Glyph, AdaptiveColor, String)> {
             Glyph::Approval,
             colors::WARNING,
             format!("{} waits for your approval", lane.name),
+        ));
+    }
+    // Asked through the coordination tool (typed), open until the owner
+    // writes to the team.
+    for question in &team.questions {
+        let options = if question.options.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", question.options.join(" / "))
+        };
+        lines.push((
+            Glyph::Approval,
+            colors::WARNING,
+            format!("{} asks you: {}{options}", question.name, question.question),
         ));
     }
     for overlap in &team.overlaps {
@@ -500,7 +519,23 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                         .gap_2()
                         .child(dynamic(move || {
                             let (glyph, color) = mark.get();
-                            Some(untracked(move || ui::icon(glyph).text_color(color)))
+                            let working =
+                                untracked(|| lane.with(|lane| lane.state == LaneState::Working));
+                            Some(untracked(move || {
+                                let mark = view().child(ui::icon(glyph).text_color(color));
+                                // A working lane breathes; still when motion is
+                                // reduced, and in a terminal.
+                                if working
+                                    && !reduce_motion()
+                                    && idiom() != nsh_core::platform::Idiom::Terminal
+                                {
+                                    mark.animation(
+                                        KeyframeAnimation::new(Keyframes::Pulse).duration(1600.0),
+                                    )
+                                } else {
+                                    mark
+                                }
+                            }))
                         }))
                         .child(
                             text(move || name.get())

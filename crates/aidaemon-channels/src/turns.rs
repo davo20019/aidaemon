@@ -443,6 +443,24 @@ pub struct TeamChange {
     pub posts: u64,
     /// Members writing the same files, as the daemon saw it.
     pub overlaps: Vec<TeamOverlap>,
+    /// Questions members asked the owner.
+    pub questions: Vec<TeamQuestion>,
+}
+
+/// A question a member asked the owner ([`TeamChange`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamQuestion {
+    /// Its post on the board.
+    pub seq: u64,
+    /// The member that asked, by id.
+    pub from: String,
+    pub question: String,
+    /// The answers it offered.
+    pub options: Vec<String>,
+    /// The lead's run it was asked during.
+    pub lead_run: Option<String>,
+    /// The owner wrote to the team since.
+    pub answered: bool,
 }
 
 /// Members of one exchange writing the same files ([`TeamChange`]).
