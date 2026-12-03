@@ -69,7 +69,14 @@ pub struct GatewayObserver {
     pub(crate) files: Option<Arc<crate::files::FileStore>>,
     /// Names the provider of the model that wrote a reply.
     pub(crate) host: Arc<dyn crate::ClientHost>,
+    /// Each team of coding agents as it last changed this boot, by tree:
+    /// what a snapshot shows of the teams.
+    pub(crate) teams: Teams,
 }
+
+/// Teams of coding agents by tree, as they last changed.
+pub(crate) type Teams =
+    Arc<Mutex<std::collections::HashMap<String, aidaemon_client_protocol::TeamSummary>>>;
 
 /// Files as clients reach them.
 pub(crate) fn shown_files(
@@ -469,12 +476,31 @@ impl TurnObserver for GatewayObserver {
                 asked: change.asked.as_ref(),
                 started_at: change.started_at,
                 ended_at: change.ended_at,
+                team: change.team.as_ref(),
             },
         );
         // Kept on every change, not only at its end: a run a restart cuts
         // off still stays in its conversation, with what it did so far.
         self.host.keep_run(&run);
         self.publisher.publish(session, Event::RunUpdated { run });
+    }
+
+    fn team_changed(&self, change: &aidaemon_channels::turns::TeamChange) {
+        let team = team_summary(change);
+        if let Ok(mut teams) = self.teams.lock() {
+            teams.insert(team.tree.clone(), team.clone());
+        }
+        self.publisher
+            .publish(Some(change.session_id.clone()), Event::TeamUpdated { team });
+    }
+
+    fn board_posted(&self, post: &aidaemon_channels::turns::BoardPostChange) {
+        self.publisher.publish(
+            Some(post.session_id.clone()),
+            Event::BoardPosted {
+                post: board_post(post),
+            },
+        );
     }
 
     fn turn_finished(&self, turn: &TurnFinish<'_>) {
@@ -544,6 +570,7 @@ pub(crate) struct RunRecord<'a> {
     pub asked: Option<&'a aidaemon_channels::turns::RunAsk>,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub team: Option<&'a aidaemon_channels::turns::RunTeam>,
 }
 
 pub(crate) fn run_summary(
@@ -565,6 +592,7 @@ pub(crate) fn run_summary(
         asked,
         started_at,
         ended_at,
+        team,
     } = record;
     use aidaemon_core::card::RunPhase as Phase;
     let phase = match view.phase {
@@ -605,6 +633,71 @@ pub(crate) fn run_summary(
             text: asked.text.clone(),
             by_owner: asked.by_owner,
         }),
+        team: team.map(|team| aidaemon_client_protocol::RunTeam {
+            tree: team.tree.clone(),
+            peer: team.peer.clone(),
+            lead_run: team.lead_run.clone(),
+        }),
+    }
+}
+
+/// A team as the owner's app reads it.
+pub(crate) fn team_summary(
+    team: &aidaemon_channels::turns::TeamChange,
+) -> aidaemon_client_protocol::TeamSummary {
+    use aidaemon_channels::turns::TeamMemberState as Seen;
+    use aidaemon_client_protocol::{TeamMember, TeamMemberState, TeamWorkspace};
+    aidaemon_client_protocol::TeamSummary {
+        tree: team.tree.clone(),
+        session_id: team.session_id.clone(),
+        lead_agent: team.lead_agent.clone(),
+        posts: team.posts,
+        members: team
+            .members
+            .iter()
+            .map(|member| TeamMember {
+                peer: member.peer.clone(),
+                parent: member.parent.clone(),
+                agent: member.agent.clone(),
+                title: member.title.clone(),
+                state: match member.state {
+                    Seen::Queued => TeamMemberState::Queued,
+                    Seen::Running => TeamMemberState::Running,
+                    Seen::Completed => TeamMemberState::Completed,
+                    Seen::Failed => TeamMemberState::Failed,
+                    Seen::Cancelled => TeamMemberState::Cancelled,
+                },
+                run: member.run.clone(),
+                // A machine format the runtime writes (`PeerWorkspaceMode`).
+                workspace: match member.workspace.as_str() {
+                    "read_only" => TeamWorkspace::ReadOnly,
+                    "worktree" => TeamWorkspace::Worktree,
+                    "subpath" => TeamWorkspace::Subpath,
+                    _ => TeamWorkspace::Unknown,
+                },
+                branch: member.branch.clone(),
+                started_at_ms: member.started_at_ms,
+                ended_at_ms: member.ended_at_ms,
+            })
+            .collect(),
+    }
+}
+
+/// A board post as the owner's app reads it.
+pub(crate) fn board_post(
+    post: &aidaemon_channels::turns::BoardPostChange,
+) -> aidaemon_client_protocol::BoardPost {
+    aidaemon_client_protocol::BoardPost {
+        tree: post.tree.clone(),
+        session_id: post.session_id.clone(),
+        seq: post.seq,
+        from: post.from.clone(),
+        to: post.to.clone(),
+        topic: post.topic.clone(),
+        body: post.body.clone(),
+        untrusted: post.untrusted,
+        at_ms: post.at_ms,
+        lead_run: post.lead_run.clone(),
     }
 }
 

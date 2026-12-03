@@ -984,15 +984,17 @@ impl RunStates {
         });
     }
 
-    /// Run `id` is member `peer` of the coding agents' team `tree`.
-    pub fn set_team(&self, id: &str, tree: &str, peer: &str) {
-        let team = aidaemon_channels::turns::RunTeam {
-            tree: tree.to_string(),
-            peer: peer.to_string(),
-        };
+    /// Run `id` is member `peer` of the coding agents' team `tree`, joined
+    /// while the lead's run `lead_run` ran. Set once: the exchange a run
+    /// joined in stays its own when the lead runs again.
+    pub fn set_team(&self, id: &str, tree: &str, peer: &str, lead_run: Option<&str>) {
         let set = match self.lock().get_mut(id) {
-            Some(entry) if entry.state.team.as_ref() != Some(&team) => {
-                entry.state.team = Some(team);
+            Some(entry) if entry.state.team.is_none() => {
+                entry.state.team = Some(aidaemon_channels::turns::RunTeam {
+                    tree: tree.to_string(),
+                    peer: peer.to_string(),
+                    lead_run: lead_run.map(str::to_string),
+                });
                 true
             }
             _ => false,
@@ -1018,8 +1020,17 @@ impl RunStates {
 
     /// Run `id` was started by the chat turn `request` (its task id).
     pub fn for_request(&self, id: &str, request: &str) {
-        if let Some(entry) = self.lock().get_mut(id) {
-            entry.state.request = Some(request.to_string());
+        let set = match self.lock().get_mut(id) {
+            Some(entry) if entry.state.request.as_deref() != Some(request) => {
+                entry.state.request = Some(request.to_string());
+                true
+            }
+            _ => false,
+        };
+        // Reported, so the run's first update in a group is not shown
+        // apart from the rest of its request.
+        if set {
+            self.report(id, false);
         }
     }
 

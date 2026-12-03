@@ -1,0 +1,21 @@
+{
+  "at_ms": 1767225600000,
+  "event": {
+    "post": {
+      "at_ms": 1767225880000,
+      "body": "Release notes read well; one date is off.",
+      "from": "peer-1",
+      "lead_run": "run-3f2a",
+      "seq": 1,
+      "session_id": "app:6c1f",
+      "to": "peer-root",
+      "topic": "review",
+      "tree": "tree-5a8e",
+      "untrusted": true
+    },
+    "type": "board_posted"
+  },
+  "seq": 10,
+  "session_id": "app:6c1f",
+  "type": "event"
+}

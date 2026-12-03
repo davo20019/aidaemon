@@ -399,6 +399,9 @@ pub struct RunChange {
 pub struct RunTeam {
     pub tree: String,
     pub peer: String,
+    /// The lead's run when this run joined: the exchange it belongs to
+    /// (for the lead, itself).
+    pub lead_run: Option<String>,
 }
 
 /// A team of coding agents as it stands after a change, for a
@@ -1816,6 +1819,7 @@ mod tests {
                         result: None,
                         asked: None,
                         this_request: false,
+                        team: None,
                     })
                 })
                 .collect();

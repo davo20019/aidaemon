@@ -202,6 +202,57 @@ fn snapshot() -> Snapshot {
         surfaces: vec![surface()],
         shells: vec![shell()],
         runs: vec![run()],
+        teams: vec![team()],
+    }
+}
+
+fn team() -> TeamSummary {
+    TeamSummary {
+        tree: "tree-5a8e".into(),
+        session_id: "app:6c1f".into(),
+        lead_agent: "claude".into(),
+        members: vec![
+            TeamMember {
+                peer: TEAM_LEAD.into(),
+                parent: None,
+                agent: "claude".into(),
+                title: "claude coding agent".into(),
+                state: TeamMemberState::Running,
+                run: Some("run-3f2a".into()),
+                workspace: TeamWorkspace::Subpath,
+                branch: None,
+                started_at_ms: Some(1_767_225_600_000),
+                ended_at_ms: None,
+            },
+            TeamMember {
+                peer: "peer-1".into(),
+                parent: Some(TEAM_LEAD.into()),
+                agent: "codex".into(),
+                title: "Review the synthetic release notes".into(),
+                state: TeamMemberState::Completed,
+                run: Some("run-7c4d".into()),
+                workspace: TeamWorkspace::ReadOnly,
+                branch: None,
+                started_at_ms: Some(1_767_225_660_000),
+                ended_at_ms: Some(1_767_225_900_000),
+            },
+        ],
+        posts: 1,
+    }
+}
+
+fn board_post() -> BoardPost {
+    BoardPost {
+        tree: "tree-5a8e".into(),
+        session_id: "app:6c1f".into(),
+        seq: 1,
+        from: "peer-1".into(),
+        to: Some(TEAM_LEAD.into()),
+        topic: "review".into(),
+        body: "Release notes read well; one date is off.".into(),
+        untrusted: true,
+        at_ms: Some(1_767_225_880_000),
+        lead_run: Some("run-3f2a".into()),
     }
 }
 
@@ -231,6 +282,11 @@ fn run() -> RunSummary {
         keeps_session: None,
         result: None,
         asked: None,
+        team: Some(RunTeam {
+            tree: "tree-5a8e".into(),
+            peer: TEAM_LEAD.into(),
+            lead_run: Some("run-3f2a".into()),
+        }),
     }
 }
 
@@ -249,6 +305,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::ResolveApproval { .. } => "resolve_approval",
         Command::CancelTask { .. } => "cancel_task",
         Command::GetRun { .. } => "get_run",
+        Command::GetBoard { .. } => "get_board",
         Command::ListSessions { .. } => "list_sessions",
         Command::GetHistory { .. } => "get_history",
         Command::ClearSession { .. } => "clear_session",
@@ -362,6 +419,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::Projects { .. } => "projects",
         CommandResult::Automations { .. } => "automations",
         CommandResult::Run { .. } => "run",
+        CommandResult::Board { .. } => "board",
         CommandResult::Project { .. } => "project",
         CommandResult::Models { .. } => "models",
         CommandResult::SessionModel { .. } => "session_model",
@@ -627,6 +685,12 @@ fn client_samples() -> Vec<ClientFrame> {
             "5d0c2b1e-00r1",
             Command::GetRun {
                 run_id: "run-3f2a".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-00b1",
+            Command::GetBoard {
+                session_id: "app:6c1f".into(),
             },
         ),
         command(
@@ -1037,6 +1101,8 @@ fn server_samples() -> Vec<ServerFrame> {
         ),
         event(Some(10), Event::TaskUpdated { task: task() }),
         event(Some(10), Event::RunUpdated { run: run() }),
+        event(Some(10), Event::TeamUpdated { team: team() }),
+        event(Some(10), Event::BoardPosted { post: board_post() }),
         event(
             None,
             Event::RunStep {
@@ -1745,6 +1811,12 @@ fn server_samples() -> Vec<ServerFrame> {
                     session_id: Some("app:6c1f".into()),
                 },
             ],
+        }),
+        ack(CommandResult::Board {
+            session_id: "app:6c1f".into(),
+            teams: vec![team()],
+            posts: vec![board_post()],
+            more: false,
         }),
         ack(CommandResult::Run {
             run: RunDetail {

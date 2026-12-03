@@ -43,6 +43,7 @@ pub mod signin;
 pub mod ssh;
 pub mod state;
 pub mod surfaces;
+pub mod teams;
 pub mod text;
 #[cfg(feature = "native")]
 mod ticketed;

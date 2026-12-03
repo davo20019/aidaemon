@@ -100,6 +100,8 @@ pub(crate) struct DaemonClientHost {
     pub agent: Arc<dyn crate::runtime_ports::DaemonAgentRuntime>,
     /// Connecting a model on this running daemon.
     pub model_setup: Arc<crate::setup::model::LiveModelSetup>,
+    /// Keeps each run's record, one write after another.
+    pub run_keeper: super::client_runs::RunKeeper,
 }
 
 impl DaemonClientHost {
@@ -787,13 +789,11 @@ impl ClientHost for DaemonClientHost {
     }
 
     fn keep_run(&self, run: &aidaemon_client_protocol::RunSummary) {
-        let pool = self.system.pool.clone();
-        let run = run.clone();
-        tokio::spawn(async move {
-            if let Err(error) = super::client_runs::keep(&pool, &run).await {
-                tracing::warn!(%error, run = %run.id, "Could not keep an ended run");
-            }
-        });
+        self.run_keeper.keep(&self.system.pool, run.clone());
+    }
+
+    async fn board(&self, session_id: &str) -> anyhow::Result<aidaemon_client_gateway::Board> {
+        super::client_teams::board(&self.system.pool, session_id).await
     }
 
     async fn past_runs(
@@ -1600,6 +1600,7 @@ pub async fn start(
         },
         hub,
         host: Arc::new(DaemonClientHost {
+            run_keeper: Default::default(),
             model_setup,
             agent: deps.agent.clone(),
             llm: system.llm.clone(),

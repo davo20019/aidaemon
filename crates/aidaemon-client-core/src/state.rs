@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use aidaemon_client_protocol::{
-    Approval, AttachmentRef, CommandResult, ErrorCode, Event, Feature, HistoryMessage,
+    Approval, AttachmentRef, BoardPost, CommandResult, ErrorCode, Event, Feature, HistoryMessage,
     ProjectSummary, RunSummary, ServedBy, ServerFrame, SessionSummary, SetupState, ShellInfo,
-    Snapshot, SurfaceInfo, TaskState, TaskSummary, ToolCallInfo, TurnState, TurnStatus, ViewAction,
+    Snapshot, SurfaceInfo, TaskState, TaskSummary, TeamSummary, ToolCallInfo, TurnState,
+    TurnStatus, ViewAction,
 };
 
 /// One line of a transcript.
@@ -173,6 +174,23 @@ pub struct State {
     /// The names the owner gave agents, by thread (protocol 1.48).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_names: BTreeMap<String, String>,
+    /// Teams of coding agents, by tree (protocol 1.73).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub teams: BTreeMap<String, TeamSummary>,
+    /// Their boards' posts, by tree then seq (protocol 1.73).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board: BTreeMap<String, BTreeMap<u64, BoardPost>>,
+}
+
+/// Whether `incoming` is a newer record of a run than `kept`: an ended run
+/// never goes back to running, and of two ends the later one stands. Two
+/// running copies keep the one already kept (live updates replace it).
+pub fn newer_run(incoming: &RunSummary, kept: &RunSummary) -> bool {
+    match (incoming.phase.is_running(), kept.phase.is_running()) {
+        (false, true) => true,
+        (true, _) => false,
+        (false, false) => incoming.ended_at_ms >= kept.ended_at_ms,
+    }
 }
 
 /// How many ended runs a conversation keeps on show from the daemon's
@@ -312,6 +330,9 @@ impl State {
         for task in state.running_tasks {
             self.tasks.insert(task.id.clone(), task);
         }
+        for team in state.teams {
+            self.teams.insert(team.tree.clone(), team);
+        }
         self.runs.clear();
         for run in state.runs {
             self.put_run(run);
@@ -423,11 +444,27 @@ impl State {
                 agent_names,
                 ..
             } => {
+                // A history answer can come after newer updates of a run
+                // (records are kept while runs go on): it never replaces
+                // a newer copy.
                 for run in runs {
-                    self.past_runs.insert(run.id.clone(), run);
+                    match self.past_runs.get(&run.id) {
+                        Some(kept) if !newer_run(&run, kept) => {}
+                        _ => {
+                            self.past_runs.insert(run.id.clone(), run);
+                        }
+                    }
                 }
                 self.agent_names.extend(agent_names);
                 self.set_history(&session_id, messages)
+            }
+            CommandResult::Board { teams, posts, .. } => {
+                for team in teams {
+                    self.teams.insert(team.tree.clone(), team);
+                }
+                for post in posts {
+                    self.put_post(post);
+                }
             }
             CommandResult::Stopped { report } | CommandResult::Reply { text: report } => {
                 self.notice = Some(report)
@@ -736,6 +773,16 @@ impl State {
                 self.tasks.retain(|_, task| task.session_id != session_id);
                 self.runs.retain(|_, run| run.session_id != session_id);
                 self.past_runs.retain(|_, run| run.session_id != session_id);
+                let trees: Vec<String> = self
+                    .teams
+                    .values()
+                    .filter(|team| team.session_id == session_id)
+                    .map(|team| team.tree.clone())
+                    .collect();
+                for tree in trees {
+                    self.teams.remove(&tree);
+                    self.board.remove(&tree);
+                }
                 self.feature_requests
                     .retain(|request| request.session_id != session_id);
                 self.shells.remove(&session_id);
@@ -748,6 +795,10 @@ impl State {
                 }
             }
             Event::RunUpdated { run } => self.put_run(run),
+            Event::TeamUpdated { team } => {
+                self.teams.insert(team.tree.clone(), team);
+            }
+            Event::BoardPosted { post } => self.put_post(post),
             Event::AgentRenamed { thread, name, .. } => match name {
                 Some(name) => {
                     self.agent_names.insert(thread, name);
@@ -827,13 +878,53 @@ impl State {
     }
 
     /// Every run on record: the daemon's live ones, then those a history
-    /// brought back that it no longer holds.
+    /// brought back that it no longer holds, each in its newest copy (a
+    /// live copy left running when its end came only through a history
+    /// gives way to the end).
     pub fn all_runs(&self) -> impl Iterator<Item = &RunSummary> {
-        self.runs.values().chain(
-            self.past_runs
-                .values()
-                .filter(|run| !self.runs.contains_key(&run.id)),
-        )
+        self.runs
+            .values()
+            .map(|run| match self.past_runs.get(&run.id) {
+                Some(past) if newer_run(past, run) => past,
+                _ => run,
+            })
+            .chain(
+                self.past_runs
+                    .values()
+                    .filter(|run| !self.runs.contains_key(&run.id)),
+            )
+    }
+
+    /// Keep one board post (once per tree and seq).
+    fn put_post(&mut self, post: BoardPost) {
+        self.board
+            .entry(post.tree.clone())
+            .or_default()
+            .insert(post.seq, post);
+    }
+
+    /// A conversation's teams, the one started first first.
+    pub fn teams_for(&self, session_id: &str) -> Vec<&TeamSummary> {
+        let mut teams: Vec<&TeamSummary> = self
+            .teams
+            .values()
+            .filter(|team| team.session_id == session_id)
+            .collect();
+        teams.sort_by_key(|team| {
+            team.members
+                .first()
+                .and_then(|lead| lead.started_at_ms)
+                .unwrap_or(0)
+        });
+        teams
+    }
+
+    /// Team `tree`'s posts, in order.
+    pub fn posts_of(&self, tree: &str) -> Vec<&BoardPost> {
+        self.board
+            .get(tree)
+            .map(|posts| posts.values().collect())
+            .unwrap_or_default()
     }
 
     /// A conversation's runs, oldest first.
@@ -1161,6 +1252,7 @@ mod tests {
             keeps_session: None,
             result: None,
             asked: None,
+            team: None,
         }
     }
 
@@ -1304,6 +1396,107 @@ mod tests {
             .map(|a| a.url.as_deref())
             .collect();
         assert_eq!(urls, vec![Some("/client/v1/files/f_1?sig=new")]);
+    }
+
+    /// A history answer that lands after newer updates never brings an
+    /// older copy of a run back, and an end a history carries beats a live
+    /// copy left running.
+    #[test]
+    fn a_late_history_never_brings_back_an_older_run() {
+        use aidaemon_client_protocol::RunPhase;
+        let history = |phase| CommandResult::History {
+            session_id: "app:s1".into(),
+            messages: Vec::new(),
+            more: false,
+            runs: vec![run("r1", phase, 5)],
+            agent_names: Default::default(),
+        };
+        let mut state = State::default();
+        state.apply_result(history(RunPhase::Succeeded));
+        // An older record, still running, arrives late.
+        state.apply_result(history(RunPhase::Running));
+        assert_eq!(state.past_runs["r1"].phase, RunPhase::Succeeded);
+
+        // A live copy stuck running gives way to the end its history kept.
+        let mut state = State::default();
+        state.apply(event(
+            Some(1),
+            Event::RunUpdated {
+                run: run("r2", RunPhase::Running, 5),
+            },
+        ));
+        state.apply_result(CommandResult::History {
+            session_id: "app:s1".into(),
+            messages: Vec::new(),
+            more: false,
+            runs: vec![run("r2", RunPhase::Stopped, 5)],
+            agent_names: Default::default(),
+        });
+        assert_eq!(state.runs_for("app:s1")[0].phase, RunPhase::Stopped);
+    }
+
+    /// Teams and their boards come from events and from `get_board`, a post
+    /// kept once, and go with their conversation.
+    #[test]
+    fn teams_and_boards_are_kept_and_erased_with_their_conversation() {
+        use aidaemon_client_protocol::{
+            BoardPost, TEAM_LEAD, TeamMember, TeamMemberState, TeamSummary, TeamWorkspace,
+        };
+        let team = |state: TeamMemberState| TeamSummary {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            lead_agent: "lead-agent".into(),
+            members: vec![TeamMember {
+                peer: TEAM_LEAD.into(),
+                parent: None,
+                agent: "lead-agent".into(),
+                title: "Lead".into(),
+                state,
+                run: Some("r1".into()),
+                workspace: TeamWorkspace::Subpath,
+                branch: None,
+                started_at_ms: Some(1),
+                ended_at_ms: None,
+            }],
+            posts: 1,
+        };
+        let post = |seq: u64| BoardPost {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            seq,
+            from: TEAM_LEAD.into(),
+            to: None,
+            topic: "plan".into(),
+            body: format!("post {seq}"),
+            untrusted: false,
+            at_ms: Some(seq),
+            lead_run: Some("r1".into()),
+        };
+        let mut state = State::default();
+        state.apply(event(
+            Some(1),
+            Event::TeamUpdated {
+                team: team(TeamMemberState::Running),
+            },
+        ));
+        state.apply(event(Some(2), Event::BoardPosted { post: post(2) }));
+        state.apply_result(CommandResult::Board {
+            session_id: "app:s1".into(),
+            teams: vec![team(TeamMemberState::Completed)],
+            posts: vec![post(1), post(2)],
+            more: false,
+        });
+        assert_eq!(state.teams_for("app:s1").len(), 1);
+        let seqs: Vec<u64> = state.posts_of("tree-1").iter().map(|p| p.seq).collect();
+        assert_eq!(seqs, vec![1, 2]);
+        state.apply(event(
+            Some(3),
+            Event::SessionDeleted {
+                session_id: "app:s1".into(),
+            },
+        ));
+        assert!(state.teams_for("app:s1").is_empty());
+        assert!(state.posts_of("tree-1").is_empty());
     }
 
     /// A conversation's history brings back its runs; a snapshot keeps

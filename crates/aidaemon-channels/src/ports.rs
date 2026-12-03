@@ -173,6 +173,8 @@ pub struct ChatRun {
     /// The chat's running turn started it (an earlier turn's helper runs on
     /// in the background).
     pub this_request: bool,
+    /// The team of coding agents it is a member of.
+    pub team: Option<crate::turns::RunTeam>,
 }
 
 /// A chat's helper runs and its plan card, from the runtime's records.

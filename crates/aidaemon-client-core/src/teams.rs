@@ -1,0 +1,430 @@
+//! A team of coding agents as one exchange of a conversation shows it
+//! (protocol 1.73): the lead and the agents it delegated to while one run
+//! of the lead went on, as lanes nested under who delegated to them, the
+//! posts their board took meanwhile, and what the owner should know at a
+//! glance (who works, who waits on the owner, who failed).
+//!
+//! Every field comes from typed records: the team's roster
+//! ([`TeamSummary`]), each member's run ([`RunSummary`]) and the board's
+//! posts ([`BoardPost`]). Nothing is read from what an agent wrote.
+
+use std::collections::BTreeSet;
+
+use aidaemon_client_protocol::participants::Participant;
+use aidaemon_client_protocol::{
+    BoardPost, RunPhase, RunSummary, TEAM_LEAD, TEAM_OWNER, TeamMember, TeamMemberState,
+    TeamSummary,
+};
+
+/// The key of the exchange `run` is part of, when it is a member of a
+/// team: its team and the lead's run it joined during.
+pub fn exchange_key(run: &RunSummary) -> Option<String> {
+    let team = run.team.as_ref()?;
+    Some(format!(
+        "team:{}:{}",
+        team.tree,
+        team.lead_run.as_deref().unwrap_or_default()
+    ))
+}
+
+/// Where one lane stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneState {
+    /// Waiting for a free slot or for its run to begin.
+    Queued,
+    Working,
+    /// Its run waits on the owner's answer to an approval.
+    NeedsYou,
+    Finished,
+    Failed,
+    /// Stopped by the owner.
+    StoppedByYou,
+    /// Stopped by its lead or a restart.
+    Stopped,
+}
+
+impl LaneState {
+    /// It still goes on (or waits to).
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Queued | Self::Working | Self::NeedsYou)
+    }
+}
+
+/// One member of an exchange.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lane {
+    /// Its member id ([`TeamMember::peer`]).
+    pub peer: String,
+    /// How deep it sits: 0 for the lead, 1 for whom the lead delegated to…
+    pub depth: usize,
+    /// Its name as the owner reads it: the name they gave its agent
+    /// session, else its agent ("Codex 2").
+    pub name: String,
+    /// What it was given to do (its delegator's words); empty for the lead.
+    pub task: String,
+    pub state: LaneState,
+    /// Its run in this exchange, once the app has it: its step, files and
+    /// time, and what pressing the lane opens.
+    pub run: Option<RunSummary>,
+}
+
+impl Lane {
+    pub fn is_lead(&self) -> bool {
+        self.peer == TEAM_LEAD
+    }
+}
+
+/// One exchange of a team.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TeamView {
+    pub tree: String,
+    /// The lead's run of this exchange.
+    pub lead_run: String,
+    /// The lead first, then each member under the one that delegated to it,
+    /// in the order they joined.
+    pub lanes: Vec<Lane>,
+    /// The posts of this exchange, oldest first.
+    pub posts: Vec<BoardPost>,
+    /// The board's posts in all, every exchange.
+    pub posts_in_all: u64,
+}
+
+impl TeamView {
+    /// How many lanes are in `state`.
+    pub fn count(&self, state: LaneState) -> usize {
+        self.lanes.iter().filter(|lane| lane.state == state).count()
+    }
+
+    /// Lanes still at work (or waiting to start, or on the owner).
+    pub fn live(&self) -> usize {
+        self.lanes
+            .iter()
+            .filter(|lane| lane.state.is_live())
+            .count()
+    }
+
+    /// The runs a Stop all stops: each lane still running.
+    pub fn running_runs(&self) -> Vec<String> {
+        self.lanes
+            .iter()
+            .filter(|lane| lane.state.is_live())
+            .filter_map(|lane| lane.run.as_ref())
+            .filter(|run| run.phase.is_running())
+            .map(|run| run.id.clone())
+            .collect()
+    }
+
+    /// It is a team worth showing as one: the lead delegated, or its board
+    /// took a post, in this exchange. A lead alone shows as its answer.
+    pub fn is_team(&self) -> bool {
+        self.lanes.len() > 1 || !self.posts.is_empty()
+    }
+
+    /// The lane `peer` is, by id; for a member of another exchange, its
+    /// name from the roster.
+    pub fn name_of(&self, peer: &str) -> Option<&str> {
+        self.lanes
+            .iter()
+            .find(|lane| lane.peer == peer)
+            .map(|lane| lane.name.as_str())
+    }
+}
+
+/// Who posted, or whom a post was for, as the owner reads it: "You" for
+/// the owner, the lane's name for a member of this exchange, else the
+/// member's agent; `None` (no recipient): everyone.
+pub fn party(view: &TeamView, team: Option<&TeamSummary>, peer: Option<&str>) -> String {
+    let Some(peer) = peer else {
+        return "everyone".to_string();
+    };
+    if peer == TEAM_OWNER {
+        return "You".to_string();
+    }
+    if let Some(name) = view.name_of(peer) {
+        return name.to_string();
+    }
+    team.and_then(|team| team.members.iter().find(|m| m.peer == peer))
+        .map(|member| member.agent.clone())
+        .unwrap_or_else(|| peer.to_string())
+}
+
+/// Exchange `lead_run` of team `tree`, from what the client holds: the
+/// team's roster, the conversation's runs and participants, the board's
+/// posts and the runs waiting on the owner. `None` when nothing of it is
+/// known.
+pub fn team_view(
+    tree: &str,
+    lead_run: &str,
+    team: Option<&TeamSummary>,
+    runs: &[RunSummary],
+    posts: &[&BoardPost],
+    participants: &[Participant],
+    asking: &BTreeSet<String>,
+) -> Option<TeamView> {
+    // This exchange's runs, by member.
+    let in_exchange: Vec<&RunSummary> = runs
+        .iter()
+        .filter(|run| {
+            run.team.as_ref().is_some_and(|t| {
+                t.tree == tree && t.lead_run.as_deref().unwrap_or_default() == lead_run
+            })
+        })
+        .collect();
+    if in_exchange.is_empty() && team.is_none() {
+        return None;
+    }
+    // The latest exchange: members the roster shows starting, whose run
+    // the app has not heard of yet, belong to it.
+    let latest = team
+        .and_then(|team| team.members.iter().find(|m| m.peer == TEAM_LEAD))
+        .and_then(|lead| lead.run.as_deref())
+        == Some(lead_run);
+    let members: Vec<TeamMember> = match team {
+        Some(team) => team.members.clone(),
+        // No roster yet: the runs say who is in it.
+        None => in_exchange
+            .iter()
+            .filter_map(|run| {
+                let t = run.team.as_ref()?;
+                Some(TeamMember {
+                    peer: t.peer.clone(),
+                    parent: (t.peer != TEAM_LEAD).then(|| TEAM_LEAD.to_string()),
+                    agent: run.agent.clone().unwrap_or_else(|| run.label.clone()),
+                    title: String::new(),
+                    state: TeamMemberState::Running,
+                    run: Some(run.id.clone()),
+                    workspace: aidaemon_client_protocol::TeamWorkspace::Unknown,
+                    branch: None,
+                    started_at_ms: Some(run.started_at_ms),
+                    ended_at_ms: None,
+                })
+            })
+            .collect(),
+    };
+    let lane_of = |member: &TeamMember, depth: usize| -> Option<Lane> {
+        let run = in_exchange
+            .iter()
+            .find(|run| run.team.as_ref().is_some_and(|t| t.peer == member.peer))
+            .map(|run| (*run).clone());
+        // A member with no run in this exchange is not in it, unless this is
+        // the latest exchange and it is about to start.
+        if run.is_none() && !(latest && member.peer != TEAM_LEAD && !member.state.is_terminal()) {
+            return None;
+        }
+        let state = match &run {
+            Some(run) if asking.contains(&run.id) => LaneState::NeedsYou,
+            Some(run) => match run.phase {
+                RunPhase::Running => LaneState::Working,
+                RunPhase::Succeeded => LaneState::Finished,
+                RunPhase::Failed => LaneState::Failed,
+                RunPhase::Stopped if run.stopped_by_owner => LaneState::StoppedByYou,
+                RunPhase::Stopped => LaneState::Stopped,
+                RunPhase::Unknown => LaneState::Working,
+            },
+            None => LaneState::Queued,
+        };
+        let name = run
+            .as_ref()
+            .and_then(|run| {
+                let thread = run.thread.clone().unwrap_or_else(|| run.id.clone());
+                participants
+                    .iter()
+                    .find(|p| p.thread == thread)
+                    .map(Participant::title)
+                    .or_else(|| run.agent.clone())
+            })
+            .unwrap_or_else(|| member.agent.clone());
+        Some(Lane {
+            peer: member.peer.clone(),
+            depth,
+            name,
+            task: if member.peer == TEAM_LEAD {
+                String::new()
+            } else {
+                member.title.clone()
+            },
+            state,
+            run,
+        })
+    };
+    // The lead, then each member under the one that delegated to it.
+    let mut lanes = Vec::new();
+    let mut stack: Vec<(String, usize)> = vec![(TEAM_LEAD.to_string(), 0)];
+    let mut seen = BTreeSet::new();
+    while let Some((peer, depth)) = stack.pop() {
+        if !seen.insert(peer.clone()) {
+            continue;
+        }
+        if let Some(member) = members.iter().find(|m| m.peer == peer)
+            && let Some(lane) = lane_of(member, depth)
+        {
+            lanes.push(lane);
+        }
+        for child in members
+            .iter()
+            .rev()
+            .filter(|m| m.parent.as_deref() == Some(peer.as_str()))
+        {
+            stack.push((child.peer.clone(), depth + 1));
+        }
+    }
+    let posts: Vec<BoardPost> = posts
+        .iter()
+        .filter(|post| post.tree == tree && post.lead_run.as_deref() == Some(lead_run))
+        .map(|post| (*post).clone())
+        .collect();
+    Some(TeamView {
+        tree: tree.to_string(),
+        lead_run: lead_run.to_string(),
+        lanes,
+        posts,
+        posts_in_all: team.map(|team| team.posts).unwrap_or(0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aidaemon_client_protocol::{RunTeam, TeamWorkspace};
+
+    fn run(id: &str, peer: &str, phase: RunPhase, lead_run: &str) -> RunSummary {
+        serde_json::from_value::<RunSummary>(serde_json::json!({
+            "id": id, "session_id": "app:s1", "label": format!("{peer} task"),
+            "agent": if peer == TEAM_LEAD { "Lead Agent" } else { "Helper" },
+            "phase": phase, "background": true, "started_at_ms": 1,
+        }))
+        .map(|mut run| {
+            run.team = Some(RunTeam {
+                tree: "tree-1".into(),
+                peer: peer.into(),
+                lead_run: Some(lead_run.into()),
+            });
+            run
+        })
+        .unwrap()
+    }
+
+    fn member(peer: &str, parent: Option<&str>, state: TeamMemberState, run: &str) -> TeamMember {
+        TeamMember {
+            peer: peer.into(),
+            parent: parent.map(str::to_string),
+            agent: format!("{peer}-agent"),
+            title: format!("Task of {peer}"),
+            state,
+            run: Some(run.into()),
+            workspace: TeamWorkspace::ReadOnly,
+            branch: None,
+            started_at_ms: Some(1),
+            ended_at_ms: None,
+        }
+    }
+
+    fn post(seq: u64, from: &str, to: Option<&str>, lead_run: &str) -> BoardPost {
+        BoardPost {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            seq,
+            from: from.into(),
+            to: to.map(str::to_string),
+            topic: "review".into(),
+            body: "synthetic".into(),
+            untrusted: from != TEAM_LEAD,
+            at_ms: Some(seq),
+            lead_run: Some(lead_run.into()),
+        }
+    }
+
+    #[test]
+    fn an_exchange_nests_its_members_and_says_who_needs_the_owner() {
+        let team = TeamSummary {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            lead_agent: "lead-agent".into(),
+            members: vec![
+                member(TEAM_LEAD, None, TeamMemberState::Running, "lead-2"),
+                member("peer-1", Some(TEAM_LEAD), TeamMemberState::Completed, "r1"),
+                member("peer-2", Some(TEAM_LEAD), TeamMemberState::Running, "r2"),
+                member("peer-3", Some("peer-1"), TeamMemberState::Running, "r3"),
+                // Not yet heard of as a run: about to start.
+                member("peer-4", Some(TEAM_LEAD), TeamMemberState::Queued, "r4"),
+            ],
+            posts: 3,
+        };
+        let runs = vec![
+            // An earlier exchange's run: not in this one.
+            run("lead-1", TEAM_LEAD, RunPhase::Succeeded, "lead-1"),
+            run("lead-2", TEAM_LEAD, RunPhase::Running, "lead-2"),
+            run("r1", "peer-1", RunPhase::Succeeded, "lead-2"),
+            run("r2", "peer-2", RunPhase::Running, "lead-2"),
+            run("r3", "peer-3", RunPhase::Running, "lead-2"),
+        ];
+        let posts = [
+            post(1, TEAM_LEAD, None, "lead-1"),
+            post(2, "peer-1", Some(TEAM_LEAD), "lead-2"),
+            post(3, TEAM_OWNER, Some(TEAM_LEAD), "lead-2"),
+        ];
+        let post_refs: Vec<&BoardPost> = posts.iter().collect();
+        let asking: BTreeSet<String> = ["r2".to_string()].into();
+        let view = team_view(
+            "tree-1",
+            "lead-2",
+            Some(&team),
+            &runs,
+            &post_refs,
+            &[],
+            &asking,
+        )
+        .unwrap();
+        let shape: Vec<(&str, usize, LaneState)> = view
+            .lanes
+            .iter()
+            .map(|lane| (lane.peer.as_str(), lane.depth, lane.state))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (TEAM_LEAD, 0, LaneState::Working),
+                ("peer-1", 1, LaneState::Finished),
+                ("peer-3", 2, LaneState::Working),
+                ("peer-2", 1, LaneState::NeedsYou),
+                ("peer-4", 1, LaneState::Queued),
+            ]
+        );
+        assert_eq!(view.count(LaneState::NeedsYou), 1);
+        assert_eq!(view.live(), 4);
+        assert_eq!(view.running_runs(), vec!["lead-2", "r3", "r2"]);
+        assert_eq!(
+            view.posts.iter().map(|p| p.seq).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert_eq!(party(&view, Some(&team), Some(TEAM_OWNER)), "You");
+        assert_eq!(party(&view, Some(&team), None), "everyone");
+        assert_eq!(party(&view, Some(&team), Some("peer-1")), "Helper");
+        assert!(view.is_team());
+
+        // The earlier exchange: the lead alone, with a post.
+        let earlier = team_view(
+            "tree-1",
+            "lead-1",
+            Some(&team),
+            &runs,
+            &post_refs,
+            &[],
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(earlier.lanes.len(), 1);
+        assert_eq!(earlier.lanes[0].state, LaneState::Finished);
+        assert!(earlier.is_team(), "its board took a post");
+    }
+
+    #[test]
+    fn a_runs_exchange_key_names_its_team_and_lead_run() {
+        let lead = run("lead-2", TEAM_LEAD, RunPhase::Running, "lead-2");
+        let peer = run("r1", "peer-1", RunPhase::Running, "lead-2");
+        assert_eq!(exchange_key(&lead), exchange_key(&peer));
+        let mut alone = lead.clone();
+        alone.team = None;
+        assert_eq!(exchange_key(&alone), None);
+    }
+}

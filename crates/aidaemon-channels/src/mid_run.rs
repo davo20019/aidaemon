@@ -259,6 +259,7 @@ mod tests {
             result: None,
             asked: None,
             this_request,
+            team: None,
         }
     }
 

@@ -142,6 +142,8 @@ const DELETE_SESSION_MINOR: u16 = 59;
 const OWN_SIGN_IN_ANSWER_MINOR: u16 = 60;
 /// The protocol minor that adds inline memory editing, archiving, and restore.
 const MEMORY_LIFECYCLE_MINOR: u16 = 61;
+/// The protocol minor that adds teams of coding agents and `get_board`.
+const TEAMS_MINOR: u16 = 73;
 
 /// Something read from the daemon, as last asked.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -3098,6 +3100,33 @@ impl Client {
         crate::participants::participants(&runs, &self.state.agent_names, &self.asking_runs())
     }
 
+    /// Exchange `lead_run` of team `tree` in conversation `session`
+    /// ([`crate::teams`]).
+    pub fn team_view(
+        &self,
+        session: &str,
+        tree: &str,
+        lead_run: &str,
+    ) -> Option<crate::teams::TeamView> {
+        let runs: Vec<_> = self.state.runs_for(session).into_iter().cloned().collect();
+        let participants =
+            crate::participants::participants(&runs, &self.state.agent_names, &self.asking_runs());
+        crate::teams::team_view(
+            tree,
+            lead_run,
+            self.state.teams.get(tree),
+            &runs,
+            &self.state.posts_of(tree),
+            &participants,
+            &self.asking_runs(),
+        )
+    }
+
+    /// Team `tree`'s roster, when known.
+    pub fn team(&self, tree: &str) -> Option<aidaemon_client_protocol::TeamSummary> {
+        self.state.teams.get(tree).cloned()
+    }
+
     /// Display name for coding agent registry id `id` (falls back to `id`).
     pub fn agent_display_name(&self, id: &str) -> String {
         self.models
@@ -3427,14 +3456,26 @@ impl Client {
         true
     }
 
-    /// Read `id`'s latest history now; it merges with what is shown.
+    /// Read `id`'s latest history now; it merges with what is shown. Its
+    /// teams' boards come with it, from a daemon that keeps them.
     fn read_history(&mut self, id: &str) -> String {
         self.fetched.insert(id.to_owned());
+        if self.has_teams() {
+            self.send(Command::GetBoard {
+                session_id: id.to_owned(),
+            });
+        }
         self.send(Command::GetHistory {
             session_id: id.to_owned(),
             before: None,
             limit: 50,
         })
+    }
+
+    /// Whether the daemon reports teams of coding agents (protocol 1.73).
+    pub fn has_teams(&self) -> bool {
+        self.daemon_version
+            .is_some_and(|v| v.major == 1 && v.minor >= TEAMS_MINOR)
     }
 
     // ----- Refresh ----------------------------------------------------------

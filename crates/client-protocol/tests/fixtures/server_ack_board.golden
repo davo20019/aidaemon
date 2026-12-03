@@ -1,0 +1,52 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "posts": [
+      {
+        "at_ms": 1767225880000,
+        "body": "Release notes read well; one date is off.",
+        "from": "peer-1",
+        "lead_run": "run-3f2a",
+        "seq": 1,
+        "session_id": "app:6c1f",
+        "to": "peer-root",
+        "topic": "review",
+        "tree": "tree-5a8e",
+        "untrusted": true
+      }
+    ],
+    "session_id": "app:6c1f",
+    "teams": [
+      {
+        "lead_agent": "claude",
+        "members": [
+          {
+            "agent": "claude",
+            "peer": "peer-root",
+            "run": "run-3f2a",
+            "started_at_ms": 1767225600000,
+            "state": "running",
+            "title": "claude coding agent",
+            "workspace": "subpath"
+          },
+          {
+            "agent": "codex",
+            "ended_at_ms": 1767225900000,
+            "parent": "peer-root",
+            "peer": "peer-1",
+            "run": "run-7c4d",
+            "started_at_ms": 1767225660000,
+            "state": "completed",
+            "title": "Review the synthetic release notes",
+            "workspace": "read_only"
+          }
+        ],
+        "posts": 1,
+        "session_id": "app:6c1f",
+        "tree": "tree-5a8e"
+      }
+    ],
+    "type": "board"
+  },
+  "type": "ack"
+}

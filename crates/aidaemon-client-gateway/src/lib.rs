@@ -122,6 +122,16 @@ pub struct TerminalProgram {
     pub env: Vec<(String, String)>,
 }
 
+/// A conversation's teams and their boards, as [`ClientHost::board`] reads
+/// them: teams newest last, posts oldest first.
+#[derive(Debug, Clone, Default)]
+pub struct Board {
+    pub teams: Vec<aidaemon_client_protocol::TeamSummary>,
+    pub posts: Vec<aidaemon_client_protocol::BoardPost>,
+    /// Older posts were left out.
+    pub more: bool,
+}
+
 /// What only the application knows: its sessions, their transcripts and
 /// its slash commands.
 #[async_trait]
@@ -440,6 +450,12 @@ pub trait ClientHost: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Conversation `session_id`'s teams of coding agents and the newest
+    /// posts of their boards (`get_board`).
+    async fn board(&self, _session_id: &str) -> anyhow::Result<Board> {
+        Ok(Board::default())
+    }
+
     /// What run `run_id` did, as its record keeps it (`get_run`).
     async fn run_detail(
         &self,
@@ -612,6 +628,7 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::ListProjects
         | Command::ListAutomations
         | Command::GetRun { .. }
+        | Command::GetBoard { .. }
         | Command::ListModels
         | Command::GetSessionModel { .. } => Some(Scope::Observe),
         Command::SetSessionModel { .. } => Some(Scope::Chat),
@@ -774,6 +791,8 @@ pub struct ClientGateway {
     contexts: observer::Contexts,
     /// Turns running now, as far as each has got.
     live: observer::LiveTurns,
+    /// Teams of coding agents as they last changed this boot.
+    teams: observer::Teams,
     hub: Arc<ChannelHub>,
     pub(crate) config: ClientGatewayConfig,
     endpoints: aidaemon_core::EndpointSource,
@@ -881,6 +900,7 @@ impl ClientGateway {
         let active = Arc::new(Mutex::new(HashSet::new()));
         let contexts = observer::Contexts::default();
         let live = observer::LiveTurns::default();
+        let teams = observer::Teams::default();
         deps.turns.watch.set(Arc::new(GatewayObserver {
             publisher: publisher.clone(),
             ids: ids.clone(),
@@ -890,6 +910,7 @@ impl ClientGateway {
             contexts: contexts.clone(),
             files: deps.files.clone(),
             host: deps.host.clone(),
+            teams: teams.clone(),
         }));
         deps.hub.set_approval_tap(approvals.clone());
         let kept = observer::Kept::default();
@@ -933,6 +954,7 @@ impl ClientGateway {
             active,
             contexts,
             live,
+            teams,
             hub: deps.hub.clone(),
             config: deps.config,
             endpoints: deps.endpoints,
@@ -1833,6 +1855,18 @@ impl ClientGateway {
                     );
                 }
                 Ok(CommandResult::Projects { projects })
+            }
+            Command::GetBoard { session_id } => {
+                let board = self.host.board(&session_id).await.map_err(|e| {
+                    warn!(error = %e, "Reading a conversation's board failed");
+                    ProtocolError::new(ErrorCode::Internal, "Could not read the board")
+                })?;
+                Ok(CommandResult::Board {
+                    session_id,
+                    teams: board.teams,
+                    posts: board.posts,
+                    more: board.more,
+                })
             }
             Command::GetRun { run_id } => {
                 let run = self.host.run_detail(&run_id).await.map_err(|e| {
@@ -3262,6 +3296,11 @@ impl ClientGateway {
                     .map(|desk| desk.list())
                     .unwrap_or_default(),
                 runs: self.runs().await,
+                teams: self
+                    .teams
+                    .lock()
+                    .map(|teams| teams.values().cloned().collect())
+                    .unwrap_or_default(),
             },
         )
     }
@@ -3320,6 +3359,7 @@ impl ClientGateway {
                     asked: run.asked.as_ref(),
                     started_at: run.started_at,
                     ended_at: run.ended_at,
+                    team: run.team.as_ref(),
                 },
             ));
         }
@@ -3407,6 +3447,7 @@ impl ClientGateway {
                         asked: run.asked.as_ref(),
                         started_at: run.started_at,
                         ended_at: run.ended_at,
+                        team: run.team.as_ref(),
                     },
                 ));
             }

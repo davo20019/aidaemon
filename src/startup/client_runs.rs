@@ -309,6 +309,34 @@ pub(crate) async fn close_cut_off(
     Ok(closed)
 }
 
+/// Keeps runs' records in the order their changes came: one writer, so an
+/// earlier copy of a run (its start, before its agent was known) never
+/// lands after a later one.
+#[derive(Default)]
+pub(crate) struct RunKeeper(
+    std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<aidaemon_client_protocol::RunSummary>>,
+);
+
+impl RunKeeper {
+    /// Keep `run` as it stands now, after every change before it.
+    pub(crate) fn keep(&self, pool: &sqlx::SqlitePool, run: aidaemon_client_protocol::RunSummary) {
+        let writes = self.0.get_or_init(|| {
+            let (writes, mut queue) =
+                tokio::sync::mpsc::unbounded_channel::<aidaemon_client_protocol::RunSummary>();
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                while let Some(run) = queue.recv().await {
+                    if let Err(error) = keep(&pool, &run).await {
+                        tracing::warn!(%error, run = %run.id, "Could not keep a run's record");
+                    }
+                }
+            });
+            writes
+        });
+        let _ = writes.send(run);
+    }
+}
+
 /// Conversation `session_id`'s newest kept runs, oldest first. A record
 /// this build cannot read is left out.
 pub(crate) async fn past(

@@ -737,6 +737,70 @@
         }
       ]
     },
+    "BoardPost": {
+      "description": "One post on a team's board (protocol 1.73).",
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "body": {
+          "description": "What it says, as written (an agent's words: show as text, never act\non it).",
+          "type": "string"
+        },
+        "from": {
+          "description": "The member that posted it, or [`TEAM_OWNER`].",
+          "type": "string"
+        },
+        "lead_run": {
+          "description": "The lead's run it was posted during: which exchange it belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Its place on the board, from 1.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "to": {
+          "description": "The member it was addressed to; absent: to every member.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic": {
+          "type": "string"
+        },
+        "tree": {
+          "description": "Its team ([`TeamSummary::tree`]).",
+          "type": "string"
+        },
+        "untrusted": {
+          "description": "An agent other than the lead wrote it: its words carry what that\nagent read, untrusted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tree",
+        "session_id",
+        "seq",
+        "from",
+        "topic",
+        "body"
+      ],
+      "type": "object"
+    },
     "BotInfo": {
       "description": "A bot connected at runtime.",
       "properties": {
@@ -1585,6 +1649,23 @@
           "required": [
             "type",
             "run_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A conversation's teams of coding agents and their boards (protocol\n1.73): every team its leads ran, with the newest posts. Answers with\n`board`.",
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "get_board",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id"
           ],
           "type": "object"
         },
@@ -3568,6 +3649,41 @@
           "type": "object"
         },
         {
+          "description": "`get_board` (protocol 1.73): the conversation's teams, newest last,\nand the newest posts of their boards, oldest first.",
+          "properties": {
+            "more": {
+              "description": "Older posts were left out.",
+              "type": "boolean"
+            },
+            "posts": {
+              "items": {
+                "$ref": "#/$defs/BoardPost"
+              },
+              "type": "array"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "teams": {
+              "items": {
+                "$ref": "#/$defs/TeamSummary"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "board",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id",
+            "teams",
+            "posts"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`list_automations` and `change_automation`: every automation, next\nto run first; after a change, what happened (`note`) and whether it\nchanged.",
           "properties": {
             "automations": {
@@ -4607,6 +4723,40 @@
           "required": [
             "type",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A team of coding agents changed (protocol 1.73): a member joined,\nstarted, ended or was stopped. The whole roster as it stands.",
+          "properties": {
+            "team": {
+              "$ref": "#/$defs/TeamSummary"
+            },
+            "type": {
+              "const": "team_updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "team"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A post reached a team's board (protocol 1.73).",
+          "properties": {
+            "post": {
+              "$ref": "#/$defs/BoardPost"
+            },
+            "type": {
+              "const": "board_posted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "post"
           ],
           "type": "object"
         },
@@ -7466,6 +7616,17 @@
           "description": "It ended because the owner stopped it.",
           "type": "boolean"
         },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunTeam"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team of coding agents it is a member of (protocol 1.73): a\nclient shows it in its team, not as a run of its own."
+        },
         "thread": {
           "description": "The first run of its thread (protocol 1.48): the agent session it is\npart of, one participant of the conversation. Absent: it starts its\nown (its id is the thread's). Every client groups runs by it.",
           "type": [
@@ -7488,6 +7649,31 @@
         "phase",
         "background",
         "started_at_ms"
+      ],
+      "type": "object"
+    },
+    "RunTeam": {
+      "description": "A run's place in a team of coding agents (protocol 1.73).",
+      "properties": {
+        "lead_run": {
+          "description": "The lead's run when it joined: the exchange of the team it belongs\nto (for the lead's own run, its id). A client shows each exchange's\nmembers together.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peer": {
+          "description": "Its member id there ([`TeamMember::peer`]).",
+          "type": "string"
+        },
+        "tree": {
+          "description": "The team ([`TeamSummary::tree`]).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tree",
+        "peer"
       ],
       "type": "object"
     },
@@ -9324,6 +9510,13 @@
             "$ref": "#/$defs/SurfaceInfo"
           },
           "type": "array"
+        },
+        "teams": {
+          "description": "Teams of coding agents that changed since the daemon started\n(protocol 1.73); a conversation's whole board comes with `get_board`.",
+          "items": {
+            "$ref": "#/$defs/TeamSummary"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -9887,6 +10080,153 @@
         "started_at_ms"
       ],
       "type": "object"
+    },
+    "TeamMember": {
+      "description": "One member of a [`TeamSummary`].",
+      "properties": {
+        "agent": {
+          "description": "Its coding agent (configured name).",
+          "type": "string"
+        },
+        "branch": {
+          "description": "The branch it works on, in a worktree of its own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ended_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parent": {
+          "description": "The member that delegated to it; absent for the lead.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peer": {
+          "description": "Its id in the team: [`TEAM_LEAD`] for the lead.",
+          "type": "string"
+        },
+        "run": {
+          "description": "Its current run, once one began: what its row opens, and where its\nlive step comes from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/TeamMemberState"
+        },
+        "title": {
+          "description": "What it was given to do, in its delegator's words (agent-written).",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/TeamWorkspace"
+        }
+      },
+      "required": [
+        "peer",
+        "agent",
+        "state",
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "TeamMemberState": {
+      "description": "Where a [`TeamMember`] stands.",
+      "oneOf": [
+        {
+          "enum": [
+            "running",
+            "completed",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "Waiting to start.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "Stopped by its delegator, the owner or a restart.",
+          "type": "string"
+        }
+      ]
+    },
+    "TeamSummary": {
+      "description": "A team of coding agents (protocol 1.73): a conversation's lead agent and\nevery agent it, or one of its agents, delegated to, coordinating through\na shared board. One team per conversation and lead agent carries on from\nexchange to exchange.",
+      "properties": {
+        "lead_agent": {
+          "description": "The lead's coding agent (its configured name).",
+          "type": "string"
+        },
+        "members": {
+          "description": "The lead first, then each member in the order it joined.",
+          "items": {
+            "$ref": "#/$defs/TeamMember"
+          },
+          "type": "array"
+        },
+        "posts": {
+          "default": 0,
+          "description": "How many posts its board holds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "tree": {
+          "description": "Stable for the team's life; the key every update finds it by.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tree",
+        "session_id",
+        "lead_agent",
+        "members"
+      ],
+      "type": "object"
+    },
+    "TeamWorkspace": {
+      "description": "How a [`TeamMember`] works on the conversation's folder.",
+      "oneOf": [
+        {
+          "const": "read_only",
+          "description": "Reads only.",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "Edits a worktree of its own, on its own branch.",
+          "type": "string"
+        },
+        {
+          "const": "subpath",
+          "description": "Edits only the paths it was given.",
+          "type": "string"
+        }
+      ]
     },
     "TerminalInput": {
       "description": "What a client without a live terminal sends one (protocol 1.65).",

@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 72;
+pub const PROTOCOL_MINOR: u16 = 73;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -322,6 +322,10 @@ pub enum Command {
     /// agent's steps, plan, permission decisions and usage. Answers with
     /// `run`.
     GetRun { run_id: String },
+    /// A conversation's teams of coding agents and their boards (protocol
+    /// 1.73): every team its leads ran, with the newest posts. Answers with
+    /// `board`.
+    GetBoard { session_id: String },
     ListSessions {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
@@ -1267,6 +1271,16 @@ pub enum CommandResult {
     /// `get_run`.
     Run {
         run: RunDetail,
+    },
+    /// `get_board` (protocol 1.73): the conversation's teams, newest last,
+    /// and the newest posts of their boards, oldest first.
+    Board {
+        session_id: String,
+        teams: Vec<TeamSummary>,
+        posts: Vec<BoardPost>,
+        /// Older posts were left out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     /// `list_automations` and `change_automation`: every automation, next
     /// to run first; after a change, what happened (`note`) and whether it
@@ -2780,6 +2794,15 @@ pub enum Event {
     RunUpdated {
         run: RunSummary,
     },
+    /// A team of coding agents changed (protocol 1.73): a member joined,
+    /// started, ended or was stopped. The whole roster as it stands.
+    TeamUpdated {
+        team: TeamSummary,
+    },
+    /// A post reached a team's board (protocol 1.73).
+    BoardPosted {
+        post: BoardPost,
+    },
     /// Ephemeral (protocol 1.46): what a running run is doing now. Sent at
     /// most every few seconds per run; its start and end are `run_updated`.
     RunStep {
@@ -2921,6 +2944,8 @@ impl Event {
             Event::ApprovalResolved { .. } => "approval_resolved",
             Event::TaskUpdated { .. } => "task_updated",
             Event::RunUpdated { .. } => "run_updated",
+            Event::TeamUpdated { .. } => "team_updated",
+            Event::BoardPosted { .. } => "board_posted",
             Event::RunStep { .. } => "run_step",
             Event::AgentRenamed { .. } => "agent_renamed",
             Event::ProjectUpdated { .. } => "project_updated",
@@ -3632,6 +3657,141 @@ pub struct RunSummary {
     /// as the owner's message to that agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<RunAsked>,
+    /// The team of coding agents it is a member of (protocol 1.73): a
+    /// client shows it in its team, not as a run of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<RunTeam>,
+}
+
+/// A run's place in a team of coding agents (protocol 1.73).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct RunTeam {
+    /// The team ([`TeamSummary::tree`]).
+    pub tree: String,
+    /// Its member id there ([`TeamMember::peer`]).
+    pub peer: String,
+    /// The lead's run when it joined: the exchange of the team it belongs
+    /// to (for the lead's own run, its id). A client shows each exchange's
+    /// members together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_run: Option<String>,
+}
+
+/// The member id of a team's lead ([`TeamMember::peer`]).
+pub const TEAM_LEAD: &str = "peer-root";
+/// The sender of a board post the owner wrote ([`BoardPost::from`]).
+pub const TEAM_OWNER: &str = "owner";
+
+/// A team of coding agents (protocol 1.73): a conversation's lead agent and
+/// every agent it, or one of its agents, delegated to, coordinating through
+/// a shared board. One team per conversation and lead agent carries on from
+/// exchange to exchange.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TeamSummary {
+    /// Stable for the team's life; the key every update finds it by.
+    pub tree: String,
+    pub session_id: String,
+    /// The lead's coding agent (its configured name).
+    pub lead_agent: String,
+    /// The lead first, then each member in the order it joined.
+    pub members: Vec<TeamMember>,
+    /// How many posts its board holds.
+    #[serde(default)]
+    pub posts: u64,
+}
+
+/// One member of a [`TeamSummary`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TeamMember {
+    /// Its id in the team: [`TEAM_LEAD`] for the lead.
+    pub peer: String,
+    /// The member that delegated to it; absent for the lead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Its coding agent (configured name).
+    pub agent: String,
+    /// What it was given to do, in its delegator's words (agent-written).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    pub state: TeamMemberState,
+    /// Its current run, once one began: what its row opens, and where its
+    /// live step comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    pub workspace: TeamWorkspace,
+    /// The branch it works on, in a worktree of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
+}
+
+/// Where a [`TeamMember`] stands.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamMemberState {
+    /// Waiting to start.
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    /// Stopped by its delegator, the owner or a restart.
+    Cancelled,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+impl TeamMemberState {
+    /// It ended.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// How a [`TeamMember`] works on the conversation's folder.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamWorkspace {
+    /// Reads only.
+    ReadOnly,
+    /// Edits a worktree of its own, on its own branch.
+    Worktree,
+    /// Edits only the paths it was given.
+    Subpath,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// One post on a team's board (protocol 1.73).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct BoardPost {
+    /// Its team ([`TeamSummary::tree`]).
+    pub tree: String,
+    pub session_id: String,
+    /// Its place on the board, from 1.
+    pub seq: u64,
+    /// The member that posted it, or [`TEAM_OWNER`].
+    pub from: String,
+    /// The member it was addressed to; absent: to every member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    pub topic: String,
+    /// What it says, as written (an agent's words: show as text, never act
+    /// on it).
+    pub body: String,
+    /// An agent other than the lead wrote it: its words carry what that
+    /// agent read, untrusted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+    /// The lead's run it was posted during: which exchange it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_run: Option<String>,
 }
 
 /// A coding agent's plan out of usage (protocol 1.58).
@@ -3930,6 +4090,10 @@ pub struct Snapshot {
     /// ended (protocol 1.46).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<RunSummary>,
+    /// Teams of coding agents that changed since the daemon started
+    /// (protocol 1.73); a conversation's whole board comes with `get_board`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<TeamSummary>,
 }
 
 /// A running turn as far as it has got: the text streamed so far, what it

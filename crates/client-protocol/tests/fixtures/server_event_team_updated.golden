@@ -1,0 +1,37 @@
+{
+  "at_ms": 1767225600000,
+  "event": {
+    "team": {
+      "lead_agent": "claude",
+      "members": [
+        {
+          "agent": "claude",
+          "peer": "peer-root",
+          "run": "run-3f2a",
+          "started_at_ms": 1767225600000,
+          "state": "running",
+          "title": "claude coding agent",
+          "workspace": "subpath"
+        },
+        {
+          "agent": "codex",
+          "ended_at_ms": 1767225900000,
+          "parent": "peer-root",
+          "peer": "peer-1",
+          "run": "run-7c4d",
+          "started_at_ms": 1767225660000,
+          "state": "completed",
+          "title": "Review the synthetic release notes",
+          "workspace": "read_only"
+        }
+      ],
+      "posts": 1,
+      "session_id": "app:6c1f",
+      "tree": "tree-5a8e"
+    },
+    "type": "team_updated"
+  },
+  "seq": 10,
+  "session_id": "app:6c1f",
+  "type": "event"
+}

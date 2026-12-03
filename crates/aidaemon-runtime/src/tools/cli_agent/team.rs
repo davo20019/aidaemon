@@ -166,9 +166,14 @@ impl TeamWatch {
             return;
         }
         let runs = tool.run_handles().runs;
+        let lead_run = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.peer_id == ROOT_PEER_ID)
+            .and_then(|root| root.run_id.clone());
         for peer in &snapshot.peers {
             if let Some(run) = &peer.run_id {
-                runs.set_team(run, &snapshot.id, &peer.peer_id);
+                runs.set_team(run, &snapshot.id, &peer.peer_id, lead_run.as_deref());
             }
         }
         runs.report_team(&team_change(&self.session_id, &self.lead_agent, &snapshot));

@@ -33,6 +33,7 @@ fn ref_id(event: &Event) -> Option<&str> {
         | Event::UserActionRequired { turn_id, .. } => Some(turn_id),
         Event::TaskUpdated { task } => Some(&task.id),
         Event::RunUpdated { run } => Some(&run.id),
+        Event::TeamUpdated { team } => Some(&team.tree),
         _ => None,
     }
 }

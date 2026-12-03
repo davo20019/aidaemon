@@ -116,6 +116,7 @@ pub trait ChatWorkControl: TurnHost {
                 result: run.result.clone(),
                 asked: run.asked.clone(),
                 this_request: request.is_some() && run.request == request,
+                team: run.team.clone(),
             })
             .collect();
         let plan = match (self.plan_store().await, request.as_deref()) {

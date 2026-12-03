@@ -237,6 +237,7 @@ mod tests {
                 result: None,
                 asked: None,
                 this_request: true,
+                team: None,
             }],
             running: vec![RunningItem {
                 number: 4,
