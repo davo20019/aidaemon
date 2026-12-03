@@ -1969,7 +1969,7 @@ fn bots(store: Store, bots: &[BotInfo]) -> View {
                             .accessibility_elements_hidden(true),
                     );
                 }
-                cell.child(text(name).number_of_lines(1))
+                cell.child(text(name).flex_1().min_w(px(0.0)).number_of_lines(1))
             },
             view().child(muted(who).number_of_lines(2)),
             view().child(
