@@ -1022,8 +1022,18 @@ pub fn chip(
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    chip_marked(None, label, selected, on_press)
+}
+
+/// A [`chip`] with a mark before its label (an agent's logo).
+pub fn chip_marked(
+    mark: Option<Glyph>,
+    label: impl Into<SharedString>,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     let label = label.into();
-    button()
+    let mut chip = button()
         .h(px(if touch() { 32.0 } else { 24.0 }))
         .px_2()
         .items_center()
@@ -1041,17 +1051,22 @@ pub fn chip(
         })
         .accessibility_label(label.clone())
         .on_press(on_press)
-        .child(
-            text(label)
-                .text_size(px(type_scale::XS))
-                .text_color(move || {
-                    if selected() {
-                        colors::ACCENT
-                    } else {
-                        colors::MUTED
-                    }
-                }),
-        )
+        .flex_row()
+        .gap_1();
+    if let Some(mark) = mark {
+        chip = chip.child(icon(mark).accessibility_elements_hidden(true));
+    }
+    chip.child(
+        text(label)
+            .text_size(px(type_scale::XS))
+            .text_color(move || {
+                if selected() {
+                    colors::ACCENT
+                } else {
+                    colors::MUTED
+                }
+            }),
+    )
 }
 
 /// A selectable row in a list (menus, pickers, settings).

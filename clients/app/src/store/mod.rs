@@ -2206,6 +2206,30 @@ impl Store {
         crate::ui::agent_glyph(self.row(session, |r| r.agent_mark.clone()).as_deref())
     }
 
+    /// Read the coding agents (their marks) once, when nothing has yet.
+    pub fn want_agent_marks(&self) {
+        if matches!(
+            untracked(|| self.model_options()),
+            aidaemon_client_core::client::Read::NotYet
+        ) {
+            self.refresh_models();
+        }
+    }
+
+    /// The mark of the coding agent whose id is `agent` (a team member's
+    /// [`TeamMember::agent`](aidaemon_client_protocol::TeamMember::agent)).
+    pub fn agent_glyph_of(&self, agent: &str) -> crate::ui::Glyph {
+        let mark = match self.model_options() {
+            Read::Ready(options) => options
+                .agents
+                .iter()
+                .find(|a| a.id == agent)
+                .and_then(|a| a.mark.clone()),
+            _ => None,
+        };
+        crate::ui::agent_glyph(mark.as_deref())
+    }
+
     /// The mark of the coding agent named `name` (as a run names it).
     pub fn agent_glyph_named(&self, name: &str) -> crate::ui::Glyph {
         let mark = match self.model_options() {

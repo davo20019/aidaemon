@@ -40,6 +40,8 @@ fn parse(key: &str) -> Option<(String, String)> {
 /// One exchange of a team: its card, then the lead's answer. An exchange
 /// where the lead worked alone shows as any run does.
 pub(super) fn exchange(store: Store, session: String, key: String, headed: Memo<bool>) -> View {
+    // Its rows show each agent by its maker's mark.
+    store.want_agent_marks();
     let Some((tree, lead_run)) = parse(&key) else {
         return view();
     };
@@ -224,19 +226,24 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                     let words = format!("On \"{}\": {option}", question.question);
                     let run = run.clone();
                     let peer = question.peer.clone();
-                    row = row.child(ui::btn(option.clone(), Variant::Secondary, Size::Sm, move || {
-                        let Some(session) = store.selected() else {
-                            return;
-                        };
-                        // A member's question goes to that member (through
-                        // its team); the lead's, to the conversation.
-                        match run.as_deref() {
-                            Some(run) if peer != aidaemon_client_protocol::TEAM_LEAD => {
-                                store.follow_up(&session, run, &words);
+                    row = row.child(ui::btn(
+                        option.clone(),
+                        Variant::Secondary,
+                        Size::Sm,
+                        move || {
+                            let Some(session) = store.selected() else {
+                                return;
+                            };
+                            // A member's question goes to that member (through
+                            // its team); the lead's, to the conversation.
+                            match run.as_deref() {
+                                Some(run) if peer != aidaemon_client_protocol::TEAM_LEAD => {
+                                    store.follow_up(&session, run, &words);
+                                }
+                                _ => store.ask(&session, words.clone()),
                             }
-                            _ => store.ask(&session, words.clone()),
-                        }
-                    }));
+                        },
+                    ));
                 }
                 row
             },
@@ -249,7 +256,7 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                     |lane: &Lane| lane.peer.clone(),
                     move |lane, _| lane_row(store, lane),
                 ))
-                .child(board(team, live))
+                .child(board(store, team, live))
                 // The whole board, every exchange, in the details pane.
                 .child(when(
                     move || team.with(|t| t.as_ref().is_some_and(|t| t.posts_in_all > 0)),
@@ -687,13 +694,13 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
 /// newest moments (who joined for what, who ran again, each post, who
 /// ended); all of them on demand ("Show all 12"). Once the team ended,
 /// they fold behind one line.
-fn board(team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
+fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
     let moments =
         computed(move || team.with(|t| t.as_ref().map(|t| t.moments.clone()).unwrap_or_default()));
     let all = signal(false);
     let shown = computed(move || {
         moments.with(|moments| {
-            let keyed: Vec<(usize, Moment)> = moments.iter().cloned().enumerate().collect();
+            let keyed = with_times(moments);
             if all.get() || !live.get() {
                 keyed
             } else {
@@ -706,10 +713,11 @@ fn board(team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
     let list = move || {
         view().gap_1().child(each(
             shown,
-            |(n, _): &(usize, Moment)| n.to_string(),
+            |(n, _, show): &(usize, Moment, bool)| format!("{n}:{show}"),
             move |moment, _| {
+                let show = untracked(|| moment.with(|m| m.2));
                 let moment = computed(move || moment.get().1);
-                moment_row(moment, crate::ui::touch())
+                moment_row(store, moment, show, crate::ui::touch())
             },
         ))
     };
@@ -765,102 +773,177 @@ fn board(team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
     }))
 }
 
-/// What a moment says, and its mark ([`moment_row`]).
-fn moment_words(kind: &MomentKind) -> (Glyph, AdaptiveColor, String) {
-    match kind {
-        MomentKind::Joined { name, by, task } if by.is_empty() => {
-            (Glyph::Plus, colors::MUTED, format!("{name} joined: {task}"))
-        }
-        MomentKind::Joined { name, by, task } => (
-            Glyph::Plus,
-            colors::MUTED,
-            format!("{by} gave {name}: {task}"),
-        ),
-        MomentKind::RanAgain { name, task } => (
-            Glyph::Retry,
-            colors::MUTED,
-            format!("{name} ran again: {task}"),
-        ),
-        MomentKind::Ended {
-            name,
-            state,
-            outcome,
-        } => match state {
-            LaneState::Finished if !outcome.is_empty() => (
-                Glyph::Check,
-                colors::SUCCESS,
-                format!("{name} finished · {outcome}"),
-            ),
-            LaneState::Finished => (Glyph::Check, colors::SUCCESS, format!("{name} finished")),
-            LaneState::Failed => (Glyph::Warning, colors::DANGER, format!("{name} failed")),
-            LaneState::OutOfUsage => (
-                Glyph::Clock,
-                colors::WARNING,
-                format!("{name} ran out of usage"),
-            ),
-            LaneState::StoppedByYou => (
-                Glyph::Warning,
-                colors::FAINT,
-                format!("{name} stopped by you"),
-            ),
-            _ => (Glyph::Warning, colors::FAINT, format!("{name} stopped")),
-        },
-        MomentKind::Posted { from, to, post } => (
-            Glyph::Chat,
-            colors::MUTED,
-            format!("{from} → {to}: {}", post.topic),
+/// Whether each of `moments` shows its time: not when the one before it
+/// showed the same minute.
+pub(super) fn with_times(moments: &[Moment]) -> Vec<(usize, Moment, bool)> {
+    let mut last = String::new();
+    moments
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(n, moment)| {
+            let at = ui::time::clock(moment.at_ms);
+            let show = at != last;
+            last = at;
+            (n, moment, show)
+        })
+        .collect()
+}
+
+/// A party of a row: its agent's mark when that tells it apart, else its
+/// name ("You", "everyone", "Claude Code 2"). Names are in the row's label.
+fn party(store: Store, name: &str, agent: Option<&str>) -> View {
+    // The generic mark tells no one apart: the name does.
+    let mark = agent
+        .map(|agent| store.agent_glyph_of(agent))
+        .filter(|glyph| *glyph != Glyph::Work);
+    match mark {
+        Some(glyph) => ui::icon(glyph)
+            .text_color(colors::MUTED)
+            .accessibility_elements_hidden(true),
+        None => view().child(
+            text(name.to_string())
+                .number_of_lines(1)
+                .text_size(px(type_scale::XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors::MUTED),
         ),
     }
 }
 
-/// One moment of a team's timeline: a post is its row (it opens to what
-/// it says); anything else a quiet line with its time. `stacked`: on a
-/// narrow pane, a post's topic under who wrote to whom.
-pub(super) fn moment_row(moment: Memo<Moment>, stacked: bool) -> View {
+/// How a member's work stands, in a word or two and its mark.
+fn work_state(state: LaneState, outcome: &str, runs: usize) -> (Glyph, AdaptiveColor, String) {
+    let again = if runs > 1 {
+        format!(" · {runs} runs")
+    } else {
+        String::new()
+    };
+    match state {
+        LaneState::Finished if outcome.is_empty() => {
+            (Glyph::Check, colors::SUCCESS, format!("finished{again}"))
+        }
+        LaneState::Finished => (Glyph::Check, colors::SUCCESS, format!("{outcome}{again}")),
+        LaneState::Failed => (Glyph::Warning, colors::DANGER, format!("failed{again}")),
+        LaneState::OutOfUsage => (Glyph::Clock, colors::WARNING, "out of usage".to_string()),
+        LaneState::StoppedByYou => (Glyph::Warning, colors::FAINT, "stopped by you".to_string()),
+        LaneState::Stopped => (Glyph::Warning, colors::FAINT, "stopped".to_string()),
+        LaneState::NeedsYou => (Glyph::Approval, colors::WARNING, "needs you".to_string()),
+        LaneState::Queued => (Glyph::Clock, colors::FAINT, "waiting to start".to_string()),
+        LaneState::Waiting => (Glyph::Clock, colors::MUTED, "waiting".to_string()),
+        LaneState::Working => (Glyph::Work, colors::ACCENT, format!("working{again}")),
+    }
+}
+
+/// One moment of a team's timeline, on one line: a member's work (who gave
+/// whom what, how it stands now), or a post (who to whom and its first
+/// line; it opens to what it says). `show_time`: its time, unless the row
+/// before showed the same minute. `stacked`: a narrow pane, two lines.
+pub(super) fn moment_row(
+    store: Store,
+    moment: Memo<Moment>,
+    show_time: bool,
+    stacked: bool,
+) -> View {
     view().w_full().child(dynamic(move || {
         let moment = moment.get();
         Some(untracked(move || {
-            if let MomentKind::Posted { from, to, post } = moment.kind {
-                let parties = computed(move || format!("{from} → {to}"));
-                let post = signal(post);
-                return posted(parties, computed(move || post.get()), stacked).into_element();
+            let at = if show_time {
+                ui::time::clock(moment.at_ms)
+            } else {
+                String::new()
+            };
+            match moment.kind {
+                MomentKind::Posted {
+                    from,
+                    from_agent,
+                    to,
+                    to_agent,
+                    post,
+                } => posted(store, (from, from_agent), (to, to_agent), post, at, stacked)
+                    .into_element(),
+                MomentKind::Work {
+                    name,
+                    agent,
+                    by,
+                    by_agent,
+                    by_lead,
+                    task,
+                    state,
+                    outcome,
+                    runs,
+                    run,
+                    ..
+                } => {
+                    let (glyph, color, standing) = work_state(state, &outcome, runs);
+                    let label = if by.is_empty() {
+                        format!("{name}: {task}, {standing}")
+                    } else {
+                        format!("{by} gave {name}: {task}, {standing}")
+                    };
+                    let mut row = view().flex_row().items_center().gap_1().pl_1();
+                    // Who gave it, unless the lead (as most is).
+                    if !by.is_empty() && !by_lead {
+                        row = row.child(party(store, &by, by_agent.as_deref())).child(
+                            text("→")
+                                .text_size(px(type_scale::XS))
+                                .text_color(colors::FAINT),
+                        );
+                    }
+                    let row = row
+                        .child(party(store, &name, agent.as_deref()))
+                        .child(
+                            text(task)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .number_of_lines(if stacked { 2 } else { 1 })
+                                .text_size(px(ui::fit::small()))
+                                .text_color(colors::TEXT),
+                        )
+                        .child(ui::icon(glyph).text_color(color))
+                        .child(
+                            text(standing)
+                                .flex_shrink(1.0)
+                                .max_w(px(if stacked { 120.0 } else { 260.0 }))
+                                .number_of_lines(1)
+                                .text_size(px(type_scale::XS))
+                                .text_color(color),
+                        )
+                        .child(
+                            text(at)
+                                .min_w(px(52.0))
+                                .text_right()
+                                .number_of_lines(1)
+                                .tabular_nums()
+                                .text_size(px(type_scale::XS))
+                                .text_color(colors::FAINT),
+                        );
+                    // Its run opens on a press.
+                    button()
+                        .w_full()
+                        .accessibility_label(format!("{label}, show its steps"))
+                        .on_press(move || store.open_run(&run))
+                        .child(row)
+                        .into_element()
+                }
             }
-            let (glyph, color, words) = moment_words(&moment.kind);
-            view()
-                .flex_row()
-                .items_start()
-                .gap_2()
-                .pl_1()
-                .child(ui::icon(glyph).text_color(color))
-                .child(
-                    text(words)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .number_of_lines(if stacked { 2 } else { 1 })
-                        .text_size(px(ui::fit::small()))
-                        .text_color(colors::MUTED),
-                )
-                .child(
-                    text(ui::time::clock(moment.at_ms))
-                        .number_of_lines(1)
-                        .tabular_nums()
-                        .text_size(px(type_scale::XS))
-                        .text_color(colors::FAINT),
-                )
-                .into_element()
         }))
     }))
 }
 
-/// One post as a row: who to whom (`parties`), its topic and when;
+/// One post as a row: who to whom (marks), its first line and when;
 /// pressing it opens what it says (an agent's words: Markdown, HTML off).
-/// `stacked`: the topic on a line of its own, under who to whom (a
-/// narrow pane), else beside it.
-pub(super) fn posted(parties: Memo<String>, post: Memo<BoardPost>, stacked: bool) -> View {
+pub(super) fn posted(
+    store: Store,
+    from: (String, Option<String>),
+    to: (String, Option<String>),
+    post: BoardPost,
+    at: String,
+    stacked: bool,
+) -> View {
     let open = signal(false);
-    let topic = computed(move || post.with(|p| p.topic.clone()));
-    let at = computed(move || post.with(|p| p.at_ms.map(ui::time::clock).unwrap_or_default()));
-    let body = computed(move || post.with(|p| SharedString::from(p.body.clone())));
+    let line = teams::post_line(&post);
+    let label = format!("{} to {}: {line}", from.0, to.0);
+    let body = SharedString::from(post.body.clone());
     view()
         .w_full()
         .gap_1()
@@ -869,9 +952,7 @@ pub(super) fn posted(parties: Memo<String>, post: Memo<BoardPost>, stacked: bool
                 .w_full()
                 .accessibility_label(move || {
                     Some(SharedString::from(format!(
-                        "{}: {}, {}",
-                        parties.get(),
-                        topic.get(),
+                        "{label}, {}",
                         if open.get() {
                             "hide what it says"
                         } else {
@@ -880,65 +961,44 @@ pub(super) fn posted(parties: Memo<String>, post: Memo<BoardPost>, stacked: bool
                     )))
                 })
                 .on_press(move || open.update(|o| *o = !*o))
-                .child({
-                    let chevron = ui::icon(Glyph::Chevron)
-                        .text_color(colors::FAINT)
-                        .rotate(move || deg(if open.get() { 90.0 } else { 0.0 }))
-                        .accessibility_elements_hidden(true);
-                    let who = text(move || parties.get())
-                        .number_of_lines(1)
-                        .text_size(px(type_scale::XS))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::MUTED);
-                    let what = text(move || topic.get())
-                        .min_w(px(0.0))
-                        .text_size(px(ui::fit::small()))
-                        .text_color(colors::TEXT);
-                    let when_at = text(move || at.get())
-                        .number_of_lines(1)
-                        .tabular_nums()
-                        .text_size(px(type_scale::XS))
-                        .text_color(colors::FAINT);
-                    if stacked {
-                        // Who to whom and when, then the topic in full.
-                        view()
-                            .flex_row()
-                            .items_start()
-                            .gap_2()
-                            .pl_1()
-                            .child(chevron)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(who.flex_1().min_w(px(0.0)))
-                                            .child(when_at),
-                                    )
-                                    .child(what.number_of_lines(2)),
-                            )
-                    } else {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .pl_1()
-                            .child(chevron)
-                            .child(who.flex_shrink(0.0).max_w(px(220.0)))
-                            .child(what.flex_1().number_of_lines(1))
-                            .child(when_at)
-                    }
-                }),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .pl_1()
+                        .child(party(store, &from.0, from.1.as_deref()))
+                        .child(
+                            text("→")
+                                .text_size(px(type_scale::XS))
+                                .text_color(colors::FAINT),
+                        )
+                        .child(party(store, &to.0, to.1.as_deref()))
+                        .child(
+                            text(line)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .number_of_lines(if stacked { 2 } else { 1 })
+                                .text_size(px(ui::fit::small()))
+                                .text_color(colors::TEXT),
+                        )
+                        .child(
+                            text(at)
+                                .min_w(px(52.0))
+                                .text_right()
+                                .number_of_lines(1)
+                                .tabular_nums()
+                                .text_size(px(type_scale::XS))
+                                .text_color(colors::FAINT),
+                        ),
+                ),
         )
         .child(ui::unfold(open, move || {
+            let body = body.clone();
             ui::inset()
                 .ml(px(20.0))
                 .child(super::conversation::compact_markdown(
-                    move || body.get(),
+                    move || body.clone(),
                     || false,
                 ))
         }))

@@ -68,6 +68,8 @@ pub struct Lane {
     /// Its name as the owner reads it: the name they gave its agent
     /// session, else its agent ("Codex 2").
     pub name: String,
+    /// Its agent's id ([`TeamMember::agent`]): what its mark is looked up by.
+    pub agent: String,
     /// What it was given to do (its delegator's words); empty for the lead.
     pub task: String,
     pub state: LaneState,
@@ -193,27 +195,64 @@ pub struct Moment {
 /// What a [`Moment`] was.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MomentKind {
-    /// `name` joined, given `task` by `by`.
-    Joined {
+    /// A member's work, one row however often it ran: who gave it what,
+    /// and how it stands now (it changes in place as it runs and ends).
+    Work {
+        /// The member, by name, and its agent's id (its mark): `None` when
+        /// another member of the exchange has the same agent, so its mark
+        /// would not tell them apart.
         name: String,
+        agent: Option<String>,
+        /// Who gave it the work, by name and agent id (as `agent`); empty
+        /// when unknown.
         by: String,
+        by_agent: Option<String>,
+        /// The lead gave it (most work is the lead's to give).
+        by_lead: bool,
+        /// What it was first given.
         task: String,
+        state: LaneState,
+        /// What it wrote and what its builds and tests showed, over all its
+        /// runs ("wrote tokens.py · pytest passed"); empty while it works.
+        outcome: String,
+        /// How many runs it took (a follow-up is another).
+        runs: usize,
+        /// When its latest run ended.
+        ended_at_ms: Option<u64>,
+        /// Its latest run: what pressing the row opens.
+        run: String,
     },
-    /// `name` ran again (a follow-up), for `task`.
-    RanAgain { name: String, task: String },
-    /// A post: who wrote it, for whom, the post.
+    /// A post: who wrote it, for whom (by name, and agent id when an
+    /// agent whose mark tells it apart, as [`Self::Work`]), the post. The daemon's own notices are not moments: what
+    /// they say is a finding of the team's.
     Posted {
         from: String,
+        from_agent: Option<String>,
         to: String,
+        to_agent: Option<String>,
         post: BoardPost,
     },
-    /// `name` ended in `state`; `outcome`: what it wrote and what its
-    /// builds and tests showed ("wrote tokens.py · pytest passed").
-    Ended {
-        name: String,
-        state: LaneState,
-        outcome: String,
-    },
+}
+
+impl MomentKind {
+    /// Whether it is about the member named `name`.
+    pub fn involves(&self, name: &str) -> bool {
+        match self {
+            Self::Work { name: who, by, .. } => who == name || by == name,
+            Self::Posted { from, to, .. } => from == name || to == name,
+        }
+    }
+}
+
+/// A post's first line, as a row shows it: its words, else its topic.
+pub fn post_line(post: &BoardPost) -> String {
+    post.body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.trim_start_matches('#').trim().to_string())
+        .filter(|line| !line.is_empty())
+        .unwrap_or_else(|| post.topic.clone())
 }
 
 impl TeamView {
@@ -491,6 +530,7 @@ pub fn team_view(
             peer: member.peer.clone(),
             depth,
             name,
+            agent: member.agent.clone(),
             // The lead's task is what the owner asked it.
             task: match &run {
                 Some(run) if member.peer == TEAM_LEAD => asked_line(run),
@@ -614,68 +654,80 @@ pub fn team_view(
         })
         .map(|lane| lane.name.clone())
         .collect();
-    // Every run of the exchange, in order: a member's first run joins it,
-    // a later one is it running again; each ends.
+    // Each member's work, one row from its first run on (a follow-up runs
+    // it again, the same row); the lead's own work is the card itself.
     let mut moments = Vec::new();
-    let mut exchange_runs: Vec<&RunSummary> = in_exchange.clone();
-    exchange_runs.sort_by_key(|run| run.started_at_ms);
-    for run in exchange_runs {
-        let Some(peer) = run.team.as_ref().map(|t| t.peer.clone()) else {
+    // A member's mark, when no other member of the exchange shares it.
+    let agent_of = |peer: &str| -> Option<String> {
+        let agent = lanes
+            .iter()
+            .find(|lane| lane.peer == peer)
+            .map(|lane| lane.agent.clone())?;
+        (lanes.iter().filter(|lane| lane.agent == agent).count() == 1).then_some(agent)
+    };
+    for lane in lanes.iter().filter(|lane| !lane.is_lead()) {
+        let mut its: Vec<&RunSummary> = in_exchange
+            .iter()
+            .copied()
+            .filter(|run| run.team.as_ref().is_some_and(|t| t.peer == lane.peer))
+            .collect();
+        its.sort_by_key(|run| run.started_at_ms);
+        let Some(first) = its.first() else {
             continue;
         };
-        let Some(lane) = lanes.iter().find(|lane| lane.peer == peer) else {
-            continue;
-        };
-        if !lane.is_lead() {
-            let member = members.iter().find(|m| m.peer == peer);
-            let by = member
-                .and_then(|m| m.parent.clone())
-                .map(|parent| name_of(&parent))
-                .unwrap_or_default();
-            moments.push(Moment {
-                at_ms: run.started_at_ms,
-                kind: if run.continues.is_some() {
-                    MomentKind::RanAgain {
-                        name: lane.name.clone(),
-                        task: run.label.clone(),
-                    }
+        let latest = its.last().copied().unwrap_or(first);
+        let member = members.iter().find(|m| m.peer == lane.peer);
+        let parent = member.and_then(|m| m.parent.clone());
+        let mut wrote_runs = latest.clone();
+        // What it wrote over every run, not only its last.
+        wrote_runs.wrote = its.iter().flat_map(|run| run.wrote.iter().cloned()).fold(
+            Vec::new(),
+            |mut all, file| {
+                if !all.contains(&file) {
+                    all.push(file);
+                }
+                all
+            },
+        );
+        wrote_runs.seen_checks = its.iter().flat_map(|run| run.seen_checks.clone()).collect();
+        moments.push(Moment {
+            at_ms: first.started_at_ms,
+            kind: MomentKind::Work {
+                name: lane.name.clone(),
+                agent: agent_of(&lane.peer),
+                by: parent.as_deref().map(&name_of).unwrap_or_default(),
+                by_agent: parent.as_deref().and_then(agent_of),
+                by_lead: parent.as_deref() == Some(TEAM_LEAD),
+                task: member.map(|m| m.title.clone()).unwrap_or_default(),
+                state: lane.state,
+                outcome: if latest.phase.is_running() {
+                    String::new()
                 } else {
-                    MomentKind::Joined {
-                        name: lane.name.clone(),
-                        by,
-                        task: member.map(|m| m.title.clone()).unwrap_or_default(),
-                    }
+                    outcome(&wrote_runs)
                 },
-            });
-        }
-        if let Some(ended) = run.ended_at_ms {
-            let state = match run.phase {
-                RunPhase::Succeeded => LaneState::Finished,
-                RunPhase::Failed => LaneState::Failed,
-                RunPhase::Stopped if run.out_of_usage.is_some() => LaneState::OutOfUsage,
-                RunPhase::Stopped if run.stopped_by_owner => LaneState::StoppedByYou,
-                _ => LaneState::Stopped,
-            };
-            moments.push(Moment {
-                at_ms: ended,
-                kind: MomentKind::Ended {
-                    name: lane.name.clone(),
-                    state,
-                    outcome: outcome(run),
-                },
-            });
-        }
+                runs: its.len(),
+                ended_at_ms: latest.ended_at_ms,
+                run: latest.id.clone(),
+            },
+        });
     }
-    for post in &posts {
+    for post in posts
+        .iter()
+        .filter(|post| post.from != aidaemon_client_protocol::TEAM_DAEMON)
+    {
+        let party = |peer: Option<&str>| match peer {
+            None => ("everyone".to_string(), None),
+            Some(peer) => (name_of(peer), agent_of(peer)),
+        };
+        let (from, from_agent) = party(Some(&post.from));
+        let (to, to_agent) = party(post.to.as_deref());
         moments.push(Moment {
             at_ms: post.at_ms.unwrap_or(0),
             kind: MomentKind::Posted {
-                from: name_of(&post.from),
-                to: post
-                    .to
-                    .as_deref()
-                    .map(name_of)
-                    .unwrap_or_else(|| "everyone".to_string()),
+                from,
+                from_agent,
+                to,
+                to_agent,
                 post: post.clone(),
             },
         });
@@ -1197,13 +1249,13 @@ mod tests {
             .moments
             .iter()
             .map(|m| match &m.kind {
-                MomentKind::Joined { .. } => "joined",
-                MomentKind::RanAgain { .. } => "again",
+                MomentKind::Work { .. } => "work",
                 MomentKind::Posted { .. } => "posted",
-                MomentKind::Ended { .. } => "ended",
             })
             .collect();
-        assert_eq!(kinds, vec!["posted", "joined"]);
+        // The daemon's notice is a finding, not a row; the helper's work is
+        // one row.
+        assert_eq!(kinds, vec!["work"]);
     }
 
     #[test]

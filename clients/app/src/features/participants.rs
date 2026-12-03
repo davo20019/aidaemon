@@ -22,12 +22,13 @@ pub fn participants(store: Store) -> View {
                 .px_3()
                 .pb_4()
                 .gap_2()
-                .child(board(store))
+                // Who works and who can go on first; what happened under it.
                 .child(section_label(move || match list.with(Vec::len) {
                     1 => "1 agent".to_string(),
                     n => format!("{n} agents"),
                 }))
-                .child(each(list, |p| p.thread.clone(), move |p, _| row(store, p))),
+                .child(each(list, |p| p.thread.clone(), move |p, _| row(store, p)))
+                .child(view().pt_2().child(board(store))),
         ),
     )
 }
@@ -239,22 +240,52 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
 /// parser"), oldest first; a press on an agent's name shows only what it
 /// wrote or was sent.
 fn board(store: Store) -> View {
+    store.want_agent_marks();
     let exchanges = computed(move || store.board());
     let only: Signal<Option<String>> = signal(None);
-    // Everyone who posted or was written to, in order of first post.
+    // Every agent on the board, in order of first appearance, with its
+    // mark when that tells it apart.
     let names = computed(move || {
+        use aidaemon_client_core::teams::MomentKind;
         exchanges.with(|exchanges| {
-            let mut names: Vec<String> = Vec::new();
-            for post in exchanges.iter().flat_map(|e| e.posts.iter()) {
-                for name in [&post.from, &post.to] {
-                    if name != "everyone" && name != "You" && !names.contains(name) {
-                        names.push(name.clone());
+            let mut names: Vec<(String, Option<String>)> = Vec::new();
+            let mut add = |name: &String, agent: &Option<String>| {
+                if name != "everyone"
+                    && name != "You"
+                    && !name.is_empty()
+                    && !names.iter().any(|(n, _)| n == name)
+                {
+                    names.push((name.clone(), agent.clone()));
+                }
+            };
+            for moment in exchanges.iter().flat_map(|e| e.moments.iter()) {
+                match &moment.kind {
+                    MomentKind::Work {
+                        name,
+                        agent,
+                        by,
+                        by_agent,
+                        ..
+                    } => {
+                        add(by, by_agent);
+                        add(name, agent);
+                    }
+                    MomentKind::Posted {
+                        from,
+                        from_agent,
+                        to,
+                        to_agent,
+                        ..
+                    } => {
+                        add(from, from_agent);
+                        add(to, to_agent);
                     }
                 }
             }
             names
         })
     });
+    let several = computed(move || exchanges.with(|e| e.len() > 1));
     let shown = computed(move || {
         let only = only.get();
         exchanges.with(|exchanges| {
@@ -305,14 +336,19 @@ fn board(store: Store) -> View {
                         ))
                         .child(each(
                             names,
-                            |name: &String| name.clone(),
+                            |(name, _): &(String, Option<String>)| name.clone(),
                             move |name, _| {
-                                let label = untracked(|| name.get());
+                                let (label, agent) = untracked(|| name.get());
                                 let chosen = label.clone();
                                 let picked = computed(move || {
                                     only.get().as_deref() == Some(chosen.as_str())
                                 });
-                                ui::chip(
+                                ui::chip_marked(
+                                    agent
+                                        .as_deref()
+                                        .map(|agent| store.agent_glyph_of(agent))
+                                        // The generic mark tells no one apart.
+                                        .filter(|glyph| *glyph != Glyph::Work),
                                     label.clone(),
                                     move || picked.get(),
                                     move || {
@@ -333,23 +369,26 @@ fn board(store: Store) -> View {
                     |e: &aidaemon_client_core::teams::BoardExchange| {
                         format!("{}:{}", e.tree, e.lead_run)
                     },
-                    move |exchange, _| exchange_posts(exchange),
+                    move |exchange, _| exchange_posts(store, exchange, several),
                 ))
         },
     ))
 }
 
 /// One exchange's posts, under what its lead was asked.
-fn exchange_posts(exchange: ReadSignal<aidaemon_client_core::teams::BoardExchange>) -> View {
+fn exchange_posts(
+    store: Store,
+    exchange: ReadSignal<aidaemon_client_core::teams::BoardExchange>,
+    several: Memo<bool>,
+) -> View {
     let asked = computed(move || exchange.with(|e| e.asked.clone()));
-    let moments = computed(move || {
-        exchange.with(|e| e.moments.iter().cloned().enumerate().collect::<Vec<_>>())
-    });
+    let moments = computed(move || exchange.with(|e| super::team::with_times(&e.moments)));
     view()
         .w_full()
         .gap_1()
+        // What each exchange was for, once there are several to tell apart.
         .child(when(
-            move || !asked.with(String::is_empty),
+            move || several.get() && !asked.with(String::is_empty),
             move || {
                 text(move || format!("For: {}", asked.get()))
                     .number_of_lines(1)
@@ -359,10 +398,13 @@ fn exchange_posts(exchange: ReadSignal<aidaemon_client_core::teams::BoardExchang
         ))
         .child(each(
             moments,
-            |(n, _): &(usize, aidaemon_client_core::teams::Moment)| n.to_string(),
+            |(n, _, show): &(usize, aidaemon_client_core::teams::Moment, bool)| {
+                format!("{n}:{show}")
+            },
             move |moment, _| {
+                let show = untracked(|| moment.with(|m| m.2));
                 let moment = computed(move || moment.get().1);
-                super::team::moment_row(moment, true)
+                super::team::moment_row(store, moment, show, ui::touch())
             },
         ))
 }
@@ -370,10 +412,5 @@ fn exchange_posts(exchange: ReadSignal<aidaemon_client_core::teams::BoardExchang
 /// Whether `moment` is about the agent named `name`: it wrote or was sent a
 /// post, joined, ran again or ended.
 fn involves(moment: &aidaemon_client_core::teams::Moment, name: &str) -> bool {
-    use aidaemon_client_core::teams::MomentKind;
-    match &moment.kind {
-        MomentKind::Posted { from, to, .. } => from == name || to == name,
-        MomentKind::Joined { name: who, by, .. } => who == name || by == name,
-        MomentKind::RanAgain { name: who, .. } | MomentKind::Ended { name: who, .. } => who == name,
-    }
+    moment.kind.involves(name)
 }

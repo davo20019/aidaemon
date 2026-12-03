@@ -935,12 +935,19 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
             r#"{"type":"event","seq":9,"at_ms":3,"session_id":"app:synthetic-team","event":{"type":"board_posted","post":{"tree":"tree-syn","session_id":"app:synthetic-team","seq":2,"from":"peer-root","topic":"Plan","body":"Fix both, then re-check.","at_ms":9999999961000,"lead_run":"cli-agent-lead"}}}"#,
         ),
     ]);
-    app.wait_for("text:Codex → Claude Code")?;
-    app.wait_for("text:Parser review findings")?;
-    app.wait_for("text:Claude Code → everyone")?;
-    // A post opens to what it says.
-    app.press("Codex → Claude Code: Parser review findings, show what it says")?;
+    // A row is one line: who to whom by mark, then what the post says
+    // first (not its topic); the names are in its label.
     app.wait_for("text:OSPREY: two edge cases are unhandled.")?;
+    app.wait_for("text:Fix both, then re-check.")?;
+    // A member's work is one row that opens its run.
+    app.wait_for(
+        "label:Claude Code gave Gemini: Draft the synthetic docs, working, show its steps",
+    )?;
+    // A post opens to what it says.
+    app.press("Codex to Claude Code: OSPREY: two edge cases are unhandled., show what it says")?;
+    app.wait_for(
+        "label:Codex to Claude Code: OSPREY: two edge cases are unhandled., hide what it says",
+    )?;
     // An agent waiting on the owner's approval says so on its lane and in
     // the heading.
     feed([frame(
