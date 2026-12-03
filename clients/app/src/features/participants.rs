@@ -72,7 +72,9 @@ pub fn participants(store: Store) -> View {
                                 move |p, _| row(store, p),
                             ))
                         };
-                        if !any_live || finished == 0 {
+                        // A few finished agents stay in sight (what each
+                        // delivered); three or more fold while others work.
+                        if !any_live || finished < 3 {
                             return rows().into_element();
                         }
                         view()
