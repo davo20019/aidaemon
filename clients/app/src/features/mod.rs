@@ -22,5 +22,6 @@ pub mod settings_general;
 pub mod setup;
 pub mod sidebar;
 pub mod system;
+pub mod team;
 pub mod terminal;
 pub mod terminals;

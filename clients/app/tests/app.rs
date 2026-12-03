@@ -878,6 +878,84 @@ fn a_background_run_shows_its_step_and_its_end() -> Result<(), String> {
 /// lists what runs now and counts a conversation's agents; a run's row
 /// opens what it did, step by step.
 #[test]
+fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let team = |lead: &str, review: &str, docs: &str| {
+        format!(
+            r#"{{"tree":"tree-syn","session_id":"app:synthetic-team","lead_agent":"claude","posts":2,"members":[{{"peer":"peer-root","agent":"claude","title":"claude coding agent","state":"{lead}","run":"cli-agent-lead","workspace":"subpath","started_at_ms":9999999950000}},{{"peer":"peer-1","parent":"peer-root","agent":"codex","title":"Review the synthetic parser","state":"{review}","run":"cli-agent-p1","workspace":"read_only","started_at_ms":9999999951000}},{{"peer":"peer-2","parent":"peer-root","agent":"gemini","title":"Draft the synthetic docs","state":"{docs}","run":"cli-agent-p2","workspace":"worktree","started_at_ms":9999999952000}}]}}"#
+        )
+    };
+    let run = |id: &str, peer: &str, agent: &str, phase: &str, step: &str| {
+        format!(
+            r#"{{"id":"{id}","session_id":"app:synthetic-team","label":"{agent} task","agent":"{agent}","phase":"{phase}","background":true,"step":"{step}","started_at_ms":9999999950000,"team":{{"tree":"tree-syn","peer":"{peer}","lead_run":"cli-agent-lead"}}}}"#
+        )
+    };
+    feed([
+        Update::Connected,
+        frame(&format!(
+            r#"{{"type":"snapshot","seq":7,"state":{{"sessions":[{{"id":"app:synthetic-team","channel":"app","title":"Harden the synthetic parser","writable":true}}],"running_tasks":[],"pending_approvals":[],"runs":[{},{},{}],"teams":[{}]}}}}"#,
+            run(
+                "cli-agent-lead",
+                "peer-root",
+                "Claude Code",
+                "running",
+                "Waiting on its agents"
+            ),
+            run(
+                "cli-agent-p1",
+                "peer-1",
+                "Codex",
+                "running",
+                "Reading parser.rs"
+            ),
+            run(
+                "cli-agent-p2",
+                "peer-2",
+                "Gemini",
+                "running",
+                "Writing docs.md"
+            ),
+            team("running", "running", "running"),
+        )),
+    ]);
+    settle(&mut app)?;
+    app.press("Harden the synthetic parser >> nth=0")?;
+    app.wait_for("text:Claude Code + 2 agents · 3 working")?;
+    // A lane per agent: what it was given or is doing now.
+    app.wait_for("text:Reading parser.rs")?;
+    app.wait_for("text:Writing docs.md")?;
+    // Posts between them, newest last: who to whom, and the topic.
+    feed([
+        frame(
+            r#"{"type":"event","seq":8,"at_ms":2,"session_id":"app:synthetic-team","event":{"type":"board_posted","post":{"tree":"tree-syn","session_id":"app:synthetic-team","seq":1,"from":"peer-1","to":"peer-root","topic":"Parser review findings","body":"OSPREY: two edge cases are unhandled.","untrusted":true,"at_ms":9999999960000,"lead_run":"cli-agent-lead"}}}"#,
+        ),
+        frame(
+            r#"{"type":"event","seq":9,"at_ms":3,"session_id":"app:synthetic-team","event":{"type":"board_posted","post":{"tree":"tree-syn","session_id":"app:synthetic-team","seq":2,"from":"peer-root","topic":"Plan","body":"Fix both, then re-check.","at_ms":9999999961000,"lead_run":"cli-agent-lead"}}}"#,
+        ),
+    ]);
+    app.wait_for("text:Codex → Claude Code")?;
+    app.wait_for("text:Parser review findings")?;
+    app.wait_for("text:Claude Code → everyone")?;
+    // A post opens to what it says.
+    app.press("Codex → Claude Code: Parser review findings, show what it says")?;
+    app.wait_for("text:OSPREY: two edge cases are unhandled.")?;
+    // An agent waiting on the owner's approval says so on its lane and in
+    // the heading.
+    feed([frame(
+        r#"{"type":"event","seq":10,"at_ms":4,"session_id":"app:synthetic-team","event":{"type":"approval_requested","approval":{"id":"ap-team","session_id":"app:synthetic-team","kind":"command","risk":"medium","summary":"Write /w/synthetic/docs.md","options":["approve_once","deny"],"requested_at_ms":4,"card":{"asked_by":"Gemini","run":"cli-agent-p2","action":{"kind":"command","line":"write"}}}}}"#,
+    )]);
+    app.wait_for("text:Waiting on your approval")?;
+    app.wait_for("text:Claude Code + 2 agents · 2 working · 1 needs you · 2 posts")?;
+    // Stop all stops every agent still running.
+    let before = sent("cancel_task");
+    app.press("Stop all")?;
+    wait_sent_new("cancel_task", before)?;
+    Ok(())
+}
+
+#[test]
 fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();

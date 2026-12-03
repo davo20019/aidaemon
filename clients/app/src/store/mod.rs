@@ -44,17 +44,27 @@ pub struct AgentWork {
     pub began_at_ms: u64,
 }
 
+/// What a run is counted with: its team's exchange (the lead and the
+/// agents it delegated to), else the request that started it.
+fn work_key(run: &RunSummary) -> Option<String> {
+    aidaemon_client_core::teams::exchange_key(run).or_else(|| run.group.clone())
+}
+
 /// The work a drawer row counts, from its runs: while one runs, the runs
-/// started with it (the same request: `RunSummary.group`), else the running
-/// ones alone. `None` when nothing runs.
+/// started with it (its team's exchange, or the same request:
+/// `RunSummary.group`), else the running runs that belong to neither.
+/// `None` when nothing runs.
 pub fn agent_work(runs: &[RunSummary]) -> Option<AgentWork> {
     let running = runs.iter().rev().find(|run| run.phase.is_running())?;
-    let members: Vec<&RunSummary> = match &running.group {
-        Some(group) => runs
+    let members: Vec<&RunSummary> = match work_key(running) {
+        Some(key) => runs
             .iter()
-            .filter(|run| run.group.as_ref() == Some(group))
+            .filter(|run| work_key(run).as_ref() == Some(&key))
             .collect(),
-        None => runs.iter().filter(|run| run.phase.is_running()).collect(),
+        None => runs
+            .iter()
+            .filter(|run| run.phase.is_running() && work_key(run).is_none())
+            .collect(),
     };
     let mut kinds: Vec<(String, usize)> = Vec::new();
     for run in &members {
@@ -3800,6 +3810,22 @@ impl Store {
                     .any(|run| run.session_id == session && run.agent.is_some())
             })
         })
+    }
+
+    /// Exchange `lead_run` of team `tree` in conversation `session`: its
+    /// lanes, posts and counts.
+    pub fn team_view(
+        &self,
+        session: &str,
+        tree: &str,
+        lead_run: &str,
+    ) -> Option<aidaemon_client_core::teams::TeamView> {
+        self.client.with(|c| c.team_view(session, tree, lead_run))
+    }
+
+    /// Team `tree`'s roster, when known.
+    pub fn team(&self, tree: &str) -> Option<aidaemon_client_protocol::TeamSummary> {
+        self.client.with(|c| c.team(tree))
     }
 
     /// Conversation `session`'s agents at work, for its drawer row.

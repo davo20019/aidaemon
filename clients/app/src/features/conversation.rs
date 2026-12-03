@@ -66,7 +66,9 @@ impl Row {
             Self::Retry => "retry".into(),
             Self::Background => "background".into(),
             Self::Approval(id) => format!("approval-{id}"),
-            Self::Runs { key, headed } => format!("runs-{key}-{headed}"),
+            // Not by whether it is headed: a request's rows stay one row
+            // (and keep the owner's unfolding) when its turn ends.
+            Self::Runs { key, .. } => format!("runs-{key}"),
             Self::Day(label) => format!("day-{label}-{index}"),
             _ => format!("line-{index}"),
         }
@@ -284,9 +286,12 @@ fn replies(store: Store, root: String) -> View {
     }))
 }
 
-/// A run's group: the request that started it, or the run alone.
-fn run_key(run: &RunSummary) -> String {
-    run.group.clone().unwrap_or_else(|| run.id.clone())
+/// A run's group: its team's exchange (the lead and the agents it
+/// delegated to meanwhile), the request that started it, or the run alone.
+pub(super) fn run_key(run: &RunSummary) -> String {
+    aidaemon_client_core::teams::exchange_key(run)
+        .or_else(|| run.group.clone())
+        .unwrap_or_else(|| run.id.clone())
 }
 
 /// Places each request's runs under the first reply written at or after
@@ -316,6 +321,12 @@ fn place_runs(rows: &mut Vec<Row>, runs: &[RunSummary]) -> Vec<String> {
         });
         match place {
             Some(index) if matches!(rows[index], Row::User(..)) => {
+                // Before the groups already placed there: they started
+                // later (placed from the last back).
+                let mut index = index;
+                while index > 0 && matches!(rows[index - 1], Row::Runs { .. }) {
+                    index -= 1;
+                }
                 rows.insert(index, Row::Runs { key, headed: true })
             }
             Some(index) => rows.insert(index + 1, Row::Runs { key, headed: true }),
@@ -389,7 +400,7 @@ fn running_work(store: Store, session: Option<String>) -> View {
 /// every one ended, how they ended, folded when all of them finished; a
 /// run alone is its row. Each row says what its run is doing or how it
 /// ended, with Stop while it runs, and opens its steps.
-fn run_group(store: Store, session: String, key: String, headed: bool) -> View {
+pub(super) fn run_group(store: Store, session: String, key: String, headed: Memo<bool>) -> View {
     let runs = computed(move || {
         store
             .runs_for(&session)
@@ -410,7 +421,8 @@ fn run_group(store: Store, session: String, key: String, headed: bool) -> View {
     view().w_full().gap_1().child(dynamic(move || {
         let several = several.get();
         // The running turn's line heads its agents while it runs.
-        let heading = several && (headed || runs.with(|r| r.iter().all(|r| !r.phase.is_running())));
+        let heading =
+            several && (headed.get() || runs.with(|r| r.iter().all(|r| !r.phase.is_running())));
         Some(untracked(move || {
             if !heading {
                 return run_rows(store, runs).into_element();
@@ -643,7 +655,7 @@ fn run_line(r: &RunSummary) -> String {
 /// A request's runs, a row each (under its group's line when there are
 /// several): its state, name and step, its time, and Stop while it runs.
 /// A run's row opens its view: what it did, step by step.
-fn run_rows(store: Store, runs: Memo<Vec<RunSummary>>) -> View {
+pub(super) fn run_rows(store: Store, runs: Memo<Vec<RunSummary>>) -> View {
     let rows = computed(move || {
         runs.with(|runs| {
             work_rows(runs)
@@ -2592,14 +2604,28 @@ fn transcript_list(
                             8 => column.child(ui::working(
                                 "Working in the background · the result comes here",
                             )),
-                            10 => column.py_1().child(dynamic(move || {
-                                let (key, headed) = row.with(|r| match r {
-                                    Some(Row::Runs { key, headed }) => Some((key.clone(), *headed)),
-                                    _ => None,
-                                })?;
-                                let session = session.clone();
-                                Some(untracked(move || run_group(store, session, key, headed)))
-                            })),
+                            10 => {
+                                let key = computed(move || {
+                                    row.with(|r| match r {
+                                        Some(Row::Runs { key, .. }) => Some(key.clone()),
+                                        _ => None,
+                                    })
+                                });
+                                let headed = computed(move || {
+                                    row.with(|r| matches!(r, Some(Row::Runs { headed: true, .. })))
+                                });
+                                column.py_1().child(dynamic(move || {
+                                    let key = key.get()?;
+                                    let session = session.clone();
+                                    Some(untracked(move || {
+                                        if super::team::is_exchange_key(&key) {
+                                            super::team::exchange(store, session, key, headed)
+                                        } else {
+                                            run_group(store, session, key, headed)
+                                        }
+                                    }))
+                                }))
+                            }
                             _ => column.child(dynamic(move || {
                                 let id = row.with(|r| match r {
                                     Some(Row::Approval(id)) => Some(id.clone()),
@@ -4311,6 +4337,48 @@ mod tests {
 
     fn reply(at: u64) -> Row {
         Row::Assistant(format!("reply {at}"), at, Vec::new(), false, false, None)
+    }
+
+    /// Requests its agents answered (no reply of their own) sit before the
+    /// owner's next message in the order they started, however many.
+    #[test]
+    fn answered_requests_before_one_message_keep_their_order() {
+        let runs = [run("a", Some("task-a"), 110), run("b", Some("task-b"), 120)];
+        let mut rows = vec![
+            Row::User("first".into(), 100, Vec::new()),
+            Row::User("next".into(), 300, Vec::new()),
+        ];
+        let tail = place_runs(&mut rows, &runs);
+        assert!(tail.is_empty());
+        let keys: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Runs { key, .. } => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, vec!["task-a", "task-b"]);
+        assert!(matches!(rows.last(), Some(Row::User(text, ..)) if text == "next"));
+    }
+
+    /// A team's runs (the lead and the agents it delegated to) are one
+    /// group, whatever request started each.
+    #[test]
+    fn a_teams_runs_are_one_group() {
+        let member = |id: &str, peer: &str| {
+            let mut run = run(id, None, 100);
+            run.team = Some(aidaemon_client_protocol::RunTeam {
+                tree: "tree-1".into(),
+                peer: peer.into(),
+                lead_run: Some("lead".into()),
+            });
+            run
+        };
+        let lead = member("lead", aidaemon_client_protocol::TEAM_LEAD);
+        let peer = member("peer", "peer-1");
+        assert_eq!(run_key(&lead), run_key(&peer));
+        assert!(super::super::team::is_exchange_key(&run_key(&lead)));
+        assert_eq!(run_key(&run("alone", None, 1)), "alone");
     }
 
     /// An exchange the owner had with an agent directly lives in its

@@ -382,8 +382,35 @@ impl ClientHost for Host {
             .cloned()
             .unwrap_or_else(|| aidaemon_client_protocol::SessionModel {
                 session_id: session_id.into(),
+                // The team demo talks to its coding agent directly.
+                model: if session_id == "app:team" {
+                    aidaemon_client_protocol::ModelChoice::Agent {
+                        agent: "claude".into(),
+                    }
+                } else {
+                    Default::default()
+                },
                 ..Default::default()
             }))
+    }
+
+    async fn past_runs(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<Vec<aidaemon_client_protocol::RunSummary>> {
+        Ok(if session_id == "app:team" {
+            team_demo::runs()
+        } else {
+            Vec::new()
+        })
+    }
+
+    async fn board(&self, session_id: &str) -> anyhow::Result<aidaemon_client_gateway::Board> {
+        Ok(if session_id == "app:team" {
+            team_demo::board()
+        } else {
+            Default::default()
+        })
     }
 
     async fn set_session_model(
@@ -512,6 +539,17 @@ impl ClientHost for Host {
             s
         };
         Ok([
+            SessionSummary {
+                archived: false,
+                agent: None,
+                id: "app:team".into(),
+                channel: "app".into(),
+                title: Some("Review the synthetic memory backend".into()),
+                last_activity_ms: Some(now_ms() - 60_000),
+                writable: true,
+                project_id: Some("project-acme".into()),
+                group: false,
+            },
             SessionSummary {
                 archived: false,
                 agent: None,
@@ -686,6 +724,9 @@ impl ClientHost for Host {
         .collect())
     }
     async fn history(&self, session_id: &str, _: usize) -> anyhow::Result<Vec<HistoryMessage>> {
+        if session_id == "app:team" {
+            return Ok(team_demo::history());
+        }
         let lines: &[(&str, &str)] = match session_id {
             "app:plan" => &[
                 ("user", "Draft next week's plan for Acme Corp"),
@@ -1478,4 +1519,364 @@ fn demo_calls() -> Vec<aidaemon_client_protocol::ToolCallInfo> {
             "",
         ),
     ]
+}
+
+/// A conversation with a coding agent that led a team twice: an exchange
+/// that ended an hour ago (two reviewers, a board of findings and fixes)
+/// and one still going (one agent working, one finished, one waiting to
+/// start). Synthetic throughout.
+mod team_demo {
+    use super::now_ms;
+    use aidaemon_client_protocol::{
+        BoardPost, HistoryMessage, RunPhase, RunResult, RunSummary, RunTeam, TEAM_LEAD, TeamMember,
+        TeamMemberState, TeamSummary, TeamWorkspace,
+    };
+
+    const SESSION: &str = "app:team";
+    const TREE: &str = "tree-demo";
+    const MIN: u64 = 60_000;
+
+    fn first() -> u64 {
+        now_ms() - 70 * MIN
+    }
+
+    fn second() -> u64 {
+        now_ms() - 4 * MIN
+    }
+
+    pub fn history() -> Vec<HistoryMessage> {
+        [
+            (
+                "Have two reviewers check the synthetic memory backend, then fix what they find.",
+                first(),
+            ),
+            (
+                "Now harden the synthetic parser and draft its docs.",
+                second(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (text, at_ms))| HistoryMessage {
+            attachments: Vec::new(),
+            id: format!("{SESSION}-m{n}"),
+            role: "user".into(),
+            text: text.into(),
+            at_ms,
+            tools: Vec::new(),
+            calls: Vec::new(),
+            handed_off: false,
+            served_by: None,
+        })
+        .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        id: &str,
+        peer: &str,
+        lead_run: &str,
+        agent: &str,
+        label: &str,
+        phase: RunPhase,
+        step: &str,
+        started_at_ms: u64,
+        ended_at_ms: Option<u64>,
+        edited: &[&str],
+    ) -> RunSummary {
+        let mut run: RunSummary = serde_json::from_value(serde_json::json!({
+            "id": id, "session_id": SESSION, "label": label, "agent": agent,
+            "phase": phase, "background": true, "step": step,
+            "started_at_ms": started_at_ms, "ended_at_ms": ended_at_ms,
+        }))
+        .expect("a demo run");
+        run.edited = edited
+            .iter()
+            .map(|f| format!("/home/synthetic/acme/{f}"))
+            .collect();
+        run.team = Some(RunTeam {
+            tree: TREE.into(),
+            peer: peer.into(),
+            lead_run: Some(lead_run.into()),
+        });
+        run
+    }
+
+    pub fn runs() -> Vec<RunSummary> {
+        let (a, b) = (first(), second());
+        let mut lead1 = run(
+            "demo-lead-1",
+            TEAM_LEAD,
+            "demo-lead-1",
+            "Claude Code",
+            "Review and fix the memory backend",
+            RunPhase::Succeeded,
+            "",
+            a + 20_000,
+            Some(a + 7 * MIN),
+            &[
+                "src/memory/facts.rs",
+                "src/memory/structured.rs",
+                "src/memory/schema.rs",
+            ],
+        );
+        lead1.result = Some(RunResult {
+            text: "Both reviews are in and every finding is fixed:\n\n\
+                   - **Archived facts** no longer resurface in recall (`facts.rs`).\n\
+                   - **Tombstone lookup** now uses `normalized_value` (`structured.rs`).\n\
+                   - **Schema** gained the missing index.\n\n\
+                   Codex re-checked the fixes and signed off."
+                .into(),
+            report: None,
+            mismatches: Vec::new(),
+        });
+        let mut lead2 = run(
+            "demo-lead-2",
+            TEAM_LEAD,
+            "demo-lead-2",
+            "Claude Code",
+            "Harden the parser and draft its docs",
+            RunPhase::Running,
+            "Waiting on its agents",
+            b + 15_000,
+            None,
+            &[],
+        );
+        lead2.thread = Some("demo-lead-1".into());
+        lead2.continues = Some("demo-lead-1".into());
+        vec![
+            lead1,
+            run(
+                "demo-p1",
+                "peer-1",
+                "demo-lead-1",
+                "Codex",
+                "Review fact lifecycle and retention",
+                RunPhase::Succeeded,
+                "",
+                a + MIN,
+                Some(a + 6 * MIN),
+                &[],
+            ),
+            run(
+                "demo-p2",
+                "peer-2",
+                "demo-lead-1",
+                "Gemini",
+                "Review dedup and folding",
+                RunPhase::Succeeded,
+                "",
+                a + MIN,
+                Some(a + 4 * MIN),
+                &[],
+            ),
+            lead2,
+            run(
+                "demo-p3",
+                "peer-3",
+                "demo-lead-2",
+                "Codex",
+                "Review the parser's edge cases",
+                RunPhase::Running,
+                "Reading src/parser/tokens.rs",
+                b + 40_000,
+                None,
+                &[],
+            ),
+            run(
+                "demo-p4",
+                "peer-4",
+                "demo-lead-2",
+                "Gemini",
+                "Draft the parser docs",
+                RunPhase::Succeeded,
+                "",
+                b + 40_000,
+                Some(b + 3 * MIN),
+                &["docs/parser.md"],
+            ),
+        ]
+    }
+
+    fn member(
+        peer: &str,
+        parent: Option<&str>,
+        agent: &str,
+        title: &str,
+        state: TeamMemberState,
+        run: &str,
+        workspace: TeamWorkspace,
+    ) -> TeamMember {
+        TeamMember {
+            peer: peer.into(),
+            parent: parent.map(str::to_string),
+            agent: agent.into(),
+            title: title.into(),
+            state,
+            run: Some(run.into()),
+            workspace,
+            branch: None,
+            started_at_ms: None,
+            ended_at_ms: None,
+        }
+    }
+
+    fn post(
+        seq: u64,
+        from: &str,
+        to: Option<&str>,
+        topic: &str,
+        body: &str,
+        at: u64,
+        lead: &str,
+    ) -> BoardPost {
+        BoardPost {
+            tree: TREE.into(),
+            session_id: SESSION.into(),
+            seq,
+            from: from.into(),
+            to: to.map(str::to_string),
+            topic: topic.into(),
+            body: body.into(),
+            untrusted: from != TEAM_LEAD,
+            at_ms: Some(at),
+            lead_run: Some(lead.into()),
+        }
+    }
+
+    pub fn board() -> aidaemon_client_gateway::Board {
+        use TeamMemberState::*;
+        let (a, b) = (first(), second());
+        let lead = Some(TEAM_LEAD);
+        aidaemon_client_gateway::Board {
+            teams: vec![TeamSummary {
+                tree: TREE.into(),
+                session_id: SESSION.into(),
+                lead_agent: "claude".into(),
+                posts: 7,
+                members: vec![
+                    member(
+                        TEAM_LEAD,
+                        None,
+                        "claude",
+                        "claude coding agent",
+                        Running,
+                        "demo-lead-2",
+                        TeamWorkspace::Subpath,
+                    ),
+                    member(
+                        "peer-1",
+                        lead,
+                        "codex",
+                        "Review fact lifecycle and retention",
+                        Completed,
+                        "demo-p1",
+                        TeamWorkspace::ReadOnly,
+                    ),
+                    member(
+                        "peer-2",
+                        lead,
+                        "gemini",
+                        "Review dedup and folding",
+                        Completed,
+                        "demo-p2",
+                        TeamWorkspace::ReadOnly,
+                    ),
+                    member(
+                        "peer-3",
+                        lead,
+                        "codex",
+                        "Review the parser's edge cases",
+                        Running,
+                        "demo-p3",
+                        TeamWorkspace::ReadOnly,
+                    ),
+                    member(
+                        "peer-4",
+                        lead,
+                        "gemini",
+                        "Draft the parser docs",
+                        Completed,
+                        "demo-p4",
+                        TeamWorkspace::Worktree,
+                    ),
+                    member(
+                        "peer-5",
+                        lead,
+                        "claude",
+                        "Add tests for the new edge cases",
+                        Queued,
+                        "demo-p5",
+                        TeamWorkspace::Subpath,
+                    ),
+                ],
+            }],
+            posts: vec![
+                post(
+                    1,
+                    "peer-1",
+                    None,
+                    "lifecycle-review",
+                    "Archived facts still come back in recall: `facts.rs` filters on `status` only in one of two paths.",
+                    a + 3 * MIN,
+                    "demo-lead-1",
+                ),
+                post(
+                    2,
+                    "peer-2",
+                    None,
+                    "dedup-review",
+                    "Folding is sound. One gap: the tombstone lookup reads `value_norm`, which the schema calls `normalized_value`.",
+                    a + 4 * MIN,
+                    "demo-lead-1",
+                ),
+                post(
+                    3,
+                    TEAM_LEAD,
+                    Some("peer-1"),
+                    "Fixes ready",
+                    "Fixed both findings. Please re-check `facts.rs` and `structured.rs`.",
+                    a + 5 * MIN,
+                    "demo-lead-1",
+                ),
+                post(
+                    4,
+                    "peer-1",
+                    lead,
+                    "Re-check: signed off",
+                    "Both fixes verified in source. No remaining issues.",
+                    a + 6 * MIN,
+                    "demo-lead-1",
+                ),
+                post(
+                    5,
+                    TEAM_LEAD,
+                    None,
+                    "Plan",
+                    "Codex reviews edge cases, Gemini drafts docs; tests follow once the review lands.",
+                    b + 30_000,
+                    "demo-lead-2",
+                ),
+                post(
+                    6,
+                    "peer-4",
+                    lead,
+                    "Docs drafted",
+                    "`docs/parser.md` covers tokens, errors and recovery. Ready for a read.",
+                    b + 3 * MIN,
+                    "demo-lead-2",
+                ),
+                post(
+                    7,
+                    "peer-3",
+                    lead,
+                    "Two edge cases found",
+                    "Unterminated strings and a trailing escape both panic in `tokens.rs`. Details follow.",
+                    b + 3 * MIN + 30_000,
+                    "demo-lead-2",
+                ),
+            ],
+            more: false,
+        }
+    }
 }

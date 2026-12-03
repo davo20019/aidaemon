@@ -2359,6 +2359,7 @@ mod tests {
             keeps_session: None,
             result: None,
             asked,
+            team: None,
         }
     }
 
