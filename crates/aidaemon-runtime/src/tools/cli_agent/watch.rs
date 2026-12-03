@@ -648,6 +648,12 @@ pub(super) async fn watch_run(
                     resumable: Some(resumable),
                 },
             );
+            // The owner wrote to it while it worked: it goes on with that.
+            if !binding.is_root
+                && let Some(coord) = binding.coord.as_ref().and_then(std::sync::Weak::upgrade)
+            {
+                coord.deliver_held(binding.tree.id(), &binding.peer_id);
+            }
             // Two members of the exchange wrote the same file: said on the
             // board, where the others read it.
             super::team::note_overlaps(

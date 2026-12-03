@@ -118,7 +118,13 @@ pub(super) struct PeerCoordinator {
     conversation_trees: StdMutex<HashMap<ConversationLead, Arc<PeerTree>>>,
     /// Keeps and reports every tree's changes ([`super::team`]).
     pub(super) team: super::team::TeamWriter,
+    /// Each kept tree's latest lead handler, by tree id: how the owner's
+    /// message to a member reaches it as part of its team.
+    leads: StdMutex<HashMap<String, TreeLead>>,
 }
+
+/// A tree and its latest lead handler ([`PeerCoordinator::owner_to_member`]).
+type TreeLead = (Arc<PeerTree>, Arc<PeerMcpHandler>);
 
 /// The most conversations whose trees are kept for a later exchange.
 const KEPT_CONVERSATION_TREES: usize = 64;
@@ -163,6 +169,7 @@ impl PeerCoordinator {
             limits,
             file_inbox: std::sync::OnceLock::new(),
             conversation_trees: StdMutex::new(HashMap::new()),
+            leads: StdMutex::new(HashMap::new()),
         }))
     }
 
@@ -458,13 +465,90 @@ impl PeerCoordinator {
             sent_files: StdMutex::new(Vec::new()),
             started: std::time::SystemTime::now(),
         });
-        let handler: Arc<dyn McpToolHandler> = PeerMcpHandler::new(
+        let lead = PeerMcpHandler::new(
             tree.clone(),
             "peer-root",
             launcher.clone(),
             self.mcp.clone(),
         );
+        // Kept for the trees still kept, and this one.
+        let kept: Vec<String> = self
+            .conversation_trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|tree| tree.id().to_string())
+            .collect();
+        {
+            let mut leads = self.leads.lock().unwrap_or_else(|e| e.into_inner());
+            leads.retain(|id, _| kept.contains(id));
+            leads.insert(tree.id().to_string(), (tree.clone(), lead.clone()));
+        }
+        let handler: Arc<dyn McpToolHandler> = lead;
         (launcher, handler, permit_slots)
+    }
+
+    /// The owner writes to member `peer_id` of tree `tree_id`: through the
+    /// team, so it goes on as that member ([`PeerMcpHandler::owner_message`]).
+    /// `None` when the tree's lead is no longer known here.
+    pub(super) async fn owner_to_member(
+        &self,
+        tree_id: &str,
+        peer_id: &str,
+        body: &str,
+    ) -> Option<Result<aidaemon_coding_agents::peer::OwnerDelivery, String>> {
+        let lead = self
+            .leads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tree_id)
+            .map(|(_, lead)| lead.clone())?;
+        Some(lead.owner_message(peer_id, body).await)
+    }
+
+    /// The team member (not a lead) whose latest run is one of `runs`, as
+    /// (tree id, peer id): for a run the daemon no longer holds in memory.
+    pub(super) fn member_of_run(&self, runs: &[&str]) -> Option<(String, String)> {
+        let leads = self.leads.lock().unwrap_or_else(|e| e.into_inner());
+        leads.iter().find_map(|(id, (tree, _))| {
+            tree.snapshot()
+                .peers
+                .into_iter()
+                .find(|peer| {
+                    peer.peer_id != aidaemon_coding_agents::peer::ROOT_PEER_ID
+                        && peer
+                            .run_id
+                            .as_deref()
+                            .is_some_and(|run| runs.contains(&run))
+                })
+                .map(|peer| (id.clone(), peer.peer_id))
+        })
+    }
+
+    /// Member `peer_id` of tree `tree_id` ended: the owner's messages held
+    /// for it go to it ([`PeerMcpHandler::deliver_held`]).
+    pub(super) fn deliver_held(&self, tree_id: &str, peer_id: &str) {
+        let Some(lead) = self
+            .leads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tree_id)
+            .map(|(_, lead)| lead.clone())
+        else {
+            return;
+        };
+        let peer_id = peer_id.to_string();
+        tokio::spawn(async move {
+            match lead.deliver_held(&peer_id).await {
+                Some(Ok(run)) => {
+                    tracing::info!(peer = %peer_id, %run, "The owner's held message went to its member")
+                }
+                Some(Err(why)) => {
+                    tracing::warn!(peer = %peer_id, %why, "The owner's held message could not go to its member")
+                }
+                None => {}
+            }
+        });
     }
 }
 
@@ -554,6 +638,8 @@ pub(super) struct ActivePeerBinding {
     pub(super) rebind: Option<Arc<RootRebind>>,
     /// The conversation whose tree a lead run leads, saved when it ends.
     pub(super) conversation: Option<(Arc<PeerCoordinator>, ConversationLead)>,
+    /// A member's coordinator, for the owner's messages held for it.
+    pub(super) coord: Option<Weak<PeerCoordinator>>,
 }
 
 /// How much of the lead's task a peer it starts is shown.
@@ -916,7 +1002,7 @@ impl RuntimePeerLauncher {
         }
     }
 
-    fn upgrade_tool(&self) -> Result<Arc<CliAgentTool>, String> {
+    pub(super) fn upgrade_tool(&self) -> Result<Arc<CliAgentTool>, String> {
         self.tool
             .upgrade()
             .ok_or_else(|| "CLI agent runtime is no longer available".to_string())
@@ -1319,6 +1405,10 @@ impl PeerLauncher for RuntimePeerLauncher {
             branch: branch.clone(),
             rebind: None,
             conversation: None,
+            coord: self
+                .upgrade_tool()
+                .ok()
+                .and_then(|tool| tool.peer_coord.get().map(Arc::downgrade)),
         };
 
         // A subpath child writes inside its ancestors' folder by their own

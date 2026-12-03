@@ -709,6 +709,7 @@ impl CliAgentTool {
                 branch: None,
                 rebind: root_session.rebind,
                 conversation: root_session.conversation,
+                coord: None,
             };
             let has_known_agent = self
                 .tools

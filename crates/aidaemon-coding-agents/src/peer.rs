@@ -248,6 +248,39 @@ pub struct PeerOverlap {
     pub lead_run: Option<String>,
 }
 
+/// What became of the owner's message to a member
+/// (`PeerMcpHandler::owner_message`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnerDelivery {
+    /// The member went on in its own session with it.
+    Resumed { run_id: String },
+    /// The member is working: it gets it once its run ends.
+    Held,
+    /// The member has no session to go on in: it stays on the board.
+    OnBoard,
+}
+
+/// A relaunch of a finished member (`PeerMcpHandler`).
+#[cfg(feature = "mcp")]
+enum Relaunch {
+    Launched(PeerLaunchResult, PeerState),
+    /// It is running again already.
+    Busy,
+    /// It has no run to go on from.
+    NoSession,
+    Failed(String),
+}
+
+/// The prompt a member goes on with for the owner's `messages`.
+#[cfg(feature = "mcp")]
+fn owner_prompt(messages: &[BoardMessage]) -> String {
+    messages
+        .iter()
+        .map(|m| format!("[Message from the owner (seq {})]\n{}", m.seq, m.body))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// A question a member asked the owner ([`PeerTree::ask_owner`]): a
 /// decision only the owner can make. Answered once the owner writes to
 /// the team again.
@@ -419,6 +452,10 @@ struct TreeInner {
     writes: Vec<PeerWrites>,
     /// Questions members asked the owner ([`PeerTree::ask_owner`]).
     questions: Vec<OwnerQuestion>,
+    /// The owner's messages to members that were working and could not take
+    /// them mid-run, by (member, board seq): each goes to its member once its
+    /// run ends (`PeerMcpHandler::deliver_held`). Not kept across a restart.
+    held_for_members: Vec<(String, u64)>,
 }
 
 /// A tree's state as kept across a host restart, for a later run of its
@@ -506,6 +543,7 @@ impl PeerTree {
                 overlaps: Vec::new(),
                 writes: Vec::new(),
                 questions: Vec::new(),
+                held_for_members: Vec::new(),
             }),
         })
     }
@@ -651,6 +689,7 @@ impl PeerTree {
                 overlaps: snapshot.overlaps,
                 writes: snapshot.writes,
                 questions: snapshot.questions,
+                held_for_members: Vec::new(),
             }),
         }))
     }
@@ -1287,7 +1326,49 @@ impl PeerTree {
         to: &str,
         body: impl Into<String>,
     ) -> Result<BoardMessage, String> {
-        self.post_unlimited(OWNER_PEER_ID, Some(to.to_string()), "owner", body.into())
+        let posted =
+            self.post_unlimited(OWNER_PEER_ID, Some(to.to_string()), "owner", body.into())?;
+        // The owner wrote to the team: what was asked is answered.
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for question in inner.questions.iter_mut().filter(|q| !q.answered) {
+            question.answered = true;
+            changed = true;
+        }
+        let root = inner.peers.first().cloned();
+        drop(inner);
+        if changed {
+            self.members_changed(&root.into_iter().collect::<Vec<_>>());
+        }
+        Ok(posted)
+    }
+
+    /// Hold the owner's message `seq` for member `peer_id` until its run
+    /// ends (`PeerMcpHandler::deliver_held`).
+    pub fn hold_for_member(&self, peer_id: &str, seq: u64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .held_for_members
+            .push((peer_id.to_string(), seq));
+    }
+
+    /// The owner's messages held for `peer_id`, oldest first, taken.
+    pub fn take_held_for(&self, peer_id: &str) -> Vec<BoardMessage> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let seqs: Vec<u64> = inner
+            .held_for_members
+            .iter()
+            .filter(|(peer, _)| peer == peer_id)
+            .map(|(_, seq)| *seq)
+            .collect();
+        inner.held_for_members.retain(|(peer, _)| peer != peer_id);
+        inner
+            .board
+            .iter()
+            .filter(|m| seqs.contains(&m.seq))
+            .cloned()
+            .collect()
     }
 
     /// The daemon's own post (from [`SYSTEM_PEER_ID`]): something it saw
@@ -1628,6 +1709,160 @@ mod mcp_bridge {
             })
         }
 
+        /// Run finished member `target` again in its own session with
+        /// `prompt`: held first, so a second relaunch finds it taken.
+        async fn relaunch(&self, target: &PeerRecord, prompt: String, wait: bool) -> Relaunch {
+            let Some(earlier_run_id) = target.run_id.clone() else {
+                return Relaunch::NoSession;
+            };
+            let before = match self.tree.claim_relaunch(&target.peer_id) {
+                Ok(state) => (target.run_id.clone(), state),
+                Err(_) => return Relaunch::Busy,
+            };
+            let (child_mcp, mcp_guard) = self.child_endpoint(&target.peer_id);
+            let wait_guard = if wait {
+                self.launcher
+                    .before_blocking_wait(&self.caller_peer_id)
+                    .await
+            } else {
+                None
+            };
+            let waiting = wait.then(|| {
+                self.tree.mark_waiting(
+                    &self.caller_peer_id,
+                    PeerWait::Member {
+                        peer: target.peer_id.clone(),
+                    },
+                )
+            });
+            let cancel = self
+                .tree
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tokens
+                .get(&target.peer_id)
+                .cloned()
+                .unwrap_or_else(|| self.tree.cancel.child_token());
+            let launch_req = PeerLaunchRequest {
+                tree_id: self.tree.id().to_string(),
+                peer_id: target.peer_id.clone(),
+                parent_peer_id: target
+                    .parent_peer_id
+                    .clone()
+                    .unwrap_or_else(|| self.caller_peer_id.clone()),
+                requested_by: self.caller_peer_id.clone(),
+                depth: target.depth,
+                agent: target.agent.clone(),
+                title: format!("Follow-up: {}", target.title),
+                prompt,
+                workspace: target.workspace,
+                write_paths: target.working_dir.clone().into_iter().collect(),
+                // Shared files are in the message already.
+                files: Vec::new(),
+                continue_run: Some(earlier_run_id),
+                wait,
+                mcp_endpoint: Some(child_mcp),
+                mcp_keep_alive: Some(mcp_guard),
+                cancel,
+            };
+            let result = self.launcher.launch(launch_req).await;
+            drop(waiting);
+            drop(wait_guard);
+            match result {
+                Ok(launched) => {
+                    let state = if launched.finished {
+                        match launched.success {
+                            Some(false) => PeerState::Failed,
+                            _ => PeerState::Completed,
+                        }
+                    } else {
+                        PeerState::Running
+                    };
+                    self.tree.update_peer(
+                        &target.peer_id,
+                        PeerUpdate {
+                            state,
+                            run_id: Some(launched.run_id.clone()),
+                            working_dir: launched.working_dir.clone(),
+                            branch: launched.branch.clone(),
+                            output: launched.output.clone(),
+                            resumable: Some(launched.resumable),
+                        },
+                    );
+                    Relaunch::Launched(launched, state)
+                }
+                Err(error) => {
+                    self.tree
+                        .launch_failed(&target.peer_id, Some(before), &error);
+                    Relaunch::Failed(error)
+                }
+            }
+        }
+
+        /// The owner writes to member `peer_id` (not the lead, whose notes
+        /// reach it through the board): kept on the board as the owner's to
+        /// it, then a finished member goes on in its own session with it,
+        /// as part of the team, and a working one gets it once its run ends
+        /// ([`Self::deliver_held`]).
+        pub async fn owner_message(
+            &self,
+            peer_id: &str,
+            body: &str,
+        ) -> Result<OwnerDelivery, String> {
+            let target = self
+                .tree
+                .peer(peer_id)
+                .ok_or_else(|| format!("unknown peer `{peer_id}`"))?;
+            let posted = self.tree.post_owner_message_to(peer_id, body)?;
+            if !target.state.is_terminal() {
+                self.tree.hold_for_member(peer_id, posted.seq);
+                return Ok(OwnerDelivery::Held);
+            }
+            match self
+                .relaunch(&target, owner_prompt(std::slice::from_ref(&posted)), false)
+                .await
+            {
+                Relaunch::Launched(launched, _) => Ok(OwnerDelivery::Resumed {
+                    run_id: launched.run_id,
+                }),
+                Relaunch::Busy => {
+                    self.tree.hold_for_member(peer_id, posted.seq);
+                    Ok(OwnerDelivery::Held)
+                }
+                Relaunch::NoSession => Ok(OwnerDelivery::OnBoard),
+                Relaunch::Failed(error) => Err(error),
+            }
+        }
+
+        /// Member `peer_id`'s run ended: the owner's messages held for it
+        /// go to it in its own session. `None` when none were held.
+        pub async fn deliver_held(&self, peer_id: &str) -> Option<Result<String, String>> {
+            let target = self.tree.peer(peer_id)?;
+            if !target.state.is_terminal() {
+                return None;
+            }
+            let held = self.tree.take_held_for(peer_id);
+            if held.is_empty() {
+                return None;
+            }
+            Some(
+                match self.relaunch(&target, owner_prompt(&held), false).await {
+                    Relaunch::Launched(launched, _) => Ok(launched.run_id),
+                    Relaunch::Busy => {
+                        for message in &held {
+                            self.tree.hold_for_member(peer_id, message.seq);
+                        }
+                        Err(format!("peer `{peer_id}` is already running again"))
+                    }
+                    Relaunch::NoSession => {
+                        Err(format!("peer `{peer_id}` has no session to go on in"))
+                    }
+                    Relaunch::Failed(error) => Err(error),
+                },
+            )
+        }
+
         fn child_endpoint(
             &self,
             child_peer_id: &str,
@@ -1962,127 +2197,38 @@ mod mcp_bridge {
                 }));
             }
 
-            let Some(earlier_run_id) = target.run_id.clone() else {
-                return ServerToolResult::json(&json!({
-                    "delivered": "inbox",
-                    "resumed": false,
-                    "note": "Target peer has no recorded run to resume; message stays on the board.",
-                    "message": posted,
-                }));
-            };
-
-            // Held before launching: a second resume of the same peer finds
-            // it taken instead of launching it twice.
-            let before = match self.tree.claim_relaunch(&target.peer_id) {
-                Ok(state) => (target.run_id.clone(), state),
-                Err(_) => {
-                    return ServerToolResult::json(&json!({
-                        "delivered": "inbox",
-                        "resumed": false,
-                        "note": "Target peer is already running again; message was posted to its inbox for `read_board`.",
-                        "message": posted,
-                    }));
-                }
-            };
-            let (child_mcp, mcp_guard) = self.child_endpoint(&target.peer_id);
-            let wait_guard = if parsed.wait {
-                self.launcher
-                    .before_blocking_wait(&self.caller_peer_id)
-                    .await
-            } else {
-                None
-            };
-            let waiting = parsed.wait.then(|| {
-                self.tree.mark_waiting(
-                    &self.caller_peer_id,
-                    PeerWait::Member {
-                        peer: target.peer_id.clone(),
-                    },
-                )
-            });
-            let cancel = self
-                .tree
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .tokens
-                .get(&target.peer_id)
-                .cloned()
-                .unwrap_or_else(|| self.tree.cancel.child_token());
-
             let followup_prompt = format!(
                 "[Message from peer `{}` (seq {})]\n{}",
                 self.caller_peer_id, posted.seq, message
             );
-            let launch_req = PeerLaunchRequest {
-                tree_id: self.tree.id().to_string(),
-                peer_id: target.peer_id.clone(),
-                parent_peer_id: target
-                    .parent_peer_id
-                    .clone()
-                    .unwrap_or_else(|| self.caller_peer_id.clone()),
-                requested_by: self.caller_peer_id.clone(),
-                depth: target.depth,
-                agent: target.agent.clone(),
-                title: format!("Follow-up: {}", target.title),
-                prompt: followup_prompt,
-                workspace: target.workspace,
-                write_paths: target.working_dir.clone().into_iter().collect(),
-                // Shared files are in the message already.
-                files: Vec::new(),
-                continue_run: Some(earlier_run_id),
-                wait: parsed.wait,
-                mcp_endpoint: Some(child_mcp),
-                mcp_keep_alive: Some(mcp_guard),
-                cancel,
-            };
-
-            let result = self.launcher.launch(launch_req).await;
-            drop(waiting);
-            drop(wait_guard);
-
-            match result {
-                Ok(launched) => {
-                    let state = if launched.finished {
-                        match launched.success {
-                            Some(true) => PeerState::Completed,
-                            Some(false) => PeerState::Failed,
-                            None => PeerState::Completed,
-                        }
-                    } else {
-                        PeerState::Running
-                    };
-                    self.tree.update_peer(
-                        &target.peer_id,
-                        PeerUpdate {
-                            state,
-                            run_id: Some(launched.run_id.clone()),
-                            working_dir: launched.working_dir.clone(),
-                            branch: launched.branch.clone(),
-                            output: launched.output.clone(),
-                            resumable: Some(launched.resumable),
-                        },
-                    );
-                    ServerToolResult::json(&json!({
-                        "delivered": "resumed",
-                        "resumed": true,
-                        "message": posted,
-                        "run_id": launched.run_id,
-                        "state": state,
-                        "output": launched.output,
-                        "untrusted": true,
-                    }))
-                }
-                Err(error) => {
-                    self.tree
-                        .launch_failed(&target.peer_id, Some(before), &error);
-                    ServerToolResult::json(&json!({
-                        "delivered": "inbox",
-                        "resumed": false,
-                        "resume_error": error,
-                        "message": posted,
-                    }))
-                }
+            match self.relaunch(&target, followup_prompt, parsed.wait).await {
+                Relaunch::NoSession => ServerToolResult::json(&json!({
+                    "delivered": "inbox",
+                    "resumed": false,
+                    "note": "Target peer has no recorded run to resume; message stays on the board.",
+                    "message": posted,
+                })),
+                Relaunch::Busy => ServerToolResult::json(&json!({
+                    "delivered": "inbox",
+                    "resumed": false,
+                    "note": "Target peer is already running again; message was posted to its inbox for `read_board`.",
+                    "message": posted,
+                })),
+                Relaunch::Launched(launched, state) => ServerToolResult::json(&json!({
+                    "delivered": "resumed",
+                    "resumed": true,
+                    "message": posted,
+                    "run_id": launched.run_id,
+                    "state": state,
+                    "output": launched.output,
+                    "untrusted": true,
+                })),
+                Relaunch::Failed(error) => ServerToolResult::json(&json!({
+                    "delivered": "inbox",
+                    "resumed": false,
+                    "resume_error": error,
+                    "message": posted,
+                })),
             }
         }
 
@@ -2748,6 +2894,86 @@ mod tests {
             .await,
         );
         assert_eq!(plain["message"]["body"], "Thanks");
+    }
+
+    #[tokio::test]
+    async fn the_owners_message_to_a_member_goes_on_in_its_team() {
+        let server = LocalMcpServer::bind(ServerMeta::new("peers-test", "0.1.0"))
+            .await
+            .unwrap();
+        let ctx = PeerMcpContext::new(server, "aidaemon", vec!["mcp-bridge".into()]);
+        let launcher = FakeLauncher::new();
+        let tree = PeerTree::new("claude", "Lead", None, PeerLimits::default());
+        let root = PeerMcpHandler::new(tree.clone(), "peer-root", launcher.clone(), ctx);
+        parse_text(
+            root.call_tool(
+                "delegate_cli",
+                json!({ "agent": "codex", "title": "Fix", "prompt": "Fix it", "wait": false }),
+            )
+            .await,
+        );
+        tree.ask_owner(ROOT_PEER_ID, "Keep the API?", Vec::new())
+            .unwrap();
+
+        // Working: kept on the board as the owner's to it, held for its end.
+        assert_eq!(
+            root.owner_message("peer-1", "Also add a docstring").await,
+            Ok(OwnerDelivery::Held)
+        );
+        assert!(tree.questions()[0].answered, "the owner wrote to the team");
+        let post = tree.snapshot().board.last().cloned().unwrap();
+        assert_eq!(post.from_peer, OWNER_PEER_ID);
+        assert_eq!(post.to_peer.as_deref(), Some("peer-1"));
+        assert!(root.deliver_held("peer-1").await.is_none(), "still working");
+
+        // Its run ended: it goes on in its own session with the message.
+        tree.update_peer(
+            "peer-1",
+            PeerUpdate {
+                state: PeerState::Completed,
+                run_id: Some("run-peer-1".into()),
+                working_dir: None,
+                branch: None,
+                output: None,
+                resumable: Some(true),
+            },
+        );
+        assert_eq!(
+            root.deliver_held("peer-1").await,
+            Some(Ok("run-peer-1".into()))
+        );
+        assert!(
+            launcher
+                .launched
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .ends_with("codex:run-peer-1")
+        );
+        assert!(
+            root.deliver_held("peer-1").await.is_none(),
+            "delivered once"
+        );
+
+        // Finished: it goes on at once.
+        tree.update_peer(
+            "peer-1",
+            PeerUpdate {
+                state: PeerState::Completed,
+                run_id: Some("run-peer-1".into()),
+                working_dir: None,
+                branch: None,
+                output: None,
+                resumable: Some(true),
+            },
+        );
+        assert_eq!(
+            root.owner_message("peer-1", "One more thing").await,
+            Ok(OwnerDelivery::Resumed {
+                run_id: "run-peer-1".into()
+            })
+        );
     }
 
     #[tokio::test]

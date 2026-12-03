@@ -675,6 +675,7 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         branch: None,
         rebind: queued.rebind.clone(),
         conversation: None,
+        coord: None,
     };
     // Still running at start: it stays on its own tree.
     let mut early = binding.clone();
@@ -783,6 +784,7 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         branch: None,
         rebind: elsewhere.rebind.clone(),
         conversation: None,
+        coord: None,
     };
     end(&in_a.tree);
     assert_eq!(
@@ -824,6 +826,7 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         branch: None,
         rebind: None,
         conversation: None,
+        coord: None,
     };
     let follow = coord.start_root_tree(
         "bash-agent",
@@ -841,6 +844,7 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
         branch: None,
         rebind: follow.rebind.clone(),
         conversation: None,
+        coord: None,
     };
     ending.tree.update_peer(
         "peer-root",
@@ -926,6 +930,7 @@ async fn a_conversations_tree_survives_a_restart() {
         branch: None,
         rebind: None,
         conversation: first.conversation.clone(),
+        coord: None,
     };
     first.tree.update_peer(
         "peer-root",
@@ -1216,6 +1221,7 @@ async fn a_lead_that_took_the_owners_message_makes_its_queued_run_unneeded() {
         branch: None,
         rebind: session.rebind.clone(),
         conversation: None,
+        coord: None,
     };
 
     // Shown and finished: not needed.

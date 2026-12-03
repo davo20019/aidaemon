@@ -957,6 +957,20 @@ impl CliAgentTool {
                                         }
                                     }
                                 }
+                                if owner_follow_up_call
+                                    && !args.queue_only
+                                    && let Some(prompt) = args.run_prompt()
+                                    && let Some(reply) = self
+                                        .owner_to_member(
+                                            &chat_runs,
+                                            target,
+                                            &canonical_thread,
+                                            &prompt,
+                                        )
+                                        .await
+                                {
+                                    return Ok(reply);
+                                }
                                 // If the run is still active (or finished in
                                 // process but not yet durably persisted in
                                 // SQLite), queue a ThreadWait follow-up so we
@@ -999,6 +1013,16 @@ impl CliAgentTool {
                             }
                         }
 
+                        if !resolved_as_wait
+                            && owner_follow_up_call
+                            && !args.queue_only
+                            && let Some(prompt) = args.run_prompt()
+                            && let Some(reply) = self
+                                .owner_to_member(&chat_runs, target, &canonical_thread, &prompt)
+                                .await
+                        {
+                            return Ok(reply);
+                        }
                         if resolved_as_wait {
                             None
                         } else {
@@ -1477,6 +1501,54 @@ impl CliAgentTool {
 }
 
 impl CliAgentTool {
+    /// The owner's follow-up to a team member's run (not its lead's): it goes
+    /// through the team, so the member goes on as itself on the board, never
+    /// as a run apart from its team. The owner's reply, when it went that
+    /// way; `None` when the run is no team member's or its team is gone.
+    async fn owner_to_member(
+        &self,
+        chat_runs: &[crate::run_state::RunState],
+        target: &str,
+        thread: &str,
+        prompt: &str,
+    ) -> Option<String> {
+        let coord = self.peer_coord.get()?;
+        let held = chat_runs
+            .iter()
+            .filter(|r| r.id == target || r.id == thread || r.thread.as_deref() == Some(thread))
+            .filter(|r| r.team.is_some())
+            .max_by_key(|r| r.started_at);
+        let (tree, peer, name) =
+            match held.and_then(|r| r.team.clone().map(|t| (t, r.agent.clone()))) {
+                Some((team, agent)) => (team.tree, team.peer, agent),
+                // A run that ended may be gone from memory: its tree knows it.
+                None => {
+                    let (tree, peer) = coord.member_of_run(&[target, thread])?;
+                    (tree, peer, None)
+                }
+            };
+        if peer == aidaemon_coding_agents::peer::ROOT_PEER_ID {
+            return None;
+        }
+        let name = name.unwrap_or_else(|| "The agent".to_string());
+        match coord.owner_to_member(&tree, &peer, prompt).await? {
+            Ok(aidaemon_coding_agents::peer::OwnerDelivery::Resumed { run_id }) => {
+                info!(run = %run_id, %peer, "The owner's message went on in its team member's session");
+                Some(format!("{name} goes on with your message, with its team."))
+            }
+            Ok(aidaemon_coding_agents::peer::OwnerDelivery::Held) => Some(format!(
+                "{name} is working: your message is on its team's board, and it goes on with it once this work ends."
+            )),
+            Ok(aidaemon_coding_agents::peer::OwnerDelivery::OnBoard) => Some(format!(
+                "{name} has no session to go on in: your message is on its team's board."
+            )),
+            Err(why) => {
+                tracing::warn!(%why, "The owner's message could not go to its team member; it goes on as a follow-up");
+                None
+            }
+        }
+    }
+
     /// The owner's note went straight to run `run_id`'s working agent: when
     /// that agent is a member of a team (not its lead, whose notes reach it
     /// through the board already), keep the note on the team's board, so
