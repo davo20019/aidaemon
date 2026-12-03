@@ -223,6 +223,7 @@ fn team() -> TeamSummary {
                 branch: None,
                 started_at_ms: Some(1_767_225_600_000),
                 ended_at_ms: None,
+                waiting_on: None,
             },
             TeamMember {
                 peer: "peer-1".into(),
@@ -235,6 +236,7 @@ fn team() -> TeamSummary {
                 branch: None,
                 started_at_ms: Some(1_767_225_660_000),
                 ended_at_ms: Some(1_767_225_900_000),
+                waiting_on: None,
             },
         ],
         posts: 1,
@@ -287,6 +289,12 @@ fn run() -> RunSummary {
             peer: TEAM_LEAD.into(),
             lead_run: Some("run-3f2a".into()),
         }),
+        seen_checks: vec![SeenCheck {
+            command: "cargo test".into(),
+            passed: Some(true),
+            failures: 1,
+        }],
+        tokens: Some(48_200),
     }
 }
 

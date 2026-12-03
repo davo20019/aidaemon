@@ -3360,6 +3360,8 @@ impl ClientGateway {
                     started_at: run.started_at,
                     ended_at: run.ended_at,
                     team: run.team.as_ref(),
+                    seen_checks: &run.seen_checks,
+                    tokens: run.tokens,
                 },
             ));
         }
@@ -3448,6 +3450,8 @@ impl ClientGateway {
                         started_at: run.started_at,
                         ended_at: run.ended_at,
                         team: run.team.as_ref(),
+                        seen_checks: &run.seen_checks,
+                        tokens: run.tokens,
                     },
                 ));
             }

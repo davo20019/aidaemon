@@ -507,6 +507,14 @@ pub struct RunState {
     pub thread: Option<String>,
     /// The team of coding agents it is a member of ([`RunStates::set_team`]).
     pub team: Option<aidaemon_channels::turns::RunTeam>,
+    /// The builds and tests it ran ([`RunStates::check_ran`]).
+    pub seen_checks: Vec<aidaemon_channels::turns::SeenCheck>,
+    /// Tokens its coding agent used so far ([`RunStates::tokens`]).
+    pub tokens: Option<u64>,
+    /// The files its coding agent wrote with its own edit steps
+    /// ([`RunStates::wrote`]): what it meant to change, apart from what a
+    /// build or test it ran left behind.
+    pub wrote: Vec<String>,
     /// Its coding agent keeps its session where a follow-up can continue it.
     pub keeps_session: bool,
     /// While running, its live host accepts mid-run notes directly.
@@ -853,6 +861,9 @@ impl RunStates {
             continues: None,
             thread: None,
             team: None,
+            seen_checks: Vec::new(),
+            tokens: None,
+            wrote: Vec::new(),
             keeps_session: false,
             accepts_mid_run: false,
             last_note_at: None,
@@ -981,6 +992,8 @@ impl RunStates {
             ended_at: state.ended_at,
             step_only,
             team: state.team.clone(),
+            seen_checks: state.seen_checks.clone(),
+            tokens: state.tokens,
         });
     }
 
@@ -995,6 +1008,62 @@ impl RunStates {
                     peer: peer.to_string(),
                     lead_run: lead_run.map(str::to_string),
                 });
+                true
+            }
+            _ => false,
+        };
+        if set {
+            self.report(id, false);
+        }
+    }
+
+    /// Run `id` ran `command` (a build or test), which ended `failed`
+    /// (`None`: it was cut off). Kept per command: its latest outcome and
+    /// its failures.
+    pub fn check_ran(&self, id: &str, command: &str, failed: Option<bool>) {
+        let set = match self.lock().get_mut(id) {
+            Some(entry) => {
+                let checks = &mut entry.state.seen_checks;
+                let index = match checks.iter().position(|c| c.command == command) {
+                    Some(index) => index,
+                    None => {
+                        checks.push(aidaemon_channels::turns::SeenCheck {
+                            command: command.to_string(),
+                            passed: None,
+                            failures: 0,
+                        });
+                        checks.len() - 1
+                    }
+                };
+                let check = &mut checks[index];
+                check.passed = failed.map(|failed| !failed);
+                if failed == Some(true) {
+                    check.failures += 1;
+                }
+                true
+            }
+            None => false,
+        };
+        if set {
+            self.report(id, false);
+        }
+    }
+
+    /// Run `id`'s coding agent wrote `path` with an edit step of its own.
+    /// Not reported: it shows through what the run changed.
+    pub fn wrote(&self, id: &str, path: &str) {
+        if let Some(entry) = self.lock().get_mut(id)
+            && !entry.state.wrote.iter().any(|p| p == path)
+        {
+            entry.state.wrote.push(path.to_string());
+        }
+    }
+
+    /// Run `id`'s coding agent has used `tokens` so far.
+    pub fn tokens(&self, id: &str, tokens: u64) {
+        let set = match self.lock().get_mut(id) {
+            Some(entry) if entry.state.tokens != Some(tokens) => {
+                entry.state.tokens = Some(tokens);
                 true
             }
             _ => false,
@@ -1994,6 +2063,9 @@ mod tests {
             continues: None,
             thread: None,
             team: None,
+            seen_checks: Vec::new(),
+            tokens: None,
+            wrote: Vec::new(),
             keeps_session: false,
             accepts_mid_run: false,
             last_note_at: None,

@@ -266,17 +266,19 @@ fn board(store: Store) -> View {
                         exchange
                             .posts
                             .retain(|post| &post.from == name || &post.to == name);
+                        exchange.moments.retain(|moment| involves(moment, name));
                     }
                     exchange
                 })
-                .filter(|exchange| !exchange.posts.is_empty())
+                .filter(|exchange| !exchange.moments.is_empty())
                 .collect::<Vec<_>>()
         })
     });
     let count =
         computed(move || exchanges.with(|e| e.iter().map(|e| e.posts.len()).sum::<usize>()));
+    let any = computed(move || exchanges.with(|e| !e.is_empty()));
     view().w_full().child(when(
-        move || count.get() > 0,
+        move || any.get(),
         move || {
             view()
                 .w_full()
@@ -285,6 +287,7 @@ fn board(store: Store) -> View {
                 .child(section_label(move || {
                     let shown = shown.with(|e| e.iter().map(|e| e.posts.len()).sum::<usize>());
                     match (count.get(), shown) {
+                        (0, _) => "Board".to_string(),
                         (1, _) => "Board · 1 post".to_string(),
                         (n, shown) if shown < n => format!("Board · {shown} of {n} posts"),
                         (n, _) => format!("Board · {n} posts"),
@@ -339,7 +342,9 @@ fn board(store: Store) -> View {
 /// One exchange's posts, under what its lead was asked.
 fn exchange_posts(exchange: ReadSignal<aidaemon_client_core::teams::BoardExchange>) -> View {
     let asked = computed(move || exchange.with(|e| e.asked.clone()));
-    let posts = computed(move || exchange.with(|e| e.posts.clone()));
+    let moments = computed(move || {
+        exchange.with(|e| e.moments.iter().cloned().enumerate().collect::<Vec<_>>())
+    });
     view()
         .w_full()
         .gap_1()
@@ -353,12 +358,22 @@ fn exchange_posts(exchange: ReadSignal<aidaemon_client_core::teams::BoardExchang
             },
         ))
         .child(each(
-            posts,
-            |p: &aidaemon_client_core::teams::NamedPost| format!("{}:{}", p.post.tree, p.post.seq),
-            move |named, _| {
-                let parties = computed(move || named.with(|p| format!("{} → {}", p.from, p.to)));
-                let post = computed(move || named.with(|p| p.post.clone()));
-                super::team::posted(parties, post, true)
+            moments,
+            |(n, _): &(usize, aidaemon_client_core::teams::Moment)| n.to_string(),
+            move |moment, _| {
+                let moment = computed(move || moment.get().1);
+                super::team::moment_row(moment, true)
             },
         ))
+}
+
+/// Whether `moment` is about the agent named `name`: it wrote or was sent a
+/// post, joined, ran again or ended.
+fn involves(moment: &aidaemon_client_core::teams::Moment, name: &str) -> bool {
+    use aidaemon_client_core::teams::MomentKind;
+    match &moment.kind {
+        MomentKind::Posted { from, to, .. } => from == name || to == name,
+        MomentKind::Joined { name: who, by, .. } => who == name || by == name,
+        MomentKind::RanAgain { name: who, .. } | MomentKind::Ended { name: who, .. } => who == name,
+    }
 }

@@ -3661,6 +3661,29 @@ pub struct RunSummary {
     /// client shows it in its team, not as a run of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<RunTeam>,
+    /// The builds and tests it ran, as the daemon saw them (protocol
+    /// 1.73): proof of what was checked, apart from what the agent says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_checks: Vec<SeenCheck>,
+    /// Tokens its coding agent used so far, as the agent counted them
+    /// (protocol 1.73).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+}
+
+/// A build or test a run ran: a command that runs the project's own code,
+/// seen by the daemon (protocol 1.73).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct SeenCheck {
+    /// The program and its subcommand ("cargo test", "pytest").
+    pub command: String,
+    /// Its latest run passed; absent while that run goes on or when it was
+    /// cut off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<bool>,
+    /// How many of its runs failed.
+    #[serde(default)]
+    pub failures: u32,
 }
 
 /// A run's place in a team of coding agents (protocol 1.73).
@@ -3681,6 +3704,11 @@ pub struct RunTeam {
 pub const TEAM_LEAD: &str = "peer-root";
 /// The sender of a board post the owner wrote ([`BoardPost::from`]).
 pub const TEAM_OWNER: &str = "owner";
+/// The sender of a board post the daemon wrote ([`BoardPost::from`]):
+/// something it saw that the members should know.
+pub const TEAM_DAEMON: &str = "aidaemon";
+/// What [`TeamMember::waiting_on`] says of a member waiting for new posts.
+pub const TEAM_BOARD_WAIT: &str = "board";
 
 /// A team of coding agents (protocol 1.73): a conversation's lead agent and
 /// every agent it, or one of its agents, delegated to, coordinating through
@@ -3726,6 +3754,10 @@ pub struct TeamMember {
     pub started_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
+    /// What it is blocked waiting on now: another member's id, or
+    /// [`TEAM_BOARD_WAIT`] for new posts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
 }
 
 /// Where a [`TeamMember`] stands.

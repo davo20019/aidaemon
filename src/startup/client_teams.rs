@@ -92,6 +92,7 @@ fn member(peer: &PeerRecord) -> TeamMember {
         branch: peer.branch.clone(),
         started_at_ms: peer.started_at_ms,
         ended_at_ms: peer.ended_at_ms,
+        waiting_on: peer.waiting_on.clone(),
     }
 }
 

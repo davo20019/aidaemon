@@ -477,6 +477,8 @@ impl TurnObserver for GatewayObserver {
                 started_at: change.started_at,
                 ended_at: change.ended_at,
                 team: change.team.as_ref(),
+                seen_checks: &change.seen_checks,
+                tokens: change.tokens,
             },
         );
         // Kept on every change, not only at its end: a run a restart cuts
@@ -571,6 +573,8 @@ pub(crate) struct RunRecord<'a> {
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
     pub team: Option<&'a aidaemon_channels::turns::RunTeam>,
+    pub seen_checks: &'a [aidaemon_channels::turns::SeenCheck],
+    pub tokens: Option<u64>,
 }
 
 pub(crate) fn run_summary(
@@ -593,6 +597,8 @@ pub(crate) fn run_summary(
         started_at,
         ended_at,
         team,
+        seen_checks,
+        tokens,
     } = record;
     use aidaemon_core::card::RunPhase as Phase;
     let phase = match view.phase {
@@ -638,6 +644,15 @@ pub(crate) fn run_summary(
             peer: team.peer.clone(),
             lead_run: team.lead_run.clone(),
         }),
+        seen_checks: seen_checks
+            .iter()
+            .map(|check| aidaemon_client_protocol::SeenCheck {
+                command: check.command.clone(),
+                passed: check.passed,
+                failures: check.failures,
+            })
+            .collect(),
+        tokens,
     }
 }
 
@@ -678,6 +693,7 @@ pub(crate) fn team_summary(
                 branch: member.branch.clone(),
                 started_at_ms: member.started_at_ms,
                 ended_at_ms: member.ended_at_ms,
+                waiting_on: member.waiting_on.clone(),
             })
             .collect(),
     }

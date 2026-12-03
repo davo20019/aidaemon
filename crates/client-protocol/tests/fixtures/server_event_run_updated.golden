@@ -14,6 +14,13 @@
         "resets_at_ms": 1767243600000
       },
       "phase": "running",
+      "seen_checks": [
+        {
+          "command": "cargo test",
+          "failures": 1,
+          "passed": true
+        }
+      ],
       "session_id": "app:6c1f",
       "started_at_ms": 1767225600000,
       "step": "Running a command",
@@ -21,7 +28,8 @@
         "lead_run": "run-3f2a",
         "peer": "peer-root",
         "tree": "tree-5a8e"
-      }
+      },
+      "tokens": 48200
     },
     "type": "run_updated"
   },

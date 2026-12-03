@@ -11,7 +11,7 @@
 //! `aidaemon_client_core::teams`; post bodies are agents' words, rendered
 //! as Markdown with HTML off.
 
-use aidaemon_client_core::teams::{self, Lane, LaneState, TeamView};
+use aidaemon_client_core::teams::{Lane, LaneState, Moment, MomentKind, TeamView, Verdict};
 use aidaemon_client_protocol::{BoardPost, RunSummary};
 use nsh_base::button;
 use nsh_core::prelude::*;
@@ -159,6 +159,32 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                 .text_color(colors::MUTED)
             },
         ))
+        .child(each(
+            computed(move || {
+                team.with(|t| {
+                    t.as_ref()
+                        .map(|t| findings(t).into_iter().enumerate().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                })
+            }),
+            |(n, (_, _, words)): &(usize, (Glyph, AdaptiveColor, String))| format!("{n}:{words}"),
+            |line, _| {
+                let (_, (glyph, color, words)) = line.get_untracked();
+                view()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .pl_1()
+                    .child(ui::icon(glyph).text_color(color))
+                    .child(
+                        text(words)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(ui::fit::small()))
+                            .text_color(color),
+                    )
+            },
+        ))
         .child(ui::unfold(open, move || {
             view()
                 .gap_1()
@@ -167,7 +193,7 @@ fn card(store: Store, team: Memo<Option<TeamView>>) -> View {
                     |lane: &Lane| lane.peer.clone(),
                     move |lane, _| lane_row(store, lane),
                 ))
-                .child(board(store, team, live))
+                .child(board(team, live))
                 // The whole board, every exchange, in the details pane.
                 .child(when(
                     move || team.with(|t| t.as_ref().is_some_and(|t| t.posts_in_all > 0)),
@@ -217,6 +243,10 @@ fn heading_parts(team: &TeamView) -> Vec<String> {
         if queued > 0 {
             parts.push(format!("{queued} waiting to start"));
         }
+        let waiting = team.count(LaneState::Waiting);
+        if waiting > 0 {
+            parts.push(format!("{waiting} waiting on others"));
+        }
         if needs > 0 {
             parts.push(format!("{needs} needs you"));
         }
@@ -258,6 +288,9 @@ fn heading_parts(team: &TeamView) -> Vec<String> {
         if let (Some(start), Some(end)) = (start, end) {
             parts.push(ui::time::span(end.saturating_sub(start) / 1000));
         }
+        if let Some(tokens) = team.tokens {
+            parts.push(format!("{} tokens", tokens_words(tokens)));
+        }
     }
     match team.posts.len() {
         0 => {}
@@ -265,6 +298,52 @@ fn heading_parts(team: &TeamView) -> Vec<String> {
         n => parts.push(format!("{n} posts")),
     }
     parts
+}
+
+/// A token count as read at a glance: "840", "12.3k", "1.2M".
+fn tokens_words(tokens: u64) -> String {
+    match tokens {
+        0..=999 => tokens.to_string(),
+        1_000..=999_999 => format!("{:.1}k", tokens as f64 / 1_000.0).replace(".0k", "k"),
+        _ => format!("{:.1}M", tokens as f64 / 1_000_000.0).replace(".0M", "M"),
+    }
+}
+
+/// What stands out about the team, each a line that stays in sight even
+/// when the card is folded: who waits on the owner, what the daemon saw
+/// (two members writing the same file), and what the builds and tests the
+/// members ran prove (judged once the team ended).
+fn findings(team: &TeamView) -> Vec<(Glyph, AdaptiveColor, String)> {
+    let mut lines = Vec::new();
+    for lane in team.lanes.iter().filter(|l| l.state == LaneState::NeedsYou) {
+        lines.push((
+            Glyph::Approval,
+            colors::WARNING,
+            format!("{} waits for your approval", lane.name),
+        ));
+    }
+    for notice in &team.notices {
+        lines.push((Glyph::Warning, colors::WARNING, notice.clone()));
+    }
+    match &team.verdict {
+        Some(Verdict::Failing { check, by }) => lines.push((
+            Glyph::Warning,
+            colors::DANGER,
+            format!("{check} fails · last run by {by}"),
+        )),
+        Some(Verdict::Passed { checks, by }) if team.live() == 0 => lines.push((
+            Glyph::Check,
+            colors::SUCCESS,
+            format!("{} passed · run by {}", checks.join(", "), by.join(", ")),
+        )),
+        Some(Verdict::NotChecked) if team.live() == 0 => lines.push((
+            Glyph::Warning,
+            colors::WARNING,
+            "Changed files, but no agent built or tested them".to_string(),
+        )),
+        _ => {}
+    }
+    lines
 }
 
 /// What a lane says after its name: what it is doing, or how it ended.
@@ -277,9 +356,20 @@ fn lane_detail(lane: &Lane) -> String {
             lane.task.clone()
         }
     };
-    match lane.state {
+    let detail = match lane.state {
         LaneState::Queued => "Waiting to start".to_string(),
         LaneState::NeedsYou => "Waiting on your approval".to_string(),
+        LaneState::Waiting => match &lane.waiting_for {
+            Some(on) => format!("Waiting for {on}"),
+            None => "Waiting".to_string(),
+        },
+        LaneState::OutOfUsage => match run
+            .and_then(|run| run.out_of_usage)
+            .and_then(|out| out.resets_at_ms)
+        {
+            Some(at) => format!("Out of usage until {}", ui::time::clock(at)),
+            None => "Out of usage".to_string(),
+        },
         LaneState::Working => match run.map(|run| run.step.as_str()) {
             Some(step) if !step.is_empty() => step.to_string(),
             _ => task(),
@@ -305,7 +395,26 @@ fn lane_detail(lane: &Lane) -> String {
             Some(why) => format!("Stopped: {why}"),
             None => "Stopped".to_string(),
         },
+    };
+    // A build or test of its own that keeps failing leads (a loop).
+    match &lane.failing {
+        Some((command, times)) if lane.state.is_live() => {
+            format!("{command} failed {times} times · {detail}")
+        }
+        _ => detail,
     }
+}
+
+/// How long a working lane has said nothing new, when that is long enough
+/// to say (three minutes): a display, never a limit.
+fn quiet_for(store: Store, lane: &Lane) -> Option<u64> {
+    if lane.state != LaneState::Working {
+        return None;
+    }
+    let run = lane.run.as_ref()?;
+    let moved = store.run_moved(&run.id).unwrap_or(run.started_at_ms);
+    let quiet = crate::store::now_ms().saturating_sub(moved) / 1000;
+    (quiet >= 180).then_some(quiet)
 }
 
 /// A lane's mark: how it stands by its glyph as well as its colour.
@@ -314,6 +423,8 @@ fn lane_mark(state: LaneState) -> (Glyph, AdaptiveColor) {
         LaneState::Queued => (Glyph::Clock, colors::FAINT),
         LaneState::Working => (Glyph::Work, colors::ACCENT),
         LaneState::NeedsYou => (Glyph::Approval, colors::WARNING),
+        LaneState::Waiting => (Glyph::Clock, colors::MUTED),
+        LaneState::OutOfUsage => (Glyph::Clock, colors::WARNING),
         LaneState::Finished => (Glyph::Check, colors::SUCCESS),
         LaneState::Failed => (Glyph::Warning, colors::DANGER),
         LaneState::StoppedByYou | LaneState::Stopped => (Glyph::Warning, colors::FAINT),
@@ -377,19 +488,45 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::TEXT),
                         )
+                        // A reviewer reads only: it changed nothing.
+                        .child(when(
+                            move || lane.with(|lane| lane.read_only && !lane.is_lead()),
+                            || {
+                                text("read only")
+                                    .flex_shrink(0.0)
+                                    .number_of_lines(1)
+                                    .text_size(px(type_scale::XS))
+                                    .text_color(colors::FAINT)
+                            },
+                        ))
                         .child(
-                            text(move || detail.get())
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .number_of_lines(1)
-                                .text_size(px(ui::fit::small()))
-                                .text_color(move || {
-                                    if needs.get() {
-                                        colors::WARNING
-                                    } else {
-                                        colors::MUTED
-                                    }
-                                }),
+                            text(move || {
+                                store.tick();
+                                let quiet = lane.with(|lane| quiet_for(store, lane));
+                                match quiet {
+                                    Some(secs) => format!(
+                                        "{} · quiet for {}",
+                                        detail.get(),
+                                        ui::time::span(secs)
+                                    ),
+                                    None => detail.get(),
+                                }
+                            })
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .number_of_lines(1)
+                            .text_size(px(ui::fit::small()))
+                            .text_color(move || {
+                                if needs.get() {
+                                    colors::WARNING
+                                } else if lane
+                                    .with(|lane| lane.failing.is_some() && lane.state.is_live())
+                                {
+                                    colors::DANGER
+                                } else {
+                                    colors::MUTED
+                                }
+                            }),
                         ),
                 ),
         )
@@ -402,7 +539,12 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                         .as_ref()
                         .map(|run| {
                             let end = run.ended_at_ms.unwrap_or_else(crate::store::now_ms);
-                            ui::time::span(end.saturating_sub(run.started_at_ms) / 1000)
+                            let took = ui::time::span(end.saturating_sub(run.started_at_ms) / 1000);
+                            // What it cost, when its agent counted it.
+                            match run.tokens {
+                                Some(tokens) => format!("{took} · {}", tokens_words(tokens)),
+                                None => took,
+                            }
                         })
                         .unwrap_or_default()
                 })
@@ -424,36 +566,41 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
         ))
 }
 
-/// The board under the lanes: while the team works, its newest posts;
-/// all of them on demand ("Show all 12 posts"). Once the team ended, its
-/// posts fold behind one line.
-fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
-    let posts =
-        computed(move || team.with(|t| t.as_ref().map(|t| t.posts.clone()).unwrap_or_default()));
+/// What happened under the lanes, in order: while the team works, its
+/// newest moments (who joined for what, who ran again, each post, who
+/// ended); all of them on demand ("Show all 12"). Once the team ended,
+/// they fold behind one line.
+fn board(team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
+    let moments =
+        computed(move || team.with(|t| t.as_ref().map(|t| t.moments.clone()).unwrap_or_default()));
     let all = signal(false);
     let shown = computed(move || {
-        posts.with(|posts| {
+        moments.with(|moments| {
+            let keyed: Vec<(usize, Moment)> = moments.iter().cloned().enumerate().collect();
             if all.get() || !live.get() {
-                posts.clone()
+                keyed
             } else {
-                posts[posts.len().saturating_sub(LIVE_POSTS)..].to_vec()
+                keyed[keyed.len().saturating_sub(LIVE_POSTS)..].to_vec()
             }
         })
     });
-    let hidden = computed(move || posts.with(Vec::len).saturating_sub(shown.with(Vec::len)));
+    let hidden = computed(move || moments.with(Vec::len).saturating_sub(shown.with(Vec::len)));
     let ended_open = signal(false);
     let list = move || {
         view().gap_1().child(each(
             shown,
-            |post: &BoardPost| format!("{}:{}", post.tree, post.seq),
-            move |post, _| post_row(store, team, post),
+            |(n, _): &(usize, Moment)| n.to_string(),
+            move |moment, _| {
+                let moment = computed(move || moment.get().1);
+                moment_row(moment, crate::ui::touch())
+            },
         ))
     };
     view().w_full().child(dynamic(move || {
-        let has_posts = posts.with(|p| !p.is_empty());
+        let any = moments.with(|m| !m.is_empty());
         let live = live.get();
         Some(untracked(move || {
-            if !has_posts {
+            if !any {
                 return view().into_element();
             }
             if live {
@@ -468,9 +615,9 @@ fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
                             ui::count_toggle(
                                 move || {
                                     SharedString::from(if all.get() {
-                                        "Show the newest posts".to_string()
+                                        "Show the newest".to_string()
                                     } else {
-                                        format!("Show all {} posts", posts.with(Vec::len))
+                                        format!("Show all {}", moments.with(Vec::len))
                                     })
                                 },
                                 all,
@@ -488,9 +635,9 @@ fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
                 .border_color(colors::LINE)
                 .child(ui::quiet_disclosure(
                     move || {
-                        SharedString::from(match posts.with(Vec::len) {
-                            1 => "1 post on the board".to_string(),
-                            n => format!("{n} posts on the board"),
+                        SharedString::from(match moments.with(Vec::len) {
+                            1 => "What happened · 1 event".to_string(),
+                            n => format!("What happened · {n} events"),
                         })
                     },
                     ended_open,
@@ -501,28 +648,82 @@ fn board(store: Store, team: Memo<Option<TeamView>>, live: Memo<bool>) -> View {
     }))
 }
 
-/// One post: who to whom, its topic and when; pressing it opens what it
-/// says (an agent's words: Markdown, HTML off).
-fn post_row(store: Store, team: Memo<Option<TeamView>>, post: ReadSignal<BoardPost>) -> View {
-    let parties = computed(move || {
-        let (from, to, tree) = post.with(|p| (p.from.clone(), p.to.clone(), p.tree.clone()));
-        team.with(|t| {
-            let Some(view) = t.as_ref() else {
-                return String::new();
-            };
-            let roster = store.team(&tree);
-            format!(
-                "{} → {}",
-                teams::party(view, roster.as_ref(), Some(&from)),
-                teams::party(view, roster.as_ref(), to.as_deref())
-            )
-        })
-    });
-    posted(
-        parties,
-        computed(move || post.get()),
-        store.is_compact_untracked(),
-    )
+/// What a moment says, and its mark ([`moment_row`]).
+fn moment_words(kind: &MomentKind) -> (Glyph, AdaptiveColor, String) {
+    match kind {
+        MomentKind::Joined { name, by, task } if by.is_empty() => {
+            (Glyph::Plus, colors::MUTED, format!("{name} joined: {task}"))
+        }
+        MomentKind::Joined { name, by, task } => (
+            Glyph::Plus,
+            colors::MUTED,
+            format!("{by} gave {name}: {task}"),
+        ),
+        MomentKind::RanAgain { name, task } => (
+            Glyph::Retry,
+            colors::MUTED,
+            format!("{name} ran again: {task}"),
+        ),
+        MomentKind::Ended { name, state } => match state {
+            LaneState::Finished => (Glyph::Check, colors::SUCCESS, format!("{name} finished")),
+            LaneState::Failed => (Glyph::Warning, colors::DANGER, format!("{name} failed")),
+            LaneState::OutOfUsage => (
+                Glyph::Clock,
+                colors::WARNING,
+                format!("{name} ran out of usage"),
+            ),
+            LaneState::StoppedByYou => (
+                Glyph::Warning,
+                colors::FAINT,
+                format!("{name} stopped by you"),
+            ),
+            _ => (Glyph::Warning, colors::FAINT, format!("{name} stopped")),
+        },
+        MomentKind::Posted { from, to, post } => (
+            Glyph::Chat,
+            colors::MUTED,
+            format!("{from} → {to}: {}", post.topic),
+        ),
+    }
+}
+
+/// One moment of a team's timeline: a post is its row (it opens to what
+/// it says); anything else a quiet line with its time. `stacked`: on a
+/// narrow pane, a post's topic under who wrote to whom.
+pub(super) fn moment_row(moment: Memo<Moment>, stacked: bool) -> View {
+    view().w_full().child(dynamic(move || {
+        let moment = moment.get();
+        Some(untracked(move || {
+            if let MomentKind::Posted { from, to, post } = moment.kind {
+                let parties = computed(move || format!("{from} → {to}"));
+                let post = signal(post);
+                return posted(parties, computed(move || post.get()), stacked).into_element();
+            }
+            let (glyph, color, words) = moment_words(&moment.kind);
+            view()
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .pl_1()
+                .child(ui::icon(glyph).text_color(color))
+                .child(
+                    text(words)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .number_of_lines(if stacked { 2 } else { 1 })
+                        .text_size(px(ui::fit::small()))
+                        .text_color(colors::MUTED),
+                )
+                .child(
+                    text(ui::time::clock(moment.at_ms))
+                        .number_of_lines(1)
+                        .tabular_nums()
+                        .text_size(px(type_scale::XS))
+                        .text_color(colors::FAINT),
+                )
+                .into_element()
+        }))
+    }))
 }
 
 /// One post as a row: who to whom (`parties`), its topic and when;

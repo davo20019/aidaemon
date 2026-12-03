@@ -1469,3 +1469,48 @@ async fn a_tree_saved_the_old_way_moves_into_the_team_records() {
     assert_eq!(restored.tree.id(), old.id());
     assert!(restored.tree.take_owner_messages().is_empty());
 }
+
+/// Two members of one exchange writing the same file (each in its own
+/// folder) is said on the board by the daemon, once their runs end.
+#[tokio::test]
+async fn members_writing_the_same_file_are_told_on_the_board() {
+    use aidaemon_coding_agents::peer::{PeerTree, PeerWorkspaceMode, SYSTEM_PEER_ID};
+    let (tool, _db) = setup_bash_tool().await;
+    let runs = tool.run_handles().runs;
+    let tree = PeerTree::new(
+        "lead-agent",
+        "Lead",
+        Some("/w/main".into()),
+        PeerLimits::default(),
+    );
+    let (peer, _, _) = tree
+        .reserve_child("peer-root", "helper", "Fix it", PeerWorkspaceMode::Worktree)
+        .unwrap();
+    tree.set_peer_run_id("peer-root", "run-lead");
+    tree.begin_run(&peer, "run-peer");
+    tree.update_peer(
+        &peer,
+        aidaemon_coding_agents::peer::PeerUpdate {
+            state: aidaemon_coding_agents::peer::PeerState::Running,
+            run_id: Some("run-peer".into()),
+            working_dir: Some("/w/copy".into()),
+            branch: None,
+            output: None,
+            resumable: None,
+        },
+    );
+    for (run, member, file) in [
+        ("run-lead", "peer-root", "/w/main/src/parse.rs"),
+        ("run-peer", peer.as_str(), "/w/copy/src/parse.rs"),
+    ] {
+        runs.begin(run, "app:synthetic-overlap", "work", None);
+        runs.set_team(run, tree.id(), member, Some("run-lead"));
+        runs.wrote(run, file);
+    }
+    super::super::team::note_overlaps(&runs, &tree, &peer, "run-peer");
+    let board = tree.read_messages("peer-root", 0, false);
+    assert_eq!(board.len(), 1, "{board:?}");
+    assert_eq!(board[0].from_peer, SYSTEM_PEER_ID);
+    assert!(board[0].body.contains("src/parse.rs"), "{}", board[0].body);
+    assert!(!board[0].untrusted);
+}

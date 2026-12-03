@@ -35,18 +35,26 @@ pub enum LaneState {
     Working,
     /// Its run waits on the owner's answer to an approval.
     NeedsYou,
+    /// Blocked waiting on another member, or on new posts.
+    Waiting,
     Finished,
     Failed,
     /// Stopped by the owner.
     StoppedByYou,
     /// Stopped by its lead or a restart.
     Stopped,
+    /// Stopped because its agent's plan ran out of usage: it can go on once
+    /// the usage resets.
+    OutOfUsage,
 }
 
 impl LaneState {
     /// It still goes on (or waits to).
     pub fn is_live(self) -> bool {
-        matches!(self, Self::Queued | Self::Working | Self::NeedsYou)
+        matches!(
+            self,
+            Self::Queued | Self::Working | Self::NeedsYou | Self::Waiting
+        )
     }
 }
 
@@ -66,6 +74,13 @@ pub struct Lane {
     /// Its run in this exchange, once the app has it: its step, files and
     /// time, and what pressing the lane opens.
     pub run: Option<RunSummary>,
+    /// Who or what it waits on, named: another member, or "new posts".
+    pub waiting_for: Option<String>,
+    /// It may only read (a reviewer): it changes nothing.
+    pub read_only: bool,
+    /// A build or test of its own that keeps failing: the command and how
+    /// many times it failed (two or more, the latest failed).
+    pub failing: Option<(String, u32)>,
 }
 
 impl Lane {
@@ -87,6 +102,60 @@ pub struct TeamView {
     pub posts: Vec<BoardPost>,
     /// The board's posts in all, every exchange.
     pub posts_in_all: u64,
+    /// What was proven by what the members ran, apart from what they say.
+    pub verdict: Option<Verdict>,
+    /// What the daemon itself told the team (two members writing the same
+    /// file), in order.
+    pub notices: Vec<String>,
+    /// Tokens the members used, when any counted them.
+    pub tokens: Option<u64>,
+    /// What happened, in order: who joined for what, who ran again, each
+    /// post, who ended and how.
+    pub moments: Vec<Moment>,
+}
+
+/// What the builds and tests the members ran prove, as seen by the daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every build or test's latest run passed.
+    Passed {
+        /// The commands, each once ("pytest", "cargo test").
+        checks: Vec<String>,
+        /// Who ran them, by name.
+        by: Vec<String>,
+    },
+    /// A build or test's latest run failed.
+    Failing { check: String, by: String },
+    /// Files were changed and nothing was built or tested.
+    NotChecked,
+}
+
+/// One thing that happened in an exchange, for its timeline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moment {
+    pub at_ms: u64,
+    pub kind: MomentKind,
+}
+
+/// What a [`Moment`] was.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MomentKind {
+    /// `name` joined, given `task` by `by`.
+    Joined {
+        name: String,
+        by: String,
+        task: String,
+    },
+    /// `name` ran again (a follow-up), for `task`.
+    RanAgain { name: String, task: String },
+    /// A post: who wrote it, for whom, the post.
+    Posted {
+        from: String,
+        to: String,
+        post: BoardPost,
+    },
+    /// `name` ended in `state`.
+    Ended { name: String, state: LaneState },
 }
 
 impl TeamView {
@@ -179,6 +248,45 @@ pub fn asked_line(run: &RunSummary) -> String {
         .unwrap_or_else(|| run.label.clone())
 }
 
+/// What the lanes' builds and tests prove: a failing one first; else all
+/// passed; else, when files changed, that nothing checked them.
+fn verdict(lanes: &[Lane]) -> Option<Verdict> {
+    let runs: Vec<(&Lane, &RunSummary)> = lanes
+        .iter()
+        .filter_map(|lane| Some((lane, lane.run.as_ref()?)))
+        .collect();
+    let failing = runs.iter().find_map(|(lane, run)| {
+        run.seen_checks
+            .iter()
+            .find(|check| check.passed == Some(false))
+            .map(|check| Verdict::Failing {
+                check: check.command.clone(),
+                by: lane.name.clone(),
+            })
+    });
+    if failing.is_some() {
+        return failing;
+    }
+    let mut checks: Vec<String> = Vec::new();
+    let mut by: Vec<String> = Vec::new();
+    for (lane, run) in &runs {
+        for check in run.seen_checks.iter().filter(|c| c.passed == Some(true)) {
+            if !checks.contains(&check.command) {
+                checks.push(check.command.clone());
+            }
+            if !by.contains(&lane.name) {
+                by.push(lane.name.clone());
+            }
+        }
+    }
+    if !checks.is_empty() {
+        return Some(Verdict::Passed { checks, by });
+    }
+    runs.iter()
+        .any(|(_, run)| !run.edited.is_empty())
+        .then_some(Verdict::NotChecked)
+}
+
 /// Exchange `lead_run` of team `tree`, from what the client holds: the
 /// team's roster, the conversation's runs and participants, the board's
 /// posts and the runs waiting on the owner. `None` when nothing of it is
@@ -230,6 +338,7 @@ pub fn team_view(
                     branch: None,
                     started_at_ms: Some(run.started_at_ms),
                     ended_at_ms: None,
+                    waiting_on: None,
                 })
             })
             .collect(),
@@ -252,9 +361,14 @@ pub fn team_view(
         if run.is_none() && !(latest && member.peer != TEAM_LEAD && !member.state.is_terminal()) {
             return None;
         }
+        let waiting = member.waiting_on.is_some();
         let state = match &run {
             Some(run) if asking.contains(&run.id) => LaneState::NeedsYou,
+            Some(run) if run.out_of_usage.is_some() && !run.phase.is_running() => {
+                LaneState::OutOfUsage
+            }
             Some(run) => match run.phase {
+                RunPhase::Running if waiting => LaneState::Waiting,
                 RunPhase::Running => LaneState::Working,
                 RunPhase::Succeeded => LaneState::Finished,
                 RunPhase::Failed => LaneState::Failed,
@@ -264,6 +378,12 @@ pub fn team_view(
             },
             None => LaneState::Queued,
         };
+        let failing = run.as_ref().and_then(|run| {
+            run.seen_checks
+                .iter()
+                .find(|check| check.passed == Some(false) && check.failures >= 2)
+                .map(|check| (check.command.clone(), check.failures))
+        });
         let name = run
             .as_ref()
             .and_then(|run| {
@@ -290,6 +410,9 @@ pub fn team_view(
             },
             state,
             run,
+            waiting_for: None,
+            read_only: member.workspace == aidaemon_client_protocol::TeamWorkspace::ReadOnly,
+            failing,
         })
     };
     // The lead, then each member under the one that delegated to it.
@@ -313,17 +436,122 @@ pub fn team_view(
             stack.push((child.peer.clone(), depth + 1));
         }
     }
+    // Who each waits on, by name.
+    let names: Vec<(String, String)> = lanes
+        .iter()
+        .map(|lane| (lane.peer.clone(), lane.name.clone()))
+        .collect();
+    let name_of = |peer: &str| -> String {
+        if peer == TEAM_OWNER {
+            return "You".to_string();
+        }
+        if peer == aidaemon_client_protocol::TEAM_DAEMON {
+            return "AIDaemon".to_string();
+        }
+        names
+            .iter()
+            .find(|(id, _)| id == peer)
+            .map(|(_, name)| name.clone())
+            .or_else(|| {
+                members
+                    .iter()
+                    .find(|m| m.peer == peer)
+                    .map(|m| display_name(&members, runs, &m.agent, agent_name))
+            })
+            .unwrap_or_else(|| peer.to_string())
+    };
+    for lane in &mut lanes {
+        let on = members
+            .iter()
+            .find(|m| m.peer == lane.peer)
+            .and_then(|m| m.waiting_on.clone());
+        lane.waiting_for = on.filter(|_| lane.state == LaneState::Waiting).map(|on| {
+            if on == aidaemon_client_protocol::TEAM_BOARD_WAIT {
+                "new posts".to_string()
+            } else {
+                name_of(&on)
+            }
+        });
+    }
     let posts: Vec<BoardPost> = posts
         .iter()
         .filter(|post| post.tree == tree && post.lead_run.as_deref() == Some(lead_run))
         .map(|post| (*post).clone())
         .collect();
+    let verdict = verdict(&lanes);
+    let notices = posts
+        .iter()
+        .filter(|post| post.from == aidaemon_client_protocol::TEAM_DAEMON)
+        .map(|post| post.body.clone())
+        .collect();
+    let counted: Vec<u64> = lanes
+        .iter()
+        .filter_map(|lane| lane.run.as_ref()?.tokens)
+        .collect();
+    let tokens = (!counted.is_empty()).then(|| counted.iter().sum());
+    let mut moments = Vec::new();
+    for lane in &lanes {
+        let Some(run) = &lane.run else {
+            continue;
+        };
+        if !lane.is_lead() {
+            let by = members
+                .iter()
+                .find(|m| m.peer == lane.peer)
+                .and_then(|m| m.parent.clone())
+                .map(|parent| name_of(&parent))
+                .unwrap_or_default();
+            moments.push(Moment {
+                at_ms: run.started_at_ms,
+                kind: if run.continues.is_some() {
+                    MomentKind::RanAgain {
+                        name: lane.name.clone(),
+                        task: lane.task.clone(),
+                    }
+                } else {
+                    MomentKind::Joined {
+                        name: lane.name.clone(),
+                        by,
+                        task: lane.task.clone(),
+                    }
+                },
+            });
+        }
+        if let Some(ended) = run.ended_at_ms {
+            moments.push(Moment {
+                at_ms: ended,
+                kind: MomentKind::Ended {
+                    name: lane.name.clone(),
+                    state: lane.state,
+                },
+            });
+        }
+    }
+    for post in &posts {
+        moments.push(Moment {
+            at_ms: post.at_ms.unwrap_or(0),
+            kind: MomentKind::Posted {
+                from: name_of(&post.from),
+                to: post
+                    .to
+                    .as_deref()
+                    .map(name_of)
+                    .unwrap_or_else(|| "everyone".to_string()),
+                post: post.clone(),
+            },
+        });
+    }
+    moments.sort_by_key(|moment| moment.at_ms);
     Some(TeamView {
         tree: tree.to_string(),
         lead_run: lead_run.to_string(),
         lanes,
         posts,
         posts_in_all: team.map(|team| team.posts).unwrap_or(0),
+        verdict,
+        notices,
+        tokens,
+        moments,
     })
 }
 
@@ -339,6 +567,8 @@ pub struct BoardExchange {
     /// When it started.
     pub started_at_ms: u64,
     pub posts: Vec<NamedPost>,
+    /// What happened in it, in order ([`TeamView::moments`]).
+    pub moments: Vec<Moment>,
 }
 
 /// A board post with its parties named as the owner reads them.
@@ -423,8 +653,31 @@ pub fn board(
                             .unwrap_or(0),
                         lead_run,
                         posts: vec![named],
+                        moments: Vec::new(),
                     });
                 }
+            }
+        }
+    }
+    // Exchanges whose lead delegated without a post still belong.
+    for team in teams {
+        for lead in runs.iter().filter(|run| {
+            run.team
+                .as_ref()
+                .is_some_and(|t| t.tree == team.tree && t.peer == TEAM_LEAD)
+        }) {
+            if !exchanges
+                .iter()
+                .any(|e| e.tree == team.tree && e.lead_run == lead.id)
+            {
+                exchanges.push(BoardExchange {
+                    tree: team.tree.clone(),
+                    lead_run: lead.id.clone(),
+                    asked: asked_line(lead),
+                    started_at_ms: lead.started_at_ms,
+                    posts: Vec::new(),
+                    moments: Vec::new(),
+                });
             }
         }
     }
@@ -466,6 +719,7 @@ mod tests {
             branch: None,
             started_at_ms: Some(1),
             ended_at_ms: None,
+            waiting_on: None,
         }
     }
 
@@ -666,6 +920,104 @@ mod tests {
         )
         .unwrap();
         assert_eq!(view.lanes[1].task, "Follow-up: Task of peer-1");
+    }
+
+    #[test]
+    fn an_exchange_says_what_was_proven_who_waits_and_what_happened() {
+        use aidaemon_client_protocol::SeenCheck;
+        let mut lead_member = member(TEAM_LEAD, None, TeamMemberState::Running, "lead");
+        lead_member.waiting_on = Some("peer-1".into());
+        let team = TeamSummary {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            lead_agent: "lead-agent".into(),
+            members: vec![
+                lead_member,
+                member("peer-1", Some(TEAM_LEAD), TeamMemberState::Running, "r1"),
+            ],
+            posts: 1,
+        };
+        let mut lead = run("lead", TEAM_LEAD, RunPhase::Running, "lead");
+        lead.edited = vec!["/w/a.py".into()];
+        let mut helper = run("r1", "peer-1", RunPhase::Running, "lead");
+        helper.started_at_ms = 3;
+        helper.tokens = Some(1_000);
+        lead.tokens = Some(500);
+        let runs = vec![lead.clone(), helper.clone()];
+        let view = |runs: &[RunSummary], posts: &[&BoardPost]| {
+            team_view(
+                "tree-1",
+                "lead",
+                Some(&team),
+                runs,
+                posts,
+                &[],
+                &BTreeSet::new(),
+                &|id: &str| id.to_string(),
+            )
+            .unwrap()
+        };
+        let waiting = view(&runs, &[]);
+        assert_eq!(waiting.lanes[0].state, LaneState::Waiting);
+        assert_eq!(waiting.lanes[0].waiting_for.as_deref(), Some("Helper"));
+        assert_eq!(
+            waiting.verdict,
+            Some(Verdict::NotChecked),
+            "a change, nothing ran"
+        );
+        assert_eq!(waiting.tokens, Some(1_500));
+
+        let check = |passed, failures| SeenCheck {
+            command: "pytest".into(),
+            passed: Some(passed),
+            failures,
+        };
+        let mut failing = runs.clone();
+        failing[1].seen_checks = vec![check(false, 3)];
+        let v = view(&failing, &[]);
+        assert_eq!(
+            v.verdict,
+            Some(Verdict::Failing {
+                check: "pytest".into(),
+                by: "Helper".into()
+            })
+        );
+        assert_eq!(v.lanes[1].failing, Some(("pytest".into(), 3)));
+
+        let mut passing = runs.clone();
+        passing[1].seen_checks = vec![check(true, 1)];
+        let notice = BoardPost {
+            tree: "tree-1".into(),
+            session_id: "app:s1".into(),
+            seq: 1,
+            from: aidaemon_client_protocol::TEAM_DAEMON.into(),
+            to: None,
+            topic: "same file".into(),
+            body: "a.py written by both".into(),
+            untrusted: false,
+            at_ms: Some(2),
+            lead_run: Some("lead".into()),
+        };
+        let v = view(&passing, &[&notice]);
+        assert_eq!(
+            v.verdict,
+            Some(Verdict::Passed {
+                checks: vec!["pytest".into()],
+                by: vec!["Helper".into()]
+            })
+        );
+        assert_eq!(v.notices, vec!["a.py written by both".to_string()]);
+        let kinds: Vec<&str> = v
+            .moments
+            .iter()
+            .map(|m| match &m.kind {
+                MomentKind::Joined { .. } => "joined",
+                MomentKind::RanAgain { .. } => "again",
+                MomentKind::Posted { .. } => "posted",
+                MomentKind::Ended { .. } => "ended",
+            })
+            .collect();
+        assert_eq!(kinds, vec!["posted", "joined"]);
     }
 
     #[test]

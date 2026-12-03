@@ -175,6 +175,10 @@ pub struct ChatRun {
     pub this_request: bool,
     /// The team of coding agents it is a member of.
     pub team: Option<crate::turns::RunTeam>,
+    /// The builds and tests it ran, as seen.
+    pub seen_checks: Vec<crate::turns::SeenCheck>,
+    /// Tokens its coding agent used so far.
+    pub tokens: Option<u64>,
 }
 
 /// A chat's helper runs and its plan card, from the runtime's records.

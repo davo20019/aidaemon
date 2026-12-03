@@ -7599,6 +7599,13 @@
           ],
           "description": "What its coding agent ended with (protocol 1.48): its reply, its\ntyped report and where the report disagrees with what it was seen\ndoing. Set once it ended."
         },
+        "seen_checks": {
+          "description": "The builds and tests it ran, as the daemon saw them (protocol\n1.73): proof of what was checked, apart from what the agent says.",
+          "items": {
+            "$ref": "#/$defs/SeenCheck"
+          },
+          "type": "array"
+        },
         "session_id": {
           "description": "The conversation it reports to.",
           "type": "string"
@@ -7631,6 +7638,15 @@
           "description": "The first run of its thread (protocol 1.48): the agent session it is\npart of, one participant of the conversation. Absent: it starts its\nown (its id is the thread's). Every client groups runs by it.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "description": "Tokens its coding agent used so far, as the agent counted them\n(protocol 1.73).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -7818,6 +7834,33 @@
     "SecretText": {
       "description": "A secret's text: sent once, to be stored, and never shown or logged.",
       "type": "string"
+    },
+    "SeenCheck": {
+      "description": "A build or test a run ran: a command that runs the project's own code,\nseen by the daemon (protocol 1.73).",
+      "properties": {
+        "command": {
+          "description": "The program and its subcommand (\"cargo test\", \"pytest\").",
+          "type": "string"
+        },
+        "failures": {
+          "default": 0,
+          "description": "How many of its runs failed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passed": {
+          "description": "Its latest run passed; absent while that run goes on or when it was\ncut off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
     },
     "ServedBy": {
       "description": "The provider and model that wrote a reply (protocol 1.35).",
@@ -10135,6 +10178,13 @@
         "title": {
           "description": "What it was given to do, in its delegator's words (agent-written).",
           "type": "string"
+        },
+        "waiting_on": {
+          "description": "What it is blocked waiting on now: another member's id, or\n[`TEAM_BOARD_WAIT`] for new posts.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "workspace": {
           "$ref": "#/$defs/TeamWorkspace"

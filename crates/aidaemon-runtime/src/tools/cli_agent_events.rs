@@ -163,6 +163,7 @@ impl AgentEventRecorder {
                 match &step.tool {
                     aidaemon_coding_agents::StepTool::Edit { path: Some(path) } => {
                         self.runs.edited(&self.run_id, path);
+                        self.runs.wrote(&self.run_id, path);
                     }
                     aidaemon_coding_agents::StepTool::Run {
                         program,
@@ -187,7 +188,29 @@ impl AgentEventRecorder {
                     .find(|run| run.id.as_deref() == Some(id))
                 {
                     run.failed = Some(*failed);
+                    // A build or test it ran, as the owner's proof of what
+                    // was checked: a command that runs the project's own
+                    // code (the command classifier, a machine format).
+                    if let Some(program) = run.program.as_deref() {
+                        let command = match run.subcommand.as_deref() {
+                            Some(sub) => format!("{program} {sub}"),
+                            None => program.to_string(),
+                        };
+                        if aidaemon_tools::command_effects::command_effects(&command)
+                            .runs_project_code
+                        {
+                            self.runs.check_ran(&self.run_id, &command, Some(*failed));
+                        }
+                    }
                 }
+            }
+            AgentEvent::Usage {
+                input_tokens,
+                output_tokens,
+                ..
+            } => {
+                self.runs
+                    .tokens(&self.run_id, input_tokens.saturating_add(*output_tokens));
             }
             AgentEvent::Reported { text, report } => {
                 self.reported = Some((text.clone(), report.clone()));

@@ -2360,6 +2360,8 @@ mod tests {
             result: None,
             asked,
             team: None,
+            seen_checks: Vec::new(),
+            tokens: None,
         }
     }
 

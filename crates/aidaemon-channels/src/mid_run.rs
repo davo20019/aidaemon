@@ -260,6 +260,8 @@ mod tests {
             asked: None,
             this_request,
             team: None,
+            seen_checks: Vec::new(),
+            tokens: None,
         }
     }
 

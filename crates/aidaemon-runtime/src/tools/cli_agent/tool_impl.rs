@@ -940,6 +940,7 @@ impl CliAgentTool {
                                             handles
                                                 .runs
                                                 .note_delivered(&live.id, chrono::Utc::now());
+                                            self.note_on_board(&handles, &live.id, &note_prompt);
                                             let display =
                                                 live.agent.as_deref().unwrap_or(live_tool.as_str());
                                             return Ok(format!(
@@ -1471,6 +1472,31 @@ impl CliAgentTool {
                 "Unknown action '{}'. Use run, check, cancel, cancel_all, or list.",
                 action
             )),
+        }
+    }
+}
+
+impl CliAgentTool {
+    /// The owner's note went straight to run `run_id`'s working agent: when
+    /// that agent is a member of a team (not its lead, whose notes reach it
+    /// through the board already), keep the note on the team's board, so
+    /// every member and the owner's apps see what the owner said to whom.
+    fn note_on_board(&self, handles: &RunHandles, run_id: &str, note: &str) {
+        let Some(team) = handles.runs.get(run_id).and_then(|state| state.team) else {
+            return;
+        };
+        if team.peer == aidaemon_coding_agents::peer::ROOT_PEER_ID {
+            return;
+        }
+        let Some(tree) = self
+            .peer_coord
+            .get()
+            .and_then(|coord| coord.team.tree(&team.tree))
+        else {
+            return;
+        };
+        if let Err(why) = tree.post_owner_message_to(&team.peer, note) {
+            tracing::warn!(%why, "Could not keep the owner's note on a team's board");
         }
     }
 }

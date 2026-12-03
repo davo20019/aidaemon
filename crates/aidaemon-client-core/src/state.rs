@@ -180,6 +180,10 @@ pub struct State {
     /// Their boards' posts, by tree then seq (protocol 1.73).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board: BTreeMap<String, BTreeMap<u64, BoardPost>>,
+    /// When each running run last reported progress (its start, a step or
+    /// any change), by id: how long a working agent has been quiet.
+    #[serde(skip)]
+    pub moved: BTreeMap<String, u64>,
 }
 
 /// Whether `incoming` is a newer record of a run than `kept`: an ended run
@@ -817,7 +821,12 @@ impl State {
                     self.tasks.remove(&task.id);
                 }
             }
-            Event::RunUpdated { run } => self.put_run(run),
+            Event::RunUpdated { run } => {
+                if run.phase.is_running() {
+                    self.moved.insert(run.id.clone(), at_ms);
+                }
+                self.put_run(run)
+            }
             Event::TeamUpdated { team } => {
                 self.teams.insert(team.tree.clone(), team);
             }
@@ -837,6 +846,7 @@ impl State {
                     && run.phase.is_running()
                 {
                     run.step = step;
+                    self.moved.insert(run_id, at_ms);
                 }
             }
             // Kinds this client does not know are ignored.
@@ -1276,6 +1286,8 @@ mod tests {
             result: None,
             asked: None,
             team: None,
+            seen_checks: Vec::new(),
+            tokens: None,
         }
     }
 
@@ -1480,6 +1492,7 @@ mod tests {
                 branch: None,
                 started_at_ms: Some(1),
                 ended_at_ms: None,
+                waiting_on: None,
             }],
             posts: 1,
         };

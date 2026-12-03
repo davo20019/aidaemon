@@ -3832,6 +3832,11 @@ impl Store {
         self.client.with(|c| c.board(&session))
     }
 
+    /// When run `id` last reported progress.
+    pub fn run_moved(&self, id: &str) -> Option<u64> {
+        self.client.with(|c| c.run_moved(id))
+    }
+
     /// Team `tree`'s roster, when known.
     pub fn team(&self, tree: &str) -> Option<aidaemon_client_protocol::TeamSummary> {
         self.client.with(|c| c.team(tree))

@@ -238,6 +238,8 @@ mod tests {
                 asked: None,
                 this_request: true,
                 team: None,
+                seen_checks: Vec::new(),
+                tokens: None,
             }],
             running: vec![RunningItem {
                 number: 4,

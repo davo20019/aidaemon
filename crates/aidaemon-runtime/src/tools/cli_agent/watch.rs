@@ -642,6 +642,19 @@ pub(super) async fn watch_run(
                     resumable: Some(resumable),
                 },
             );
+            // Two members of the exchange wrote the same file: said on the
+            // board, where the others read it.
+            super::team::note_overlaps(
+                &handles.runs,
+                &binding.tree,
+                &binding.peer_id,
+                &cli_run_id(&call.task_id),
+            );
+            // A member stopped (by the owner or its delegator) stops the
+            // members it delegated to: its branch of the team.
+            if !binding.is_root && shared.process.was_stopped() {
+                binding.tree.cancel_subtree(&binding.peer_id);
+            }
             // Saved before the cleanup too: a tree whose lead ended is
             // always on record ([`PeerCoordinator::load_conversation_tree`]).
             binding.save_conversation_tree().await;

@@ -1602,7 +1602,7 @@ mod team_demo {
         run
     }
 
-    pub fn runs() -> Vec<RunSummary> {
+    fn runs_plain() -> Vec<RunSummary> {
         let (a, b) = (first(), second());
         let mut lead1 = run(
             "demo-lead-1",
@@ -1718,6 +1718,7 @@ mod team_demo {
             branch: None,
             started_at_ms: None,
             ended_at_ms: None,
+            waiting_on: None,
         }
     }
 
@@ -1744,7 +1745,7 @@ mod team_demo {
         }
     }
 
-    pub fn board() -> aidaemon_client_gateway::Board {
+    fn board_plain() -> aidaemon_client_gateway::Board {
         use TeamMemberState::*;
         let (a, b) = (first(), second());
         let lead = Some(TEAM_LEAD);
@@ -1878,5 +1879,57 @@ mod team_demo {
             ],
             more: false,
         }
+    }
+
+    /// The runs with what the daemon saw of them: builds and tests, tokens.
+    pub fn runs() -> Vec<RunSummary> {
+        use aidaemon_client_protocol::SeenCheck;
+        let check = |passed: bool, failures: u32| SeenCheck {
+            command: "cargo test".into(),
+            passed: Some(passed),
+            failures,
+        };
+        let mut runs = runs_plain();
+        for run in &mut runs {
+            match run.id.as_str() {
+                "demo-lead-1" => {
+                    run.tokens = Some(84_300);
+                    run.seen_checks = vec![check(true, 1)];
+                }
+                "demo-lead-2" => run.tokens = Some(21_900),
+                "demo-p1" => run.tokens = Some(31_200),
+                "demo-p2" => run.tokens = Some(18_700),
+                "demo-p3" => {
+                    run.tokens = Some(12_400);
+                    run.step = "Running cargo test".into();
+                    run.seen_checks = vec![check(false, 3)];
+                }
+                "demo-p4" => run.tokens = Some(9_800),
+                _ => {}
+            }
+        }
+        runs
+    }
+
+    /// The board, its lead waiting on the reviewer and the daemon's word on
+    /// two members writing the same file.
+    pub fn board() -> aidaemon_client_gateway::Board {
+        let mut board = board_plain();
+        if let Some(team) = board.teams.first_mut() {
+            team.members[0].waiting_on = Some("peer-3".into());
+            team.posts += 1;
+        }
+        let b = second();
+        board.posts.push(post(
+            8,
+            aidaemon_client_protocol::TEAM_DAEMON,
+            None,
+            "same file",
+            "docs/parser.md written by both gemini (peer-4) and claude (lead). Before building \
+             on it, each should read the other's change.",
+            b + 3 * MIN + 40_000,
+            "demo-lead-2",
+        ));
+        board
     }
 }

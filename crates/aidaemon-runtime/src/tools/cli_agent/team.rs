@@ -70,6 +70,9 @@ impl PeerTreeObserver for TeamObserver {
 /// The daemon's team writer: owns the ordered queue of every tree's changes.
 pub(super) struct TeamWriter {
     writes: mpsc::UnboundedSender<TeamWrite>,
+    /// Every tree it watches, by id, while it lives: what a note the owner
+    /// sends one member is kept on.
+    trees: std::sync::Mutex<std::collections::HashMap<String, Weak<PeerTree>>>,
 }
 
 impl TeamWriter {
@@ -93,7 +96,17 @@ impl TeamWriter {
                 }
             }
         });
-        Self { writes }
+        Self {
+            writes,
+            trees: Default::default(),
+        }
+    }
+
+    /// The tree `id`, while it lives.
+    pub(super) fn tree(&self, id: &str) -> Option<Arc<PeerTree>> {
+        let mut trees = self.trees.lock().unwrap_or_else(|e| e.into_inner());
+        trees.retain(|_, tree| tree.strong_count() > 0);
+        trees.get(id).and_then(Weak::upgrade)
     }
 
     /// Keep and report `tree`'s changes from now on, as a team of
@@ -107,6 +120,10 @@ impl TeamWriter {
             reported: std::sync::Mutex::new(None),
         });
         tree.set_observer(Arc::new(TeamObserver(watch)));
+        self.trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tree.id().to_string(), Arc::downgrade(tree));
     }
 
     /// Keep `tree`'s roster as it stands now, and return once it and
@@ -246,6 +263,87 @@ impl TeamWatch {
     }
 }
 
+/// Member `peer_id`'s run `run_id` ended: post to the board each file it
+/// wrote that another member of the same exchange wrote too (paths
+/// compared under each member's own folder, so members working in copies
+/// of their own compare alike). The daemon's post, once per pair.
+pub(super) fn note_overlaps(
+    runs: &crate::run_state::RunStates,
+    tree: &PeerTree,
+    peer_id: &str,
+    run_id: &str,
+) {
+    let Some(me) = tree.peer(peer_id) else {
+        return;
+    };
+    let Some(mine) = runs.get(run_id) else {
+        return;
+    };
+    let exchange = mine.team.as_ref().and_then(|t| t.lead_run.clone());
+    let relative = |paths: &[String], dir: Option<&str>| -> Vec<String> {
+        paths
+            .iter()
+            .map(|path| {
+                dir.and_then(|dir| {
+                    std::path::Path::new(path)
+                        .strip_prefix(dir)
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| path.clone())
+            })
+            .collect()
+    };
+    let my_files = relative(&mine.wrote, me.working_dir.as_deref());
+    if my_files.is_empty() {
+        return;
+    }
+    let name = |peer: &PeerRecord| {
+        format!(
+            "{} ({})",
+            peer.agent,
+            aidaemon_coding_agents::peer::shown_peer_id(&peer.peer_id)
+        )
+    };
+    for other in tree.peers() {
+        if other.peer_id == peer_id {
+            continue;
+        }
+        let Some(theirs) = other.run_id.as_deref().and_then(|run| runs.get(run)) else {
+            continue;
+        };
+        if theirs.team.as_ref().and_then(|t| t.lead_run.clone()) != exchange {
+            continue;
+        }
+        let their_files = relative(&theirs.wrote, other.working_dir.as_deref());
+        let both: Vec<&String> = my_files
+            .iter()
+            .filter(|file| their_files.contains(file))
+            .collect();
+        if both.is_empty() {
+            continue;
+        }
+        let files = both
+            .iter()
+            .map(|f| f.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let body = format!(
+            "{files} written by both {} and {}. Before building on it, each should read the \
+             other's change.",
+            name(&me),
+            name(&other)
+        );
+        if let Err(why) = tree.post_system_message(None, OVERLAP_TOPIC, body) {
+            warn!(%why, "Could not post an overlap to a team's board");
+        }
+    }
+}
+
+/// The topic of the daemon's post about members writing the same file (a
+/// marker the daemon itself writes).
+pub(super) const OVERLAP_TOPIC: &str = "same file";
+
 /// The team as its watcher reads it.
 fn team_change(session_id: &str, lead_agent: &str, snapshot: &PeerTreeSnapshot) -> TeamChange {
     TeamChange {
@@ -280,6 +378,7 @@ fn team_member(peer: &PeerRecord) -> TeamMember {
         branch: peer.branch.clone(),
         started_at_ms: peer.started_at_ms,
         ended_at_ms: peer.ended_at_ms,
+        waiting_on: peer.waiting_on.clone(),
     }
 }
 

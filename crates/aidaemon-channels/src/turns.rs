@@ -392,6 +392,22 @@ pub struct RunChange {
     /// The team of coding agents it is a member of: its tree and its id
     /// there.
     pub team: Option<RunTeam>,
+    /// The builds and tests it ran, as seen.
+    pub seen_checks: Vec<SeenCheck>,
+    /// Tokens its coding agent used so far, as the agent counted them.
+    pub tokens: Option<u64>,
+}
+
+/// A build or test a run ran (a command that runs the project's own code),
+/// as the daemon saw it: its latest outcome and how often it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenCheck {
+    /// The program and its subcommand ("cargo test", "pytest").
+    pub command: String,
+    /// Its latest run passed; `None` while that run goes on.
+    pub passed: Option<bool>,
+    /// How many of its runs failed.
+    pub failures: u32,
 }
 
 /// A run's place in a team of coding agents ([`TeamChange`]).
@@ -441,6 +457,8 @@ pub struct TeamMember {
     pub branch: Option<String>,
     pub started_at_ms: Option<u64>,
     pub ended_at_ms: Option<u64>,
+    /// What it is blocked waiting on: another member's id, or `board`.
+    pub waiting_on: Option<String>,
 }
 
 /// Where a [`TeamMember`] stands.
@@ -1821,6 +1839,8 @@ mod tests {
                         asked: None,
                         this_request: false,
                         team: None,
+                        seen_checks: Vec::new(),
+                        tokens: None,
                     })
                 })
                 .collect();

@@ -3140,13 +3140,28 @@ impl Client {
         let runs: Vec<_> = self.state.runs_for(session).into_iter().cloned().collect();
         let participants =
             crate::participants::participants(&runs, &self.state.agent_names, &self.asking_runs());
-        crate::teams::board(
+        let mut exchanges = crate::teams::board(
             &self.state.teams_for(session),
             &runs,
             |tree| self.state.posts_of(tree).into_iter().cloned().collect(),
             &participants,
             &|id: &str| self.agent_display_name(id),
-        )
+        );
+        // Each exchange's timeline, as its card tells it; one where the lead
+        // worked alone and nobody posted is no team's.
+        exchanges.retain_mut(|exchange| {
+            let Some(view) = self.team_view(session, &exchange.tree, &exchange.lead_run) else {
+                return !exchange.posts.is_empty();
+            };
+            exchange.moments = view.moments.clone();
+            view.is_team()
+        });
+        exchanges
+    }
+
+    /// When run `id` last reported progress, as this client heard it.
+    pub fn run_moved(&self, id: &str) -> Option<u64> {
+        self.state.moved.get(id).copied()
     }
 
     /// Team `tree`'s roster, when known.

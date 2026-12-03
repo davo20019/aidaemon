@@ -219,6 +219,28 @@ pub struct PeerRecord {
     /// When its current run ended; `None` while it runs or before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
+    /// What it is blocked waiting on right now: another member's id, or
+    /// [`BOARD_WAIT`] for new posts. `None` while it is not waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
+}
+
+/// What [`PeerRecord::waiting_on`] says of a member waiting for new posts
+/// on the board (not for one member).
+pub const BOARD_WAIT: &str = "board";
+
+/// While alive, its member reads as waiting on what it was made for
+/// ([`PeerTree::mark_waiting`]).
+pub struct WaitingMark {
+    tree: Arc<PeerTree>,
+    peer: String,
+    on: String,
+}
+
+impl Drop for WaitingMark {
+    fn drop(&mut self) {
+        self.tree.clear_waiting(&self.peer, &self.on);
+    }
 }
 
 /// One entry posted to a [`PeerTree`]'s shared message board or directed inbox.
@@ -397,6 +419,7 @@ impl PeerTree {
             untrusted: false,
             started_at_ms: Some(now_ms()),
             ended_at_ms: None,
+            waiting_on: None,
         };
         Arc::new(Self {
             id: Uuid::new_v4().to_string()[..8].to_string(),
@@ -635,6 +658,39 @@ impl PeerTree {
         self.members_changed(&changed.into_iter().collect::<Vec<_>>());
     }
 
+    /// `peer` is blocked waiting on `on` (another member's id, or
+    /// [`BOARD_WAIT`]) until the returned mark drops.
+    pub fn mark_waiting(self: &Arc<Self>, peer: &str, on: &str) -> WaitingMark {
+        self.set_waiting(peer, Some(on));
+        WaitingMark {
+            tree: self.clone(),
+            peer: peer.to_string(),
+            on: on.to_string(),
+        }
+    }
+
+    fn clear_waiting(&self, peer: &str, on: &str) {
+        let still = self
+            .peer(peer)
+            .is_some_and(|record| record.waiting_on.as_deref() == Some(on));
+        if still {
+            self.set_waiting(peer, None);
+        }
+    }
+
+    fn set_waiting(&self, peer_id: &str, on: Option<&str>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = None;
+        if let Some(peer) = inner.peers.iter_mut().find(|p| p.peer_id == peer_id)
+            && peer.waiting_on.as_deref() != on
+        {
+            peer.waiting_on = on.map(str::to_string);
+            changed = Some(peer.clone());
+        }
+        drop(inner);
+        self.members_changed(&changed.into_iter().collect::<Vec<_>>());
+    }
+
     /// Hold a finished peer for a resume, so a second resume of it cannot
     /// launch it again. Its state before, for [`Self::launch_failed`];
     /// `Err` while it still runs or is held.
@@ -783,6 +839,7 @@ impl PeerTree {
             untrusted: true,
             started_at_ms: None,
             ended_at_ms: None,
+            waiting_on: None,
         });
         Ok((peer_id, depth, child_token))
     }
@@ -825,6 +882,7 @@ impl PeerTree {
         }
         if ends {
             peer.ended_at_ms = Some(now_ms());
+            peer.waiting_on = None;
         }
         if let Some(run_id) = update.run_id {
             peer.run_id = Some(run_id);
@@ -994,6 +1052,57 @@ impl PeerTree {
         Ok(entry)
     }
 
+    /// The owner's message to member `to` (not the lead), as the owner sent
+    /// it to that member's running work: kept on the board so every member
+    /// and the owner's apps see it. The member itself got it directly.
+    pub fn post_owner_message_to(
+        &self,
+        to: &str,
+        body: impl Into<String>,
+    ) -> Result<BoardMessage, String> {
+        self.post_unlimited(OWNER_PEER_ID, Some(to.to_string()), "owner", body.into())
+    }
+
+    /// The daemon's own post (from [`SYSTEM_PEER_ID`]): something it saw
+    /// that the members should know, such as two of them changing the same
+    /// file. Trusted, and outside the message limit.
+    pub fn post_system_message(
+        &self,
+        to: Option<String>,
+        topic: &str,
+        body: impl Into<String>,
+    ) -> Result<BoardMessage, String> {
+        self.post_unlimited(SYSTEM_PEER_ID, to, topic, body.into())
+    }
+
+    fn post_unlimited(
+        &self,
+        from: &str,
+        to: Option<String>,
+        topic: &str,
+        body: String,
+    ) -> Result<BoardMessage, String> {
+        if body.trim().is_empty() {
+            return Err("message body must not be empty".to_string());
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = BoardMessage {
+            seq: inner.next_seq,
+            from_peer: from.to_string(),
+            to_peer: to,
+            topic: topic.to_string(),
+            body,
+            untrusted: false,
+            at_ms: Some(now_ms()),
+        };
+        inner.next_seq += 1;
+        inner.board.push(entry.clone());
+        drop(inner);
+        self.board_notify.notify_waiters();
+        self.post_observed(&entry);
+        Ok(entry)
+    }
+
     /// The sequence number of the last owner message the root was shown
     /// ([`Self::take_owner_messages`]); 0 when none.
     pub fn owner_seen(&self) -> u64 {
@@ -1143,6 +1252,9 @@ pub const ROOT_PEER_ID: &str = "peer-root";
 /// The board's sender id for a message the owner sent to the conversation
 /// while its lead ran ([`PeerTree::post_owner_message`]).
 pub const OWNER_PEER_ID: &str = "owner";
+/// The board's sender id for the daemon's own posts
+/// ([`PeerTree::post_system_message`]).
+pub const SYSTEM_PEER_ID: &str = "aidaemon";
 
 /// What the coordination tools call the lead, in what they show and what
 /// they take: the owner sees agents quote it.
@@ -1401,6 +1513,9 @@ mod mcp_bridge {
             } else {
                 None
             };
+            let waiting = parsed
+                .wait
+                .then(|| self.tree.mark_waiting(&self.caller_peer_id, &peer_id));
 
             let launch_req = PeerLaunchRequest {
                 tree_id: self.tree.id().to_string(),
@@ -1422,6 +1537,7 @@ mod mcp_bridge {
             };
 
             let result = self.launcher.launch(launch_req).await;
+            drop(waiting);
             drop(wait_guard);
 
             match result {
@@ -1493,7 +1609,12 @@ mod mcp_bridge {
             } else {
                 None
             };
+            let waiting = parsed.wait.then(|| {
+                self.tree
+                    .mark_waiting(&self.caller_peer_id, &parsed.peer_id)
+            });
             let checked = self.launcher.check(&run_id, parsed.wait).await;
+            drop(waiting);
             drop(wait_guard);
 
             match checked {
@@ -1632,6 +1753,10 @@ mod mcp_bridge {
             } else {
                 None
             };
+            let waiting = parsed.wait.then(|| {
+                self.tree
+                    .mark_waiting(&self.caller_peer_id, &target.peer_id)
+            });
             let cancel = self
                 .tree
                 .inner
@@ -1670,6 +1795,7 @@ mod mcp_bridge {
             };
 
             let result = self.launcher.launch(launch_req).await;
+            drop(waiting);
             drop(wait_guard);
 
             match result {
@@ -1787,6 +1913,8 @@ mod mcp_bridge {
             } else {
                 None
             };
+            let waiting =
+                (wait_secs > 0).then(|| self.tree.mark_waiting(&self.caller_peer_id, BOARD_WAIT));
             let messages = self
                 .tree
                 .wait_for_messages(
@@ -1796,6 +1924,7 @@ mod mcp_bridge {
                     Duration::from_secs(wait_secs),
                 )
                 .await;
+            drop(waiting);
             drop(wait_guard);
 
             let latest_seq = messages.last().map(|m| m.seq).unwrap_or(parsed.since_seq);
