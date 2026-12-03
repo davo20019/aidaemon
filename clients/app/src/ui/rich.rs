@@ -525,9 +525,16 @@ pub fn day_bars(
     use super::theme::colors;
 
     let rows = Rows::from_columns(days, [("first".into(), first), ("second".into(), second)]);
+    // A band per day: bars need width along x. nsh 0.8's plot places rows
+    // as points by default (no width, so nothing drew), so the bars ask
+    // for bands, with a gap between days.
+    let mut bands = nsh_base::plot::BandScale::default();
+    bands.padding_inner = Percentage(0.3);
+    bands.padding_outer = Percentage(0.15);
     view().w_full().h(px(96.0)).child(
         plot()
             .data(rows)
+            .x_scale(nsh_base::plot::Scale::Band(bands))
             .y(RowAccessor::key("first"))
             .accessibility_label(label.into())
             .on_hover_change(move |index: &Option<u32>| hovered.set(*index))

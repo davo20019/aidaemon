@@ -15,48 +15,39 @@ export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$llvm/bin/llvm-ar
 # the last two builds stay served beside this one's (they never change, so
 # keeping them is safe), until a third release has gone out.
 kept="$here/kept"
-keep_builds() {
-  python3 - "$here/dist" "$kept" "$1" <<'PY'
-import os, re, shutil, sys, time
-dist, kept, phase = sys.argv[1:4]
-# nsh names files by a 10-hex digest of their content (machine format).
-named = re.compile(r"\.[0-9a-f]{10}(\.|$)")
-os.makedirs(os.path.join(kept, "files"), exist_ok=True)
-lists = os.path.join(kept, "builds")
-os.makedirs(lists, exist_ok=True)
-if phase == "save":
-    if not os.path.isdir(dist):
-        sys.exit(0)
-    names = sorted(n for n in os.listdir(dist) if named.search(n))
-    for name in names:
-        src, dst = os.path.join(dist, name), os.path.join(kept, "files", name)
-        if os.path.exists(dst):
-            continue
-        (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)
-    with open(os.path.join(lists, f"{time.time_ns()}.list"), "w") as f:
-        f.write("\n".join(names))
-    builds = sorted(os.listdir(lists))
-    for old in builds[:-2]:
-        os.remove(os.path.join(lists, old))
-    wanted = set()
-    for b in sorted(os.listdir(lists)):
-        wanted.update(open(os.path.join(lists, b)).read().split())
-    for name in os.listdir(os.path.join(kept, "files")):
-        if name not in wanted:
-            path = os.path.join(kept, "files", name)
-            (shutil.rmtree if os.path.isdir(path) else os.remove)(path)
-else:
-    for name in os.listdir(os.path.join(kept, "files")):
-        dst = os.path.join(dist, name)
-        if not os.path.exists(dst):
-            src = os.path.join(kept, "files", name)
-            (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)
-PY
-}
-keep_builds save
 rm -rf "$here/dist"
 cp -R "$app/.nsh/out/AIDaemon" "$here/dist"
-keep_builds restore
+python3 - "$here/dist" "$kept" <<'PY'
+import os, re, shutil, sys, time
+dist, kept = sys.argv[1:3]
+# nsh names files by a 10-hex digest of their content (machine format).
+named = re.compile(r"\.[0-9a-f]{10}(\.|$)")
+files, lists = os.path.join(kept, "files"), os.path.join(kept, "builds")
+os.makedirs(files, exist_ok=True)
+os.makedirs(lists, exist_ok=True)
+copy = lambda src, dst: (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)
+# This build's own content-named files (dist holds only them yet).
+mine = sorted(n for n in os.listdir(dist) if named.search(n))
+for name in mine:
+    if not os.path.exists(os.path.join(files, name)):
+        copy(os.path.join(dist, name), os.path.join(files, name))
+with open(os.path.join(lists, f"{time.time_ns()}.list"), "w") as f:
+    f.write("\n".join(mine))
+# Keep this build's list and the two before it; drop files none names.
+for old in sorted(os.listdir(lists))[:-3]:
+    os.remove(os.path.join(lists, old))
+wanted = set()
+for b in os.listdir(lists):
+    wanted.update(open(os.path.join(lists, b)).read().split())
+for name in os.listdir(files):
+    if name not in wanted:
+        path = os.path.join(files, name)
+        (shutil.rmtree if os.path.isdir(path) else os.remove)(path)
+# The two builds before this one stay served beside it.
+for name in os.listdir(files):
+    if not os.path.exists(os.path.join(dist, name)):
+        copy(os.path.join(files, name), os.path.join(dist, name))
+PY
 # Workers compress on their own; the precompressed copies are not needed.
 find "$here/dist" \( -name '*.br' -o -name '*.gz' \) -delete
 "$app/remote/build.sh" "$here/dist"
