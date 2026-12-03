@@ -1756,6 +1756,7 @@ mod team_demo {
                 lead_agent: "claude".into(),
                 posts: 7,
                 overlaps: Vec::new(),
+                questions: Vec::new(),
                 members: vec![
                     member(
                         TEAM_LEAD,
@@ -1925,6 +1926,14 @@ mod team_demo {
                 files: vec!["docs/parser.md".into()],
                 peers: vec![aidaemon_client_protocol::TEAM_LEAD.into(), "peer-4".into()],
                 lead_run: Some("demo-lead-2".into()),
+            }];
+            team.questions = vec![aidaemon_client_protocol::TeamQuestion {
+                seq: 9,
+                from: "peer-3".into(),
+                question: "Should parse('') return [] or raise?".into(),
+                options: vec!["Return []".into(), "Raise".into()],
+                lead_run: Some("demo-lead-2".into()),
+                answered: false,
             }];
             team.posts += 1;
         }
