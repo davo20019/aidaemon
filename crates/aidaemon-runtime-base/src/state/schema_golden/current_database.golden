@@ -771,7 +771,7 @@ CREATE TABLE cli_agent_invocations (
             output_summary TEXT,
             success INTEGER,
             duration_secs REAL
-        , run_id TEXT, mode TEXT, agent_session_id TEXT, task TEXT, keeps_session INTEGER, thread_id TEXT)
+        , run_id TEXT, mode TEXT, agent_session_id TEXT, task TEXT, keeps_session INTEGER, thread_id TEXT, run_tag TEXT)
 
 index idx_cli_agent_invocations_task_id on cli_agent_invocations
 CREATE INDEX idx_cli_agent_invocations_task_id

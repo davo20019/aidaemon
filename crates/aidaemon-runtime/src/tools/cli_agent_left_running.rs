@@ -47,8 +47,8 @@ pub struct LeftRunningProcess {
     pub command: String,
 }
 
-/// The processes a run left running: the first [`MAX_LISTED`] by pid, and
-/// how many there are in all.
+/// The processes a run left running: the first ten by pid, and how many
+/// there are in all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LeftRunning {
     pub processes: Vec<LeftRunningProcess>,

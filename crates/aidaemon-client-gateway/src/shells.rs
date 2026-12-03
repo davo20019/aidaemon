@@ -637,12 +637,14 @@ impl ShellDesk {
     }
 
     /// A number for a new screen on a shell (a socket, an SSH session).
+    #[cfg(feature = "ssh")]
     pub(crate) fn next_screen(&self) -> u64 {
         self.sockets
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Told when a screen holds its shell's size again (shell id, screen).
+    #[cfg(feature = "ssh")]
     pub(crate) fn handed(&self) -> broadcast::Receiver<(String, u64)> {
         self.handed.subscribe()
     }
