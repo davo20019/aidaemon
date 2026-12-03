@@ -43,6 +43,7 @@ SHELL = {
     "updater.rs": "self-update",
     "model_upgrade.rs": "model upgrades: keeps the config's models current (the successor rule is aidaemon_providers::model_upgrade)",
     "share_screen.rs": "the share-screen subcommand: wires client-core's screen sharing to this computer's display",
+    "decision_check.rs": "the decision-check subcommand: scores labelled cases with the configured decision backend",
     "single_instance.rs": "process handling",
     "daemon.rs": "service install and process handling",
     "logging.rs": "log setup",
