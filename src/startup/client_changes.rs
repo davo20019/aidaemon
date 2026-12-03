@@ -1272,6 +1272,8 @@ mod tests {
             &checkout,
             &["config", "user.email", "alice@example.invalid"],
         );
+        // Windows runners check files out with CRLF; keep them byte for byte.
+        run(&checkout, &["config", "core.autocrlf", "false"]);
         std::fs::write(checkout.join("README.md"), "acme\n").unwrap();
         run(&checkout, &["add", "."]);
         run(&checkout, &["commit", "-q", "-m", "initial"]);
