@@ -10342,7 +10342,7 @@
           "type": "integer"
         },
         "questions": {
-          "description": "Questions members asked the owner (protocol 1.73): a decision only\nthe owner can make, open until the owner writes to the team again.",
+          "description": "Questions members asked the owner (protocol 1.73): a decision only\nthe owner can make, open until the owner writes to whoever asked or to the lead.",
           "items": {
             "$ref": "#/$defs/TeamQuestion"
           },

@@ -3762,7 +3762,7 @@ pub struct TeamSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<TeamOverlap>,
     /// Questions members asked the owner (protocol 1.73): a decision only
-    /// the owner can make, open until the owner writes to the team again.
+    /// the owner can make, open until the owner writes to whoever asked or to the lead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<TeamQuestion>,
 }

@@ -1267,7 +1267,7 @@ impl PeerTree {
 
     /// Member `from` asks the owner `question` (a decision only the owner
     /// can make), offering `options` when it has some: kept as a typed
-    /// question until the owner writes to the team again, and posted to the
+    /// question until the owner writes to whoever asked or to the lead, and posted to the
     /// board for the members.
     pub fn ask_owner(
         &self,
@@ -1337,10 +1337,15 @@ impl PeerTree {
     ) -> Result<BoardMessage, String> {
         let posted =
             self.post_unlimited(OWNER_PEER_ID, Some(to.to_string()), "owner", body.into())?;
-        // The owner wrote to the team: what was asked is answered.
+        // The owner wrote to this member: what it asked is answered (a
+        // message to one member is no answer to another's question).
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut changed = false;
-        for question in inner.questions.iter_mut().filter(|q| !q.answered) {
+        for question in inner
+            .questions
+            .iter_mut()
+            .filter(|q| !q.answered && q.from == to)
+        {
             question.answered = true;
             changed = true;
         }
@@ -2962,7 +2967,10 @@ mod tests {
             root.owner_message("peer-1", "Also add a docstring").await,
             Ok(OwnerDelivery::Held)
         );
-        assert!(tree.questions()[0].answered, "the owner wrote to the team");
+        assert!(
+            !tree.questions()[0].answered,
+            "a message to one member answers no one else's question"
+        );
         let post = tree.snapshot().board.last().cloned().unwrap();
         assert_eq!(post.from_peer, OWNER_PEER_ID);
         assert_eq!(post.to_peer.as_deref(), Some("peer-1"));
@@ -3212,7 +3220,7 @@ mod tests {
     }
 
     /// A member's question for the owner is typed, posted to the board and
-    /// stays open until the owner writes to the team.
+    /// stays open until the owner writes to whoever asked or to the lead.
     #[test]
     fn a_question_for_the_owner_stays_open_until_the_owner_writes() {
         let tree = PeerTree::new("agy", "Lead", None, PeerLimits::default());
