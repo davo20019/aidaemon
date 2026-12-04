@@ -925,3 +925,32 @@ mod tests {
         assert_eq!(for_terminal("a\nb\r\nc"), "a\r\nb\r\nc");
     }
 }
+
+/// Literal approval/request content: never parse Markdown, fences, or ANSI.
+/// Both states retain the full selectable text in a bounded scroll viewport.
+pub fn literal_detail(value: String) -> View {
+    use super::{Size, Variant, btn, code, colors, radius};
+    let expanded = signal(false);
+    view()
+        .gap_1()
+        .child(
+            scroll()
+                .test_id("literal-detail-viewport")
+                .max_h(move || px(if expanded.get() { 320.0 } else { 120.0 }))
+                .rounded(px(radius::CONTROL))
+                .bg(colors::INSET)
+                .child(view().px_3().py_2().child(code(value).selectable(true))),
+        )
+        .child(dynamic(move || {
+            let label = if expanded.get() {
+                "Show less"
+            } else {
+                "Show more"
+            };
+            Some(untracked(move || {
+                btn(label, Variant::Ghost, Size::Sm, move || {
+                    expanded.update(|open| *open = !*open);
+                })
+            }))
+        }))
+}

@@ -134,7 +134,7 @@ pub fn card(store: Store, approval: Approval) -> View {
         // `what` is the whole action ("use send file", "send a request
         // to …"), as chat cards show it: only its first letter changes.
         Some(CardAction::Use { what, detail }) => {
-            (sentence_case(what), detail.clone().map(detail_text))
+            (sentence_case(what), detail.clone().map(ui::literal_detail))
         }
         // A click whose effect the page decides: the longer answer covers
         // every button on that site for this browser session.
@@ -169,11 +169,17 @@ pub fn card(store: Store, approval: Approval) -> View {
             detail.extend(lines);
             (step, Some(detail_text(detail.join(" "))))
         }
-        _ => (
-            approval.summary.clone(),
-            approval.detail.clone().map(detail_text),
-        ),
+        _ => {
+            let (heading, body) =
+                fallback_heading_and_body(&approval.summary, approval.detail.as_deref());
+            (heading, body.map(ui::literal_detail))
+        }
     };
+    let show_summary = approval.card.is_some()
+        && live_view.is_none()
+        && !matches!(approval.card.as_ref().map(|c| &c.action),
+            Some(CardAction::Use { what, .. }) if redundant_use_summary(
+                &approval.summary, what, approval.card.as_ref().and_then(|c| c.asked_by.as_deref())));
     let asked_by = approval.card.as_ref().and_then(|c| c.asked_by.clone());
     let teach = store.teach_approvals();
     if teach {
@@ -181,7 +187,11 @@ pub fn card(store: Store, approval: Approval) -> View {
     }
     let id = approval.id.clone();
     store.answer_shown(AnswerSurface::Card, &id);
+    let card_ref = element_ref();
+    store.track_approval_card(&id, card_ref);
     ui::surface()
+        .element_ref(&card_ref)
+        .on_layout(move |_: &Bounds<Points>| store.measure_approval_cards())
         .border_color(risk_tone.color())
         // The card a view move brought up stands out until answered.
         .style_when(
@@ -211,12 +221,12 @@ pub fn card(store: Store, approval: Approval) -> View {
                         .role(AccessibilityRole::Header)
                         .text_size(px(ui::fit::body()))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(2),
+                        .selectable(true),
                 )
                 .child(badge(risk_label, risk_tone)),
         )
         // A take-over says it all in its heading and details.
-        .child(when(approval.card.is_some() && live_view.is_none(), {
+        .child(when(show_summary, {
             let summary = approval.summary.clone();
             move || detail_text(summary.clone())
         }))
@@ -312,6 +322,36 @@ pub fn card(store: Store, approval: Approval) -> View {
         })
 }
 
+fn redundant_use_summary(summary: &str, what: &str, asked_by: Option<&str>) -> bool {
+    let who = asked_by
+        .map(str::trim)
+        .filter(|who| !who.is_empty())
+        .unwrap_or("Your assistant");
+    // Exact daemon-generated card_headline format, not inference from prose.
+    let generated = format!("{who} wants to {}.", what.trim().trim_end_matches('.'));
+    summary == generated || sentence_case(summary) == sentence_case(what)
+}
+
+/// Legacy summaries are content, not safe-to-truncate titles. Keep the exact
+/// original beside explicit detail when a short heading cannot carry it.
+fn fallback_heading_and_body(summary: &str, detail: Option<&str>) -> (String, Option<String>) {
+    let short = !summary.contains(['\n', '\r']) && summary.chars().count() <= 100;
+    if short {
+        return (summary.to_owned(), detail.map(str::to_owned));
+    }
+    let first = summary.split(['\n', '\r']).next().unwrap_or_default();
+    let heading = if !first.is_empty() && first.chars().count() <= 100 {
+        first.to_owned()
+    } else {
+        "Review this request".to_owned()
+    };
+    let body = match detail {
+        Some(detail) if detail != summary => format!("{summary}\n\n{detail}"),
+        _ => summary.to_owned(),
+    };
+    (heading, Some(body))
+}
+
 fn detail_text(value: String) -> View {
     view().child(
         text(value)
@@ -379,6 +419,66 @@ mod teach_tests {
         assert!(
             all.contains("Allow it once, for this conversation, or always."),
             "{all}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::fallback_heading_and_body;
+
+    #[test]
+    fn only_redundant_use_summaries_are_suppressed() {
+        use super::redundant_use_summary;
+        assert!(redundant_use_summary(
+            "Your assistant wants to use a tool.",
+            "use a tool",
+            None
+        ));
+        assert!(redundant_use_summary(
+            "Codex wants to use a tool.",
+            "use a tool.",
+            Some("Codex")
+        ));
+        assert!(redundant_use_summary("Use a tool", "use a tool", None));
+        assert!(!redundant_use_summary(
+            "Use a tool with extra context",
+            "use a tool",
+            None
+        ));
+    }
+
+    #[test]
+    fn preserves_long_single_lines_and_explicit_detail() {
+        let summary = "界".repeat(101);
+        assert_eq!(
+            fallback_heading_and_body(&summary, None),
+            ("Review this request".into(), Some(summary.clone()))
+        );
+        assert_eq!(
+            fallback_heading_and_body(&summary, Some("extra")).1,
+            Some(format!("{summary}\n\nextra"))
+        );
+    }
+
+    #[test]
+    fn preserves_multiline_summary_even_with_explicit_detail() {
+        let summary = "Review draft\n```json\n{\"body\":\"literal\"}\n```\nlast line";
+        assert_eq!(
+            fallback_heading_and_body(summary, Some("extra")),
+            ("Review draft".into(), Some(format!("{summary}\n\nextra")))
+        );
+        assert_eq!(
+            fallback_heading_and_body("Heading\rBody", None),
+            ("Heading".into(), Some("Heading\rBody".into()))
+        );
+        assert_eq!(
+            fallback_heading_and_body("Short", Some("detail")),
+            ("Short".into(), Some("detail".into()))
+        );
+        assert_eq!(
+            fallback_heading_and_body(summary, Some(summary)).1,
+            Some(summary.into())
         );
     }
 }

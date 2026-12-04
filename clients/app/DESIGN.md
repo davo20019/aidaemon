@@ -183,3 +183,20 @@ Say what happened and what to do next, in the owner's words: "Can't reach the da
 - **System:** daemon version, uptime and models; what needs a look; the chat bots and their projects; token use per day; model call times; scheduled goals; background jobs and queues; health checks.
 
 Times are shown in the owner's zone (`ui::time`): the browser's offset on the web, the system's elsewhere.
+
+### Approval detail and layout safety
+
+Use and legacy detail are literal selectable monospace text in an inset scroll
+viewport, including Markdown fences and arbitrary prose/JSON. Show more raises
+its cap from 120 to 320 pt; Show less restores the cap. Both retain the complete
+text. The standard button supplies hover, press and focus feedback; the viewport
+changes immediately so approval controls have one stable final position to arm
+against (no layout animation). Headings wrap without a line clamp. Legacy long
+or multiline summaries stay intact beside any explicit detail under a short
+heading. A Use summary identical to its generated heading is omitted.
+
+Transcript row layouts request root-coordinate measurements of mounted approval
+cards. Only a card whose measured position or size changes after initial layout
+restarts its allowing-answer delay. Transcript scrolling still disarms transcript
+cards. The sidebar is a separate Line surface; there is no sticky card surface
+in this app. Deny remains immediate.

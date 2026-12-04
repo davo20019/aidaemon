@@ -2464,20 +2464,9 @@ fn transcript_list(
             let session = session.clone();
             view()
                 .items_center()
-                // A row at or above a waiting card that changes size or
-                // place moves the card on screen: its allowing buttons
-                // wait again (`Store::transcript_moved`).
-                .on_layout(move |_: &Bounds<Points>| {
-                    let index = at.index();
-                    let card_below = all.with_untracked(|rows| {
-                        rows.iter()
-                            .skip(index)
-                            .any(|row| matches!(row, Row::Approval(_)))
-                    });
-                    if card_below {
-                        store.transcript_moved();
-                    }
-                })
+                // A row layout may move other cards through their ancestors.
+                // Measure actual root bounds; stationary cards remain armed.
+                .on_layout(move |_: &Bounds<Points>| store.measure_approval_cards())
                 .child(dynamic(move || {
                     let kind = kind.get()?;
                     let session = session.clone();

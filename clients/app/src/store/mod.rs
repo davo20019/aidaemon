@@ -4144,6 +4144,9 @@ impl Store {
             .with_untracked(|c| c.state.approvals.keys().cloned().collect());
         let mut arming = self.click_arming.get();
         arming.shown.retain(|(_, id), _| waiting.contains(id));
+        arming.card_refs.retain(|id, _| waiting.contains(id));
+        arming.card_bounds.retain(|id, _| waiting.contains(id));
+        arming.card_moved_at.retain(|id, _| waiting.contains(id));
         arming
             .shown
             .entry((surface, approval.to_owned()))
@@ -4151,9 +4154,51 @@ impl Store {
         self.click_arming.replace(arming);
     }
 
-    /// The transcript on screen moved under its cards: it scrolled, or a row
-    /// at or above a waiting card changed size or place. Cards' allowing
-    /// buttons wait again, as after an agent's view move.
+    pub fn track_approval_card(&self, approval: &str, card: ElementRef) {
+        let mut arming = self.click_arming.get();
+        arming.card_refs.insert(approval.to_owned(), card);
+        self.click_arming.replace(arming);
+    }
+
+    /// Layout callbacks are parent-relative. Measure mounted cards in root
+    /// coordinates so movement inherited from ancestors counts as well.
+    pub fn measure_approval_cards(&self) {
+        // Issue all reads together so every card uses the same layout commit.
+        let measurements: Vec<_> = self
+            .click_arming
+            .get()
+            .card_refs
+            .into_iter()
+            .map(|(id, card)| (id, card.measure()))
+            .collect();
+        if measurements.is_empty() {
+            return;
+        }
+        let store = *self;
+        spawn(async move {
+            for (id, measurement) in measurements {
+                if let Some(measurement) = measurement.await {
+                    store.approval_card_layout(
+                        &id,
+                        Bounds {
+                            origin: measurement.page,
+                            size: measurement.frame.size,
+                        },
+                    );
+                }
+            }
+        });
+    }
+
+    /// Actual root frame of one transcript approval card. Initial layout establishes
+    /// the baseline; unchanged layout notifications do not postpone answers.
+    pub fn approval_card_layout(&self, approval: &str, bounds: Bounds<Points>) {
+        let mut arming = self.click_arming.get();
+        arming.card_layout(approval, bounds, now_ms());
+        self.click_arming.replace(arming);
+    }
+
+    /// Scrolling moves all transcript cards, but not other answer surfaces.
     pub fn transcript_moved(&self) {
         let mut arming = self.click_arming.get();
         arming.transcript_moved_at = now_ms();
@@ -4343,6 +4388,21 @@ struct ClickArming {
     view_moved_at: u64,
     /// When the transcript on screen last moved under its cards.
     transcript_moved_at: u64,
+    card_refs: BTreeMap<String, ElementRef>,
+    card_bounds: BTreeMap<String, Bounds<Points>>,
+    card_moved_at: BTreeMap<String, u64>,
+}
+
+impl ClickArming {
+    fn card_layout(&mut self, approval: &str, bounds: Bounds<Points>, now: u64) {
+        if self
+            .card_bounds
+            .insert(approval.to_owned(), bounds)
+            .is_some_and(|old| old != bounds)
+        {
+            self.card_moved_at.insert(approval.to_owned(), now);
+        }
+    }
 }
 
 /// Whether an allowing answer to `approval` from `surface` counts at `now`.
@@ -4354,7 +4414,13 @@ fn click_armed(arming: &mut ClickArming, surface: AnswerSurface, approval: &str,
         .or_insert(now);
     let mut since = shown.max(arming.view_moved_at);
     if surface == AnswerSurface::Card {
-        since = since.max(arming.transcript_moved_at);
+        since = since.max(arming.transcript_moved_at).max(
+            arming
+                .card_moved_at
+                .get(approval)
+                .copied()
+                .unwrap_or_default(),
+        );
     }
     now.saturating_sub(since) >= KEYS_ARM_AFTER_MS
 }
@@ -4502,6 +4568,36 @@ mod click_arming_tests {
         assert!(click_armed(&mut arming, CARD, "a1", 16_000));
         // The sidebar line does not move with the transcript.
         assert!(click_armed(&mut arming, AnswerSurface::Line, "a1", 15_500));
+    }
+
+    #[test]
+    fn only_changed_cards_rearm_after_initial_layout() {
+        use nsh_core::prelude::*;
+        let mut arming = ClickArming::default();
+        let bounds = Bounds {
+            origin: Point::new(Points(10.0), Points(20.0)),
+            size: nsh_core::Size::new(Points(200.0), Points(100.0)),
+        };
+        for id in ["a1", "a2"] {
+            arming.shown.insert((CARD, id.into()), 10_000);
+            arming.card_layout(id, bounds, 12_000);
+            assert!(click_armed(&mut arming, CARD, id, 12_000));
+        }
+        arming.card_layout("a1", bounds, 15_000);
+        assert!(click_armed(&mut arming, CARD, "a1", 15_000));
+        let mut moved = bounds;
+        moved.origin.y = Points(30.0);
+        arming.card_layout("a2", moved, 15_000);
+        assert!(!click_armed(&mut arming, CARD, "a2", 15_500));
+        assert!(click_armed(&mut arming, CARD, "a1", 15_500));
+        assert!(click_armed(&mut arming, CARD, "a2", 16_000));
+        moved.size.height = Points(120.0);
+        arming.card_layout("a2", moved, 17_000);
+        assert!(!click_armed(&mut arming, CARD, "a2", 17_500));
+        arming
+            .shown
+            .insert((AnswerSurface::Line, "a2".into()), 10_000);
+        assert!(click_armed(&mut arming, AnswerSurface::Line, "a2", 17_500));
     }
 
     #[test]
