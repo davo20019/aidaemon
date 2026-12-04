@@ -186,7 +186,8 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
 
     async fn save_team(&self, team: &aidaemon_tools::services::TeamRecord) -> anyhow::Result<()> {
         let now = chrono::Utc::now().timestamp_millis();
-        let mut tx = self.pool.begin().await?;
+        // Takes the write lock up front: see src/state/write_transaction_tests.rs.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "INSERT INTO team_boards (tree_id, session_id, lead_agent, created_at_ms, updated_at_ms, data)
              VALUES (?, ?, ?, ?, ?, ?)
