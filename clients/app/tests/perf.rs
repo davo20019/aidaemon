@@ -1,5 +1,6 @@
 //! How fast the app's own work is on the real engine, headless: startup,
-//! a long conversation, a long sidebar and a streamed reply. Ignored by
+//! a long conversation, a long sidebar, idle and streamed replies (into a
+//! long conversation, and with many runs held). Ignored by
 //! default; `cargo test --release --test perf -- --ignored --nocapture`.
 
 use std::time::{Duration, Instant};
@@ -107,12 +108,36 @@ fn perf_report() -> Result<(), String> {
     app.wait_for(&format!("That covers case {}.", HIST - 1))?;
     let open_long = t.elapsed();
 
+    // Quiet idle: a long conversation open and nothing running. What the
+    // app costs while the owner reads (the test feed's own 20 ms poll
+    // included, the same in every run).
+    std::thread::sleep(Duration::from_millis(300));
+    let (c, t) = (cpu(), Instant::now());
+    std::thread::sleep(Duration::from_secs(2));
+    let quiet_pct = ms(cpu() - c) / ms(t.elapsed()) * 100.0;
+
     // Does a long conversation follow a reply that starts streaming?
     feed([frame(
         r#"{"type":"event","seq":1,"at_ms":5000,"session_id":"app:perf-0","event":{"type":"turn_started","turn_id":"t0","session_id":"app:perf-0","origin":"app"}}"#,
     )]);
-    let follows = app.wait_for("Working…").is_ok();
+    let follows = app.wait_for("label:Working").is_ok();
     println!("PERF long_conversation_follows_live_row={follows}");
+
+    // A reply streamed into the long conversation: its cost must not grow
+    // with the history above it.
+    let (long_wall, long_cpu) =
+        stream(&mut app, "app:perf-0", "t0", 10_000, "Long done.", follows)?;
+
+    // Ended runs across the conversations, as a busy daemon holds them:
+    // a streamed word must not pay for them.
+    feed((0..RUNS).map(|i| {
+        frame(&format!(
+            r#"{{"type":"event","seq":{},"at_ms":6000,"session_id":"app:perf-{s}","event":{{"type":"run_updated","run":{{"id":"run-{i}","session_id":"app:perf-{s}","label":"Synthetic run {i}","agent":"Claude Code","phase":"succeeded","background":true,"started_at_ms":1000,"ended_at_ms":2000}}}}}}"#,
+            100 + i,
+            s = 2 + i % 50,
+        ))
+    }));
+    std::thread::sleep(Duration::from_millis(200));
 
     // A streamed reply in another conversation: 400 small deltas at
     // 100 a second, as a fast model sends them.
@@ -125,9 +150,9 @@ fn perf_report() -> Result<(), String> {
     ))]);
     app.wait_for("That covers case 5.")?;
     feed([frame(
-        r#"{"type":"event","seq":2,"at_ms":5000,"session_id":"app:perf-1","event":{"type":"turn_started","turn_id":"t1","session_id":"app:perf-1","origin":"app"}}"#,
+        r#"{"type":"event","seq":1000,"at_ms":5000,"session_id":"app:perf-1","event":{"type":"turn_started","turn_id":"t1","session_id":"app:perf-1","origin":"app"}}"#,
     )]);
-    app.wait_for("Working…")?;
+    app.wait_for("label:Working")?;
 
     // Idle: what the engine costs with nothing happening.
     std::thread::sleep(Duration::from_millis(300));
@@ -135,35 +160,69 @@ fn perf_report() -> Result<(), String> {
     std::thread::sleep(Duration::from_secs(2));
     let idle_pct = ms(cpu() - c) / ms(t.elapsed()) * 100.0;
 
+    let (runs_wall, runs_cpu) = stream(&mut app, "app:perf-1", "t1", 20_000, "Stream done.", true)?;
+
+    println!("PERF startup_ms={:.1}", ms(startup));
+    println!("PERF sidebar_{SESSIONS}_ms={:.1}", ms(sidebar));
+    println!("PERF open_{HIST}_msgs_ms={:.1}", ms(open_long));
+    println!("PERF quiet_idle_cpu_pct={quiet_pct:.1}");
+    println!("PERF idle_cpu_pct={idle_pct:.1}");
+    report(
+        &format!("stream_400_deltas_{HIST}_msgs"),
+        long_wall,
+        long_cpu,
+    );
+    report(
+        &format!("stream_400_deltas_{RUNS}_runs"),
+        runs_wall,
+        runs_cpu,
+    );
+    Ok(())
+}
+
+const RUNS: usize = 300;
+
+fn report(name: &str, wall: Duration, cpu: Duration) {
+    println!(
+        "PERF {name} wall_ms={:.0} cpu_ms={:.0} cpu_per_delta_ms={:.2} cpu_pct={:.0}",
+        ms(wall),
+        ms(cpu),
+        ms(cpu) / 400.0,
+        ms(cpu) / ms(wall) * 100.0
+    );
+}
+
+/// 400 small deltas at 100 a second, as a fast model sends them, into
+/// `session`'s running turn; the last says `done`. Returns the wall and
+/// CPU time until it shows (or, when the live row is not `shown`, until
+/// the feed has surely been read).
+fn stream(
+    app: &mut Headless,
+    session: &str,
+    turn: &str,
+    at_ms: u64,
+    done: &str,
+    shown: bool,
+) -> Result<(Duration, Duration), String> {
     let (c0, t) = (cpu(), Instant::now());
-    for i in 0..400 {
+    for i in 0..400u64 {
         let word = if i == 399 {
-            "\\n\\nStream done.".to_owned()
+            format!("\\n\\n{done}")
         } else if i % 40 == 39 {
             "\\n\\n".to_owned()
         } else {
             format!("w{i} ")
         };
         feed([frame(&format!(
-            r#"{{"type":"event","at_ms":{},"session_id":"app:perf-1","event":{{"type":"turn_delta","turn_id":"t1","text":"{word}"}}}}"#,
-            5001 + i
+            r#"{{"type":"event","at_ms":{},"session_id":"{session}","event":{{"type":"turn_delta","turn_id":"{turn}","text":"{word}"}}}}"#,
+            at_ms + i
         ))]);
         std::thread::sleep(Duration::from_millis(10));
     }
-    app.wait_for("Stream done.")?;
-    let stream = t.elapsed();
-    let stream_cpu = cpu() - c0;
-
-    println!("PERF startup_ms={:.1}", ms(startup));
-    println!("PERF sidebar_{SESSIONS}_ms={:.1}", ms(sidebar));
-    println!("PERF open_{HIST}_msgs_ms={:.1}", ms(open_long));
-    println!("PERF idle_cpu_pct={idle_pct:.1}");
-    println!(
-        "PERF stream_400_deltas_wall_ms={:.0} cpu_ms={:.0} cpu_per_delta_ms={:.2} cpu_pct={:.0}",
-        ms(stream),
-        ms(stream_cpu),
-        ms(stream_cpu) / 400.0,
-        ms(stream_cpu) / ms(stream) * 100.0
-    );
-    Ok(())
+    if shown {
+        app.wait_for(done)?;
+    } else {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Ok((t.elapsed(), cpu() - c0))
 }
