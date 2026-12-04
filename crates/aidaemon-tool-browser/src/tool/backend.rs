@@ -19,6 +19,7 @@ use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, PrintT
 use chromiumoxide::cdp::browser_protocol::target::{
     CloseTargetParams, CreateTargetParams, GetTargetsParams, TargetId,
 };
+use chromiumoxide::cdp::js_protocol::runtime::{CallArgument, CallFunctionOnParams};
 use chromiumoxide::page::ScreenshotParams;
 use futures::StreamExt;
 use tokio::sync::Mutex;
@@ -26,6 +27,113 @@ use tracing::{debug, info, warn};
 
 use crate::settings::{BrowserSettings, SessionIsolation};
 use crate::tool::diagnostics::BrowserDiagnosticsStore;
+
+/// Result shape returned by [`REPLACE_TEXT_FN`].
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ReplaceTextOutcome {
+    Ok {
+        kind: String,
+    },
+    #[serde(rename = "error")]
+    Err {
+        error: String,
+    },
+}
+
+/// Constant JS function (bound to the target element via `callFunctionOn`)
+/// that fills the element type-safely. The new value is passed as the first
+/// argument (a CDP `CallArgument`) — never interpolated into JS source. The
+/// function returns a small JSON object describing the outcome; it never
+/// echoes the value. For `contenteditable` it only clears the element and
+/// reports `kind="contenteditable"` so the caller can insert text with real
+/// key events.
+const REPLACE_TEXT_FN: &str = r#"function(value) {
+  const norm = (v) => String(v == null ? '' : v).trim().toLowerCase();
+  let el = this;
+  if (el && el.tagName === 'LABEL' && el.control) el = el.control;
+  else if (el && el.closest) {
+    const label = el.closest('label');
+    if (label && label.control) el = label.control;
+  }
+  if (!el) return {status: 'error', error: 'Element not found'};
+  const tag = String(el.tagName || '').toLowerCase();
+  const type = typeof el.type === 'string' ? el.type.toLowerCase() : '';
+
+  if (type === 'file') {
+    return {status: 'error', error: "File uploads are not supported by fill; this browser tool has no file upload action."};
+  }
+  if (type === 'checkbox' || type === 'radio') {
+    return {status: 'error', error: "Checkbox and radio inputs are not supported via fill; use click instead."};
+  }
+  if (el.disabled && tag !== 'select' && !el.isContentEditable) {
+    return {status: 'error', error: "The target field is disabled."};
+  }
+
+  if (tag === 'select') {
+    if (el.disabled) {
+      return {status: 'error', error: "The target select is disabled."};
+    }
+    if (el.multiple) {
+      return {status: 'error', error: "Multi-select elements are not supported via fill; select one option at a time with a dedicated action."};
+    }
+    const wantedRaw = String(value == null ? '' : value);
+    const wanted = norm(wantedRaw);
+    const options = Array.from(el.options || []);
+    const available = (opt) => !opt.matches(':disabled') && !opt.hidden
+      && (!window.getComputedStyle || window.getComputedStyle(opt).display !== 'none');
+    let match = options.find((opt) => available(opt) && opt.value === wantedRaw);
+    if (!match) {
+      match = options.find((opt) => {
+        if (!available(opt)) return false;
+        const text = norm(opt.textContent);
+        const label = norm(opt.label);
+        return text === wanted || label === wanted;
+      });
+    }
+    if (!match) {
+      return {status: 'error', error: "No matching enabled option found for the requested value."};
+    }
+    const proto = window.HTMLSelectElement && window.HTMLSelectElement.prototype;
+    const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+    if (desc && desc.set) { desc.set.call(el, match.value); } else { el.value = match.value; }
+    match.selected = true;
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    if (String(el.value) !== String(match.value)) {
+      return {status: 'error', error: "The select value did not stick after filling."};
+    }
+    return {status: 'ok', kind: 'select'};
+  }
+
+  if (el.isContentEditable) {
+    el.focus && el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection && window.getSelection();
+    if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    el.textContent = '';
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    return {status: 'ok', kind: 'contenteditable'};
+  }
+
+  const isTextLike = tag === 'textarea' || (tag === 'input' && !['button','submit','reset','image','checkbox','radio','file','hidden'].includes(type));
+  if (!isTextLike) {
+    return {status: 'error', error: "This element does not accept text input via fill."};
+  }
+  if (el.disabled || el.readOnly) {
+    return {status: 'error', error: "The target field is disabled or read-only."};
+  }
+  el.focus && el.focus();
+  const proto = tag === 'textarea'
+    ? (window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype)
+    : (window.HTMLInputElement && window.HTMLInputElement.prototype);
+  const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+  if (desc && desc.set) { desc.set.call(el, String(value == null ? '' : value)); } else { el.value = String(value == null ? '' : value); }
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return {status: 'ok', kind: 'value'};
+}"#;
 
 /// Upper bound on how long the graceful Chrome shutdown (`Browser::close()` +
 /// `Browser::wait()`) and per-resource disposal (close-target / dispose-context)
@@ -1343,45 +1451,68 @@ impl PageHandle for ChromiumoxidePage {
                 .noted(&e, format!("Failed to focus '{}': {}", selector, e))
         })?;
 
-        // Clear the field via a bound JS function — the empty-string literal `''`
-        // is a compile-time constant, NOT user data; no interpolation occurs.
-        element
-            .call_js_fn(
-                "function() { \
-                    this.value = ''; \
-                    this.dispatchEvent(new Event('input', {bubbles: true})); \
-                }",
-                false,
+        // Type-aware fill dispatch. The `value` is passed as a CDP
+        // CallArgument (never interpolated into JS source) and is never echoed
+        // in error messages.
+        let result = self
+            .page
+            .execute(
+                CallFunctionOnParams::builder()
+                    .object_id(element.remote_object_id.clone())
+                    .function_declaration(REPLACE_TEXT_FN.to_string())
+                    .argument(
+                        CallArgument::builder()
+                            .value(serde_json::Value::String(value.to_string()))
+                            .build(),
+                    )
+                    .return_by_value(true)
+                    .build()
+                    .map_err(|e| format!("Failed to build fill call for '{}': {e}", selector))?,
             )
             .await
             .map_err(|e| {
                 self.faults
-                    .noted(&e, format!("Failed to clear '{}': {}", selector, e))
+                    .noted(&e, format!("Failed to fill '{}': {}", selector, e))
             })?;
 
-        // Type the new value with real key events (never enters a JS string).
-        element.type_str(value).await.map_err(|e| {
-            self.faults
-                .noted(&e, format!("Failed to type into '{}': {}", selector, e))
-        })?;
+        if result.result.exception_details.is_some() {
+            return Err(format!(
+                "Failed to fill '{}': the page rejected the fill",
+                selector
+            ));
+        }
+        let outcome: ReplaceTextOutcome = result
+            .result
+            .result
+            .value
+            .and_then(|v| serde_json::from_value(v).ok())
+            .ok_or_else(|| format!("Failed to fill '{}': unreadable fill result", selector))?;
 
-        // Fire a final `change` event (some frameworks rely on it to commit).
-        element
-            .call_js_fn(
-                "function() { \
-                    this.dispatchEvent(new Event('change', {bubbles: true})); \
-                }",
-                false,
-            )
-            .await
-            .map_err(|e| {
-                self.faults.noted(
-                    &e,
-                    format!("Failed to dispatch change on '{}': {}", selector, e),
-                )
-            })?;
-
-        Ok(())
+        match outcome {
+            ReplaceTextOutcome::Ok { kind } if kind == "contenteditable" => {
+                // Cleared by JS; insert the new text with real key events so
+                // editors that listen to key input still observe it.
+                element.type_str(value).await.map_err(|e| {
+                    self.faults
+                        .noted(&e, format!("Failed to type into '{}': {}", selector, e))
+                })?;
+                element
+                    .call_js_fn(
+                        "function() { this.dispatchEvent(new Event('change', {bubbles: true})); }",
+                        false,
+                    )
+                    .await
+                    .map_err(|e| {
+                        self.faults.noted(
+                            &e,
+                            format!("Failed to dispatch change on '{}': {}", selector, e),
+                        )
+                    })?;
+                Ok(())
+            }
+            ReplaceTextOutcome::Ok { .. } => Ok(()),
+            ReplaceTextOutcome::Err { error } => Err(error),
+        }
     }
 
     async fn evaluate(&self, script: &str) -> Result<Option<serde_json::Value>, String> {

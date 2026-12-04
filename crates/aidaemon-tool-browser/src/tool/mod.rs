@@ -81,28 +81,65 @@ const INSPECT_PAGE_SCRIPT: &str = r#"(() => {
       return "";
     }
   };
-  const text = (value) => String(value || "").trim();
+  const text = (value, max = 500) => String(value || "").replace(/\s+/g, ' ').trim().slice(0, max);
+  const active = document.activeElement;
   return {
-    title: document.title,
+    title: text(document.title, 300),
     url: cleanUrl(location.href),
     links: [...document.querySelectorAll("a[href]")].map((a) => ({
-      text: text(a.innerText || a.getAttribute("aria-label")),
+      text: text(a.innerText || a.getAttribute("aria-label"), 200),
       href: cleanUrl(a.href)
     })).filter((item) => item.text || item.href).slice(0, 120),
     forms: [...document.forms].map((form) => ({
       action: cleanUrl(form.action || location.href),
       method: String(form.method || "get").toUpperCase(),
-      inputs: [...form.elements].map((element) => ({
-        name: text(element.name),
-        type: text(element.type),
-        placeholder: text(element.placeholder),
-        ariaLabel: text(element.getAttribute && element.getAttribute("aria-label")),
-        required: Boolean(element.required)
-      })).slice(0, 80)
+      inputs: [...form.elements].map((element) => {
+        const tag = String(element.tagName || '').toLowerCase();
+        const type = String(element.type || '').toLowerCase();
+        const out = {
+          name: text(element.name, 120),
+          type: text(type, 60),
+          placeholder: text(element.placeholder, 200),
+          ariaLabel: text(element.getAttribute && element.getAttribute("aria-label"), 200),
+          required: Boolean(element.required),
+          disabled: Boolean(element.disabled),
+          readonly: Boolean(element.readOnly),
+          checked: (type === 'checkbox' || type === 'radio') ? Boolean(element.checked) : undefined
+        };
+        if (tag === 'select') {
+          out.multiple = Boolean(element.multiple);
+          out.options = [...(element.options || [])].slice(0, 40).map((opt) => ({
+            text: text(opt.textContent || opt.label, 120),
+            label: text(opt.label, 120),
+            selected: Boolean(opt.selected),
+            disabled: Boolean(opt.disabled)
+          }));
+        }
+        return out;
+      }).slice(0, 80)
     })).slice(0, 40),
     iframes: [...document.querySelectorAll("iframe[src]")]
       .map((frame) => cleanUrl(frame.src)).filter(Boolean).slice(0, 40),
-    text: text(document.body && document.body.innerText).slice(0, 12000)
+    images: [...document.images].map((img) => ({
+      alt: text(img.getAttribute('alt'), 200),
+      src: cleanUrl(img.currentSrc || img.src),
+      complete: Boolean(img.complete),
+      naturalWidth: Number(img.naturalWidth || 0),
+      naturalHeight: Number(img.naturalHeight || 0)
+    })).filter((img) => img.src || img.alt).slice(0, 60),
+    activeElement: active && active !== document.body ? {
+      tag: text(active.tagName, 40).toLowerCase(),
+      id: text(active.id, 120),
+      name: text(active.name, 120),
+      role: text(active.getAttribute && active.getAttribute('role'), 80)
+    } : null,
+    scrollY: Math.round(window.scrollY || window.pageYOffset || 0),
+    scrollHeight: Math.max(
+      document.documentElement ? (document.documentElement.scrollHeight || 0) : 0,
+      document.body ? (document.body.scrollHeight || 0) : 0
+    ),
+    viewportHeight: Math.round(window.innerHeight || 0),
+    text: text(document.body && document.body.innerText, 12000)
   };
 })()"#;
 
@@ -400,6 +437,75 @@ fn redact_url_for_display(url: &str) -> String {
     url[..cut].to_string()
 }
 
+/// The `inspect_page` output budget. The script caps its own strings, but a
+/// page with many links/forms can still serialize past this; shrink structured
+/// fields (never string-slice the JSON) so the result stays valid, parseable
+/// JSON within the same budget callers already see.
+const INSPECT_PAGE_MAX_CHARS: usize = 4000;
+
+/// Size a `inspect_page` value to [`INSPECT_PAGE_MAX_CHARS`] without ever
+/// slicing the serialized JSON mid-object. Long string fields and list tails
+/// are trimmed structurally; a minimal summary is the last resort.
+fn inspect_page_output(mut value: Value) -> String {
+    let mut text_limit = 1800usize;
+    let mut string_limit = 400usize;
+    let mut keep = 120usize;
+    for _ in 0..8 {
+        let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();
+        if pretty.len() <= INSPECT_PAGE_MAX_CHARS {
+            return pretty;
+        }
+        shrink_long_strings(&mut value, string_limit);
+        if let Some(object) = value.as_object_mut() {
+            if let Some(Value::String(text)) = object.get_mut("text") {
+                *text = aidaemon_tools::text::truncate_ellipsis(text, text_limit);
+            }
+            for key in ["links", "forms", "iframes", "images"] {
+                if let Some(Value::Array(items)) = object.get_mut(key) {
+                    if items.len() > keep {
+                        items.truncate(keep);
+                    } else if !items.is_empty() {
+                        let half = items.len() / 2;
+                        items.truncate(half);
+                    }
+                }
+            }
+        }
+        text_limit = (text_limit / 2).max(200);
+        string_limit = (string_limit / 2).max(120);
+        keep = (keep / 2).max(4);
+    }
+    let compact = serde_json::to_string(&value).unwrap_or_default();
+    if compact.len() <= INSPECT_PAGE_MAX_CHARS {
+        return compact;
+    }
+    serde_json::json!({
+        "truncated": true,
+        "message": "Page inspection was too large; use get_text with a selector for more detail."
+    })
+    .to_string()
+}
+
+/// Truncate every string in the inspection value, not just top-level `text`:
+/// a data-URI image source or an untrusted form attribute can be arbitrarily
+/// long when the script's own caps do not apply.
+fn shrink_long_strings(value: &mut Value, max_chars: usize) {
+    match value {
+        Value::String(text) => *text = aidaemon_tools::text::truncate_ellipsis(text, max_chars),
+        Value::Array(items) => {
+            for item in items {
+                shrink_long_strings(item, max_chars);
+            }
+        }
+        Value::Object(object) => {
+            for item in object.values_mut() {
+                shrink_long_strings(item, max_chars);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 const RENDER_REACHES_BEYOND: &str = "Rendering runs the page in the browser: its scripts run, \
 and it can load files on this computer and from the internet. The rendered PDF and preview \
 come back to the agent.";
@@ -666,6 +772,28 @@ fn uses_url(action: &str) -> bool {
 /// How much of a script an `execute_js` card shows.
 const SCRIPT_PREVIEW_CHARS: usize = 600;
 
+/// A short, owner-facing preview of a script for a command/detail block.
+/// Fences inside the script cannot close a markdown code block.
+fn execute_js_preview(script: &str) -> String {
+    let total_chars = script.chars().count();
+    let mut preview: String = script.chars().take(SCRIPT_PREVIEW_CHARS).collect();
+    if preview.chars().count() < total_chars {
+        preview.push_str("\n…");
+    }
+    preview.replace("```", "`\u{200b}``")
+}
+
+/// The typed card for an `execute_js` call: `what` names the origin only
+/// (never a URL's path/query/fragment); `detail` is the script preview the
+/// owner is asked to approve. `summary` remains the legacy prompt string so
+/// existing channels that render only a summary still work unchanged.
+fn execute_js_card(origin: &str, script: Option<&str>) -> aidaemon_core::ApprovalCard {
+    aidaemon_core::ApprovalCard::new(aidaemon_core::CardAction::Use {
+        what: format!("run JavaScript on {origin}"),
+        detail: Some(execute_js_preview(script.unwrap_or_default())),
+    })
+}
+
 /// User-facing description of a browser action for approval prompts.
 /// Never includes fill values. An `execute_js` card shows the script the
 /// owner is approving (its first part when long), with its size and a
@@ -695,12 +823,7 @@ fn format_browser_approval_prompt(
             // A short digest distinguishes different same-sized scripts without
             // exposing their potentially sensitive contents in chat or logs.
             let digest = hex::encode(Sha256::digest(script.as_bytes()));
-            let mut preview: String = script.chars().take(SCRIPT_PREVIEW_CHARS).collect();
-            if preview.len() < script.len() {
-                preview.push_str("\n…");
-            }
-            // Fences inside the script cannot close the card's code block.
-            let preview = preview.replace("```", "`\u{200b}``");
+            let preview = execute_js_preview(script);
             format!(
                 "Run JavaScript on {origin} ({bytes} bytes, id {}):\n```js\n{preview}\n```",
                 &digest[..12]
@@ -1336,9 +1459,18 @@ impl BrowserTool {
         }
         let summary = self.build_prompt(args, &risk).await;
         let subject = Self::call_subject(args, &summary);
+        let card = if args.action == "execute_js" {
+            let origin = self
+                .active_site(args.session_id)
+                .await
+                .unwrap_or_else(|| "current page".to_string());
+            Some(Box::new(execute_js_card(&origin, args.script)))
+        } else {
+            None
+        };
         BrowserApproval::Ask {
             request: aidaemon_core::OwnerApprovalRequest {
-                card: None,
+                card,
                 effects: Vec::new(),
                 summary,
                 subject,
@@ -2384,12 +2516,9 @@ impl BrowserTool {
 
         let result = page.evaluate(INSPECT_PAGE_SCRIPT).await?;
         let value_str = match result {
-            Some(value) => {
-                serde_json::to_string_pretty(&value).unwrap_or_else(|_| format!("{:?}", value))
-            }
+            Some(value) => inspect_page_output(value),
             None => "{}".to_string(),
         };
-        let value_str = aidaemon_tools::text::truncate_with_note(&value_str, 4000);
         Ok(aidaemon_tools::sanitize::redact_secrets(&value_str))
     }
 

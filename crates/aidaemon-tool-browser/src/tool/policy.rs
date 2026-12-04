@@ -147,8 +147,10 @@ pub struct ElementFacts {
     /// A disclosure control: `<summary>`, or `aria-expanded` /
     /// `aria-haspopup` present.
     pub disclosure: bool,
-    /// A text-entry target: a text-like `<input>`, a `<textarea>`, or
-    /// contenteditable content.
+    /// A fillable target: a text-like `<input>`, a `<textarea>`, a value
+    /// control (`range`, `color`, `date`, `number`, …), or contenteditable
+    /// content. `<select>`, checkbox/radio, file and button inputs are not
+    /// `editable`; the fill policy judges them by their tag/input type.
     pub editable: bool,
 }
 
@@ -187,7 +189,7 @@ pub const ELEMENT_FACTS_FN: &str = r#"function() {
     || !!form.closest('search,[role="search"]')
     || !!form.querySelector('input[type="search"]'));
   const nonText = ['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file',
-    'hidden', 'range', 'color'];
+    'hidden'];
   const editable = !!el.isContentEditable || tag === 'textarea'
     || (tag === 'input' && !nonText.includes(type));
   return {
@@ -245,8 +247,7 @@ impl TargetFacts {
             Self::Unreadable => ActionScope::PointOfAction,
             Self::Element(facts) => match action {
                 "click" => click_scope(facts),
-                "fill" if fill_needs_owner(facts) => ActionScope::PointOfAction,
-                "fill" => ActionScope::Ordinary,
+                "fill" => fill_scope(facts),
                 _ => ActionScope::PointOfAction,
             },
         }
@@ -266,18 +267,22 @@ fn role_is(facts: &ElementFacts, roles: &[&str]) -> bool {
 }
 
 /// How far approving a click on this element reaches. Point of action:
-/// submitting a form (except a search form's non-POST submit), a link that
-/// is not a plain web link (a `javascript:` or other scheme, a download).
-/// Ordinary: a web link, a disclosure, a selection control, focusing a text
-/// field. Anything else (a plain or `role=button`, a handler-driven
-/// element) is site-scoped.
+/// submitting a form with a non-GET method (POST/PUT/dialog/etc.), including a
+/// search form. Ordinary: a web link, a disclosure, a selection control,
+/// focusing a text field, or a search form's GET submit. Site-scoped: a GET
+/// form submit (filters, "Apply", pagination) and other handler-driven elements
+/// whose effect is a script the DOM cannot show. A link that is not a plain web
+/// link (a `javascript:` or other scheme, a download) is point of action.
 pub fn click_scope(facts: &ElementFacts) -> ActionScope {
     if facts.submits_form {
-        let posts = !matches!(facts.form_method.as_deref(), None | Some("get"));
-        return if !facts.search_form || posts {
+        let method = facts.form_method.as_deref().unwrap_or("get");
+        let posts = method != "get";
+        return if posts {
             ActionScope::PointOfAction
-        } else {
+        } else if facts.search_form {
             ActionScope::Ordinary
+        } else {
+            ActionScope::Site
         };
     }
     match facts.link_scheme.as_deref() {
@@ -311,23 +316,48 @@ pub fn site_origin(url: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
-/// Whether filling this element needs the owner every time: a password,
-/// payment or one-time-code field, or a target that is not a text field
-/// (what a fill does to it is unknown). `autocomplete` is a typed token
-/// list (HTML autofill field names), matched exactly per token.
-pub fn fill_needs_owner(facts: &ElementFacts) -> bool {
-    if !facts.editable || facts.input_type.as_deref() == Some("password") {
-        return true;
+/// How far approving a fill on this element reaches, judged from typed DOM
+/// effects — never from the selector or the page's words.
+///
+/// Point of action: a password or payment/one-time-code autofill field, a file
+/// input, or an element that cannot be filled at all (its effect is unknown).
+/// Site-scoped: a `<select>` in a non-GET form, where an `onchange` handler can
+/// submit the form. Ordinary: text-like inputs, `<textarea>`, contenteditable
+/// content, value controls (range/color/date/time/month/week/datetime-local/
+/// number), and `<select>` outside a form or in a GET form. `autocomplete` is a
+/// typed token list (HTML autofill field names), matched exactly per token.
+pub fn fill_scope(facts: &ElementFacts) -> ActionScope {
+    if facts.tag == "select" {
+        let posts = !matches!(facts.form_method.as_deref(), None | Some("get"));
+        return if posts {
+            ActionScope::Site
+        } else {
+            ActionScope::Ordinary
+        };
     }
-    facts.autocomplete.as_deref().is_some_and(|tokens| {
-        tokens.split_ascii_whitespace().any(|token| {
-            token.starts_with("cc-")
-                || matches!(
-                    token,
-                    "current-password" | "new-password" | "one-time-code" | "transaction-amount"
-                )
+    if !facts.editable
+        || matches!(facts.input_type.as_deref(), Some("password" | "file"))
+        || facts.autocomplete.as_deref().is_some_and(|tokens| {
+            tokens.split_ascii_whitespace().any(|token| {
+                token.starts_with("cc-")
+                    || matches!(
+                        token,
+                        "current-password"
+                            | "new-password"
+                            | "one-time-code"
+                            | "transaction-amount"
+                    )
+            })
         })
-    })
+    {
+        return ActionScope::PointOfAction;
+    }
+    ActionScope::Ordinary
+}
+
+/// Whether filling this element needs the owner every time.
+pub fn fill_needs_owner(facts: &ElementFacts) -> bool {
+    fill_scope(facts) == ActionScope::PointOfAction
 }
 
 // ─── Classifier ───────────────────────────────────────────────────────────────
@@ -448,9 +478,9 @@ mod tests {
         };
         assert!(!click_needs_owner(&link));
         assert!(click_needs_owner(&submit(Some("post"), false)));
-        // A form with no method is GET by default, yet a script may post it.
-        assert!(click_needs_owner(&submit(None, false)));
-        assert!(click_needs_owner(&submit(Some("get"), false)));
+        // A GET submit is site-scoped; POST is point of action.
+        assert!(!click_needs_owner(&submit(None, false)));
+        assert!(!click_needs_owner(&submit(Some("get"), false)));
     }
 
     #[test]
@@ -500,6 +530,32 @@ mod tests {
             click_scope(&submit(Some("post"), false)),
             ActionScope::PointOfAction
         );
+    }
+
+    /// A GET form submit (filters, Apply, pagination) is site-scoped, but a
+    /// search form's GET submit stays ordinary and POST submits stay point of
+    /// action.
+    #[test]
+    fn get_form_submit_scopes_by_search_and_method() {
+        for facts in [
+            submit(Some("get"), false),
+            submit(None, false),
+            ElementFacts {
+                tag: "input".into(),
+                input_type: Some("submit".into()),
+                submits_form: true,
+                form_method: Some("get".into()),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(click_scope(&facts), ActionScope::Site, "{facts:?}");
+        }
+        for facts in [submit(Some("get"), true), submit(None, true)] {
+            assert_eq!(click_scope(&facts), ActionScope::Ordinary, "{facts:?}");
+        }
+        for facts in [submit(Some("post"), false), submit(Some("post"), true)] {
+            assert_eq!(click_scope(&facts), ActionScope::PointOfAction, "{facts:?}");
+        }
     }
 
     #[test]
@@ -567,14 +623,17 @@ mod tests {
         for autocomplete in [
             "cc-number",
             "billing cc-csc",
+            "current-password",
             "one-time-code",
             "new-password",
+            "transaction-amount",
         ] {
-            assert!(
-                fill_needs_owner(&ElementFacts {
+            assert_eq!(
+                fill_scope(&ElementFacts {
                     autocomplete: Some(autocomplete.into()),
                     ..text.clone()
                 }),
+                ActionScope::PointOfAction,
                 "{autocomplete}"
             );
         }
@@ -582,7 +641,84 @@ mod tests {
             autocomplete: Some("email".into()),
             ..text.clone()
         }));
-        assert!(fill_needs_owner(&element("button")));
+        assert_eq!(
+            fill_scope(&ElementFacts {
+                input_type: Some("file".into()),
+                ..text.clone()
+            }),
+            ActionScope::PointOfAction
+        );
+        assert_eq!(fill_scope(&element("button")), ActionScope::PointOfAction);
+    }
+
+    /// Filling ordinary value controls is a page-local edit; a `<select>` in a
+    /// non-GET form can auto-submit on change, so it is site-scoped.
+    #[test]
+    fn fill_scopes_track_typed_dom_effects() {
+        let ordinary = [
+            ElementFacts {
+                input_type: Some("text".into()),
+                editable: true,
+                ..element("input")
+            },
+            ElementFacts {
+                input_type: Some("range".into()),
+                editable: true,
+                ..element("input")
+            },
+            ElementFacts {
+                input_type: Some("color".into()),
+                editable: true,
+                ..element("input")
+            },
+            ElementFacts {
+                input_type: Some("date".into()),
+                editable: true,
+                ..element("input")
+            },
+            ElementFacts {
+                input_type: Some("number".into()),
+                editable: true,
+                ..element("input")
+            },
+            ElementFacts {
+                input_type: Some("time".into()),
+                editable: true,
+                ..element("input")
+            },
+            ElementFacts {
+                editable: true,
+                ..element("textarea")
+            },
+            ElementFacts {
+                editable: true,
+                ..element("div")
+            },
+            element("select"),
+            ElementFacts {
+                form_method: Some("get".into()),
+                ..element("select")
+            },
+        ];
+        for facts in ordinary {
+            assert_eq!(fill_scope(&facts), ActionScope::Ordinary, "{facts:?}");
+            assert_eq!(
+                TargetFacts::Element(facts.clone()).scope("fill"),
+                ActionScope::Ordinary
+            );
+            assert!(!fill_needs_owner(&facts), "{facts:?}");
+        }
+        for method in [Some("post"), Some("dialog"), Some("put")] {
+            let facts = ElementFacts {
+                form_method: method.map(str::to_string),
+                ..element("select")
+            };
+            assert_eq!(fill_scope(&facts), ActionScope::Site, "{facts:?}");
+            assert!(!fill_needs_owner(&facts), "{facts:?}");
+        }
+        // `ELEMENT_FACTS_FN` marks range/color as editable; the constant's
+        // nonText list must not classify them as non-fillable buttons.
+        assert!(!ELEMENT_FACTS_FN.contains("'range', 'color'"));
     }
 
     #[test]

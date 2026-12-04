@@ -2814,6 +2814,50 @@ async fn ordinary_mutation_approval_is_session_only() {
     );
 }
 
+/// The `execute_js` request carries a typed `Use` card naming the origin and
+/// a bounded script preview, so generic approval UIs need no browser-specific
+/// knowledge. URL paths/queries and secrets never reach the card.
+#[tokio::test]
+async fn execute_js_request_carries_typed_use_card() {
+    use aidaemon_tools::semantics::{ApprovalCall, OwnerApprovalNeed, ToolSemantics};
+
+    let (tool, _backend, _recorder) = approving_tool(
+        MockBackend::new().with_url("https://shop.example.test/cart?token=SECRET#frag"),
+        ApprovalResponse::AllowSession,
+    );
+    let facts = aidaemon_tools::testing::call_facts("sess-card");
+    aidaemon_tools::testing::call_with_facts(
+        &*tool,
+        &json!({
+            "action": "navigate",
+            "url": "https://shop.example.test/cart?token=SECRET#frag"
+        })
+        .to_string(),
+        facts.clone(),
+    )
+    .await
+    .unwrap();
+
+    let args = json!({ "action": "execute_js", "script": "return 1 + 1;" });
+    let OwnerApprovalNeed::Ask(request) = tool
+        .owner_approval_request(&ApprovalCall::as_sent(&args), &facts)
+        .await
+    else {
+        panic!("execute_js must ask");
+    };
+
+    let card = request.card.expect("execute_js must carry a typed card");
+    assert_eq!(
+        card.action,
+        aidaemon_core::CardAction::Use {
+            what: "run JavaScript on https://shop.example.test".to_string(),
+            detail: Some("return 1 + 1;".to_string()),
+        }
+    );
+    assert!(!request.summary.contains("SECRET"), "{}", request.summary);
+    assert!(!request.summary.contains("cart"), "{}", request.summary);
+}
+
 /// POINT-OF-ACTION: every `execute_js` call prompts even after AllowSession —
 /// session approval must NOT suppress execute_js prompts. Also proves the prompt
 /// never contains the script body.
@@ -6039,5 +6083,177 @@ fn the_base_element_goes_first_in_the_head() {
     assert_eq!(
         String::from_utf8(super::with_base_href(b"<p>bare</p>", folder)).unwrap(),
         format!("{base}<p>bare</p>")
+    );
+}
+
+/// The read-only inspection script returns typed per-input state, image
+/// health, focus and scroll metrics, and never reads input values or secrets.
+#[test]
+fn inspect_page_script_exposes_typed_state_without_values_or_secrets() {
+    let script = super::INSPECT_PAGE_SCRIPT;
+    for field in [
+        "checked:",
+        "disabled:",
+        "readonly:",
+        "multiple",
+        "out.options",
+        "images:",
+        "activeElement:",
+        "scrollY:",
+        "scrollHeight:",
+        "viewportHeight:",
+    ] {
+        assert!(script.contains(field), "missing {field}: {script}");
+    }
+    // Option labels/selected/disabled, never raw option values.
+    assert!(
+        script.contains("text: text(opt.textContent || opt.label, 120)"),
+        "{script}"
+    );
+    assert!(
+        script.contains("selected: Boolean(opt.selected)"),
+        "{script}"
+    );
+    assert!(
+        script.contains("disabled: Boolean(opt.disabled)"),
+        "{script}"
+    );
+    assert!(
+        !script.contains("opt.value"),
+        "raw option values must not be exposed: {script}"
+    );
+    // Image health is available without `execute_js`.
+    assert!(script.contains("naturalWidth"), "{script}");
+    assert!(script.contains("naturalHeight"), "{script}");
+    assert!(
+        script.contains("complete: Boolean(img.complete)"),
+        "{script}"
+    );
+    // URLs are cleaned to origin+pathname; query/fragment never reach the model.
+    assert!(
+        script.contains("return `${url.origin}${url.pathname}`;"),
+        "{script}"
+    );
+    for forbidden in [
+        "document.cookie",
+        "localStorage",
+        "sessionStorage",
+        "location.search",
+        "location.hash",
+        "element.value",
+        "input.value",
+        ".value;",
+    ] {
+        assert!(
+            !script.contains(forbidden),
+            "inspection leaked {forbidden}: {script}"
+        );
+    }
+    // Long text is truncated inside the script so the resulting JSON stays
+    // parseable instead of being sliced mid-object by the outer cap.
+    assert!(
+        script.contains("text(document.body && document.body.innerText, 12000)"),
+        "{script}"
+    );
+    assert!(script.contains("slice(0, 60)"), "{script}");
+    assert!(script.contains("slice(0, 40)"), "{script}");
+}
+
+/// `execute_js` carries a typed `Use` card; its detail is a script preview and
+/// its summary keeps the legacy prompt shape channels already render.
+#[test]
+fn execute_js_card_carries_structured_use() {
+    use aidaemon_core::CardAction;
+    let script = "return document.title;";
+    let card = super::execute_js_card("https://shop.example.test", Some(script));
+    assert_eq!(
+        card.action,
+        CardAction::Use {
+            what: "run JavaScript on https://shop.example.test".to_string(),
+            detail: Some(super::execute_js_preview(script)),
+        }
+    );
+    let summary = super::format_browser_approval_prompt(
+        "execute_js",
+        "https://shop.example.test",
+        None,
+        None,
+        Some(script),
+        &super::policy::classify("execute_js"),
+    );
+    assert!(
+        summary.starts_with("Run JavaScript on https://shop.example.test"),
+        "{summary}"
+    );
+    assert!(summary.contains(script), "{summary}");
+    assert!(
+        summary.contains(&format!("({} bytes", script.len())),
+        "summary keeps size/digest for legacy channels: {summary}"
+    );
+}
+
+/// The script preview caps the shown body and neutralizes a fence that could
+/// close the card's markdown code block.
+#[test]
+fn execute_js_preview_is_bounded_and_fence_safe() {
+    let long = format!(
+        "{}```{}",
+        "a".repeat(super::SCRIPT_PREVIEW_CHARS + 10),
+        "b".repeat(5)
+    );
+    let preview = super::execute_js_preview(&long);
+    assert!(preview.chars().count() <= super::SCRIPT_PREVIEW_CHARS + 4);
+    assert!(preview.ends_with('…'));
+    assert!(!preview.contains("```"));
+}
+
+/// A page whose inspection value is too large is reduced structurally, so the
+/// model receives valid JSON instead of a slice cut mid-object.
+#[test]
+fn inspect_page_output_stays_valid_json_within_budget() {
+    let huge = |n: usize| "x".repeat(n);
+    let value = json!({
+        "title": huge(500),
+        "url": "https://shop.example.test/a",
+        "links": (0..200).map(|i| json!({
+            "text": huge(200),
+            "href": format!("https://shop.example.test/{i}")
+        })).collect::<Vec<_>>(),
+        "forms": (0..60).map(|_| json!({
+            "action": "https://shop.example.test/search",
+            "method": "GET",
+            "inputs": (0..80).map(|i| json!({
+                "name": format!("field-{i}"),
+                "type": "text",
+                "placeholder": huge(200)
+            })).collect::<Vec<_>>()
+        })).collect::<Vec<_>>(),
+        "images": (0..80).map(|i| json!({
+            "alt": huge(200),
+            "src": if i == 0 {
+                format!("data:image/png;base64,{}", huge(20000))
+            } else {
+                format!("https://shop.example.test/img-{i}.png")
+            },
+            "complete": true,
+            "naturalWidth": 10,
+            "naturalHeight": 10
+        })).collect::<Vec<_>>(),
+        "text": huge(12000)
+    });
+    let out = super::inspect_page_output(value);
+    assert!(out.len() <= super::INSPECT_PAGE_MAX_CHARS, "{}", out.len());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&out).expect("inspection output must remain valid JSON");
+    assert!(parsed.is_object(), "{out}");
+}
+
+#[test]
+fn inspect_page_output_keeps_a_small_value_unchanged() {
+    let value = json!({"title": "Example", "text": "hello"});
+    let out = super::inspect_page_output(value.clone());
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+        value
     );
 }
