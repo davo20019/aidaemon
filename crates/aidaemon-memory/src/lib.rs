@@ -148,6 +148,7 @@ pub use store::{
     InMemoryMemoryStore, MIGRATIONS, MemoryStore, Migration, SqliteMemoryStore, latest_version,
     related_fact_scores,
 };
+pub use stores::OverlapReviewVerdict;
 pub use system::ScopedMemory;
 pub use tools::{RecallTool, RememberTool};
 pub use types::{

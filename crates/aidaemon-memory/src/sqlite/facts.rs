@@ -566,26 +566,7 @@ impl SqliteMemory {
         reason: SupersededReason,
         retired_at: &str,
     ) -> anyhow::Result<()> {
-        let canonical_key = canonicalize_fact_key(key);
-        if canonical_key.is_empty() {
-            return Ok(());
-        }
-        let normalized_value = crate::text::normalize_fact_value(value);
-        sqlx::query(
-            "INSERT INTO memory_fact_tombstones
-                (category, canonical_key, normalized_value, reason, retired_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(category, canonical_key, normalized_value, reason)
-             DO UPDATE SET retired_at = MAX(retired_at, excluded.retired_at)",
-        )
-        .bind(category.trim().to_ascii_lowercase())
-        .bind(&canonical_key)
-        .bind(&normalized_value)
-        .bind(reason.as_str())
-        .bind(retired_at)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        insert_tombstone(&self.pool, category, key, value, reason, retired_at).await
     }
 
     async fn retired_knowledge(
@@ -705,6 +686,41 @@ impl SqliteMemory {
         }
         Ok(())
     }
+}
+
+/// Write a tombstone (see `SqliteMemory::record_tombstone`) on `executor`,
+/// so a write transaction can retire a fact and its tombstone together.
+async fn insert_tombstone<'e, E>(
+    executor: E,
+    category: &str,
+    key: &str,
+    value: &str,
+    reason: SupersededReason,
+    retired_at: &str,
+) -> anyhow::Result<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let canonical_key = canonicalize_fact_key(key);
+    if canonical_key.is_empty() {
+        return Ok(());
+    }
+    let normalized_value = crate::text::normalize_fact_value(value);
+    sqlx::query(
+        "INSERT INTO memory_fact_tombstones
+            (category, canonical_key, normalized_value, reason, retired_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(category, canonical_key, normalized_value, reason)
+         DO UPDATE SET retired_at = MAX(retired_at, excluded.retired_at)",
+    )
+    .bind(category.trim().to_ascii_lowercase())
+    .bind(&canonical_key)
+    .bind(&normalized_value)
+    .bind(reason.as_str())
+    .bind(retired_at)
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 fn key_tokens(canonical: &str) -> std::collections::HashSet<&str> {
@@ -1555,20 +1571,42 @@ impl FactStore for SqliteMemory {
             // Paraphrased key, same knowledge: refresh the active fact rather
             // than storing a second copy that competes for recall slots. A
             // restatement is looked for in this category; the same value
-            // under a reworded key in any category. Never across scopes.
+            // under a reworded key in any category. Never across visibility
+            // classes (`fold_scope_key`): an owner DM's private fact and an
+            // app conversation's are one audience, a group channel its own.
             if let Some(new_vec) = embedding_blob
                 .as_deref()
                 .and_then(|blob| self.embedding_service.decode(blob).ok())
             {
-                let candidates = sqlx::query(
+                const ACTIVE_WITH_VECTOR: &str =
                     "SELECT id, category, key, value, source, embedding FROM facts
-                     WHERE superseded_at IS NULL AND archived_at IS NULL AND embedding IS NOT NULL
-                       AND COALESCE(privacy, 'global') = ? AND channel_id IS ?",
-                )
-                .bind(&privacy_str)
-                .bind(channel_id)
-                .fetch_all(&self.pool)
-                .await?;
+                     WHERE superseded_at IS NULL AND archived_at IS NULL AND embedding IS NOT NULL";
+                let candidates = match super::fact_folds::fold_scope_key(&privacy_str, channel_id)
+                {
+                    super::fact_folds::FoldScope::OwnerPrivate => {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "{ACTIVE_WITH_VECTOR} AND {OWNER_PRIVATE_SCOPE_SQL}"
+                        )))
+                        .fetch_all(&self.pool)
+                        .await?
+                    }
+                    super::fact_folds::FoldScope::Global => {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "{ACTIVE_WITH_VECTOR} AND LOWER(COALESCE(privacy, 'global')) = 'global'"
+                        )))
+                        .fetch_all(&self.pool)
+                        .await?
+                    }
+                    super::fact_folds::FoldScope::Channel(channel) => {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "{ACTIVE_WITH_VECTOR} AND LOWER(COALESCE(privacy, 'global')) = ? AND channel_id IS ?"
+                        )))
+                        .bind(privacy_str.to_ascii_lowercase())
+                        .bind(channel)
+                        .fetch_all(&self.pool)
+                        .await?
+                    }
+                };
                 let new_value = crate::text::normalize_fact_value(value);
                 let restated = candidates.iter().find_map(|row| {
                     let other_category: String = row.get("category");
@@ -2111,10 +2149,13 @@ impl FactStore for SqliteMemory {
         }
         candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-        let mut relevant: Vec<Fact> = Vec::with_capacity(max.min(all_facts.len()));
+        // Overfetch, then drop paraphrases of a fact ranked above them, so
+        // copies of one preference do not fill the slots of distinct facts.
+        let overfetch = max.saturating_mul(RECALL_DIVERSITY_OVERFETCH);
+        let mut relevant: Vec<Fact> = Vec::with_capacity(overfetch.min(all_facts.len()));
         let mut seen_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
         for (i, base_score, _sort_score, is_semantic) in candidates.into_iter() {
-            if relevant.len() >= max {
+            if relevant.len() >= overfetch {
                 break;
             }
             let min_score = if is_semantic {
@@ -2129,6 +2170,7 @@ impl FactStore for SqliteMemory {
                 }
             }
         }
+        let relevant = self.diverse_facts(relevant, max).await;
 
         let canonical = self.canonical_personal_facts().await.unwrap_or_default();
         Ok(prefer_canonical_facts(canonical, relevant, query, max))
@@ -2304,10 +2346,11 @@ impl FactStore for SqliteMemory {
         }
         candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-        let mut relevant: Vec<Fact> = Vec::with_capacity(max.min(filtered.len()));
+        let overfetch = max.saturating_mul(RECALL_DIVERSITY_OVERFETCH);
+        let mut relevant: Vec<Fact> = Vec::with_capacity(overfetch.min(filtered.len()));
         let mut seen_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
         for (fi, base_score, _sort_score, is_semantic) in candidates.into_iter() {
-            if relevant.len() >= max {
+            if relevant.len() >= overfetch {
                 break;
             }
             let min_score = if is_semantic {
@@ -2323,7 +2366,7 @@ impl FactStore for SqliteMemory {
             }
         }
 
-        Ok(relevant)
+        Ok(self.diverse_facts(relevant, max).await)
     }
 
     async fn update_fact_privacy(&self, fact_id: i64, privacy: FactPrivacy) -> anyhow::Result<()> {
@@ -2662,7 +2705,444 @@ impl FactStore for SqliteMemory {
                 vector: Vec::new(),
             });
         }
-        Ok(super::fact_folds::detect_overlaps(&mut candidates))
+        let hashes: std::collections::HashMap<i64, String> = candidates
+            .iter()
+            .map(|c| (c.id, overlap_content_hash(&c.category, &c.key, &c.value)))
+            .collect();
+        let distinct = self
+            .valid_distinct_pairs(&hashes)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read overlap reviews");
+                Default::default()
+            });
+        Ok(super::fact_folds::detect_overlaps_excluding(
+            &mut candidates,
+            &distinct,
+        ))
+    }
+
+    async fn resolve_numeric_fact_conflicts(&self) -> anyhow::Result<usize> {
+        let _upsert_guard = self.fact_upsert_lock.lock().await;
+        let candidates = self.conflict_candidates().await?;
+        let conflicts = super::fact_folds::plan_numeric_conflicts(&candidates);
+        let retirements = super::fact_folds::numeric_conflict_retirements(&conflicts);
+        if retirements.is_empty() {
+            return Ok(0);
+        }
+        let by_id: std::collections::HashMap<i64, &super::fact_folds::ConflictCandidate> =
+            candidates.iter().map(|c| (c.id, c)).collect();
+        let now = Utc::now().to_rfc3339();
+        let mut retired = Vec::new();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for (loser, winner) in &retirements {
+            // Both still active: a write since the read may have changed them.
+            let done = sqlx::query(
+                "UPDATE facts SET superseded_at = ?, superseded_reason = ?, folded_into = ?
+                 WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL
+                   AND EXISTS (SELECT 1 FROM facts w WHERE w.id = ?
+                               AND w.superseded_at IS NULL AND w.archived_at IS NULL)",
+            )
+            .bind(&now)
+            .bind(SupersededReason::Replaced.as_str())
+            .bind(winner)
+            .bind(loser)
+            .bind(winner)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                > 0;
+            if !done {
+                continue;
+            }
+            if let Some(row) = by_id.get(loser) {
+                insert_tombstone(
+                    &mut *tx,
+                    &row.category,
+                    &row.key,
+                    &row.value,
+                    SupersededReason::Replaced,
+                    &now,
+                )
+                .await?;
+            }
+            retired.push(*loser);
+        }
+        tx.commit().await?;
+        for id in &retired {
+            if let Err(error) = self.project_fact_memory(*id).await {
+                tracing::warn!(%error, fact_id = id, "Deferred conflict-retired projection");
+            }
+        }
+        if !retired.is_empty() {
+            tracing::info!(
+                retired = retired.len(),
+                unresolved = conflicts
+                    .iter()
+                    .filter(|c| !matches!(
+                        c.verdict,
+                        super::fact_folds::ConflictVerdict::Resolved { .. }
+                    ))
+                    .count(),
+                "Retired superseded numeric fact values"
+            );
+        }
+        Ok(retired.len())
+    }
+
+    async fn archive_unused_automated_facts(
+        &self,
+        now: DateTime<Utc>,
+        min_idle_days: i64,
+    ) -> anyhow::Result<u64> {
+        if min_idle_days <= 0 {
+            return Ok(0);
+        }
+        let cutoff = (now - chrono::Duration::days(min_idle_days)).to_rfc3339();
+        let identity = crate::full::recall::IDENTITY_CATEGORIES;
+        let filter = format!(
+            "superseded_at IS NULL AND archived_at IS NULL
+               AND source IN ({sources})
+               AND LOWER(TRIM(category)) NOT IN ({categories})
+               AND COALESCE(recall_count, 0) = 0 AND last_recalled_at IS NULL
+               AND updated_at < ?",
+            sources = vec!["?"; UNUSED_ARCHIVABLE_SOURCES.len()].join(", "),
+            categories = vec!["?"; identity.len()].join(", "),
+        );
+        let _upsert_guard = self.fact_upsert_lock.lock().await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let select = format!("SELECT id FROM facts WHERE {filter}");
+        let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(select));
+        for value in UNUSED_ARCHIVABLE_SOURCES.iter().chain(identity) {
+            query = query.bind(*value);
+        }
+        let ids: Vec<i64> = query.bind(&cutoff).fetch_all(&mut *tx).await?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let update = format!("UPDATE facts SET archived_at = ? WHERE {filter}");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(update)).bind(now.to_rfc3339());
+        for value in UNUSED_ARCHIVABLE_SOURCES.iter().chain(identity) {
+            query = query.bind(*value);
+        }
+        let archived = query.bind(&cutoff).execute(&mut *tx).await?.rows_affected();
+        tx.commit().await?;
+        for id in ids {
+            if let Err(error) = self.project_fact_memory(id).await {
+                tracing::warn!(%error, fact_id = id, "Deferred unused-fact archive projection");
+            }
+        }
+        if archived > 0 {
+            tracing::info!(archived, min_idle_days, "Archived unused automated facts");
+        }
+        Ok(archived)
+    }
+
+    async fn fold_fact_into(&self, folded_id: i64, kept_id: i64) -> anyhow::Result<bool> {
+        if folded_id <= 0 || kept_id <= 0 || folded_id == kept_id {
+            return Ok(false);
+        }
+        let _upsert_guard = self.fact_upsert_lock.lock().await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let rows: Vec<(i64, String, String, String, String, String, Option<String>)> =
+            sqlx::query_as(
+                "SELECT id, category, key, value, source, COALESCE(privacy, 'global'), channel_id
+                 FROM facts
+                 WHERE id IN (?, ?) AND superseded_at IS NULL AND archived_at IS NULL",
+            )
+            .bind(folded_id)
+            .bind(kept_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        let (Some(folded), Some(kept)) = (
+            rows.iter().find(|row| row.0 == folded_id),
+            rows.iter().find(|row| row.0 == kept_id),
+        ) else {
+            return Ok(false);
+        };
+        let (folded_rank, kept_rank) = (fact_source_rank(&folded.4), fact_source_rank(&kept.4));
+        // The owner's own words are never folded away, nor into a copy
+        // from a farther source.
+        if folded_rank >= 2 || folded_rank > kept_rank {
+            return Ok(false);
+        }
+        // Folding must not hide the knowledge from anyone who could see it.
+        let folded_scope = super::fact_folds::fold_scope_key(&folded.5, folded.6.as_deref());
+        let kept_scope = super::fact_folds::fold_scope_key(&kept.5, kept.6.as_deref());
+        if !kept_scope.can_keep(&folded_scope) {
+            return Ok(false);
+        }
+        // Nor unpin it: an identity fact pinned in owner DMs is not kept
+        // by a copy in an unpinned category.
+        let pinned = |category: &str| {
+            crate::full::recall::IDENTITY_CATEGORIES
+                .contains(&category.trim().to_ascii_lowercase().as_str())
+        };
+        if pinned(&folded.1) && !pinned(&kept.1) {
+            return Ok(false);
+        }
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE facts SET superseded_at = ?, superseded_reason = ?, folded_into = ?
+             WHERE id = ? AND superseded_at IS NULL",
+        )
+        .bind(&now)
+        .bind(SupersededReason::Folded.as_str())
+        .bind(kept_id)
+        .bind(folded_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE facts SET recall_count = MAX(COALESCE(recall_count, 0),
+                 (SELECT COALESCE(recall_count, 0) FROM facts WHERE id = ?))
+             WHERE id = ?",
+        )
+        .bind(folded_id)
+        .bind(kept_id)
+        .execute(&mut *tx)
+        .await?;
+        insert_tombstone(
+            &mut *tx,
+            &folded.1,
+            &folded.2,
+            &folded.3,
+            SupersededReason::Folded,
+            &now,
+        )
+        .await?;
+        tx.commit().await?;
+        if let Err(error) = self.project_fact_memory(folded_id).await {
+            tracing::warn!(%error, fact_id = folded_id, "Deferred folded-fact projection");
+        }
+        Ok(true)
+    }
+
+    async fn unfold_fact(&self, folded_id: i64) -> anyhow::Result<Option<Fact>> {
+        if folded_id <= 0 {
+            return Ok(None);
+        }
+        let _upsert_guard = self.fact_upsert_lock.lock().await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT category, key, value FROM facts
+             WHERE id = ? AND superseded_at IS NOT NULL AND superseded_reason = ?",
+        )
+        .bind(folded_id)
+        .bind(SupersededReason::Folded.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((category, key, value)) = row else {
+            return Ok(None);
+        };
+        // Another active row holds the key: restoring would make two.
+        let occupied: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM facts
+             WHERE LOWER(TRIM(category)) = LOWER(TRIM(?)) AND LOWER(TRIM(key)) = LOWER(TRIM(?))
+               AND superseded_at IS NULL LIMIT 1",
+        )
+        .bind(&category)
+        .bind(&key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if occupied.is_some() {
+            return Ok(None);
+        }
+        sqlx::query(
+            "UPDATE facts SET superseded_at = NULL, superseded_reason = NULL, folded_into = NULL
+             WHERE id = ?",
+        )
+        .bind(folded_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM memory_fact_tombstones
+             WHERE category = ? AND canonical_key = ? AND normalized_value = ? AND reason = ?",
+        )
+        .bind(category.trim().to_ascii_lowercase())
+        .bind(canonicalize_fact_key(&key))
+        .bind(crate::text::normalize_fact_value(&value))
+        .bind(SupersededReason::Folded.as_str())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if let Err(error) = self.project_fact_memory(folded_id).await {
+            tracing::warn!(%error, fact_id = folded_id, "Deferred unfolded-fact projection");
+        }
+        self.get_fact_by_id(folded_id).await
+    }
+
+    async fn refine_automated_fact_value(
+        &self,
+        fact_id: i64,
+        new_value: &str,
+    ) -> anyhow::Result<Option<Fact>> {
+        let new_value = new_value.trim();
+        if fact_id <= 0 || new_value.is_empty() {
+            return Ok(None);
+        }
+        let _upsert_guard = self.fact_upsert_lock.lock().await;
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT category, key, source FROM facts
+             WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL",
+        )
+        .bind(fact_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((category, key, source)) = row else {
+            return Ok(None);
+        };
+        if fact_source_rank(&source) >= 2 {
+            return Ok(None);
+        }
+        // Embedded before the write lock is taken: the model may be slow.
+        let embedding = self
+            .embedding_service
+            .embed(build_fact_embedding_text(&category, &key, new_value))
+            .await
+            .ok()
+            .map(|vector| encode_embedding(&vector));
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // The source may have been raised to owner-stated since the read.
+        let source: Option<String> = sqlx::query_scalar(
+            "SELECT source FROM facts WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL",
+        )
+        .bind(fact_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if source.as_deref().is_none_or(|s| fact_source_rank(s) >= 2) {
+            return Ok(None);
+        }
+        // A vector of the old value would no longer match: none is better.
+        sqlx::query("UPDATE facts SET value = ?, embedding = ?, updated_at = ? WHERE id = ?")
+            .bind(new_value)
+            .bind(&embedding)
+            .bind(Utc::now().to_rfc3339())
+            .bind(fact_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        if let Err(error) = self.project_fact_memory(fact_id).await {
+            tracing::warn!(%error, fact_id, "Deferred refined-fact projection");
+        }
+        self.get_fact_by_id(fact_id).await
+    }
+
+    async fn record_overlap_review(
+        &self,
+        fact_a_id: i64,
+        fact_b_id: i64,
+        verdict: crate::stores::OverlapReviewVerdict,
+        reviewer: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(fact_a_id != fact_b_id, "an overlap review needs two facts");
+        let (a, b) = super::fact_folds::overlap_pair(fact_a_id, fact_b_id);
+        let (Some(hash_a), Some(hash_b)) = (
+            self.fact_content_hash(a).await?,
+            self.fact_content_hash(b).await?,
+        ) else {
+            anyhow::bail!("overlap review: fact {a} or {b} is not an active fact");
+        };
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(
+            "INSERT INTO memory_overlap_reviews
+                (fact_a_id, fact_b_id, hash_a, hash_b, verdict, reviewed_at, reviewer)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(fact_a_id, fact_b_id) DO UPDATE SET
+                hash_a = excluded.hash_a, hash_b = excluded.hash_b,
+                verdict = excluded.verdict, reviewed_at = excluded.reviewed_at,
+                reviewer = excluded.reviewer",
+        )
+        .bind(a)
+        .bind(b)
+        .bind(&hash_a)
+        .bind(&hash_b)
+        .bind(verdict.as_str())
+        .bind(Utc::now().to_rfc3339())
+        .bind(reviewer)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn has_valid_overlap_review(
+        &self,
+        fact_a_id: i64,
+        fact_b_id: i64,
+    ) -> anyhow::Result<Option<crate::stores::OverlapReviewVerdict>> {
+        let (a, b) = super::fact_folds::overlap_pair(fact_a_id, fact_b_id);
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT hash_a, hash_b, verdict FROM memory_overlap_reviews
+             WHERE fact_a_id = ? AND fact_b_id = ?",
+        )
+        .bind(a)
+        .bind(b)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((hash_a, hash_b, verdict)) = row else {
+            return Ok(None);
+        };
+        let current_a = self.fact_content_hash(a).await?;
+        let current_b = self.fact_content_hash(b).await?;
+        if current_a.as_deref() != Some(hash_a.as_str())
+            || current_b.as_deref() != Some(hash_b.as_str())
+        {
+            return Ok(None);
+        }
+        Ok(crate::stores::OverlapReviewVerdict::parse(&verdict))
+    }
+
+    async fn fact_exists(&self, fact_id: i64) -> anyhow::Result<bool> {
+        if fact_id < 0 {
+            return Ok(self.get_fact_by_id(fact_id).await?.is_some());
+        }
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM facts WHERE id = ? AND superseded_at IS NULL",
+        )
+        .bind(fact_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
+    async fn get_fact_by_id(&self, fact_id: i64) -> anyhow::Result<Option<Fact>> {
+        if fact_id < 0 {
+            return Ok(self
+                .canonical_personal_facts()
+                .await?
+                .into_iter()
+                .find(|fact| fact.id == fact_id));
+        }
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {FACT_COLUMNS} FROM facts WHERE id = ? AND superseded_at IS NULL"
+        )))
+        .bind(fact_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(Self::row_to_fact))
+    }
+
+    async fn job_last_run_at(&self, job_name: &str) -> anyhow::Result<Option<DateTime<Utc>>> {
+        let at: Option<String> =
+            sqlx::query_scalar("SELECT last_run_at FROM memory_job_watermarks WHERE job_name = ?")
+                .bind(job_name)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(at.as_deref().and_then(crate::types::parse_ts))
+    }
+
+    async fn record_job_run_at(&self, job_name: &str, at: DateTime<Utc>) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(
+            "INSERT INTO memory_job_watermarks (job_name, last_run_at) VALUES (?, ?)
+             ON CONFLICT(job_name) DO UPDATE SET last_run_at = excluded.last_run_at",
+        )
+        .bind(job_name)
+        .bind(at.to_rfc3339())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn get_all_facts_with_provenance(&self) -> anyhow::Result<Vec<Fact>> {
@@ -2677,8 +3157,1023 @@ impl FactStore for SqliteMemory {
     }
 }
 
+/// SQL for [`super::fact_folds::FoldScope::OwnerPrivate`] rows: private, or
+/// a channel fact from an owner app conversation (`app:` prefix, compared
+/// case-sensitively like `fold_scope_key`).
+const OWNER_PRIVATE_SCOPE_SQL: &str = "(LOWER(COALESCE(privacy, 'global')) = 'private'
+      OR (LOWER(COALESCE(privacy, 'global')) = 'channel' AND substr(channel_id, 1, 4) = 'app:'))";
+
+/// Columns `SqliteMemory::row_to_fact` reads.
+const FACT_COLUMNS: &str = "id, category, key, value, source, created_at, updated_at, superseded_at, recall_count, last_recalled_at, channel_id, privacy, first_seen_at, source_excerpt";
+
+/// Sources of background extractors, whose facts nobody stated: the only
+/// facts maintenance may archive for disuse. Owner-stated (`agent`,
+/// `user_stated`...) and quoted (`owner_quoted`) facts are never listed.
+const UNUSED_ARCHIVABLE_SOURCES: &[&str] = &[
+    "consolidation",
+    "inferred",
+    "derived",
+    "progressive",
+    "task_learning",
+];
+
+/// Similarity at which a lower-ranked recall candidate in the same category
+/// adds nothing beside a fact already picked: paraphrases of one preference
+/// score alike and would otherwise fill neighbouring recall slots.
+pub(crate) const RECALL_DIVERSITY_MAX_SIMILARITY: f32 = 0.88;
+
+/// How many ranked candidates per recall slot the diversity pass looks at.
+const RECALL_DIVERSITY_OVERFETCH: usize = 3;
+
+/// Keep `ranked` items in order, skipping any whose vector is at least
+/// [`RECALL_DIVERSITY_MAX_SIMILARITY`] similar to an item already kept in the
+/// same category, until `max` are kept. Items without a vector are never
+/// skipped. Each item is `(value, normalized category, vector)`.
+pub(crate) fn select_diverse<T>(
+    ranked: impl IntoIterator<Item = (T, String, Option<Vec<f32>>)>,
+    max: usize,
+) -> Vec<T> {
+    let mut kept: Vec<(String, Option<Vec<f32>>)> = Vec::new();
+    let mut out = Vec::new();
+    for (item, category, vector) in ranked {
+        if out.len() >= max {
+            break;
+        }
+        let redundant = vector.as_ref().is_some_and(|vector| {
+            kept.iter().any(|(other_category, other)| {
+                *other_category == category
+                    && other.as_ref().is_some_and(|other| {
+                        other.len() == vector.len()
+                            && cosine_similarity(vector, other) >= RECALL_DIVERSITY_MAX_SIMILARITY
+                    })
+            })
+        });
+        if redundant {
+            continue;
+        }
+        kept.push((category, vector));
+        out.push(item);
+    }
+    out
+}
+
+/// The content an overlap verdict is bound to: category and key as the
+/// fact is filed, and its exact value.
+pub(crate) fn overlap_content_hash(category: &str, key: &str, value: &str) -> String {
+    crate::embedding_index::content_hash(&format!(
+        "{}\u{1f}{}\u{1f}{}",
+        category.trim().to_ascii_lowercase(),
+        key.trim().to_ascii_lowercase(),
+        value.trim()
+    ))
+}
+
+impl SqliteMemory {
+    /// Stored full-fact vectors of `ids`, read in chunks.
+    async fn fact_vectors(&self, ids: &[i64]) -> std::collections::HashMap<i64, Vec<f32>> {
+        let mut vectors = std::collections::HashMap::new();
+        let ids: Vec<i64> = ids.iter().copied().filter(|id| *id > 0).collect();
+        for chunk in ids.chunks(500) {
+            let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT id, embedding FROM facts WHERE embedding IS NOT NULL AND id IN (",
+            );
+            let mut separated = builder.separated(", ");
+            for id in chunk {
+                separated.push_bind(*id);
+            }
+            separated.push_unseparated(")");
+            let rows = match builder.build().fetch_all(&self.pool).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read fact vectors for recall diversity");
+                    return vectors;
+                }
+            };
+            for row in rows {
+                let blob: Vec<u8> = row.get("embedding");
+                if let Ok(vector) = self.embedding_service.decode(&blob) {
+                    vectors.insert(row.get("id"), vector);
+                }
+            }
+        }
+        vectors
+    }
+
+    /// The first `max` of `ranked` (best first) that are not paraphrases of
+    /// a fact ranked above them ([`select_diverse`]).
+    async fn diverse_facts(&self, ranked: Vec<Fact>, max: usize) -> Vec<Fact> {
+        if ranked.len() <= 1 {
+            return ranked.into_iter().take(max).collect();
+        }
+        let ids: Vec<i64> = ranked.iter().map(|fact| fact.id).collect();
+        let mut vectors = self.fact_vectors(&ids).await;
+        select_diverse(
+            ranked.into_iter().map(|fact| {
+                let category = fact.category.trim().to_ascii_lowercase();
+                let vector = vectors.remove(&fact.id);
+                (fact, category, vector)
+            }),
+            max,
+        )
+    }
+
+    /// Every active fact with a vector, as the numeric-conflict planner
+    /// reads it.
+    pub async fn conflict_candidates(
+        &self,
+    ) -> anyhow::Result<Vec<super::fact_folds::ConflictCandidate>> {
+        let rows = sqlx::query(
+            "SELECT id, category, key, value, source, COALESCE(first_seen_at, updated_at) AS seen,
+                    COALESCE(privacy, 'global') AS privacy, channel_id, embedding
+             FROM facts
+             WHERE superseded_at IS NULL AND archived_at IS NULL AND embedding IS NOT NULL
+             ORDER BY id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let blob: Vec<u8> = row.get("embedding");
+                let vector = self.embedding_service.decode(&blob).ok()?;
+                let source: String = row.get("source");
+                let seen: Option<String> = row.get("seen");
+                Some(super::fact_folds::ConflictCandidate {
+                    id: row.get("id"),
+                    category: row.get("category"),
+                    key: row.get("key"),
+                    value: row.get("value"),
+                    source_rank: fact_source_rank(&source),
+                    seen: seen
+                        .as_deref()
+                        .and_then(super::fact_folds::parse_fact_timestamp),
+                    privacy: row.get("privacy"),
+                    channel_id: row.get("channel_id"),
+                    vector,
+                })
+            })
+            .collect())
+    }
+
+    /// The overlap-review content hash of a fact that is not retired: a
+    /// flat row by positive id, a canonical projection by negative id.
+    async fn fact_content_hash(&self, fact_id: i64) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .get_fact_by_id(fact_id)
+            .await?
+            .map(|fact| overlap_content_hash(&fact.category, &fact.key, &fact.value)))
+    }
+
+    /// Pairs a reviewer judged distinct whose facts still hold the content
+    /// they were judged on. `hashes` maps fact id to its current content
+    /// hash; a pair with a side missing from it is not returned.
+    async fn valid_distinct_pairs(
+        &self,
+        hashes: &std::collections::HashMap<i64, String>,
+    ) -> anyhow::Result<std::collections::HashSet<(i64, i64)>> {
+        let rows: Vec<(i64, i64, String, String)> = sqlx::query_as(
+            "SELECT fact_a_id, fact_b_id, hash_a, hash_b FROM memory_overlap_reviews
+             WHERE verdict = ?",
+        )
+        .bind(crate::stores::OverlapReviewVerdict::Distinct.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|(a, b, hash_a, hash_b)| {
+                hashes.get(a) == Some(hash_a) && hashes.get(b) == Some(hash_b)
+            })
+            .map(|(a, b, _, _)| super::fact_folds::overlap_pair(a, b))
+            .collect())
+    }
+}
+
 /// Legacy categories whose keys describe the owner, as the canonical store
 /// projects them (`user`) and as writers name them.
 fn is_owner_profile_category(category: &str) -> bool {
     matches!(category, "user" | "personal" | "profile")
+}
+
+#[cfg(test)]
+mod hygiene_tests {
+    use std::sync::Arc;
+
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::super::{EMBEDDING_DIM, migrate};
+    use super::*;
+    use crate::HashEmbedder;
+    use crate::stores::{DecayPolicy, OverlapReviewVerdict};
+
+    async fn open() -> (SqliteMemory, tempfile::NamedTempFile) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(file.path())
+            .synchronous(sqlx::sqlite::SqliteSynchronous::Off);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
+            .await
+            .unwrap();
+        migrate(&pool).await.unwrap();
+        let memory = SqliteMemory::new(pool, Arc::new(HashEmbedder::new(EMBEDDING_DIM)));
+        (memory, file)
+    }
+
+    /// Unit vector along `axis`, tilted toward `axis + 1` so that its
+    /// cosine with the plain axis is `cos`.
+    fn tilted(axis: usize, cos: f32) -> Vec<f32> {
+        let mut v = vec![0.0; EMBEDDING_DIM];
+        v[axis] = cos;
+        v[axis + 1] = (1.0 - cos * cos).sqrt();
+        v
+    }
+
+    struct Row<'a> {
+        category: &'a str,
+        key: &'a str,
+        value: &'a str,
+        source: &'a str,
+        privacy: &'a str,
+        channel: Option<&'a str>,
+        vector: Vec<f32>,
+        recall: i64,
+        age_days: i64,
+    }
+
+    impl<'a> Row<'a> {
+        fn new(category: &'a str, key: &'a str, value: &'a str, vector: Vec<f32>) -> Self {
+            Self {
+                category,
+                key,
+                value,
+                source: "consolidation",
+                privacy: "private",
+                channel: None,
+                vector,
+                recall: 0,
+                age_days: 0,
+            }
+        }
+    }
+
+    /// A fact row written directly, with exactly the vector given.
+    async fn insert(memory: &SqliteMemory, row: Row<'_>) -> i64 {
+        let at = (Utc::now() - chrono::Duration::days(row.age_days)).to_rfc3339();
+        sqlx::query(
+            "INSERT INTO facts (category, key, value, source, created_at, updated_at, recall_count,
+                                channel_id, privacy, embedding, first_seen_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(row.category)
+        .bind(row.key)
+        .bind(row.value)
+        .bind(row.source)
+        .bind(&at)
+        .bind(&at)
+        .bind(row.recall)
+        .bind(row.channel)
+        .bind(row.privacy)
+        .bind(encode_embedding(&row.vector))
+        .bind(&at)
+        .execute(memory.pool())
+        .await
+        .unwrap()
+        .last_insert_rowid()
+    }
+
+    async fn status(memory: &SqliteMemory, id: i64) -> (Option<String>, Option<i64>) {
+        sqlx::query_as("SELECT superseded_reason, folded_into FROM facts WHERE id = ?")
+            .bind(id)
+            .fetch_one(memory.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn tombstones(memory: &SqliteMemory, reason: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM memory_fact_tombstones WHERE reason = ?")
+            .bind(reason)
+            .fetch_one(memory.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn active_count(memory: &SqliteMemory) -> usize {
+        memory.get_facts(None).await.unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn app_conversation_facts_and_private_facts_fold_as_one_audience() {
+        let (memory, _file) = open().await;
+        let v = tilted(0, 1.0);
+        let value = "short answers with code first";
+        let a = insert(
+            &memory,
+            Row {
+                privacy: "channel",
+                channel: Some("app:synthetic-conv-1"),
+                ..Row::new("preference", "reply_style", value, v.clone())
+            },
+        )
+        .await;
+        let b = insert(
+            &memory,
+            Row {
+                privacy: "channel",
+                channel: Some("app:synthetic-conv-2"),
+                ..Row::new("preference", "answer_style", value, v.clone())
+            },
+        )
+        .await;
+        let c = insert(
+            &memory,
+            Row::new("preference", "response_format", value, v.clone()),
+        )
+        .await;
+        // A group channel and a global copy never merge with the owner's.
+        let group = insert(
+            &memory,
+            Row {
+                privacy: "channel",
+                channel: Some("slack:synthetic-team"),
+                ..Row::new("preference", "team_reply_style", value, v.clone())
+            },
+        )
+        .await;
+        let global = insert(
+            &memory,
+            Row {
+                privacy: "global",
+                ..Row::new("preference", "global_reply_style", value, v.clone())
+            },
+        )
+        .await;
+        assert_eq!(memory.fold_restated_facts().await.unwrap(), 2);
+        assert_eq!(status(&memory, a).await, (None, None));
+        assert_eq!(status(&memory, b).await, (Some("folded".into()), Some(a)));
+        assert_eq!(status(&memory, c).await, (Some("folded".into()), Some(a)));
+        assert_eq!(status(&memory, group).await, (None, None));
+        assert_eq!(status(&memory, global).await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn write_time_dedup_treats_app_conversations_as_the_owners_scope() {
+        let (memory, _file) = open().await;
+        let value = "prefers concise replies with the code first";
+        memory
+            .upsert_fact(
+                "preference",
+                "reply_style",
+                value,
+                "consolidation",
+                Some("app:synthetic-conv-1"),
+                FactPrivacy::Channel,
+            )
+            .await
+            .unwrap();
+        // The same value under a reworded key, from another app
+        // conversation and from an owner DM: one fact.
+        for (key, channel, privacy) in [
+            (
+                "reply_style_preference",
+                Some("app:synthetic-conv-2"),
+                FactPrivacy::Channel,
+            ),
+            ("preferred_reply_style", None, FactPrivacy::Private),
+        ] {
+            memory
+                .upsert_fact("preference", key, value, "consolidation", channel, privacy)
+                .await
+                .unwrap();
+        }
+        assert_eq!(active_count(&memory).await, 1);
+        // A group channel keeps its own copy.
+        memory
+            .upsert_fact(
+                "preference",
+                "reply_style_preference",
+                value,
+                "consolidation",
+                Some("slack:synthetic-team"),
+                FactPrivacy::Channel,
+            )
+            .await
+            .unwrap();
+        assert_eq!(active_count(&memory).await, 2);
+    }
+
+    #[tokio::test]
+    async fn numeric_conflicts_retire_only_what_a_closer_or_newer_source_replaced() {
+        let (memory, _file) = open().await;
+        // Owner-stated beats inferred.
+        let owner = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                ..Row::new("project", "api_port", "port 8080", tilted(0, 1.0))
+            },
+        )
+        .await;
+        let inferred = insert(
+            &memory,
+            Row::new("project", "api_port_number", "port 9090", tilted(0, 0.95)),
+        )
+        .await;
+        // Two automated values of one attribute: the one seen later wins.
+        let older = insert(
+            &memory,
+            Row {
+                age_days: 30,
+                ..Row::new("technical", "node_version", "Node 18", tilted(4, 1.0))
+            },
+        )
+        .await;
+        let newer = insert(
+            &memory,
+            Row::new(
+                "technical",
+                "current_node_version",
+                "Node 20",
+                tilted(4, 0.95),
+            ),
+        )
+        .await;
+        // Keys that may name two attributes: kept.
+        let release = insert(
+            &memory,
+            Row::new("project", "release_version", "1.2", tilted(8, 1.0)),
+        )
+        .await;
+        let build = insert(
+            &memory,
+            Row::new("project", "build_version", "3.4", tilted(8, 0.95)),
+        )
+        .await;
+        // Two owner-stated values: only the owner can say.
+        let stated_a = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                ..Row::new("project", "deadline_day", "day 12", tilted(12, 1.0))
+            },
+        )
+        .await;
+        let stated_b = insert(
+            &memory,
+            Row {
+                source: "agent",
+                ..Row::new("project", "deadline", "day 14", tilted(12, 0.95))
+            },
+        )
+        .await;
+        // Another scope never conflicts.
+        let group = insert(
+            &memory,
+            Row {
+                privacy: "channel",
+                channel: Some("slack:synthetic-team"),
+                ..Row::new("project", "api_port_value", "port 7070", tilted(0, 0.97))
+            },
+        )
+        .await;
+
+        assert_eq!(memory.resolve_numeric_fact_conflicts().await.unwrap(), 2);
+        assert_eq!(
+            status(&memory, inferred).await,
+            (Some("replaced".into()), Some(owner))
+        );
+        assert_eq!(
+            status(&memory, older).await,
+            (Some("replaced".into()), Some(newer))
+        );
+        for id in [owner, newer, release, build, stated_a, stated_b, group] {
+            assert_eq!(status(&memory, id).await, (None, None), "#{id}");
+        }
+        assert_eq!(tombstones(&memory, "replaced").await, 2);
+        // Idempotent.
+        assert_eq!(memory.resolve_numeric_fact_conflicts().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn fold_and_unfold_round_trip() {
+        let (memory, _file) = open().await;
+        let kept = insert(
+            &memory,
+            Row {
+                recall: 1,
+                ..Row::new(
+                    "preference",
+                    "editor",
+                    "Helix with relative line numbers",
+                    tilted(0, 1.0),
+                )
+            },
+        )
+        .await;
+        let folded = insert(
+            &memory,
+            Row {
+                recall: 7,
+                ..Row::new(
+                    "preference",
+                    "editor_setup",
+                    "Uses Helix, relative numbers on",
+                    tilted(0, 0.9),
+                )
+            },
+        )
+        .await;
+        memory.project_fact_memory(folded).await.unwrap();
+        let claim_open = |memory: &SqliteMemory| {
+            let pool = memory.pool().clone();
+            async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT valid_to FROM memory_claims WHERE source_fact_id = ?",
+                )
+                .bind(folded)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .is_none()
+            }
+        };
+        assert!(claim_open(&memory).await);
+
+        assert!(memory.fold_fact_into(folded, kept).await.unwrap());
+        assert_eq!(
+            status(&memory, folded).await,
+            (Some("folded".into()), Some(kept))
+        );
+        assert_eq!(
+            memory
+                .get_fact_by_id(kept)
+                .await
+                .unwrap()
+                .unwrap()
+                .recall_count,
+            7
+        );
+        assert!(memory.get_fact_by_id(folded).await.unwrap().is_none());
+        assert!(!memory.fact_exists(folded).await.unwrap());
+        assert_eq!(tombstones(&memory, "folded").await, 1);
+        assert!(!claim_open(&memory).await);
+        // Folding twice does nothing.
+        assert!(!memory.fold_fact_into(folded, kept).await.unwrap());
+
+        let restored = memory.unfold_fact(folded).await.unwrap().unwrap();
+        assert_eq!(restored.value, "Uses Helix, relative numbers on");
+        assert_eq!(status(&memory, folded).await, (None, None));
+        assert_eq!(tombstones(&memory, "folded").await, 0);
+        assert!(claim_open(&memory).await);
+        assert!(memory.fact_exists(folded).await.unwrap());
+        // Unfolding an active fact does nothing.
+        assert!(memory.unfold_fact(folded).await.unwrap().is_none());
+
+        // A fact that took the key since blocks the unfold.
+        assert!(memory.fold_fact_into(folded, kept).await.unwrap());
+        insert(
+            &memory,
+            Row::new("preference", "editor_setup", "Zed", tilted(20, 1.0)),
+        )
+        .await;
+        assert!(memory.unfold_fact(folded).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn fold_refuses_owner_words_farther_sources_and_narrower_scopes() {
+        let (memory, _file) = open().await;
+        let v = tilted(0, 1.0);
+        let inferred = insert(&memory, Row::new("preference", "a", "x one", v.clone())).await;
+        let owner = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                ..Row::new("preference", "b", "x two", v.clone())
+            },
+        )
+        .await;
+        let quoted = insert(
+            &memory,
+            Row {
+                source: OWNER_QUOTED_SOURCE,
+                ..Row::new("preference", "c", "x three", v.clone())
+            },
+        )
+        .await;
+        let global = insert(
+            &memory,
+            Row {
+                privacy: "global",
+                ..Row::new("preference", "d", "x four", v.clone())
+            },
+        )
+        .await;
+        let identity = insert(&memory, Row::new("user", "e", "x five", v.clone())).await;
+        // Owner-stated is never folded away.
+        assert!(!memory.fold_fact_into(owner, inferred).await.unwrap());
+        // A quote is not folded into an inference.
+        assert!(!memory.fold_fact_into(quoted, inferred).await.unwrap());
+        // A global fact folded into a private one would hide it.
+        assert!(!memory.fold_fact_into(global, inferred).await.unwrap());
+        // An identity fact is not unpinned.
+        assert!(!memory.fold_fact_into(identity, inferred).await.unwrap());
+        assert!(!memory.fold_fact_into(inferred, inferred).await.unwrap());
+        assert!(!memory.fold_fact_into(inferred, 999_999).await.unwrap());
+        // A private inference folds into a global, owner-stated fact.
+        assert!(memory.fold_fact_into(inferred, owner).await.unwrap());
+        assert!(memory.fold_fact_into(quoted, owner).await.unwrap());
+        assert!(!memory.fold_fact_into(global, owner).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn refine_rewrites_automated_facts_only() {
+        let (memory, _file) = open().await;
+        let inferred = insert(
+            &memory,
+            Row::new("preference", "tone", "casual", tilted(0, 1.0)),
+        )
+        .await;
+        let owner = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                ..Row::new("preference", "greeting", "hi", tilted(2, 1.0))
+            },
+        )
+        .await;
+        let blob = |id: i64| {
+            let pool = memory.pool().clone();
+            async move {
+                sqlx::query_scalar::<_, Option<Vec<u8>>>("SELECT embedding FROM facts WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let before = blob(inferred).await;
+        let refined = memory
+            .refine_automated_fact_value(inferred, "  casual and brief  ")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refined.value, "casual and brief");
+        assert_eq!(refined.source, "consolidation");
+        let after = blob(inferred).await;
+        assert!(after.is_some() && after != before);
+        let expected = HashEmbedder::new(EMBEDDING_DIM).embed_one(&build_fact_embedding_text(
+            "preference",
+            "tone",
+            "casual and brief",
+        ));
+        assert_eq!(after, Some(encode_embedding(&expected)));
+
+        assert!(
+            memory
+                .refine_automated_fact_value(owner, "hello")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            memory.get_fact_by_id(owner).await.unwrap().unwrap().value,
+            "hi"
+        );
+        assert!(
+            memory
+                .refine_automated_fact_value(inferred, "   ")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_distinct_verdict_hides_the_pair_until_either_fact_changes() {
+        let (memory, _file) = open().await;
+        let value = "dark theme in every editor";
+        let a = insert(
+            &memory,
+            Row::new("preference", "theme", value, tilted(0, 1.0)),
+        )
+        .await;
+        let b = insert(
+            &memory,
+            Row {
+                privacy: "global",
+                ..Row::new("technical", "editor_theme", value, tilted(0, 0.97))
+            },
+        )
+        .await;
+        let paired = |overlaps: &std::collections::HashMap<i64, i64>| {
+            overlaps.get(&a) == Some(&b) || overlaps.get(&b) == Some(&a)
+        };
+        assert!(paired(&memory.detect_fact_overlaps().await.unwrap()));
+        assert_eq!(memory.has_valid_overlap_review(a, b).await.unwrap(), None);
+
+        memory
+            .record_overlap_review(b, a, OverlapReviewVerdict::Conflict, "test")
+            .await
+            .unwrap();
+        // A conflict is still shown.
+        assert!(paired(&memory.detect_fact_overlaps().await.unwrap()));
+        memory
+            .record_overlap_review(b, a, OverlapReviewVerdict::Distinct, "test")
+            .await
+            .unwrap();
+        assert_eq!(
+            memory.has_valid_overlap_review(a, b).await.unwrap(),
+            Some(OverlapReviewVerdict::Distinct)
+        );
+        assert!(!paired(&memory.detect_fact_overlaps().await.unwrap()));
+
+        // An edit voids the verdict and the pair is flagged again.
+        sqlx::query("UPDATE facts SET value = value || '!' WHERE id = ?")
+            .bind(b)
+            .execute(memory.pool())
+            .await
+            .unwrap();
+        assert_eq!(memory.has_valid_overlap_review(a, b).await.unwrap(), None);
+        assert!(paired(&memory.detect_fact_overlaps().await.unwrap()));
+        assert!(
+            memory
+                .record_overlap_review(a, 999_999, OverlapReviewVerdict::Distinct, "test")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn unused_automated_facts_are_archived_and_nothing_else() {
+        let (memory, _file) = open().await;
+        let v = || tilted(0, 1.0);
+        let idle = insert(
+            &memory,
+            Row {
+                age_days: 90,
+                ..Row::new("preference", "idle", "idle value", v())
+            },
+        )
+        .await;
+        let progressive = insert(
+            &memory,
+            Row {
+                age_days: 90,
+                source: "progressive",
+                ..Row::new("technical", "idle_tool", "idle tool", v())
+            },
+        )
+        .await;
+        let mut kept = Vec::new();
+        for row in [
+            Row {
+                age_days: 90,
+                recall: 1,
+                ..Row::new("preference", "recalled", "r", v())
+            },
+            Row {
+                age_days: 90,
+                source: "user_stated",
+                ..Row::new("preference", "stated", "s", v())
+            },
+            Row {
+                age_days: 90,
+                source: OWNER_QUOTED_SOURCE,
+                ..Row::new("preference", "quoted", "q", v())
+            },
+            Row {
+                age_days: 90,
+                ..Row::new("user", "hometown", "h", v())
+            },
+            Row {
+                age_days: 10,
+                ..Row::new("preference", "recent", "n", v())
+            },
+        ] {
+            kept.push(insert(&memory, row).await);
+        }
+        let recalled_once = insert(
+            &memory,
+            Row {
+                age_days: 90,
+                ..Row::new("preference", "recalled_once", "o", v())
+            },
+        )
+        .await;
+        sqlx::query("UPDATE facts SET last_recalled_at = ? WHERE id = ?")
+            .bind(Utc::now().to_rfc3339())
+            .bind(recalled_once)
+            .execute(memory.pool())
+            .await
+            .unwrap();
+        kept.push(recalled_once);
+
+        let now = Utc::now();
+        assert_eq!(
+            memory.archive_unused_automated_facts(now, 0).await.unwrap(),
+            0
+        );
+        assert_eq!(
+            memory
+                .archive_unused_automated_facts(now, 60)
+                .await
+                .unwrap(),
+            2
+        );
+        let archived: Vec<i64> = memory
+            .get_archived_facts(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        assert!(archived.contains(&idle) && archived.contains(&progressive));
+        for id in &kept {
+            assert!(!archived.contains(id), "#{id} archived");
+        }
+        // Reversible.
+        assert!(memory.restore_fact(idle).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn decay_memory_runs_the_hygiene_steps() {
+        let (memory, _file) = open().await;
+        insert(
+            &memory,
+            Row {
+                age_days: 90,
+                ..Row::new("preference", "idle", "idle value", tilted(0, 1.0))
+            },
+        )
+        .await;
+        let old = insert(
+            &memory,
+            Row::new("technical", "node_version", "Node 18", tilted(4, 1.0)),
+        )
+        .await;
+        insert(
+            &memory,
+            Row::new(
+                "technical",
+                "current_node_version",
+                "Node 20",
+                tilted(4, 0.95),
+            ),
+        )
+        .await;
+        crate::stores::decay_memory(&memory, &DecayPolicy::default())
+            .await
+            .unwrap();
+        assert_eq!(memory.get_archived_facts(10).await.unwrap().len(), 1);
+        assert_eq!(status(&memory, old).await.0.as_deref(), Some("replaced"));
+    }
+
+    #[tokio::test]
+    async fn job_watermarks_round_trip() {
+        let (memory, _file) = open().await;
+        assert_eq!(memory.job_last_run_at("memory_decay").await.unwrap(), None);
+        let first = Utc::now() - chrono::Duration::hours(30);
+        memory
+            .record_job_run_at("memory_decay", first)
+            .await
+            .unwrap();
+        let read = memory
+            .job_last_run_at("memory_decay")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.timestamp(), first.timestamp());
+        let second = Utc::now();
+        memory
+            .record_job_run_at("memory_decay", second)
+            .await
+            .unwrap();
+        let read = memory
+            .job_last_run_at("memory_decay")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.timestamp(), second.timestamp());
+        assert_eq!(memory.job_last_run_at("other_job").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn fact_lookup_by_id_sees_archived_but_not_retired_facts() {
+        let (memory, _file) = open().await;
+        let id = insert(&memory, Row::new("project", "p", "v", tilted(0, 1.0))).await;
+        assert!(memory.fact_exists(id).await.unwrap());
+        assert!(memory.archive_fact(id).await.unwrap());
+        assert!(memory.fact_exists(id).await.unwrap());
+        assert_eq!(memory.get_fact_by_id(id).await.unwrap().unwrap().value, "v");
+        memory.delete_fact(id).await.unwrap();
+        assert!(!memory.fact_exists(id).await.unwrap());
+        assert!(!memory.fact_exists(424_242).await.unwrap());
+        assert!(!memory.fact_exists(-424_242).await.unwrap());
+    }
+
+    #[test]
+    fn select_diverse_skips_paraphrases_within_a_category() {
+        let ranked = vec![
+            ("a", "preference".to_string(), Some(tilted(0, 1.0))),
+            (
+                "a-paraphrase",
+                "preference".to_string(),
+                Some(tilted(0, 0.95)),
+            ),
+            (
+                "same-vector-other-category",
+                "project".to_string(),
+                Some(tilted(0, 1.0)),
+            ),
+            ("no-vector", "preference".to_string(), None),
+            ("b", "preference".to_string(), Some(tilted(0, 0.6))),
+        ];
+        assert_eq!(
+            select_diverse(ranked.clone(), 10),
+            vec!["a", "same-vector-other-category", "no-vector", "b"]
+        );
+        assert_eq!(
+            select_diverse(ranked, 2),
+            vec!["a", "same-vector-other-category"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_paraphrase_does_not_crowd_a_distinct_fact_out_of_recall() {
+        let (memory, _file) = open().await;
+        let query = "what tone should replies use";
+        let q = HashEmbedder::new(EMBEDDING_DIM).embed_one(query);
+        // Two unit vectors orthogonal to q and to each other.
+        let orthogonal = |seed: usize, against: &[&[f32]]| {
+            let mut v = vec![0.0f32; EMBEDDING_DIM];
+            v[seed] = 1.0;
+            for other in against {
+                let dot: f32 = v.iter().zip(other.iter()).map(|(x, y)| x * y).sum();
+                v.iter_mut()
+                    .zip(other.iter())
+                    .for_each(|(x, y)| *x -= dot * y);
+            }
+            let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            v.iter_mut().for_each(|x| *x /= norm);
+            v
+        };
+        let u = orthogonal(3, &[&q]);
+        let w = orthogonal(7, &[&q, &u]);
+        let mix = |a: f32, x: &[f32], b: f32, y: &[f32]| -> Vec<f32> {
+            x.iter().zip(y).map(|(x, y)| a * x + b * y).collect()
+        };
+        let top = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                ..Row::new("preference", "voice", "warm and direct", q.clone())
+            },
+        )
+        .await;
+        let paraphrase = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                ..Row::new(
+                    "preference",
+                    "voice_style",
+                    "direct, warm voice",
+                    mix(0.95, &q, 0.3122, &u),
+                )
+            },
+        )
+        .await;
+        let distinct = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                ..Row::new(
+                    "preference",
+                    "length",
+                    "under five sentences",
+                    mix(0.6, &q, 0.8, &w),
+                )
+            },
+        )
+        .await;
+        let ids: Vec<i64> = memory
+            .get_relevant_facts(query, 2)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        assert!(ids.contains(&top) && ids.contains(&distinct), "{ids:?}");
+        assert!(!ids.contains(&paraphrase));
+        // With room for all three, the paraphrase is still left out: it
+        // adds nothing beside the fact it restates.
+        let ids: Vec<i64> = memory
+            .get_relevant_facts_for_channel(query, 5, None, ChannelVisibility::Private, true)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+    }
 }

@@ -39,8 +39,11 @@ pub(crate) use claims::memory_visible;
 pub use claims::{MemoryClaimRecord, project_message_span};
 pub use export::ExportFile;
 pub use fact_folds::{
-    FoldCandidate, FoldRule, ONE_VALUE_MIN_SIMILARITY, ONE_WORD_VALUE_MIN_SIMILARITY, PlannedFold,
-    facts_hold_one_value, plan_folds,
+    ConflictCandidate, ConflictVerdict, FoldCandidate, FoldRule, FoldScope,
+    NUMERIC_CONFLICT_MIN_SIMILARITY, NumericConflict, ONE_VALUE_MIN_SIMILARITY,
+    ONE_WORD_VALUE_MIN_SIMILARITY, PlannedFold, detect_overlaps, detect_overlaps_excluding,
+    facts_hold_one_value, fold_scope_key, is_owner_app_channel, numeric_conflict_retirements,
+    overlap_pair, parse_fact_timestamp, plan_folds, plan_numeric_conflicts, value_numbers,
 };
 pub(crate) use facts::{FACT_RESTATEMENT_MIN_SIMILARITY, facts_make_the_same_claim};
 pub use facts::{

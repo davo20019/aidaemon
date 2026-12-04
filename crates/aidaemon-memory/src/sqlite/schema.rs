@@ -382,6 +382,36 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await;
 
+    // Verdicts on pairs of facts the overlap detector flagged, stored with
+    // `fact_a_id < fact_b_id`. Each side's content hash is taken when the
+    // verdict is given; an edit to either fact changes its hash, and the
+    // verdict stops applying, so the pair is looked at again.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS memory_overlap_reviews (
+            fact_a_id INTEGER NOT NULL,
+            fact_b_id INTEGER NOT NULL,
+            hash_a TEXT NOT NULL,
+            hash_b TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            reviewer TEXT NOT NULL,
+            PRIMARY KEY (fact_a_id, fact_b_id)
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    // When each background memory job last ran, so a restart does not
+    // re-run a daily pass (decay subtracts per pass).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS memory_job_watermarks (
+            job_name TEXT PRIMARY KEY,
+            last_run_at TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+
     // Migration: deduplicate people entries and add unique index on LOWER(name).
     // Keeps the row with the lowest id for each name, merging interaction counts.
     let _ = sqlx::query(

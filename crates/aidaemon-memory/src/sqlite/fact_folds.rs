@@ -79,6 +79,60 @@ pub fn facts_hold_one_value(
     true
 }
 
+/// Who can see a fact, as far as merging copies of it goes. Two facts in one
+/// class are visible to exactly the same audiences, so one can stand in for
+/// the other without hiding or widening anything.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FoldScope {
+    /// Only the owner, in their own private or internal turns: a `private`
+    /// fact (never shown anywhere else, `memory_visible`), or a `channel`
+    /// fact from an app conversation (`app:` channel), which is the owner's
+    /// own and has no other audience.
+    OwnerPrivate,
+    /// A `global` fact; its channel never changes who sees it.
+    Global,
+    /// A `channel` fact from a platform channel or group: visible to that
+    /// channel's members, so it stays per channel.
+    Channel(Option<String>),
+}
+
+/// The channel id prefix of the owner's app conversations (machine format:
+/// the session id the app writes, `app:<conversation>`).
+const APP_CHANNEL_PREFIX: &str = "app:";
+
+/// Whether a stored channel id is one of the owner's app conversations.
+pub fn is_owner_app_channel(channel_id: Option<&str>) -> bool {
+    channel_id.is_some_and(|channel| channel.starts_with(APP_CHANNEL_PREFIX))
+}
+
+/// The visibility class of a fact stored with `privacy` and `channel_id`.
+/// Every merge of facts (fold, write-time restatement, numeric conflict)
+/// compares this, never the raw columns: an owner DM's `private` fact and
+/// the same fact from an app conversation are one audience, while a group
+/// channel never merges with either.
+pub fn fold_scope_key(privacy: &str, channel_id: Option<&str>) -> FoldScope {
+    let privacy = privacy.trim();
+    if privacy.eq_ignore_ascii_case("private")
+        || privacy.eq_ignore_ascii_case("channel") && is_owner_app_channel(channel_id)
+    {
+        FoldScope::OwnerPrivate
+    } else if privacy.eq_ignore_ascii_case("global") {
+        FoldScope::Global
+    } else {
+        FoldScope::Channel(channel_id.map(str::to_string))
+    }
+}
+
+impl FoldScope {
+    /// Whether a fact in `self` can keep the knowledge of a fact in `folded`
+    /// without hiding it from anyone who could see it: the same class, or a
+    /// folded fact only the owner could see (the owner's private turns see
+    /// every scope). Never the reverse, so folding never narrows a fact.
+    pub fn can_keep(&self, folded: &FoldScope) -> bool {
+        self == folded || *folded == FoldScope::OwnerPrivate
+    }
+}
+
 /// An active fact as the fold planner sees it.
 #[derive(Debug, Clone)]
 pub struct FoldCandidate {
@@ -119,9 +173,10 @@ pub struct PlannedFold {
 /// Star clustering in authority order: closest source (owner-stated, then
 /// quoted, then inferred), then pinned, then most recalled, then oldest (its key is the one in use). Each fact folds into
 /// the first kept fact it matches; no chaining, so a cluster never drifts
-/// from its representative. Facts fold only within one scope (privacy and
-/// channel): folding a channel fact into a private one hides it, the
-/// reverse widens it. Vectors of different lengths (another embedding model)
+/// from its representative. Facts fold only within one [`fold_scope_key`]
+/// class: folding a group channel's fact into a private one hides it, the
+/// reverse widens it, while a private fact and an app conversation's fact
+/// have one audience. Vectors of different lengths (another embedding model)
 /// never compare.
 pub fn plan_folds(candidates: &mut [FoldCandidate]) -> Vec<PlannedFold> {
     candidates.sort_by(|a, b| {
@@ -142,8 +197,9 @@ pub fn plan_folds(candidates: &mut [FoldCandidate]) -> Vec<PlannedFold> {
         let candidate = &candidates[index];
         let category = candidate.category.trim().to_ascii_lowercase();
         let value = crate::text::normalize_fact_value(&candidate.value);
+        let scope = fold_scope_key(&candidate.privacy, candidate.channel_id.as_deref());
         let same_scope = |other: &FoldCandidate| {
-            other.privacy == candidate.privacy && other.channel_id == candidate.channel_id
+            fold_scope_key(&other.privacy, other.channel_id.as_deref()) == scope
         };
         let restated = kept_by_category
             .get(&category)
@@ -214,6 +270,22 @@ pub const OVERLAP_REVIEW_MIN_SIMILARITY: f32 = 0.78;
 /// Returns `lower_priority_id -> representative_id` (authority order: highest
 /// `source_rank`, then pinned, then most recalled, then oldest id).
 pub fn detect_overlaps(candidates: &mut [FoldCandidate]) -> std::collections::HashMap<i64, i64> {
+    detect_overlaps_excluding(candidates, &std::collections::HashSet::new())
+}
+
+/// The canonical form of an unordered fact pair: `(smaller id, larger id)`.
+pub fn overlap_pair(a: i64, b: i64) -> (i64, i64) {
+    (a.min(b), a.max(b))
+}
+
+/// [`detect_overlaps`], never pairing two facts in `distinct` (pairs in
+/// [`overlap_pair`] form a reviewer judged distinct). A fact whose only
+/// match was such a pair is checked against the next representative, so a
+/// verdict on one pair never hides a different duplicate.
+pub fn detect_overlaps_excluding(
+    candidates: &mut [FoldCandidate],
+    distinct: &std::collections::HashSet<(i64, i64)>,
+) -> std::collections::HashMap<i64, i64> {
     use std::collections::{HashMap, HashSet};
 
     candidates.sort_by(|a, b| {
@@ -285,6 +357,10 @@ pub fn detect_overlaps(candidates: &mut [FoldCandidate]) -> std::collections::Ha
     let mut reps_by_val: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut reps_by_cat: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut overlaps = HashMap::new();
+    let allowed = |index: usize, rep: usize| {
+        distinct.is_empty()
+            || !distinct.contains(&overlap_pair(candidates[index].id, candidates[rep].id))
+    };
 
     for index in 0..n {
         // The earliest representative any rule matches, as the original
@@ -304,8 +380,9 @@ pub fn detect_overlaps(candidates: &mut [FoldCandidate]) -> std::collections::Ha
         if let Some(cand_facet) = &naming[index]
             && let Some(&rep) = naming_reps.iter().find(|&&rep| {
                 let rep_facet = naming[rep].as_deref().unwrap_or_default();
-                cand_facet == rep_facet
-                    || (is_positive_naming(cand_facet) && is_positive_naming(rep_facet))
+                (cand_facet == rep_facet
+                    || (is_positive_naming(cand_facet) && is_positive_naming(rep_facet)))
+                    && allowed(index, rep)
             })
         {
             offer(rep, &mut best);
@@ -314,9 +391,10 @@ pub fn detect_overlaps(candidates: &mut [FoldCandidate]) -> std::collections::Ha
         // 2. Same canonical key across different categories (e.g.
         // `user/preferred_name` beside `preference/preferred_name`).
         if !keys[index].is_empty()
-            && let Some(&rep) = reps_by_key
-                .get(keys[index].as_str())
-                .and_then(|list| list.iter().find(|&&rep| cats[rep] != cats[index]))
+            && let Some(&rep) = reps_by_key.get(keys[index].as_str()).and_then(|list| {
+                list.iter()
+                    .find(|&&rep| cats[rep] != cats[index] && allowed(index, rep))
+            })
         {
             offer(rep, &mut best);
         }
@@ -327,9 +405,10 @@ pub fn detect_overlaps(candidates: &mut [FoldCandidate]) -> std::collections::Ha
             && !is_bare_scalar(&vals[index])
             && let Some(&rep) = reps_by_val.get(vals[index].as_str()).and_then(|list| {
                 list.iter().find(|&&rep| {
-                    candidates[index].vector.is_empty()
+                    (candidates[index].vector.is_empty()
                         || candidates[rep].vector.is_empty()
-                        || similarity(index, rep) >= ONE_VALUE_MIN_SIMILARITY
+                        || similarity(index, rep) >= ONE_VALUE_MIN_SIMILARITY)
+                        && allowed(index, rep)
                 })
             })
         {
@@ -350,6 +429,7 @@ pub fn detect_overlaps(candidates: &mut [FoldCandidate]) -> std::collections::Ha
                     break;
                 }
                 if candidates[rep].vector.is_empty()
+                    || !allowed(index, rep)
                     || words[index].is_disjoint(&words[rep])
                     || similarity(index, rep) < OVERLAP_REVIEW_MIN_SIMILARITY
                 {
@@ -390,6 +470,184 @@ pub fn detect_overlaps(candidates: &mut [FoldCandidate]) -> std::collections::Ha
         }
     }
     overlaps
+}
+
+/// Whole-fact similarity at which two facts whose numbers differ are taken
+/// as one attribute holding two values (`db_probe --fact-conflict-audit`
+/// measured it on a live store).
+pub const NUMERIC_CONFLICT_MIN_SIMILARITY: f32 = 0.90;
+
+/// An active fact as the numeric-conflict planner sees it.
+#[derive(Debug, Clone)]
+pub struct ConflictCandidate {
+    pub id: i64,
+    pub category: String,
+    pub key: String,
+    pub value: String,
+    /// [`super::facts::fact_source_rank`].
+    pub source_rank: u8,
+    /// When the knowledge was first seen (`first_seen_at`, else
+    /// `updated_at`): the later of two automated values is the current one.
+    pub seen: Option<chrono::DateTime<chrono::Utc>>,
+    pub privacy: String,
+    pub channel_id: Option<String>,
+    pub vector: Vec<f32>,
+}
+
+/// A stored fact timestamp (`first_seen_at`, `updated_at`) as
+/// [`ConflictCandidate::seen`] reads it: RFC 3339, or SQLite's
+/// `datetime('now')` form.
+pub fn parse_fact_timestamp(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    crate::types::parse_ts(raw)
+}
+
+/// The tokens of a value that carry a digit (`0.9.10`, `8080`, `2026`),
+/// lowercased: the part of a value an embedding barely sees.
+pub fn value_numbers(value: &str) -> std::collections::BTreeSet<String> {
+    value
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|token| token.chars().any(|c| c.is_ascii_digit()))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// What to do with one conflicting pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictVerdict {
+    /// `kept` holds the current value; `retired` is replaced by it.
+    Resolved { kept: i64, retired: i64 },
+    /// Both were stated by the owner: only the owner can say which holds.
+    BothOwnerStated,
+    /// The keys may name two attributes (`version` / `previous_version`):
+    /// both kept, listed for review.
+    DistinctAttributes,
+}
+
+/// Two active facts that look like one attribute with two values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumericConflict {
+    pub a: i64,
+    pub b: i64,
+    pub similarity: f32,
+    pub verdict: ConflictVerdict,
+}
+
+/// Every pair of `candidates` that may be one attribute with two values:
+/// one [`fold_scope_key`] class, not `behavior` (left to
+/// `--retire-inferred-behavior`), different numbers, and whole-fact
+/// similarity of at least [`NUMERIC_CONFLICT_MIN_SIMILARITY`].
+///
+/// The verdict never lets a farther source retire a closer one: an
+/// owner-stated fact beats an automated one; two automated facts are
+/// resolved only when their keys name the same attribute, the closer source
+/// winning, then the one seen later (then the later row). Two owner-stated
+/// facts, or keys that may name two attributes, are left for review.
+/// Sorted by similarity, highest first.
+pub fn plan_numeric_conflicts(candidates: &[ConflictCandidate]) -> Vec<NumericConflict> {
+    use std::collections::HashMap;
+    let mut by_scope: HashMap<FoldScope, Vec<usize>> = HashMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        if candidate.category.trim().eq_ignore_ascii_case("behavior") || candidate.vector.is_empty()
+        {
+            continue;
+        }
+        by_scope
+            .entry(fold_scope_key(
+                &candidate.privacy,
+                candidate.channel_id.as_deref(),
+            ))
+            .or_default()
+            .push(index);
+    }
+    let numbers: Vec<_> = candidates.iter().map(|c| value_numbers(&c.value)).collect();
+    let mut conflicts = Vec::new();
+    for members in by_scope.values() {
+        for (position, &i) in members.iter().enumerate() {
+            for &j in &members[position + 1..] {
+                // Neither value has a number, or both have the same ones.
+                if numbers[i] == numbers[j] {
+                    continue;
+                }
+                let (a, b) = (&candidates[i], &candidates[j]);
+                if a.vector.len() != b.vector.len() {
+                    continue;
+                }
+                let similarity = crate::cosine(&a.vector, &b.vector);
+                if similarity < NUMERIC_CONFLICT_MIN_SIMILARITY {
+                    continue;
+                }
+                conflicts.push(NumericConflict {
+                    a: a.id.min(b.id),
+                    b: a.id.max(b.id),
+                    similarity,
+                    verdict: numeric_conflict_verdict(a, b),
+                });
+            }
+        }
+    }
+    conflicts.sort_by(|x, y| {
+        y.similarity
+            .total_cmp(&x.similarity)
+            .then(x.a.cmp(&y.a))
+            .then(x.b.cmp(&y.b))
+    });
+    conflicts
+}
+
+fn numeric_conflict_verdict(a: &ConflictCandidate, b: &ConflictCandidate) -> ConflictVerdict {
+    let resolved =
+        |kept: &ConflictCandidate, retired: &ConflictCandidate| ConflictVerdict::Resolved {
+            kept: kept.id,
+            retired: retired.id,
+        };
+    match (a.source_rank >= 2, b.source_rank >= 2) {
+        (true, true) => ConflictVerdict::BothOwnerStated,
+        (true, false) => resolved(a, b),
+        (false, true) => resolved(b, a),
+        (false, false) => {
+            if !super::facts::keys_name_same_attribute(&a.key, &b.key) {
+                return ConflictVerdict::DistinctAttributes;
+            }
+            let a_wins = a
+                .source_rank
+                .cmp(&b.source_rank)
+                .then(a.seen.cmp(&b.seen))
+                .then(a.id.cmp(&b.id))
+                .is_gt();
+            if a_wins {
+                resolved(a, b)
+            } else {
+                resolved(b, a)
+            }
+        }
+    }
+}
+
+/// The retirements the resolved conflicts call for, as `(retired, kept)`:
+/// most similar pair first, each fact retired at most once, and no fact
+/// both kept and retired in one pass, so nothing is retired into a row that
+/// is itself going away (a chain resolves over later passes).
+pub fn numeric_conflict_retirements(conflicts: &[NumericConflict]) -> Vec<(i64, i64)> {
+    let mut retired = std::collections::HashSet::new();
+    let mut keepers = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for conflict in conflicts {
+        let ConflictVerdict::Resolved {
+            kept,
+            retired: loser,
+        } = conflict.verdict
+        else {
+            continue;
+        };
+        // A chain (`a` into `b`, `b` into `c`) waits for the next pass.
+        if retired.contains(&kept) || retired.contains(&loser) || keepers.contains(&loser) {
+            continue;
+        }
+        retired.insert(loser);
+        keepers.insert(kept);
+        out.push((loser, kept));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -571,5 +829,233 @@ mod tests {
         let overlaps = detect_overlaps(&mut candidates);
         assert_eq!(overlaps.get(&42), Some(&-2_000_000_001));
         assert!(!overlaps.contains_key(&43));
+    }
+
+    #[test]
+    fn fold_scope_groups_owner_only_facts() {
+        assert_eq!(fold_scope_key("private", None), FoldScope::OwnerPrivate);
+        assert_eq!(
+            fold_scope_key("Private", Some("telegram:synthetic-user-1")),
+            FoldScope::OwnerPrivate
+        );
+        assert_eq!(
+            fold_scope_key("channel", Some("app:synthetic-conv-1")),
+            FoldScope::OwnerPrivate
+        );
+        assert_eq!(fold_scope_key("global", Some("app:x")), FoldScope::Global);
+        assert_eq!(fold_scope_key("global", None), FoldScope::Global);
+        assert_eq!(
+            fold_scope_key("channel", Some("slack:synthetic-team")),
+            FoldScope::Channel(Some("slack:synthetic-team".into()))
+        );
+        // The prefix is a machine format: compared exactly.
+        assert_eq!(
+            fold_scope_key("channel", Some("APP:x")),
+            FoldScope::Channel(Some("APP:x".into()))
+        );
+        assert_eq!(fold_scope_key("channel", None), FoldScope::Channel(None));
+        // Folding never hides knowledge from an audience that saw it.
+        let group = FoldScope::Channel(Some("slack:synthetic-team".into()));
+        assert!(FoldScope::Global.can_keep(&FoldScope::OwnerPrivate));
+        assert!(group.can_keep(&FoldScope::OwnerPrivate));
+        assert!(!FoldScope::OwnerPrivate.can_keep(&FoldScope::Global));
+        assert!(!FoldScope::OwnerPrivate.can_keep(&group));
+        assert!(!FoldScope::Global.can_keep(&group));
+    }
+
+    fn scoped(id: i64, key: &str, privacy: &str, channel: Option<&str>) -> FoldCandidate {
+        FoldCandidate {
+            privacy: privacy.into(),
+            channel_id: channel.map(str::to_string),
+            ..candidate(id, "technical", key, "~/projects")
+        }
+    }
+
+    #[test]
+    fn owner_only_scopes_fold_together_and_never_with_shared_ones() {
+        let mut candidates = vec![
+            scoped(1, "sites_dir", "channel", Some("app:synthetic-conv-1")),
+            scoped(
+                2,
+                "sites_directory",
+                "channel",
+                Some("app:synthetic-conv-2"),
+            ),
+            scoped(3, "projects_dir", "private", None),
+        ];
+        let folds = plan_folds(&mut candidates);
+        assert_eq!(folds.len(), 2);
+        assert!(folds.iter().all(|fold| fold.kept == 1));
+
+        let mut candidates = vec![
+            scoped(1, "sites_dir", "private", None),
+            scoped(2, "sites_directory", "global", None),
+            scoped(3, "projects_dir", "channel", Some("slack:synthetic-team")),
+            scoped(4, "project_root", "channel", Some("discord:ch:synthetic-1")),
+        ];
+        assert!(plan_folds(&mut candidates).is_empty());
+    }
+
+    fn conflict(
+        id: i64,
+        key: &str,
+        value: &str,
+        source_rank: u8,
+        seen_days_ago: i64,
+        vector: Vec<f32>,
+    ) -> ConflictCandidate {
+        ConflictCandidate {
+            id,
+            category: "project".into(),
+            key: key.into(),
+            value: value.into(),
+            source_rank,
+            seen: Some(chrono::Utc::now() - chrono::Duration::days(seen_days_ago)),
+            privacy: "private".into(),
+            channel_id: None,
+            vector,
+        }
+    }
+
+    #[test]
+    fn numeric_conflict_verdicts_follow_source_then_recency() {
+        let near = vec![0.95, 0.312];
+        let base = vec![1.0, 0.0];
+        let pair = |a: ConflictCandidate, b: ConflictCandidate| {
+            let conflicts = plan_numeric_conflicts(&[a, b]);
+            assert_eq!(conflicts.len(), 1);
+            conflicts[0].verdict
+        };
+        // Owner beats inferred, however old.
+        assert_eq!(
+            pair(
+                conflict(1, "api_port", "8080", 2, 90, base.clone()),
+                conflict(2, "service_port", "9090", 0, 0, near.clone()),
+            ),
+            ConflictVerdict::Resolved {
+                kept: 1,
+                retired: 2
+            }
+        );
+        // Same attribute: newer wins between equals, a quote beats an inference.
+        assert_eq!(
+            pair(
+                conflict(1, "node_version", "18", 0, 30, base.clone()),
+                conflict(2, "current_node_version", "20", 0, 1, near.clone()),
+            ),
+            ConflictVerdict::Resolved {
+                kept: 2,
+                retired: 1
+            }
+        );
+        assert_eq!(
+            pair(
+                conflict(1, "node_version", "18", 1, 30, base.clone()),
+                conflict(2, "current_node_version", "20", 0, 1, near.clone()),
+            ),
+            ConflictVerdict::Resolved {
+                kept: 1,
+                retired: 2
+            }
+        );
+        assert_eq!(
+            pair(
+                conflict(1, "release_version", "1.2", 0, 30, base.clone()),
+                conflict(2, "build_version", "3.4", 0, 1, near.clone()),
+            ),
+            ConflictVerdict::DistinctAttributes
+        );
+        assert_eq!(
+            pair(
+                conflict(1, "deadline", "day 12", 2, 30, base.clone()),
+                conflict(2, "deadline", "day 14", 2, 1, near.clone()),
+            ),
+            ConflictVerdict::BothOwnerStated
+        );
+        // Same numbers, low similarity, behavior, or another scope: no pair.
+        let none = |a: ConflictCandidate, b: ConflictCandidate| {
+            assert!(plan_numeric_conflicts(&[a, b]).is_empty());
+        };
+        none(
+            conflict(1, "port", "8080", 0, 1, base.clone()),
+            conflict(2, "port_number", "port 8080", 0, 2, near.clone()),
+        );
+        none(
+            conflict(1, "port", "8080", 0, 1, base.clone()),
+            conflict(2, "port_number", "9090", 0, 2, vec![0.8, 0.6]),
+        );
+        none(
+            ConflictCandidate {
+                category: "behavior".into(),
+                ..conflict(1, "port", "8080", 0, 1, base.clone())
+            },
+            conflict(2, "port_number", "9090", 0, 2, near.clone()),
+        );
+        none(
+            ConflictCandidate {
+                privacy: "global".into(),
+                ..conflict(1, "port", "8080", 0, 1, base.clone())
+            },
+            conflict(2, "port_number", "9090", 0, 2, near.clone()),
+        );
+    }
+
+    #[test]
+    fn numeric_retirements_never_chain_in_one_pass() {
+        let resolved = |kept: i64, retired: i64, similarity: f32| NumericConflict {
+            a: kept.min(retired),
+            b: kept.max(retired),
+            similarity,
+            verdict: ConflictVerdict::Resolved { kept, retired },
+        };
+        let conflicts = vec![
+            resolved(2, 1, 0.99),
+            // 2 was kept above: not retired in the same pass.
+            resolved(3, 2, 0.98),
+            // 1 is already retired.
+            resolved(4, 1, 0.97),
+            NumericConflict {
+                a: 5,
+                b: 6,
+                similarity: 0.96,
+                verdict: ConflictVerdict::BothOwnerStated,
+            },
+            resolved(7, 8, 0.95),
+        ];
+        assert_eq!(
+            numeric_conflict_retirements(&conflicts),
+            vec![(1, 2), (8, 7)]
+        );
+    }
+
+    #[test]
+    fn a_distinct_pair_falls_through_to_the_next_representative() {
+        let value = "dark theme in every editor";
+        let mut candidates = vec![
+            FoldCandidate {
+                recall_count: 9,
+                ..candidate(1, "preference", "theme", value)
+            },
+            FoldCandidate {
+                recall_count: 5,
+                ..candidate(2, "technical", "editor_theme", value)
+            },
+            candidate(3, "project", "ide_theme", value),
+        ];
+        let all = detect_overlaps(&mut candidates.clone());
+        assert_eq!(all.get(&3), Some(&1));
+        assert_eq!(all.get(&2), Some(&1));
+        // 1 and 3 judged distinct: 3 has no other representative.
+        let distinct = [overlap_pair(3, 1)].into_iter().collect();
+        let reviewed = detect_overlaps_excluding(&mut candidates.clone(), &distinct);
+        assert_eq!(reviewed.get(&3), None);
+        assert_eq!(reviewed.get(&2), Some(&1));
+        // 2 judged distinct from 1 too: 2 represents, and 3 pairs with it.
+        let distinct = [overlap_pair(3, 1), overlap_pair(1, 2)]
+            .into_iter()
+            .collect();
+        let reviewed = detect_overlaps_excluding(&mut candidates, &distinct);
+        assert_eq!(reviewed.get(&2), None);
+        assert_eq!(reviewed.get(&3), Some(&2));
     }
 }

@@ -45,6 +45,25 @@ impl ProfileClass {
 }
 
 const CORE_PROFILE_MAX_ENTITIES: usize = 20;
+
+/// Least salience of a personal group holding a canonical fact (negative
+/// id). Canonical facts have no row to count recalls against, so their
+/// recall stays 0 and, once the recency boost runs out, a heavily recalled
+/// flat copy would always outrank the owner's own canonical identity.
+const CANONICAL_PERSONAL_MIN_SALIENCE: f32 = 5.0;
+
+/// Salience of a flat-fact group: its most recalled fact, plus up to 3.0 for
+/// a recent update, and never below [`CANONICAL_PERSONAL_MIN_SALIENCE`] for a
+/// personal group backed by the canonical store.
+fn group_salience(max_recall: i32, days_old: f32, class: ProfileClass, has_canonical: bool) -> f32 {
+    let recency_boost = (30.0 - days_old).max(0.0) * 0.1;
+    let salience = max_recall as f32 + recency_boost;
+    if has_canonical && class == ProfileClass::Personal {
+        salience.max(CANONICAL_PERSONAL_MIN_SALIENCE)
+    } else {
+        salience
+    }
+}
 /// Rendered size cap (~600 tokens). Prefix-resident, so every byte is paid on
 /// every cold prefill.
 const CORE_PROFILE_MAX_CHARS: usize = 2400;
@@ -207,6 +226,7 @@ where
         let mut generic_lines = Vec::new();
 
         let is_rel = matches!(role, Some(FamilyRole::Partner | FamilyRole::Child));
+        let has_canonical = facts.iter().any(|fact| fact.id < 0);
 
         for fact in facts {
             max_recall = max_recall.max(fact.recall_count);
@@ -227,8 +247,7 @@ where
         }
 
         let days_old = (now - newest_update).num_days() as f32;
-        let recency_boost = (30.0 - days_old).max(0.0) * 0.1;
-        let salience = max_recall as f32 + recency_boost;
+        let salience = group_salience(max_recall, days_old, class, has_canonical);
 
         let mut lines = Vec::new();
         if is_rel {
@@ -502,6 +521,90 @@ mod tests {
         assert_eq!(a, a2, "identical content must hash identically");
         assert_ne!(a, b, "changed content must change the hash");
         assert_eq!(a.len(), 8, "short 8-hex digest");
+    }
+
+    #[test]
+    fn canonical_personal_groups_keep_a_salience_floor() {
+        // An old canonical identity fact (recall never counted) beside an
+        // old flat copy recalled a few times.
+        let canonical = group_salience(0, 90.0, ProfileClass::Personal, true);
+        let flat = group_salience(3, 90.0, ProfileClass::Personal, false);
+        assert_eq!(canonical, CANONICAL_PERSONAL_MIN_SALIENCE);
+        assert!(canonical > flat);
+        // Recall above the floor still counts, recency still adds.
+        assert_eq!(group_salience(8, 90.0, ProfileClass::Personal, true), 8.0);
+        assert!((group_salience(0, 0.0, ProfileClass::Personal, false) - 3.0).abs() < 1e-6);
+        // Only personal groups: the floor is not a way to pin preferences.
+        assert_eq!(group_salience(0, 90.0, ProfileClass::Preference, true), 0.0);
+    }
+
+    struct ProfileStore {
+        canonical: Vec<Fact>,
+        flat: Vec<Fact>,
+    }
+
+    #[async_trait::async_trait]
+    impl FactStore for ProfileStore {
+        async fn get_canonical_memory_facts(&self) -> anyhow::Result<Vec<Fact>> {
+            Ok(self.canonical.clone())
+        }
+
+        async fn upsert_fact_with_provenance(
+            &self,
+            _category: &str,
+            _key: &str,
+            _value: &str,
+            _source: &str,
+            _channel_id: Option<&str>,
+            _privacy: crate::records::FactPrivacy,
+            _first_seen_at: Option<chrono::DateTime<Utc>>,
+            _source_excerpt: Option<&str>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn get_facts(&self, _category: Option<&str>) -> anyhow::Result<Vec<Fact>> {
+            Ok(self.flat.clone())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PeopleStore for ProfileStore {}
+
+    fn fact(id: i64, category: &str, key: &str, value: &str, recall: i32) -> Fact {
+        let old = Utc::now() - chrono::Duration::days(90);
+        Fact {
+            id,
+            category: category.into(),
+            key: key.into(),
+            value: value.into(),
+            source: "user_stated".into(),
+            created_at: old,
+            updated_at: old,
+            superseded_at: None,
+            recall_count: recall,
+            last_recalled_at: None,
+            channel_id: None,
+            privacy: crate::records::FactPrivacy::Private,
+            first_seen_at: None,
+            source_excerpt: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_canonical_identity_fact_is_not_crowded_out_by_recalled_flat_facts() {
+        // Twenty old flat personal facts, each recalled a few times, fill
+        // the profile's twenty slots unless the canonical fact holds its own.
+        let flat = (0..CORE_PROFILE_MAX_ENTITIES as i64)
+            .map(|i| fact(i + 1, "user", &format!("detail_{i:02}"), "x", 3))
+            .collect();
+        let store = ProfileStore {
+            canonical: vec![fact(-5, "user", "hometown", "Springfield", 0)],
+            flat,
+        };
+        let (profile, pinned, _) = build_core_profile(&store, None, false).await.unwrap();
+        assert!(profile.contains("hometown: Springfield"), "{profile}");
+        assert!(pinned.unwrap().contains(&"flat_group_hometown".to_string()));
     }
 
     #[test]

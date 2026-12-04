@@ -70,6 +70,33 @@ pub trait HistorySearchStore: Send + Sync {
     ) -> anyhow::Result<TaskBookends>;
 }
 
+/// A reviewer's verdict on two facts the overlap detector paired. Stored
+/// with both facts' content hashes: an edit to either one voids it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverlapReviewVerdict {
+    /// Two different pieces of knowledge: never flag the pair again.
+    Distinct,
+    /// One attribute with two values that only the owner can settle.
+    Conflict,
+}
+
+impl OverlapReviewVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Distinct => "distinct",
+            Self::Conflict => "conflict",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "distinct" => Some(Self::Distinct),
+            "conflict" => Some(Self::Conflict),
+            _ => None,
+        }
+    }
+}
+
 /// Layer-2 facts storage and retrieval (including privacy + channel provenance).
 #[async_trait]
 pub trait FactStore: Send + Sync {
@@ -107,6 +134,102 @@ pub trait FactStore: Send + Sync {
     /// many rows were folded. Soft: superseded rows remain as history.
     async fn fold_restated_facts(&self) -> anyhow::Result<usize> {
         Ok(0)
+    }
+
+    /// Retire automated facts that hold an older or farther-sourced value of
+    /// the attribute another active fact holds (numbers differ, whole facts
+    /// nearly identical, one visibility class): see
+    /// [`crate::sqlite::plan_numeric_conflicts`]. Owner-stated facts are
+    /// never retired by an automated one, and two owner-stated values are
+    /// left for the owner. Returns how many rows were retired.
+    async fn resolve_numeric_fact_conflicts(&self) -> anyhow::Result<usize> {
+        Ok(0)
+    }
+
+    /// Reversibly archive background-extracted facts nobody has used: never
+    /// recalled, not updated for `min_idle_days`, outside the identity
+    /// categories. Owner-stated and quoted facts are never touched.
+    /// `min_idle_days <= 0` archives nothing. Returns how many were archived.
+    async fn archive_unused_automated_facts(
+        &self,
+        _now: chrono::DateTime<chrono::Utc>,
+        _min_idle_days: i64,
+    ) -> anyhow::Result<u64> {
+        Ok(0)
+    }
+
+    /// Fold one active automated fact into another active fact that keeps
+    /// its knowledge (a reviewed duplicate). Refuses an owner-stated
+    /// `folded_id`, a `kept_id` from a farther source, and a fold that would
+    /// hide the knowledge from an audience that could see it. Returns
+    /// whether the fold happened; [`FactStore::unfold_fact`] reverses it.
+    async fn fold_fact_into(&self, _folded_id: i64, _kept_id: i64) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    /// Bring a folded fact back as active, when no active fact holds its key.
+    async fn unfold_fact(&self, _folded_id: i64) -> anyhow::Result<Option<Fact>> {
+        Ok(None)
+    }
+
+    /// Replace an automated fact's value (a merged wording of duplicates).
+    /// Refuses owner-stated facts: their words are the owner's.
+    async fn refine_automated_fact_value(
+        &self,
+        _fact_id: i64,
+        _new_value: &str,
+    ) -> anyhow::Result<Option<Fact>> {
+        Ok(None)
+    }
+
+    /// Record a verdict on two overlapping facts, bound to their current
+    /// contents.
+    async fn record_overlap_review(
+        &self,
+        _fact_a_id: i64,
+        _fact_b_id: i64,
+        _verdict: OverlapReviewVerdict,
+        _reviewer: &str,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// The verdict on this pair, if one was given and neither fact has
+    /// changed since.
+    async fn has_valid_overlap_review(
+        &self,
+        _fact_a_id: i64,
+        _fact_b_id: i64,
+    ) -> anyhow::Result<Option<OverlapReviewVerdict>> {
+        Ok(None)
+    }
+
+    /// Whether a fact with this id exists and is not retired (it may be
+    /// archived).
+    async fn fact_exists(&self, fact_id: i64) -> anyhow::Result<bool> {
+        Ok(self.get_fact_by_id(fact_id).await?.is_some())
+    }
+
+    /// The fact with this id, if it is not retired (it may be archived).
+    async fn get_fact_by_id(&self, _fact_id: i64) -> anyhow::Result<Option<Fact>> {
+        Ok(None)
+    }
+
+    /// When the named background memory job last ran.
+    async fn job_last_run_at(
+        &self,
+        _job_name: &str,
+    ) -> anyhow::Result<Option<chrono::DateTime<chrono::Utc>>> {
+        Ok(None)
+    }
+
+    /// Record that the named background memory job ran at `at`.
+    async fn record_job_run_at(
+        &self,
+        _job_name: &str,
+        _at: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
 
     /// Upsert a fact with channel provenance and privacy level.
@@ -502,7 +625,9 @@ pub trait MemoryGraphStore: Send + Sync {
 /// lose `1 / fact_decay_divisor` of their recall count per pass (at least
 /// one); episodes not recalled for `episode_idle_days` lose one; behavior
 /// patterns not seen for `pattern_idle_days` lose `pattern_step`
-/// confidence (down to 0.1).
+/// confidence (down to 0.1). Background-extracted facts never recalled
+/// and untouched for `unused_automated_fact_days` are archived (0 keeps
+/// them).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DecayPolicy {
     pub fact_idle_days: i64,
@@ -510,6 +635,7 @@ pub struct DecayPolicy {
     pub episode_idle_days: i64,
     pub pattern_idle_days: i64,
     pub pattern_step: f32,
+    pub unused_automated_fact_days: i64,
 }
 
 impl Default for DecayPolicy {
@@ -520,6 +646,7 @@ impl Default for DecayPolicy {
             episode_idle_days: 30,
             pattern_idle_days: 30,
             pattern_step: 0.05,
+            unused_automated_fact_days: 60,
         }
     }
 }
@@ -534,9 +661,11 @@ pub trait MemoryDecay: Send + Sync {
     ) -> anyhow::Result<()>;
 }
 
-/// One maintenance pass: archive expired facts, merge restated facts, then
+/// One maintenance pass: archive expired facts, merge restated facts,
+/// retire superseded numeric values, archive unused automated facts, then
 /// let unrecalled memory fade, so decay sees one active row per piece of
-/// knowledge.
+/// knowledge. Runs every step each call; a caller that must not repeat a
+/// daily pass (a restart) checks [`FactStore::job_last_run_at`] first.
 pub async fn decay_memory<S>(store: &S, policy: &DecayPolicy) -> anyhow::Result<()>
 where
     S: FactStore + MemoryDecay + ?Sized,
@@ -547,6 +676,16 @@ where
     }
     if let Err(error) = store.fold_restated_facts().await {
         tracing::warn!(%error, "Failed to fold restated facts");
+    }
+    if let Err(error) = store.resolve_numeric_fact_conflicts().await {
+        tracing::warn!(%error, "Failed to resolve numeric fact conflicts");
+    }
+    if policy.unused_automated_fact_days > 0
+        && let Err(error) = store
+            .archive_unused_automated_facts(now, policy.unused_automated_fact_days)
+            .await
+    {
+        tracing::warn!(%error, "Failed to archive unused automated facts");
     }
     store.decay(policy, now).await
 }
