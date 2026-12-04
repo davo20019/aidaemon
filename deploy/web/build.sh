@@ -2,7 +2,7 @@
 # Build the web app for app.aidaemon.ai into deploy/web/dist: the app's web
 # package (nsh), its iroh module and service worker, and the header rules.
 # Needs what clients/app's web build needs (nsh, wasm-bindgen-cli, Homebrew
-# LLVM). Then deploy: cd deploy/web && npx wrangler deploy
+# LLVM; binaryen's wasm-opt where installed). Then deploy: cd deploy/web && npx wrangler deploy
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 app="$here/../../clients/app"
@@ -10,6 +10,7 @@ llvm="$(brew --prefix llvm 2>/dev/null || echo /usr)"
 export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-$llvm/bin/clang}"
 export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$llvm/bin/llvm-ar}"
 (cd "$app" && nsh package --target web)
+"$app/web-opt.sh"
 # A page loaded before this release (an open tab, or the service worker's
 # copy) still asks for the files its build named: the content-named files of
 # the last two builds stay served beside this one's (they never change, so
