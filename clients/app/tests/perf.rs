@@ -162,6 +162,24 @@ fn perf_report() -> Result<(), String> {
 
     let (runs_wall, runs_cpu) = stream(&mut app, "app:perf-1", "t1", 20_000, "Stream done.", true)?;
 
+    // A tool's output as it runs (a coding agent's, a test run's): 400
+    // chunks at 100 a second.
+    feed([frame(
+        r#"{"type":"event","at_ms":30000,"session_id":"app:perf-1","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"tool_started","name":"terminal","summary":"cargo test"}}}"#,
+    )]);
+    let (c0, t) = (cpu(), Instant::now());
+    for i in 0..400u64 {
+        feed([frame(&format!(
+            r#"{{"type":"event","at_ms":{},"session_id":"app:perf-1","event":{{"type":"turn_status","turn_id":"t1","status":{{"kind":"tool_progress","name":"terminal","chunk":"test case_{i} ... ok\\n"}}}}}}"#,
+            30_001 + i
+        ))]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Read by the feed's next polls (the live row shows a tool's status
+    // in its own words).
+    std::thread::sleep(Duration::from_millis(150));
+    let (tool_wall, tool_cpu) = (t.elapsed(), cpu() - c0);
+
     println!("PERF startup_ms={:.1}", ms(startup));
     println!("PERF sidebar_{SESSIONS}_ms={:.1}", ms(sidebar));
     println!("PERF open_{HIST}_msgs_ms={:.1}", ms(open_long));
@@ -177,6 +195,7 @@ fn perf_report() -> Result<(), String> {
         runs_wall,
         runs_cpu,
     );
+    report("tool_output_400_chunks", tool_wall, tool_cpu);
     Ok(())
 }
 

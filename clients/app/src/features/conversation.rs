@@ -134,7 +134,7 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
     let runs = store.runs_for(session);
     let tail = place_runs(&mut rows, &runs);
     let mut rows = without_launch_lines(rows);
-    let live = store.live(session).is_some();
+    let live = store.is_live(session);
     let tail = tail.into_iter().map(|key| Row::Runs { key, headed: !live });
     if live {
         rows.push(Row::Live);
@@ -3126,19 +3126,19 @@ fn live(store: Store, session: String) -> View {
     });
     // The tools so far: a count at the row's end that opens to each, in
     // place (what the reply keeps once done).
+    // One read of them, equal while they stay the same: the open list is
+    // drawn again only when a tool starts or ends.
     let so_far = {
         let session = session.clone();
-        move || {
+        let tools = computed(move || {
             store
                 .live(&session)
                 .map(|l| (l.tools, 0, l.calls))
                 .unwrap_or_default()
-        }
+        });
+        move || tools.get()
     };
-    let count = {
-        let so_far = so_far.clone();
-        computed(move || so_far().0.len())
-    };
+    let count = computed(move || so_far().0.len());
     let open = signal(untracked(|| store.activity_mode()) == ActivityMode::Expanded);
     view()
         .gap_2()
@@ -3175,7 +3175,7 @@ fn live(store: Store, session: String) -> View {
                     },
                 )),
         )
-        .child(ui::unfold(open, move || tool_list(so_far.clone())))
+        .child(ui::unfold(open, move || tool_list(so_far)))
 }
 
 fn composer(store: Store, session: Option<String>) -> View {

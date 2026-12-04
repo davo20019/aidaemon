@@ -81,9 +81,11 @@ fn find_program(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Whether this desktop has a voice to read with.
+/// Whether this desktop has a voice to read with: looked up once (each
+/// reply's footer asks, and on Windows and Linux it searches the `PATH`).
 pub fn available() -> bool {
-    voice().is_some()
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| voice().is_some())
 }
 
 /// Text being read aloud by the desktop's voice. Dropping it stops it.
@@ -112,8 +114,14 @@ impl Reading {
         }
         let mut child = command.spawn().ok()?;
         if let Some(mut input) = child.stdin.take() {
-            // Closed when dropped: the program reads to its end.
-            let _ = input.write_all(text.as_bytes());
+            // Written off the engine thread: a pipe holds a few KB, and
+            // PowerShell reads only once its speech library has loaded, so
+            // a long reply would hold up the app until then. Closed when
+            // dropped: the program reads to its end.
+            let text = text.to_owned();
+            std::thread::spawn(move || {
+                let _ = input.write_all(text.as_bytes());
+            });
         }
         let child = Arc::new(Mutex::new(Some(child)));
         let watched = child.clone();
@@ -160,12 +168,15 @@ impl Reading {
             },
             Err(_) => false,
         };
-        if ended_now && let Some((program, args)) = &self.cancel {
-            let _ = Command::new(program)
-                .args(args)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        if ended_now && let Some((program, args)) = self.cancel.clone() {
+            // Off the engine thread: it waits on the speech daemon.
+            std::thread::spawn(move || {
+                let _ = Command::new(program)
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            });
         }
     }
 }

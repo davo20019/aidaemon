@@ -33,6 +33,16 @@ pub fn woke() {
     native::woke();
 }
 
+/// Whether the app is in front (the owner looking at it): a link that
+/// drops then tries again within seconds, not after its full backoff. The
+/// browser's link watches the page itself.
+pub fn seen(seen: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    native::seen(seen);
+    #[cfg(target_arch = "wasm32")]
+    let _ = seen;
+}
+
 /// Start the link for this platform.
 pub fn start(store: Store) {
     #[cfg(not(target_arch = "wasm32"))]

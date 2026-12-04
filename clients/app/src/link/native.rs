@@ -29,6 +29,17 @@ pub async fn transport() -> Option<aidaemon_client_core::machine::Transport> {
 /// The current link's waker ([`woke`]).
 static WAKER: std::sync::Mutex<Option<link::Waker>> = std::sync::Mutex::new(None);
 
+/// Whether the app is in front, for the link started next too.
+static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tell the link whether the owner is looking at the app.
+pub fn seen(seen: bool) {
+    SEEN.store(seen, std::sync::atomic::Ordering::Relaxed);
+    if let Some(waker) = WAKER.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        waker.set_seen(seen);
+    }
+}
+
 /// Tell the current link the device woke.
 pub fn woke() {
     if let Some(waker) = WAKER.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
@@ -106,6 +117,7 @@ pub fn start(store: Store) {
                 log::error!("could not start the link");
                 return;
             };
+            waker.set_seen(SEEN.load(Ordering::Relaxed));
             *WAKER.lock().unwrap_or_else(|p| p.into_inner()) = Some(waker);
             store.attach(Box::new(move |id, command| {
                 let _ = commands.send((id, command));

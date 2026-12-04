@@ -453,6 +453,10 @@ pub struct MemoriesState {
 pub enum Touched {
     /// Only the streamed text of the turn running in this conversation.
     Streamed(String),
+    /// Only the status and activity of the turn running in this
+    /// conversation (a tool's output so far): not its text, nor anything
+    /// else.
+    Turn(String),
     /// Anything else (or nothing).
     Any,
 }
@@ -730,21 +734,30 @@ impl Client {
     /// (asked before it is applied): a streamed word only grows its turn's
     /// text, and a screen that shows anything else need not look again.
     pub fn touches(&self, update: &Update) -> Touched {
-        if let Update::Frame(ServerFrame::Event {
-            seq: None,
-            event: Event::TurnDelta { turn_id, .. },
-            ..
+        let Update::Frame(ServerFrame::Event {
+            seq: None, event, ..
         }) = update
-            && let Some(session) = self.state.sessions.iter().find_map(|(id, view)| {
+        else {
+            return Touched::Any;
+        };
+        let running = |turn_id: &str| {
+            self.state.sessions.iter().find_map(|(id, view)| {
                 view.live
                     .as_ref()
-                    .is_some_and(|live| &live.turn_id == turn_id)
+                    .is_some_and(|live| live.turn_id == turn_id)
                     .then(|| id.clone())
             })
-        {
-            return Touched::Streamed(session);
+        };
+        match event {
+            Event::TurnDelta { turn_id, .. } => {
+                running(turn_id).map_or(Touched::Any, Touched::Streamed)
+            }
+            Event::TurnStatus {
+                turn_id,
+                status: TurnStatus::ToolProgress { .. },
+            } => running(turn_id).map_or(Touched::Any, Touched::Turn),
+            _ => Touched::Any,
         }
-        Touched::Any
     }
 
     /// What the link reported.
@@ -6209,8 +6222,53 @@ mod tests {
         for json in [
             r#"{"type":"event","at_ms":3,"session_id":"app:a","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"thinking"}}}"#,
             r#"{"type":"event","at_ms":4,"session_id":"app:a","event":{"type":"turn_delta","turn_id":"t9","text":"Hello"}}"#,
+            r#"{"type":"event","seq":9,"at_ms":4,"session_id":"app:a","event":{"type":"turn_delta","turn_id":"t1","text":"Hello"}}"#,
         ] {
             assert_eq!(client.touches(&frame(json)), Touched::Any);
+        }
+    }
+
+    #[test]
+    fn a_tools_output_touches_only_its_turns_status_and_activity() {
+        for selected in [Some("app:a"), Some("app:b"), None] {
+            let here = cx(selected);
+            let mut client = Client::new();
+            for json in [
+                r#"{"type":"event","seq":2,"at_ms":2,"session_id":"app:a","event":{"type":"turn_started","turn_id":"t1","session_id":"app:a","origin":"app"}}"#,
+                r#"{"type":"event","at_ms":3,"session_id":"app:a","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"tool_started","name":"terminal","summary":"cargo test"}}}"#,
+                r#"{"type":"event","at_ms":4,"session_id":"app:a","event":{"type":"turn_delta","turn_id":"t1","text":"Running"}}"#,
+            ] {
+                client.update(frame(json), &here);
+            }
+            let output = frame(
+                r#"{"type":"event","at_ms":5,"session_id":"app:a","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"tool_progress","name":"terminal","chunk":"test a ... ok\n"}}}"#,
+            );
+            assert_eq!(client.touches(&output), Touched::Turn("app:a".into()));
+            // The client with the turn's status and activity set aside.
+            let rest = |c: &Client| {
+                let mut c = c.clone();
+                c.turns.clear();
+                c.next_activity = 0;
+                if let Some(live) = c
+                    .state
+                    .sessions
+                    .get_mut("app:a")
+                    .and_then(|v| v.live.as_mut())
+                {
+                    live.status = None;
+                }
+                format!("{c:?}")
+            };
+            let before = rest(&client);
+            assert!(client.update(output, &here).is_empty());
+            assert_eq!(rest(&client), before, "selected: {selected:?}");
+            let status = client.state.sessions["app:a"]
+                .live
+                .as_ref()
+                .unwrap()
+                .status
+                .clone();
+            assert_eq!(status.as_deref(), Some("terminal: test a ... ok"));
         }
     }
 

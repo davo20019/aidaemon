@@ -80,11 +80,21 @@ pub fn spawn(
 /// of its measured round trips ([`LinkMachine::wake_answer`],
 /// [`LinkMachine::woke`]).
 #[derive(Clone, Default)]
-pub struct Waker(Arc<tokio::sync::Notify>);
+pub struct Waker(Arc<tokio::sync::Notify>, Arc<std::sync::atomic::AtomicBool>);
 
 impl Waker {
     pub fn wake(&self) {
         self.0.notify_one();
+    }
+
+    /// Whether the owner is looking at the app (it is in front): while
+    /// they are, a retry waits at most [`crate::machine::RETRY_MAX_SEEN`].
+    pub fn set_seen(&self, seen: bool) {
+        self.1.store(seen, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn seen(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -135,6 +145,7 @@ async fn run(
         if link.updates.send(Update::Connecting).is_err() {
             return;
         }
+        link.machine.set_seen(link.waker.seen());
         let disconnect = match link.session().await {
             Ok(Ended::AppGone) => return,
             Ok(Ended::Closed(disconnect)) => disconnect,
@@ -330,6 +341,8 @@ impl Link {
         }
         let woke = self.waker.0.clone();
         loop {
+            // A socket that ends now retries sooner while the app is seen.
+            self.machine.set_seen(self.waker.seen());
             // Asleep until the machine has something to check (a ping, a
             // limit): an idle link does not wake its thread.
             let tick = tokio::time::sleep(self.machine.next_tick(self.now_ms()));

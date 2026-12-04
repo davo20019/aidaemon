@@ -378,6 +378,9 @@ struct ClientCell {
     rev: Signal<u64>,
     /// Bumped by a streamed word.
     streamed: Signal<u64>,
+    /// Bumped by a running turn's status or activity alone (a tool's
+    /// output so far).
+    turn: Signal<u64>,
 }
 
 impl ClientCell {
@@ -386,6 +389,7 @@ impl ClientCell {
             value: signal_with(Client::new(), SignalEquals::Never),
             rev: signal(0),
             streamed: signal(0),
+            turn: signal(0),
         }
     }
 
@@ -401,18 +405,25 @@ impl ClientCell {
         self.with(f)
     }
 
+    /// `f` of the client, following a running turn's status and activity
+    /// too ([`Touched::Turn`]).
+    fn with_turn<R>(&self, f: impl FnOnce(&Client) -> R) -> R {
+        self.turn.with(|_| ());
+        self.with(f)
+    }
+
     fn with_untracked<R>(&self, f: impl FnOnce(&Client) -> R) -> R {
         self.value.with_untracked(f)
     }
 
-    /// Changes the client: `streamed` when the change is only a streamed
-    /// word ([`Client::touches`]), which only streamed readers follow.
-    fn update(&self, streamed: bool, f: impl FnOnce(&mut Client)) {
+    /// Changes the client, as `touched` says it does ([`Client::touches`]):
+    /// only the readers that follow that change run again.
+    fn update(&self, touched: &Touched, f: impl FnOnce(&mut Client)) {
         self.value.update(f);
-        if streamed {
-            self.streamed.update(|r| *r += 1);
-        } else {
-            self.rev.update(|r| *r += 1);
+        match touched {
+            Touched::Streamed(_) => self.streamed.update(|r| *r += 1),
+            Touched::Turn(_) => self.turn.update(|r| *r += 1),
+            Touched::Any => self.rev.update(|r| *r += 1),
         }
     }
 }
@@ -871,18 +882,18 @@ impl Store {
 
     /// [`Self::act`]; `quiet`: the caller decides whether the list changed.
     fn act_quietly<R>(&self, quiet: bool, f: impl FnOnce(&mut Client) -> R) -> R {
-        self.act_as(quiet, false, f)
+        self.act_as(quiet, &Touched::Any, f)
     }
 
-    /// [`Self::act_quietly`]; `streamed`: the change is only a streamed
-    /// word ([`ClientCell::update`]).
-    fn act_as<R>(&self, quiet: bool, streamed: bool, f: impl FnOnce(&mut Client) -> R) -> R {
+    /// [`Self::act_quietly`] of a change `touched` says the extent of
+    /// ([`ClientCell::update`]).
+    fn act_as<R>(&self, quiet: bool, touched: &Touched, f: impl FnOnce(&mut Client) -> R) -> R {
         // The client and the list's revision notify together.
         batch(|| {
             let mut result = None;
             let linked = self.outbox.with(|o| o.is_some());
             let mut outgoing = Vec::new();
-            self.client.update(streamed, |client| {
+            self.client.update(touched, |client| {
                 result = Some(f(client));
                 if linked {
                     outgoing = client.take_outgoing();
@@ -989,10 +1000,12 @@ impl Store {
 
     fn apply(&self, update: Update) {
         let cx = self.context();
-        // A streamed word grows its turn's text and nothing else (the core
-        // says so, tested there): only the reply's text reads it again.
-        if let Touched::Streamed(_) = self.client.with_untracked(|c| c.touches(&update)) {
-            let effects = self.act_as(true, true, |client| client.update(update, &cx));
+        // A streamed word grows its turn's text, a tool's output its status
+        // and activity, and nothing else (the core says so, tested there):
+        // only what shows those reads them again.
+        let touched = self.client.with_untracked(|c| c.touches(&update));
+        if touched != Touched::Any {
+            let effects = self.act_as(true, &touched, |client| client.update(update, &cx));
             for effect in effects {
                 self.effect(effect);
             }
@@ -3114,13 +3127,21 @@ impl Store {
 
     /// The shell's second hand.
     pub fn advance_tick(&self) {
-        if self.client.with_untracked(|c| {
-            !c.state.tasks.is_empty()
-                || c.state.runs.values().any(|run| run.phase.is_running())
-                || c.connection.is_offline()
-        }) {
+        if self.client.with_untracked(Self::ticks) {
             self.tick.update(|t| *t += 1);
         }
+    }
+
+    /// Whether the clock [`Self::advance_tick`] moves has a reader: work
+    /// runs, or the link waits to try again.
+    pub fn needs_tick(&self) -> bool {
+        self.read(Self::ticks)
+    }
+
+    fn ticks(c: &Client) -> bool {
+        !c.state.tasks.is_empty()
+            || c.state.runs.values().any(|run| run.phase.is_running())
+            || c.connection.is_offline()
     }
 
     /// A short note to the owner ("Copied the reply").
@@ -3404,7 +3425,14 @@ impl Store {
     /// streamed word: its status and tools. Its text so far is
     /// [`Self::streamed`].
     pub fn live(&self, id: &str) -> Option<LiveTurn> {
-        self.read(|c| c.state.sessions.get(id).and_then(|v| v.live.clone()))
+        self.client
+            .with_turn(|c| c.state.sessions.get(id).and_then(|v| v.live.clone()))
+    }
+
+    /// Whether a turn runs in conversation `id` now (not following what it
+    /// does, as [`Self::live`] does).
+    pub fn is_live(&self, id: &str) -> bool {
+        self.read(|c| c.state.sessions.get(id).is_some_and(|v| v.live.is_some()))
     }
 
     /// The text conversation `id`'s running turn has streamed so far,
@@ -3448,11 +3476,15 @@ impl Store {
         self.reads.approvals.get()
     }
 
+    /// Conversation `session`'s approvals, read in place: each sidebar row
+    /// asks, and copying every approval for each was O(rows x approvals).
     pub fn approvals_for(&self, session: &str) -> Vec<Approval> {
-        self.approvals()
-            .into_iter()
-            .filter(|a| a.session_id == session)
-            .collect()
+        self.reads.approvals.with(|all| {
+            all.iter()
+                .filter(|a| a.session_id == session)
+                .cloned()
+                .collect()
+        })
     }
 
     pub fn running(&self) -> Vec<TaskSummary> {
@@ -3461,12 +3493,13 @@ impl Store {
 
     /// Conversation `session`'s helper runs, oldest first.
     pub fn runs_for(&self, session: &str) -> Vec<RunSummary> {
-        self.reads
-            .runs
-            .get()
-            .into_iter()
-            .filter(|run| run.session_id == session)
-            .collect()
+        // Read in place, not copied whole for each caller (a sidebar row).
+        self.reads.runs.with(|runs| {
+            runs.iter()
+                .filter(|run| run.session_id == session)
+                .cloned()
+                .collect()
+        })
     }
 
     pub fn notice(&self) -> Option<String> {
@@ -3496,7 +3529,7 @@ impl Store {
     /// The activity of the selected conversation's latest turn.
     pub fn inspected_turn(&self) -> Option<TurnLog> {
         let selected = self.selected.get()?;
-        self.read(|c| c.latest_turn(&selected).cloned())
+        self.client.with_turn(|c| c.latest_turn(&selected).cloned())
     }
 
     // ----- What the owner does --------------------------------------------
