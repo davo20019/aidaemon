@@ -645,7 +645,9 @@ pub fn start(store: Store) {
                 }
             };
             let disconnect = loop {
-                let mut tick = Box::pin(timer(aidaemon_client_core::machine::TICK_EVERY));
+                // Asleep until the machine has something to check (a ping, a
+                // limit): an idle page does not wake for it.
+                let mut tick = Box::pin(timer(machine.next_tick(now())));
                 let event = futures::select! {
                     heard = events.next() => Some(heard),
                     _ = wakes.next() => {
@@ -721,6 +723,8 @@ pub fn start(store: Store) {
                             Some(Heard::Close(why)) => why,
                             _ => "the socket ended".to_owned(),
                         };
+                        // Its retry waits less while the page is looked at.
+                        machine.set_seen(page_visible());
                         break if machine.is_open() {
                             machine.closed(why)
                         } else {

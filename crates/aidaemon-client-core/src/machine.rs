@@ -39,9 +39,9 @@ pub const WAKE_ANSWER: Duration = Duration::from_secs(4);
 /// The shortest it has: a measured round trip of tens of milliseconds still
 /// leaves room for a phone's radio waking up.
 pub const WAKE_ANSWER_MIN: Duration = Duration::from_secs(1);
-/// How often a link calls [`LinkMachine::tick`]: often enough that a
-/// socket asked on waking is dropped close to [`WAKE_ANSWER_MIN`], not a
-/// second past it.
+/// The longest a link waits between calls to [`LinkMachine::tick`]. The
+/// links sleep until [`LinkMachine::next_tick`] instead, which is never
+/// longer: a quiet link wakes for its ping, not four times a second.
 pub const TICK_EVERY: Duration = Duration::from_millis(250);
 /// How many measured round trips a socket asked on waking has to answer.
 const WAKE_ANSWER_TRIPS: u64 = 4;
@@ -328,6 +328,25 @@ impl LinkMachine {
             return Tick::Ping(ClientFrame::Ping);
         }
         Tick::Wait
+    }
+
+    /// How long from `now_ms` until [`LinkMachine::tick`] has something to
+    /// do: the next ping, the silence limit, or the answer due from a
+    /// socket asked on waking, whichever comes first (a millisecond past
+    /// it, as `tick` drops a socket only once a limit is exceeded). With no
+    /// socket open, a ping's interval: nothing is due.
+    pub fn next_tick(&self, now_ms: u64) -> Duration {
+        if !self.open {
+            return PING_EVERY;
+        }
+        let mut due = self
+            .last_ping_ms
+            .saturating_add(millis(PING_EVERY))
+            .min(self.last_heard_ms.saturating_add(millis(SILENT_LIMIT) + 1));
+        if let Some(asked) = self.asked_ms {
+            due = due.min(asked.saturating_add(millis(self.wake_answer()) + 1));
+        }
+        Duration::from_millis(due.saturating_sub(now_ms))
     }
 
     /// The open socket closed (or failed) for `reason`. A connection that
@@ -679,6 +698,40 @@ mod tests {
         assert_eq!(m.wake_answer(), Duration::from_millis(2_800));
         m.measured(5_000);
         assert_eq!(m.wake_answer(), WAKE_ANSWER);
+    }
+
+    #[test]
+    fn the_next_tick_is_when_tick_has_something_to_do() {
+        let mut m = machine();
+        assert_eq!(m.next_tick(0), PING_EVERY, "no socket, nothing due");
+        m.opened(0);
+        m.heard(0);
+        // Quiet: the ping is next.
+        let ping = m.next_tick(1_000);
+        assert_eq!(ping, PING_EVERY - Duration::from_secs(1));
+        assert_eq!(m.tick(1_000 + millis(ping) - 1), Tick::Wait);
+        assert_eq!(m.tick(1_000 + millis(ping)), Tick::Ping(ClientFrame::Ping));
+        // Asked on waking: its answer is due long before the next ping, and
+        // a tick then drops the socket.
+        let woke = millis(PING_EVERY) + millis(WAKE_QUIET);
+        assert_eq!(m.woke(woke), Some(ClientFrame::Ping));
+        let answer = m.next_tick(woke);
+        assert_eq!(answer, m.wake_answer() + Duration::from_millis(1));
+        assert!(matches!(m.tick(woke + millis(answer)), Tick::Dead(_)));
+        // Never past a limit: a silent socket's limit comes before a ping
+        // that is overdue.
+        let mut m = machine();
+        m.opened(0);
+        m.heard(0);
+        assert_eq!(m.tick(millis(PING_EVERY)), Tick::Ping(ClientFrame::Ping));
+        assert_eq!(
+            m.next_tick(millis(PING_EVERY)),
+            PING_EVERY,
+            "the next ping, well inside the silence limit"
+        );
+        let late = millis(SILENT_LIMIT) + 1;
+        assert_eq!(m.next_tick(late), Duration::ZERO);
+        assert!(matches!(m.tick(late), Tick::Dead(_)));
     }
 
     #[test]

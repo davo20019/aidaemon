@@ -824,6 +824,30 @@ pub fn toasts(
                 .collect::<Vec<_>>()
         }))
     };
+    // The notes' clock ticks only while one is up (in, showing or on its
+    // way out): with none, nothing wakes the app (a phone's battery).
+    let ticking = stored(false);
+    let tick = move || {
+        if ticking.replace(true) {
+            return;
+        }
+        spawn(async move {
+            loop {
+                timer(Duration::from_millis(50)).await;
+                let (changed, empty) = manager.with(|m| {
+                    let changed = m.advance(now(), state.is_expanded()).changed;
+                    (changed, m.is_empty())
+                });
+                if changed {
+                    sync();
+                }
+                if empty {
+                    ticking.replace(false);
+                    break;
+                }
+            }
+        });
+    };
     effect(move || {
         if let Some(note) = current() {
             let id = next.replace(next.get() + 1);
@@ -837,11 +861,7 @@ pub fn toasts(
             });
             untracked(&clear);
             sync();
-        }
-    });
-    set_interval(Duration::from_millis(50), move || {
-        if manager.with(|m| m.advance(now(), state.is_expanded()).changed) {
-            sync();
+            untracked(tick);
         }
     });
     // An overlay of its own, there only while a note shows: it goes over

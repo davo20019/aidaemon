@@ -819,20 +819,23 @@ impl Store {
 
     /// [`Self::act`]; `quiet`: the caller decides whether the list changed.
     fn act_quietly<R>(&self, quiet: bool, f: impl FnOnce(&mut Client) -> R) -> R {
-        let mut result = None;
-        let linked = self.outbox.with(|o| o.is_some());
-        let mut outgoing = Vec::new();
-        self.client.update(|client| {
-            result = Some(f(client));
-            if linked {
-                outgoing = client.take_outgoing();
+        // The client and the list's revision notify together.
+        batch(|| {
+            let mut result = None;
+            let linked = self.outbox.with(|o| o.is_some());
+            let mut outgoing = Vec::new();
+            self.client.update(|client| {
+                result = Some(f(client));
+                if linked {
+                    outgoing = client.take_outgoing();
+                }
+            });
+            if !quiet {
+                self.list_rev.update(|r| *r += 1);
             }
-        });
-        if !quiet {
-            self.list_rev.update(|r| *r += 1);
-        }
-        self.flush(outgoing);
-        result.expect("ran")
+            self.flush(outgoing);
+            result.expect("ran")
+        })
     }
 
     fn flush(&self, outgoing: Vec<(String, Command)>) {
@@ -910,7 +913,23 @@ impl Store {
 
     // ----- What the link reports -----------------------------------------
 
+    /// One update from the link. Its writes (the client, the list's
+    /// revision, drafts, effects) notify together, once.
     pub fn update(&self, update: Update) {
+        batch(|| self.apply(update));
+    }
+
+    /// Updates that arrived together (a burst of streamed words read in one
+    /// wake): what they change is drawn once, not once each.
+    pub fn update_all(&self, updates: impl IntoIterator<Item = Update>) {
+        batch(|| {
+            for update in updates {
+                self.apply(update);
+            }
+        });
+    }
+
+    fn apply(&self, update: Update) {
         let cx = self.context();
         // An ephemeral event about one conversation (a streamed word, what
         // the turn is doing) changes the list only if that conversation's

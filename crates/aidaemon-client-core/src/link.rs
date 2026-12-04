@@ -328,10 +328,11 @@ impl Link {
         for frame in frames {
             socket.send(send(frame)?).await.map_err(failed)?;
         }
-        let mut ticks = tokio::time::interval(crate::machine::TICK_EVERY);
-        ticks.tick().await;
         let woke = self.waker.0.clone();
         loop {
+            // Asleep until the machine has something to check (a ping, a
+            // limit): an idle link does not wake its thread.
+            let tick = tokio::time::sleep(self.machine.next_tick(self.now_ms()));
             tokio::select! {
                 _ = woke.notified() => {
                     if let Some(ping) = self.machine.woke(self.now_ms()) {
@@ -367,7 +368,7 @@ impl Link {
                         socket.send(send(&frame)?).await.map_err(failed)?;
                     }
                 }
-                _ = ticks.tick() => {
+                _ = tick => {
                     match self.machine.tick(self.now_ms()) {
                         Tick::Wait => {}
                         Tick::Ping(frame) => socket.send(send(&frame)?).await.map_err(failed)?,

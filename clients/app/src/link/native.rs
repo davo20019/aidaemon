@@ -114,7 +114,13 @@ pub fn start(store: Store) {
                 if LINK_GENERATION.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                store.update(update);
+                // What else arrived by this wake goes with it: a burst of
+                // streamed words is drawn once.
+                let mut burst = vec![update];
+                while let Ok(more) = updates.try_recv() {
+                    burst.push(more);
+                }
+                store.update_all(burst);
             }
         })
     });

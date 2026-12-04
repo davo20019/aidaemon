@@ -29,3 +29,14 @@ wasm-bindgen-futures = "0.4"
 # ring (TLS) draws on getrandom 0.2, whose browser backend is a feature.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+
+# The page downloads this module on every visit to the web app's own site:
+# fat LTO over one unit, no symbol names (1.5 MB of the unstripped module)
+# and no unwinding. "s", not "z": the module runs QUIC and its crypto on
+# every packet.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

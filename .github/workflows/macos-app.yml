@@ -46,7 +46,7 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} --features "browser"
 
       - name: Build the app
-        run: cargo build --release --locked --target ${{ matrix.target }} --manifest-path clients/app/Cargo.toml
+        run: cargo build --profile dist --locked --target ${{ matrix.target }} --manifest-path clients/app/Cargo.toml
 
       - name: Signing
         env:
@@ -63,7 +63,7 @@ jobs:
           version="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -1)-test.${GITHUB_RUN_NUMBER}"
           scripts/package-macos-dmg.sh \
             target/${{ matrix.target }}/release/aidaemon \
-            clients/app/target/${{ matrix.target }}/release/aidaemon-app \
+            clients/app/target/${{ matrix.target }}/dist/aidaemon-app \
             "$version" "AIdaemon-${{ matrix.name }}.dmg"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

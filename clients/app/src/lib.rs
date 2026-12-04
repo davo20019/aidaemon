@@ -110,9 +110,7 @@ pub fn Offline() -> impl IntoElement {
             .lock()
             .map(|mut f| std::mem::take(&mut *f))
             .unwrap_or_default();
-        for update in updates {
-            store.update(update);
-        }
+        store.update_all(updates);
         for kind in [
             "get_changes",
             "get_history",

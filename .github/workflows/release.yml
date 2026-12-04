@@ -241,13 +241,14 @@ jobs:
           mkdir -p out && cp target/${{ matrix.platform.target }}/release/aidaemon out/
 
       # The app (`aidaemon app` / `aidaemon tui` launch it from beside the
-      # daemon). Its own Cargo workspace, so its target dir is clients/app/target.
+      # daemon). Its own Cargo workspace, so its target dir is clients/app/target;
+      # its `dist` profile is fat LTO, as `nsh package` builds the other apps.
       # The apps are the release: a failed build fails it.
       - name: Build app
         if: matrix.part == 'app'
         run: |
-          cargo build --release --locked --target ${{ matrix.platform.target }} --manifest-path clients/app/Cargo.toml
-          mkdir -p out && cp clients/app/target/${{ matrix.platform.target }}/release/aidaemon-app out/
+          cargo build --profile dist --locked --target ${{ matrix.platform.target }} --manifest-path clients/app/Cargo.toml
+          mkdir -p out && cp clients/app/target/${{ matrix.platform.target }}/dist/aidaemon-app out/
 
       - name: Upload binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -368,10 +369,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release --locked --manifest-path clients/app/Cargo.toml
+          cargo build --profile dist --locked --manifest-path clients/app/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item clients\app\target\release\aidaemon-app.exe out\
+          Copy-Item clients\app\target\dist\aidaemon-app.exe out\
 
       - name: Upload binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
