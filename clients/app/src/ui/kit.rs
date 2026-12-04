@@ -799,6 +799,38 @@ impl From<String> for Note {
     }
 }
 
+/// Runs `step` every `every` while `on` holds: a clock that sleeps while
+/// there is nothing for it (a phone's battery). It belongs to the view
+/// that calls this, not to a run of an effect: an effect's next run would
+/// cancel a clock it started and leave it marked as running.
+pub fn tick_while(on: impl Fn() -> bool + 'static, every: Duration, step: impl Fn() + 'static) {
+    let owner = Owner::current();
+    let on = std::rc::Rc::new(on);
+    let step = std::rc::Rc::new(step);
+    let ticking = stored(false);
+    effect({
+        let on = on.clone();
+        move || {
+            if !on() || ticking.replace(true) {
+                return;
+            }
+            let (on, step) = (on.clone(), step.clone());
+            owner.run(|| {
+                spawn(async move {
+                    loop {
+                        timer(every).await;
+                        if !untracked(|| on()) {
+                            break;
+                        }
+                        untracked(|| step());
+                    }
+                    ticking.replace(false);
+                })
+            });
+        }
+    });
+}
+
 /// The app's toasts: short notes that leave by themselves (paused while
 /// hovered or touched; a terminal's status line shows the newest). A card
 /// of the theme's surface, not an inverted slab. On a touch screen they
@@ -826,28 +858,15 @@ pub fn toasts(
     };
     // The notes' clock ticks only while one is up (in, showing or on its
     // way out): with none, nothing wakes the app (a phone's battery).
-    let ticking = stored(false);
-    let tick = move || {
-        if ticking.replace(true) {
-            return;
-        }
-        spawn(async move {
-            loop {
-                timer(Duration::from_millis(50)).await;
-                let (changed, empty) = manager.with(|m| {
-                    let changed = m.advance(now(), state.is_expanded()).changed;
-                    (changed, m.is_empty())
-                });
-                if changed {
-                    sync();
-                }
-                if empty {
-                    ticking.replace(false);
-                    break;
-                }
+    tick_while(
+        move || !shown.get().is_empty(),
+        Duration::from_millis(50),
+        move || {
+            if manager.with(|m| m.advance(now(), state.is_expanded()).changed) {
+                sync();
             }
-        });
-    };
+        },
+    );
     effect(move || {
         if let Some(note) = current() {
             let id = next.replace(next.get() + 1);
@@ -861,7 +880,6 @@ pub fn toasts(
             });
             untracked(&clear);
             sync();
-            untracked(tick);
         }
     });
     // An overlay of its own, there only while a note shows: it goes over

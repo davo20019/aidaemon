@@ -30,19 +30,11 @@ pub fn shell(store: Store) -> View {
     // The clock running work's elapsed times read: a second's tick, only
     // while something runs (or the link waits to try again).
     let busy = computed(move || store.needs_tick());
-    let ticking = stored(false);
-    effect(move || {
-        if !busy.get() || ticking.replace(true) {
-            return;
-        }
-        spawn(async move {
-            while busy.get_untracked() {
-                timer(std::time::Duration::from_secs(1)).await;
-                store.advance_tick();
-            }
-            ticking.replace(false);
-        });
-    });
+    ui::tick_while(
+        move || busy.get(),
+        std::time::Duration::from_secs(1),
+        move || store.advance_tick(),
+    );
     // Back after a while away (a phone that froze the page, a minimized
     // window), everything is read again.
     effect(move || {

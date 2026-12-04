@@ -3577,3 +3577,34 @@ fn an_agents_question_elsewhere_is_said_in_the_app() -> Result<(), String> {
     app.wait_for("text:Needs you in Tidy the synthetic parser")?;
     Ok(())
 }
+
+/// A note leaves by itself: its clock runs while one is up and stops with
+/// the last, and a second note after the first is gone starts it again.
+#[test]
+fn notes_leave_by_themselves_one_after_another() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-21","channel":"app","title":"Sort the synthetic photos","writable":true}]}}"#,
+        ),
+    ]);
+    app.wait_for("Sort the synthetic photos")?;
+    for _ in 0..2 {
+        open_menu(&mut app, "Sort the synthetic photos >> nth=0", "Archive")?;
+        let before = sent("archive_session");
+        app.press("Archive")?;
+        wait_sent_new("archive_session", before)?;
+        app.wait_for("Undo")?;
+        app.wait_for_gone("Undo", std::time::Duration::from_secs(10))?;
+        // Brought back for the next round.
+        feed([frame(
+            r#"{"type":"event","at_ms":3,"session_id":"app:synthetic-21","event":{"type":"session_updated","session":{"id":"app:synthetic-21","channel":"app","title":"Sort the synthetic photos","writable":true,"archived":false}}}"#,
+        )]);
+        settle(&mut app)?;
+        app.wait_for("Sort the synthetic photos")?;
+    }
+    Ok(())
+}
