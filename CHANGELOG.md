@@ -7,9 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.4] - 2026-12-03
+
 ### Added
 
+- **Teams of coding agents.** When a conversation's lead agent hands work to other agents, the exchange shows as one card: how the team stands (working, waiting, needs you, failed, then how it ended, what changed and how long), a lane per agent under the agent that delegated to it with Stop, and the team board's newest posts. The Agents tab shows the same board in full. Members post notes that reach the others on their next call, new members start briefed on who else works and the board so far, and overlapping edits are caught as each file is written. A member can ask the owner a question with typed answers, answered in one press from the card; the owner is notified (a note in the app, else a system notification naming the conversation, never the question). The owner can message one member, which goes on in its team, including after a restart. Client protocol 1.73.
 - **Turn a backup model provider off without removing it.** Settings → Models: each backup provider has **Turn off** / **Turn on**. An off provider keeps its key, models and place in the order, shows "Off", and is never tried (nor lends its key to decisions or image generation) until it is turned back on; it takes effect on a reload. The assistant can do the same (`manage_config` `disable_failover_provider` / `enable_failover_provider`); in `config.toml` it is `enabled = false` on a `[[provider.fallbacks]]` entry. Client protocol 1.72.
+
+
+### Changed
+
+- **Post-quantum key exchange.** Every TLS connection the daemon and the apps open (model providers, websockets, remote access over iroh, including the web app in a browser) offers the hybrid X25519MLKEM768 first, so a session recorded today stays sealed against a future quantum computer. The Telegram terminal's relay and the Kindle bridge add ML-KEM-768 to their own end-to-end handshakes (terminal relay v2, bridge protocol v2); older pages still connect.
+- **The terminal relay has forward secrecy and a key per direction:** each session's keys come from a fresh daemon key, so a later leak of the daemon's long-term key does not open recorded sessions, and the Mini App link says the daemon speaks v2 so the relay cannot talk the page down.
+- **Coding agents survive a daemon restart:** each run is tagged before it starts, so a restarted daemon finds and ends the processes a crash left behind, then resumes a cut-off agent once when that is safe; a planned restart lets running agents save their sessions first.
+- **App:** one set of components by role for every screen (buttons, links, destructive actions with a confirm, metadata sizes, an agent's state in one colour, the same words for the same thing); a chat's Terminal tab starts its shell only while it is in sight, and conversations' shells are listed and ended under Terminals.
+- **A released member worktree holds what its agents wrote,** not build output: other new files are kept aside on a ref of their own and never merged.
+- **Releases and CI take about half the time.**
+
+### Fixed
+
+- **Terminals:** a lagging output stream, a host reconnect or a resize no longer garbles or stalls a terminal (one reset-and-reattach path, ordered resizes, scrollback kept across full-screen programs); one stalled shell no longer blocks the others; the terminal host starts once even when two daemons race.
+- **Windows:** processes the daemon started end with it, even when it is killed or crashes.
+- **A Kindle's terminals keep their owner across daemon restarts,** and revoking a Kindle closes its terminals even before it signs back in.
+- **The web app loads after a release** even from a tab or cached copy opened before it.
+- **One panic in the log writer no longer breaks every later log line** (after a full disk).
+- **Security (Telegram terminal):** the Mini App now checks that the daemon key it is handed hashes to the pinned fingerprint; before, the relay could have paired its own key with the real fingerprint. Update the daemon and reopen the terminal.
 
 ## [0.27.3] - 2026-12-02
 

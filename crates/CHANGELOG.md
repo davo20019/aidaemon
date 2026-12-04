@@ -12,10 +12,21 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.27.4] - 2026-12-03
+
 ### Added
 
+- `aidaemon-client-protocol` 1.73: teams of coding agents (`team_updated`, `board_posted`, `get_board`, a run's team), members' typed questions to the owner.
+- `aidaemon-remote`: on wasm32 the iroh endpoint uses ring plus a pure-Rust X25519MLKEM768 key exchange group, offered first.
+- `aidaemon-terminal-bridge`: relay key agreement v2 (`bridge::kx`): fresh daemon key, static DH, ML-KEM-768, a key per direction and a confirmation; v1 still answered.
 - `aidaemon-client-protocol` 1.72: `SettingsChange::TurnFailover` turns a failover provider off or back on, and `ConnectedProvider::off` says one is off.
 - `aidaemon-runtime`: `manage_config` actions `disable_failover_provider` and `enable_failover_provider`.
+
+### Changed
+
+- `aidaemon-bridge-proto` (no stability promise): protocol v2 adds ML-KEM-768 to both handshakes; `frame::Version` replaces `frame::VERSION`, and frame, sealer, opener and handshake functions take a version. `MAX_HANDSHAKE_FRAME` is 2048 (was 1024); `aidaemon-bridge` takes its handshake limit from it, so redeploy the bridge before pages speak v2.
+- rustls is built with `prefer-post-quantum` in every crate that names it.
+- `aidaemon-shells`: typed `ShellOutput` (data, resync, resized).
 
 ## [0.27.3] - 2026-12-02
 
