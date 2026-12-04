@@ -2,6 +2,8 @@
 //! in a terminal, a code editor, charts, a file tree, a searchable field
 //! and a hover preview. Features use these, never the views directly.
 
+use std::{cell::RefCell, rc::Rc};
+
 use nsh_base::{DiffLayout, DiffView, DiffViewApi, diff_view};
 use nsh_core::prelude::*;
 
@@ -192,14 +194,24 @@ pub fn interactive_terminal(
     use nsh_base::terminal;
     // The cursor blinks as a terminal's does, on and off every half second,
     // and stays on while the owner types (a blink paused for a beat after
-    // each key). Steady with reduced motion.
+    // each key). Only while the terminal has the keyboard: elsewhere it
+    // stays lit and nothing wakes the app for it. Steady with reduced
+    // motion.
     let lit = signal(true);
     let typing = signal(false);
+    let focused = signal(false);
+    let host = element_ref();
+    host.on_focus_in(move || focused.set(true));
+    host.on_focus_out(move || {
+        focused.set(false);
+        lit.set(true);
+    });
     if !reduce_motion() {
-        set_interval(
+        super::tick_while(
+            move || focused.get(),
             std::time::Duration::from_millis(CURSOR_BLINK_MS),
             move || {
-                if typing.get_untracked() {
+                if typing.get() {
                     typing.set(false);
                     lit.set(true);
                 } else {
@@ -287,35 +299,85 @@ pub fn interactive_terminal(
             seen.set(h);
         }
     };
-    let lift = move || -> f32 {
-        let full = tall.get().1;
-        let room = seen.get();
-        if room + 0.5 >= full {
-            return 0.0;
+    // The emulator, shared with the lift below: it reads the screen's rows
+    // only, not the whole scrollback the terminal's `text` joins, for each
+    // chunk a program writes while the keyboard is up.
+    let screen = ScreenProbe::default();
+    let lift = {
+        let screen = screen.clone();
+        move || -> f32 {
+            let full = tall.get().1;
+            let room = seen.get();
+            if room + 0.5 >= full {
+                return 0.0;
+            }
+            let _ = wrote.get();
+            let rows = rows.get().max(1);
+            // The last row written, and one under it for the cursor.
+            let used = match screen.used_rows(rows) {
+                Some(used) => used,
+                None => {
+                    let Some(api) = term.api::<nsh_base::TerminalApi>() else {
+                        return 0.0;
+                    };
+                    let text = api.text();
+                    let lines: Vec<&str> = text.split('\n').collect();
+                    used_rows(&lines[lines.len().saturating_sub(rows)..], rows)
+                }
+            };
+            // The rows sit at the bottom of the terminal's box: what is left
+            // of a row's height is above them.
+            let content = full - 8.0;
+            let line = line();
+            let above = (content - rows as f32 * line).max(0.0);
+            (above + used as f32 * line - (room - 8.0)).max(0.0)
         }
-        let _ = wrote.get();
-        let Some(api) = term.api::<nsh_base::TerminalApi>() else {
-            return 0.0;
-        };
-        let rows = rows.get().max(1);
-        let text = api.text();
-        let lines: Vec<&str> = text.split('\n').collect();
-        let screen = &lines[lines.len().saturating_sub(rows)..];
-        // The last row written, and one under it for the cursor.
-        let used = screen
-            .iter()
-            .rposition(|line| !line.is_empty())
-            .map_or(1, |at| at + 2)
-            .min(rows);
-        // The rows sit at the bottom of the terminal's box: what is left
-        // of a row's height is above them.
-        let content = full - 8.0;
-        let line = line();
-        let above = (content - rows as f32 * line).max(0.0);
-        (above + used as f32 * line - (room - 8.0)).max(0.0)
     };
     let held = super::touch();
-    view()
+    let label: SharedString = label.into();
+    let make_terminal = move || {
+        let (on_data, on_resize, lift) = (on_data.clone(), on_resize.clone(), lift.clone());
+        live_typing(terminal(), held)
+            .font_family(super::face::mono)
+            .font_size(move || px(type_scale::SM * scale.get()))
+            .line_height(move || px(line()))
+            .scrollback(10_000)
+            .accessibility_label(label.clone())
+            // A block over the cursor's cell, see-through so its letter
+            // shows (unstyled, the cursor box draws nothing).
+            .cursor_class(move || lit.get().then(|| SharedString::from("bg-foreground/60")))
+            .on_data(on_data)
+            .on_resize(move |event: &nsh_base::TerminalEvent| {
+                if let nsh_base::TerminalEvent::Resize(_, r) = event {
+                    rows.set(*r as usize);
+                }
+                on_resize(event)
+            })
+            .component_ref(&term)
+            // Its width set, not only its font: the emulator counts its
+            // cells when its box changes, so a new scale is a new box.
+            .w(move || {
+                let s = scale.get();
+                let width = room.get();
+                if (s - 1.0).abs() < f32::EPSILON {
+                    px(width)
+                } else {
+                    let cols = shell.get().map_or(0.0, |(c, _)| f32::from(c));
+                    px((cols * cell * s + 0.5).min(width))
+                }
+            })
+            .when(held, |t| {
+                t.flex_shrink_0()
+                    .h(move || {
+                        // The content box: the padding (py_1) off.
+                        px((tall.get().1 - 8.0).max(0.0))
+                    })
+                    .mt(move || px(-lift()))
+            })
+            .when(!held, |t| t.flex_1())
+    };
+    let frame = view()
+        .element_ref(&host)
         .flex_1()
         .w_full()
         .min_h(px(0.0))
@@ -333,47 +395,99 @@ pub fn interactive_terminal(
             if held {
                 fit(b)
             }
-        })
-        .child(
-            live_typing(terminal(), held)
-                .font_family(super::face::mono)
-                .font_size(move || px(type_scale::SM * scale.get()))
-                .line_height(move || px(line()))
-                .scrollback(10_000)
-                .accessibility_label(label.into())
-                // A block over the cursor's cell, see-through so its letter
-                // shows (unstyled, the cursor box draws nothing).
-                .cursor_class(move || lit.get().then(|| SharedString::from("bg-foreground/60")))
-                .on_data(on_data)
-                .on_resize(move |event: &nsh_base::TerminalEvent| {
-                    if let nsh_base::TerminalEvent::Resize(_, r) = event {
-                        rows.set(*r as usize);
-                    }
-                    on_resize(event)
-                })
-                .component_ref(&term)
-                // Its width set, not only its font: the emulator counts its
-                // cells when its box changes, so a new scale is a new box.
-                .w(move || {
-                    let s = scale.get();
-                    let width = room.get();
-                    if (s - 1.0).abs() < f32::EPSILON {
-                        px(width)
-                    } else {
-                        let cols = shell.get().map_or(0.0, |(c, _)| f32::from(c));
-                        px((cols * cell * s + 0.5).min(width))
-                    }
-                })
-                .when(held, |t| {
-                    t.flex_shrink_0()
-                        .h(move || {
-                            // The content box: the padding (py_1) off.
-                            px((tall.get().1 - 8.0).max(0.0))
-                        })
-                        .mt(move || px(-lift()))
-                })
-                .when(!held, |t| t.flex_1()),
-        )
+        });
+    if !held {
+        return frame.child(make_terminal());
+    }
+    // On a phone its emulator is the shared one, given to this terminal
+    // alone (a branch of its own holds the context).
+    frame.child(when(
+        || true,
+        move || {
+            provide_context(screen.factory());
+            make_terminal()
+        },
+    ))
+}
+
+/// The terminal's emulator (NSH's own), shared with what reads its screen:
+/// `TerminalApi::text` joins every line of the scrollback, too much to do
+/// for each chunk a program writes.
+#[derive(Clone, Default)]
+struct ScreenProbe(Rc<RefCell<Option<Rc<RefCell<nsh_base::VtEmulator>>>>>);
+
+impl ScreenProbe {
+    /// Makes the emulator of the terminal below and keeps it.
+    fn factory(&self) -> nsh_base::TerminalEmulatorFactory {
+        let probe = self.clone();
+        nsh_base::TerminalEmulatorFactory::new(move |size, scrollback| probe.make(size, scrollback))
+    }
+
+    fn make(
+        &self,
+        size: nsh_base::TerminalSize,
+        scrollback: usize,
+    ) -> Box<dyn nsh_base::TerminalEmulator> {
+        let emu = Rc::new(RefCell::new(nsh_base::VtEmulator::new(size, scrollback)));
+        *self.0.borrow_mut() = Some(emu.clone());
+        Box::new(SharedEmulator(emu))
+    }
+
+    /// The rows of the screen's `rows` in use: the last written and one
+    /// under it for the cursor. `None` before the terminal is made.
+    fn used_rows(&self, rows: usize) -> Option<usize> {
+        use nsh_base::TerminalEmulator;
+        let kept = self.0.borrow();
+        let emu = kept.as_ref()?.try_borrow().ok()?;
+        let count = emu.line_count();
+        let start = count.saturating_sub(rows);
+        // From the bottom: most screens are written down to the cursor.
+        let last = (start..count)
+            .rev()
+            .find(|&i| !emu.line(i).text().trim_end().is_empty());
+        Some(last.map_or(1, |at| at - start + 2).min(rows))
+    }
+}
+
+/// The rows of a screen in use, `screen` being its last `rows` lines: the
+/// last written and one under it for the cursor (as
+/// [`ScreenProbe::used_rows`] counts them).
+fn used_rows(screen: &[impl AsRef<str>], rows: usize) -> usize {
+    screen
+        .iter()
+        .rposition(|line| !line.as_ref().trim_end().is_empty())
+        .map_or(1, |at| at + 2)
+        .min(rows)
+}
+
+/// A [`nsh_base::VtEmulator`] another part of the app can read.
+struct SharedEmulator(Rc<RefCell<nsh_base::VtEmulator>>);
+
+impl nsh_base::TerminalEmulator for SharedEmulator {
+    fn feed(&mut self, bytes: &[u8]) {
+        self.0.borrow_mut().feed(bytes);
+    }
+    fn resize(&mut self, size: nsh_base::TerminalSize) {
+        self.0.borrow_mut().resize(size);
+    }
+    fn line_count(&self) -> usize {
+        self.0.borrow().line_count()
+    }
+    fn line(&self, index: usize) -> nsh_base::TerminalLine {
+        self.0.borrow().line(index)
+    }
+    fn cursor(&self) -> Option<nsh_base::TerminalCursor> {
+        self.0.borrow().cursor()
+    }
+    fn cursor_position(&self) -> nsh_base::TerminalCursor {
+        self.0.borrow().cursor_position()
+    }
+    fn take_events(&mut self) -> Vec<nsh_base::TerminalEmulatorEvent> {
+        self.0.borrow_mut().take_events()
+    }
+    fn modes(&self) -> nsh_base::TerminalModes {
+        self.0.borrow().modes()
+    }
 }
 
 /// Program output on an inset well: its last 8 lines in a terminal, or
@@ -953,4 +1067,39 @@ pub fn literal_detail(value: String) -> View {
                 })
             }))
         }))
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use nsh_base::{TerminalEmulator, TerminalSize};
+
+    use super::*;
+
+    #[test]
+    fn the_probe_counts_the_rows_in_use_as_the_text_does() {
+        let probe = ScreenProbe::default();
+        assert_eq!(probe.used_rows(24), None);
+        let mut emu = probe.make(TerminalSize::new(20, 6), 100);
+        let count = |probe: &ScreenProbe, emu: &dyn TerminalEmulator| {
+            let text: Vec<String> = (0..emu.line_count())
+                .map(|i| emu.line(i).text().trim_end().to_owned())
+                .collect();
+            let from_text = used_rows(&text[text.len().saturating_sub(6)..], 6);
+            assert_eq!(probe.used_rows(6), Some(from_text));
+            from_text
+        };
+        assert_eq!(count(&probe, &*emu), 1);
+        emu.feed(b"$ ");
+        assert_eq!(count(&probe, &*emu), 2);
+        emu.feed(b"ls\r\na b\r\n$ ");
+        assert_eq!(count(&probe, &*emu), 4);
+        // Past a screenful, the whole screen.
+        for _ in 0..20 {
+            emu.feed(b"line\r\n");
+        }
+        assert_eq!(count(&probe, &*emu), 6);
+        // Cleared: the prompt on the top row again.
+        emu.feed(b"\x1b[2J\x1b[H$ ");
+        assert_eq!(count(&probe, &*emu), 2);
+    }
 }
