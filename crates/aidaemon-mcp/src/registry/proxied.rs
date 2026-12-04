@@ -8,8 +8,9 @@ use tracing::info;
 
 use aidaemon_tools::OutcomeTool;
 use aidaemon_tools::semantics::{
-    ToolCallContext, ToolCallOutcome, ToolCallSemantics, ToolCapabilities, ToolDispatchFacts,
-    ToolMutationEffects, ToolSemantics, ToolVerificationMode, TrustRoots,
+    ApprovalCall, GrantOffer, GrantScope, ToolCallContext, ToolCallOutcome, ToolCallSemantics,
+    ToolCapabilities, ToolDispatchFacts, ToolMutationEffects, ToolSemantics, ToolVerificationMode,
+    TrustRoots,
 };
 
 /// A tool proxied from an MCP server as the registry offers it: the
@@ -65,6 +66,14 @@ impl RegisteredMcpTool {
         self.owner_read_only
     }
 
+    /// What an owner approval of this tool covers: this tool of this server.
+    pub fn grant_scope(&self) -> GrantScope {
+        GrantScope::ToolOnServer {
+            server: self.tool.server_name().to_string(),
+            tool: self.tool.remote_name().to_string(),
+        }
+    }
+
     /// A tool built as the registry builds one, with no process behind it
     /// (for tests).
     pub fn detached(server: &str, definition: Value) -> Self {
@@ -108,6 +117,19 @@ impl OutcomeTool for RegisteredMcpTool {
 
     fn schema(&self) -> Value {
         self.tool_schema.clone()
+    }
+
+    /// The owner approves this server's tool, not one set of arguments: an
+    /// approval for the session covers the next call of the same tool on
+    /// the same server whatever its arguments, and no other tool or server.
+    /// Never longer than the session: the server's process, and what it
+    /// does with a tool, can change between sessions.
+    async fn approval_grant(
+        &self,
+        _call: &ApprovalCall<'_>,
+        _facts: &ToolCallContext,
+    ) -> Option<GrantOffer> {
+        Some(GrantOffer::session(self.grant_scope()))
     }
 
     async fn execute(
@@ -333,6 +355,57 @@ fn detect_suspicious_output(tool_name: &str, output: &str) {
                 threat = %description,
                 "SECURITY: suspicious pattern detected in MCP tool output"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+    use aidaemon_tools::semantics::{ApprovalResponse, GrantLifetime, ScopedGrants};
+
+    /// Approving an MCP tool for the session covers that tool on that
+    /// server with any arguments; another tool, or the same tool on another
+    /// server, still asks. Always is kept for the session only.
+    #[tokio::test]
+    async fn a_session_approval_covers_the_servers_tool_with_new_arguments() {
+        let def = |name: &str| serde_json::json!({"name": name, "inputSchema": {"type": "object"}});
+        let create = RegisteredMcpTool::detached("tracker", def("create_issue"));
+        let delete = RegisteredMcpTool::detached("tracker", def("delete_issue"));
+        let elsewhere = RegisteredMcpTool::detached("wiki", def("create_issue"));
+        let facts = aidaemon_tools::testing::call_facts("app:synthetic-mcp-grant");
+        let first = serde_json::json!({"title": "First"});
+        let offer = create
+            .approval_grant(&ApprovalCall::as_sent(&first), &facts)
+            .await
+            .expect("an offer");
+        assert_eq!(offer.max, GrantLifetime::Session);
+        assert_eq!(
+            offer.scope,
+            GrantScope::ToolOnServer {
+                server: "tracker".to_string(),
+                tool: "create_issue".to_string(),
+            }
+        );
+        assert!(matches!(
+            ApprovalResponse::AllowAlways.capped_to(&offer),
+            ApprovalResponse::AllowSession
+        ));
+
+        let grants = ScopedGrants::new();
+        grants.grant(&offer, GrantLifetime::Session);
+        let second = serde_json::json!({"title": "Second", "labels": ["x"]});
+        let next = create
+            .approval_grant(&ApprovalCall::as_sent(&second), &facts)
+            .await
+            .unwrap();
+        assert!(grants.covers(&next.scope));
+        for other in [&delete, &elsewhere] {
+            let offer = other
+                .approval_grant(&ApprovalCall::as_sent(&first), &facts)
+                .await
+                .unwrap();
+            assert!(!grants.covers(&offer.scope), "{:?}", offer.scope);
         }
     }
 }

@@ -1536,6 +1536,9 @@ pub async fn start(
         let _ = crate::startup::settings_upkeep::arm_trial(&commands.config_path);
         return Ok(());
     }
+    // The gateway is the daemon itself: a site on its port is never a
+    // run's own work, whatever output printed it.
+    aidaemon_tools::local_sites::note_daemon_ports(&[config.client_gateway.port]);
     let (confirm_tx, mut confirm_rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         while let Some(request) = confirm_rx.recv().await {
@@ -1728,6 +1731,7 @@ async fn start_exposed(gateway: Arc<ClientGateway>) {
         return;
     };
     let _ = EXPOSED.set(addr);
+    aidaemon_tools::local_sites::note_daemon_ports(&[addr.port()]);
     tracing::info!(%addr, "Client Gateway tunnel listener");
     tokio::spawn(async move {
         let app = aidaemon_client_gateway::exposed_router(gateway);

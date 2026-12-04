@@ -60,6 +60,25 @@ struct CuApprovalNeed {
     consequential: Option<String>,
 }
 
+impl CuApprovalNeed {
+    /// What the owner may grant on this card, from the need's typed parts
+    /// (never its warning text): a consequential action, or an app not yet
+    /// running (no bundle id to grant), covers this call once; operating a
+    /// running app may be allowed for the session, for that app.
+    fn grant_offer(&self) -> aidaemon_tools::semantics::GrantOffer {
+        use aidaemon_tools::semantics::{GrantOffer, GrantScope};
+        if self.consequential.is_some() {
+            return GrantOffer::exact_call_once();
+        }
+        match &self.app {
+            Some((_, Some(bundle_id))) => GrantOffer::session(GrantScope::AppTarget {
+                app: bundle_id.clone(),
+            }),
+            _ => GrantOffer::exact_call_once(),
+        }
+    }
+}
+
 /// What a call's target means for the owner's card.
 enum TargetClass {
     /// The call fails before any approval (a missing argument, a stale or
@@ -1443,21 +1462,18 @@ impl Tool for ComputerUseTool {
         TOOL_NAME
     }
 
-    /// A consequential action's card covers only that action; a per-app
-    /// card may be allowed for the session.
-    fn approval_card_kind(
+    /// A consequential action's card, or one for an app not yet running,
+    /// covers only that call; a running app's card may be allowed for the
+    /// session ([`CuApprovalNeed::grant_offer`]). The runtime presents the
+    /// card, and caps the answer, by this offer.
+    async fn approval_grant(
         &self,
-        request: &aidaemon_core::OwnerApprovalRequest,
-    ) -> aidaemon_tools::semantics::ApprovalKind {
-        if request
-            .warnings
-            .iter()
-            .any(|warning| warning == approvals::CONSEQUENTIAL_WARNING)
-        {
-            aidaemon_tools::semantics::ApprovalKind::CommandOnce
-        } else {
-            aidaemon_tools::semantics::ApprovalKind::Command
-        }
+        call: &crate::tools::traits::ApprovalCall<'_>,
+        facts: &ToolCallContext,
+    ) -> Option<aidaemon_tools::semantics::GrantOffer> {
+        self.owner_approval_need(call.arguments, facts)
+            .await
+            .map(|need| need.grant_offer())
     }
 
     /// Keep the owner's approval for the call it was asked for: a session

@@ -26,7 +26,7 @@ use aidaemon_events::{DecisionType, EventEmitter};
 use aidaemon_tools::OutcomeTool as Tool;
 use aidaemon_tools::command_risk::{PermissionMode, RiskLevel};
 use aidaemon_tools::semantics::{
-    ApprovalCall, ApprovalKind, ApprovalResponse, OwnerApprovalNeed, ScopeEscalation,
+    ApprovalCall, ApprovalKind, ApprovalResponse, GrantOffer, OwnerApprovalNeed, ScopeEscalation,
     ToolCallContext, UserRole,
 };
 
@@ -113,6 +113,72 @@ pub struct AppApprovalRules {
     /// run a card above Medium offers only Allow once and records no lasting
     /// grant, and the rating a tool gives a call is kept for the cap's hook.
     pub device_cap: crate::device_cap::DeviceCap,
+    /// What each judged call's tool let the owner grant
+    /// (`OutcomeTool::approval_grant`), captured when the call was judged:
+    /// its card is presented, and the owner's answer recorded, for this
+    /// offer, never one recomputed from live state that changed meanwhile.
+    pub offers: CapturedOffers,
+}
+
+/// How many captured offers are kept (the oldest go first): a call a grant
+/// covered without a card never takes its own.
+const MAX_CAPTURED_OFFERS: usize = 512;
+
+/// The [`GrantOffer`] each judged call's tool made, keyed by run and call
+/// id (call ids are only unique within a run).
+#[derive(Debug, Clone, Default)]
+pub struct CapturedOffers(Arc<Mutex<CapturedOfferMap>>);
+
+#[derive(Debug, Default)]
+struct CapturedOfferMap {
+    offers: HashMap<(sdk::RunId, String), (u64, GrantOffer)>,
+    next: u64,
+}
+
+impl CapturedOffers {
+    /// Keep `offer` for `call_id` in `run` (`None` forgets any earlier one).
+    pub fn capture(&self, run: sdk::RunId, call_id: &str, offer: Option<GrantOffer>) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (run, call_id.to_string());
+        let Some(offer) = offer else {
+            map.offers.remove(&key);
+            return;
+        };
+        let seq = map.next;
+        map.next += 1;
+        map.offers.insert(key, (seq, offer));
+        while map.offers.len() > MAX_CAPTURED_OFFERS {
+            let Some(oldest) = map
+                .offers
+                .iter()
+                .min_by_key(|(_, (seq, _))| *seq)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            map.offers.remove(&oldest);
+        }
+    }
+
+    /// The offer captured for `call_id` in `run`, if any.
+    pub fn get(&self, run: sdk::RunId, call_id: &str) -> Option<GrantOffer> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .offers
+            .get(&(run, call_id.to_string()))
+            .map(|(_, offer)| offer.clone())
+    }
+
+    /// Remove and return the offer captured for `call_id` in `run`.
+    pub fn take(&self, run: sdk::RunId, call_id: &str) -> Option<GrantOffer> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .offers
+            .remove(&(run, call_id.to_string()))
+            .map(|(_, offer)| offer)
+    }
 }
 
 /// The turn's tools as the approval rules consult them, by name.
@@ -495,12 +561,77 @@ impl AppApprovalRules {
             as_sent: &call.arguments,
             refused,
         };
-        rule_decision(
-            approvals
-                .tool
-                .owner_approval_request(&approval_call, &self.call_facts(escalation))
-                .await,
+        let facts = self.call_facts(escalation);
+        let need = approvals
+            .tool
+            .owner_approval_request(&approval_call, &facts)
+            .await;
+        self.capture_offer(
+            approvals.tool.as_ref(),
+            run,
+            call,
+            &approval_call,
+            &facts,
+            &need,
         )
+        .await;
+        rule_decision(need)
+    }
+
+    /// Capture what `tool` lets the owner grant for a call it may ask about
+    /// (an ask, or no opinion the policy's mode may turn into one), so the
+    /// card and the answer use this offer.
+    async fn capture_offer(
+        &self,
+        tool: &dyn Tool,
+        run: sdk::RunId,
+        call: &sdk::ToolCall,
+        approval_call: &ApprovalCall<'_>,
+        facts: &ToolCallContext,
+        need: &OwnerApprovalNeed,
+    ) {
+        let offer = match need {
+            OwnerApprovalNeed::Ask(_) | OwnerApprovalNeed::Unjudged => {
+                tool.approval_grant(approval_call, facts).await
+            }
+            OwnerApprovalNeed::NotNeeded => None,
+        };
+        self.offers.capture(run, &call.id, offer);
+    }
+
+    /// Whether the owner already granted the reusable scope the call's tool
+    /// offered ([`aidaemon_tools::semantics::ScopedGrants`]), for a tool
+    /// whose grants the runtime keeps. A tool keeping its own grants judges
+    /// them in its own ladder.
+    fn scoped_grant_covers(&self, run: sdk::RunId, call: &sdk::ToolCall) -> bool {
+        if self.keeps_own_grants(&call.name) {
+            return false;
+        }
+        self.offers.get(run, &call.id).is_some_and(|offer| {
+            offer.max >= aidaemon_tools::semantics::GrantLifetime::Session
+                && self.call_facts(None).scoped_grants().covers(&offer.scope)
+        })
+    }
+
+    /// How a card for `request` about `call` is presented: the tool's own
+    /// kind and mode, narrowed to the offer captured when it was judged (a
+    /// once-only offer gets a one-time card; a session offer never shows
+    /// Always).
+    pub fn card_presentation(
+        &self,
+        offer: Option<&GrantOffer>,
+        tool: &str,
+        request: &sdk::OwnerApprovalRequest,
+    ) -> (ApprovalKind, PermissionMode) {
+        let kind = self.card_kind(tool, request);
+        let mode = self.card_permission_mode(tool);
+        match offer {
+            Some(offer) => (
+                aidaemon_tools::semantics::offered_card_kind(offer, kind),
+                aidaemon_tools::semantics::offered_card_mode(offer, mode),
+            ),
+            None => (kind, mode),
+        }
     }
 
     /// Apply the owner's answer to a card to the tool's own grant stores
@@ -567,6 +698,15 @@ impl ApprovalRules for AppApprovalRules {
         {
             return RuleDecision::Allow;
         }
+        // The owner already allowed the scope the tool offered for this
+        // call (this MCP server's tool, this app) for the session: no new
+        // card for new arguments in that scope.
+        if matches!(decision, RuleDecision::Ask(_) | RuleDecision::Defer)
+            && self.scoped_grant_covers(ctx.run_id, call)
+        {
+            self.offers.take(ctx.run_id, &call.id);
+            return RuleDecision::Allow;
+        }
         decision
     }
 }
@@ -585,15 +725,23 @@ impl AppApprovalRules {
         let Some(tool) = self.tools.find(&call.name) else {
             return RuleDecision::Defer;
         };
-        let need = tool
-            .owner_approval_request(
-                &ApprovalCall::as_sent(&call.arguments),
-                &self.call_facts(None),
-            )
-            .await;
+        let approval_call = ApprovalCall::as_sent(&call.arguments);
+        let facts = self.call_facts(None);
+        let need = tool.owner_approval_request(&approval_call, &facts).await;
+        self.capture_offer(
+            tool.as_ref(),
+            ctx.run_id,
+            call,
+            &approval_call,
+            &facts,
+            &need,
+        )
+        .await;
         if !matches!(need, OwnerApprovalNeed::Ask(_))
             && let Some(request) = self.write_outside_guess_request(tool.as_ref(), &call.arguments)
         {
+            // This card is about the write, not what the tool offered.
+            self.offers.capture(ctx.run_id, &call.id, None);
             return RuleDecision::Ask(request);
         }
         rule_decision(need)
@@ -676,6 +824,30 @@ impl OwnerApprovals {
     /// http_request, Always means Session, as it always did.
     pub fn record_grant(&self, session_id: &str, request: &sdk::OwnerApprovalRequest) {
         self.grants_for(session_id).grant(request);
+    }
+
+    /// Keep the owner's `response` (already capped to `offer`) to a card
+    /// about `request` for the grant session `session_id`: a lasting answer
+    /// covers the exact request again, and with a reusable offered scope
+    /// that whole scope ([`aidaemon_tools::semantics::ScopedGrants`]). The
+    /// scope is the one captured when the card was asked, never recomputed.
+    pub fn record_answer(
+        &self,
+        session_id: &str,
+        request: &sdk::OwnerApprovalRequest,
+        offer: Option<&GrantOffer>,
+        response: &ApprovalResponse,
+    ) {
+        if !matches!(
+            response,
+            ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways
+        ) {
+            return;
+        }
+        self.record_grant(session_id, request);
+        if let (Some(offer), Some(lifetime)) = (offer, response.grant_lifetime()) {
+            aidaemon_tools::semantics::ScopedGrants::for_session(session_id).grant(offer, lifetime);
+        }
     }
 
     /// Forget every waiting card, as a restart does.
@@ -771,6 +943,16 @@ impl OwnerApprovals {
             }
             other => other,
         }
+    }
+}
+
+/// The owner's answer as it stands under the offer its card was asked with:
+/// never longer than the offer's `max` (Always on a session offer is Allow
+/// for session; any Allow on a once offer is Allow once).
+fn granted_answer(offer: Option<&GrantOffer>, response: ApprovalResponse) -> ApprovalResponse {
+    match offer {
+        Some(offer) => response.capped_to(offer),
+        None => response,
     }
 }
 
@@ -963,6 +1145,7 @@ impl OwnerApprovalResolver<'_> {
         request: &sdk::OwnerApprovalRequest,
     ) -> sdk::Resolution {
         let tool = interruption.call.name.as_str();
+        self.rules.offers.take(run, &interruption.call.id);
         if self.rules.keeps_own_grants(tool) {
             self.rules
                 .record_owner_answer(run, &interruption.call, None)
@@ -986,8 +1169,10 @@ impl OwnerApprovalResolver<'_> {
         interruption: &sdk::Interruption,
         request: &sdk::OwnerApprovalRequest,
     ) -> sdk::Resolution {
-        let kind = self.rules.card_kind(&interruption.call.name, request);
-        self.ask(run, interruption, request, kind).await
+        // What the tool offered when the call was judged: the card shows
+        // it and the answer is kept for it.
+        let offer = self.rules.offers.take(run, &interruption.call.id);
+        self.ask(run, interruption, request, offer).await
     }
 
     /// The call declares no effect beyond the agent's own state (its memory,
@@ -1033,8 +1218,9 @@ impl OwnerApprovalResolver<'_> {
                 reason: DECLINED_BY_OWNER.to_string(),
             };
         }
-        let kind = ApprovalKind::CommandOnce;
-        match self.ask(state.run_id, interruption, &request, kind).await {
+        // This one call only, whatever the tool would offer.
+        let offer = Some(GrantOffer::exact_call_once());
+        match self.ask(state.run_id, interruption, &request, offer).await {
             sdk::Resolution::Deny { reason } if reason == DECLINED_BY_OWNER => {
                 sdk::Resolution::OwnerDeclined { request, reason }
             }
@@ -1056,9 +1242,10 @@ impl OwnerApprovalResolver<'_> {
         run: sdk::RunId,
         interruption: &sdk::Interruption,
         request: &sdk::OwnerApprovalRequest,
-        kind: ApprovalKind,
+        offer: Option<GrantOffer>,
     ) -> sdk::Resolution {
         let tool = interruption.call.name.as_str();
+        let (kind, mode) = self.rules.card_presentation(offer.as_ref(), tool, request);
         // A run capped by its device: a card above Medium is answered on the
         // phone or the computer, once, and leaves no lasting grant.
         let capped = device_ceiling::card_is_capped(&self.rules.device_cap, request);
@@ -1087,13 +1274,7 @@ impl OwnerApprovalResolver<'_> {
         };
         match self
             .approvals
-            .ask(
-                self.card_session,
-                card.as_ref(),
-                self.rules.card_permission_mode(tool),
-                kind,
-                &self.cancel,
-            )
+            .ask(self.card_session, card.as_ref(), mode, kind, &self.cancel)
             .await
         {
             Answer::Granted(response) => {
@@ -1107,6 +1288,7 @@ impl OwnerApprovalResolver<'_> {
                 } else {
                     response
                 };
+                let response = granted_answer(offer.as_ref(), response);
                 if self.rules.keeps_own_grants(tool) {
                     // The tool's grants live in its own stores (for the
                     // terminal: session and persisted prefixes, capability
@@ -1114,11 +1296,13 @@ impl OwnerApprovalResolver<'_> {
                     self.rules
                         .record_owner_answer(run, &interruption.call, Some(response))
                         .await;
-                } else if matches!(
-                    response,
-                    ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways
-                ) {
-                    self.approvals.record_grant(&self.grant_session, request);
+                } else {
+                    self.approvals.record_answer(
+                        &self.grant_session,
+                        request,
+                        offer.as_ref(),
+                        &response,
+                    );
                 }
                 self.record("owner_approval_granted", tool, request, None)
                     .await;
@@ -1302,7 +1486,11 @@ impl DetachedNestedJudge {
                     kind: InterruptKind::OwnerApproval(request),
                     ..
                 } => {
-                    let kind = self.rules.card_kind(&call.name, &request);
+                    // What the tool offered when the hook judged the call.
+                    let offer = self.rules.offers.take(self.run_id, &call.id);
+                    let (kind, mode) =
+                        self.rules
+                            .card_presentation(offer.as_ref(), &call.name, &request);
                     // A run capped by its device: once only, no lasting
                     // grant, as the turn's own resolver does.
                     let capped = device_ceiling::card_is_capped(&self.rules.device_cap, &request);
@@ -1311,7 +1499,7 @@ impl DetachedNestedJudge {
                     } else {
                         kind
                     };
-                    match self.ask_owner(&call, &request, kind, cancel).await {
+                    match self.ask_owner(&call, &request, kind, mode, cancel).await {
                         Answer::Granted(response) => {
                             let response = if capped {
                                 self.rules
@@ -1321,15 +1509,18 @@ impl DetachedNestedJudge {
                             } else {
                                 response
                             };
+                            let response = granted_answer(offer.as_ref(), response);
                             if self.rules.keeps_own_grants(&call.name) {
                                 self.rules
                                     .record_owner_answer(self.run_id, &call, Some(response))
                                     .await;
-                            } else if matches!(
-                                response,
-                                ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways
-                            ) {
-                                self.approvals.record_grant(&self.grant_session, &request);
+                            } else {
+                                self.approvals.record_answer(
+                                    &self.grant_session,
+                                    &request,
+                                    offer.as_ref(),
+                                    &response,
+                                );
                             }
                             waived.push(index);
                         }
@@ -1376,7 +1567,13 @@ impl DetachedNestedJudge {
                         };
                     }
                     match self
-                        .ask_owner(&call, &request, ApprovalKind::CommandOnce, cancel)
+                        .ask_owner(
+                            &call,
+                            &request,
+                            ApprovalKind::CommandOnce,
+                            PermissionMode::Cautious,
+                            cancel,
+                        )
                         .await
                     {
                         Answer::Granted(_) => {
@@ -1406,6 +1603,7 @@ impl DetachedNestedJudge {
         call: &sdk::ToolCall,
         request: &sdk::OwnerApprovalRequest,
         kind: ApprovalKind,
+        mode: PermissionMode,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Answer {
         let card = asked_by(self.mission.as_deref(), request);
@@ -1421,13 +1619,7 @@ impl DetachedNestedJudge {
             None => card,
         };
         self.approvals
-            .ask(
-                &self.session_id,
-                card.as_ref(),
-                self.rules.card_permission_mode(&call.name),
-                kind,
-                cancel,
-            )
+            .ask(&self.session_id, card.as_ref(), mode, kind, cancel)
             .await
     }
 
@@ -2165,6 +2357,182 @@ mod tests {
         turn.bind(sdk::RunId::new());
         turn.observe(ctx.run_id, &declined);
         assert!(turn.snapshot().is_empty());
+    }
+
+    /// A tool that asks about every call and offers whatever its live
+    /// state says, so a test can change that state after the call is judged.
+    struct ScopedTool {
+        live_offer: Mutex<Option<GrantOffer>>,
+    }
+
+    impl ScopedTool {
+        fn offering(offer: GrantOffer) -> Arc<Self> {
+            Arc::new(Self {
+                live_offer: Mutex::new(Some(offer)),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl aidaemon_tools::semantics::ToolSemantics for ScopedTool {
+        async fn owner_approval_request(
+            &self,
+            call: &ApprovalCall<'_>,
+            _facts: &ToolCallContext,
+        ) -> OwnerApprovalNeed {
+            OwnerApprovalNeed::Ask(sdk::OwnerApprovalRequest::plain(
+                format!("Create {}", call.arguments),
+                format!("tracker create {}", call.arguments),
+                sdk::ApprovalRisk::High,
+                Vec::new(),
+            ))
+        }
+    }
+
+    #[async_trait]
+    impl aidaemon_tools::OutcomeTool for ScopedTool {
+        fn name(&self) -> &str {
+            "tracker__create_issue"
+        }
+        fn description(&self) -> &str {
+            "scoped tool"
+        }
+        fn schema(&self) -> serde_json::Value {
+            json!({"name": "tracker__create_issue", "description": "", "parameters": {"type": "object"}})
+        }
+        async fn approval_grant(
+            &self,
+            _call: &ApprovalCall<'_>,
+            _facts: &ToolCallContext,
+        ) -> Option<GrantOffer> {
+            self.live_offer.lock().unwrap().clone()
+        }
+        async fn execute(
+            &self,
+            _arguments: &str,
+            _facts: &ToolCallContext,
+        ) -> anyhow::Result<aidaemon_tools::semantics::ToolCallOutcome> {
+            Ok(aidaemon_tools::semantics::ToolCallOutcome::from_output(
+                String::new(),
+            ))
+        }
+    }
+
+    fn scoped_rules(tool: Arc<ScopedTool>, grant_session: &str) -> AppApprovalRules {
+        AppApprovalRules {
+            session_id: grant_session.to_string(),
+            grant_session: grant_session.to_string(),
+            tools: ApprovalTools::new([tool as Arc<dyn aidaemon_tools::OutcomeTool>]),
+            ..AppApprovalRules::default()
+        }
+    }
+
+    fn tracker_scope(tool: &str) -> aidaemon_tools::semantics::GrantScope {
+        aidaemon_tools::semantics::GrantScope::ToolOnServer {
+            server: "tracker".to_string(),
+            tool: tool.to_string(),
+        }
+    }
+
+    /// The offer is captured when the call is judged and picks the card's
+    /// buttons: a once-only offer is a one-time card, a session offer never
+    /// shows Always.
+    #[tokio::test]
+    async fn an_offer_captured_at_judgment_presents_the_card() {
+        let session = "app:synthetic-scoped-rules-present";
+        let tool = ScopedTool::offering(GrantOffer::session(tracker_scope("create_issue")));
+        let rules = scoped_rules(tool.clone(), session);
+        let ctx = hook_ctx();
+        let call = sdk::ToolCall::new("c1", "tracker__create_issue", json!({"title": "A"}));
+        let RuleDecision::Ask(request) = rules.judge(&ctx, &call, &tool_info()).await else {
+            panic!("the tool asks");
+        };
+        let offer = rules.offers.get(ctx.run_id, "c1").expect("captured");
+        assert_eq!(offer, GrantOffer::session(tracker_scope("create_issue")));
+        let (kind, mode) = rules.card_presentation(Some(&offer), &call.name, &request);
+        assert!(matches!(kind, ApprovalKind::Command));
+        assert_eq!(mode, PermissionMode::Cautious);
+        let once = GrantOffer::exact_call_once();
+        let (kind, _) = rules.card_presentation(Some(&once), &call.name, &request);
+        assert!(matches!(kind, ApprovalKind::CommandOnce));
+        // No offer: the tool's own kind and mode.
+        let (kind, mode) = rules.card_presentation(None, &call.name, &request);
+        assert!(matches!(kind, ApprovalKind::Command));
+        assert_eq!(mode, PermissionMode::Cautious);
+    }
+
+    /// Always on a session offer is kept for the session, for the scope
+    /// captured when the card was asked (not the one the tool's live state
+    /// says by the time the owner answers), and covers the next call in
+    /// that scope with new arguments, in the chat and its sub-agents.
+    #[tokio::test]
+    async fn a_session_answer_covers_the_captured_scope_with_new_arguments() {
+        let session = "app:synthetic-scoped-rules-answer";
+        let tool = ScopedTool::offering(GrantOffer::session(tracker_scope("create_issue")));
+        let rules = scoped_rules(tool.clone(), session);
+        let approvals = OwnerApprovals::default();
+        let ctx = hook_ctx();
+        let first = sdk::ToolCall::new("c1", "tracker__create_issue", json!({"title": "A"}));
+        let RuleDecision::Ask(request) = rules.judge(&ctx, &first, &tool_info()).await else {
+            panic!("the first call asks");
+        };
+        let offer = rules.offers.take(ctx.run_id, "c1");
+        // Live state changes while the card waits.
+        *tool.live_offer.lock().unwrap() = Some(GrantOffer::session(tracker_scope("delete_issue")));
+        let response = granted_answer(offer.as_ref(), ApprovalResponse::AllowAlways);
+        assert!(matches!(response, ApprovalResponse::AllowSession));
+        approvals.record_answer(session, &request, offer.as_ref(), &response);
+        let grants = aidaemon_tools::semantics::ScopedGrants::for_session(session);
+        assert!(grants.covers(&tracker_scope("create_issue")));
+        assert!(!grants.covers(&tracker_scope("delete_issue")));
+
+        // The tool offers its original scope again: a call with new
+        // arguments runs without a card.
+        *tool.live_offer.lock().unwrap() = Some(GrantOffer::session(tracker_scope("create_issue")));
+        let second = sdk::ToolCall::new("c2", "tracker__create_issue", json!({"title": "B"}));
+        assert_eq!(
+            rules.judge(&ctx, &second, &tool_info()).await,
+            RuleDecision::Allow
+        );
+        // A sub-agent of the chat (same grant session) is covered too.
+        let child = AppApprovalRules {
+            session_id: "sub-agent:synthetic-child-scoped".to_string(),
+            ..scoped_rules(tool.clone(), session)
+        };
+        let third = sdk::ToolCall::new("c3", "tracker__create_issue", json!({"title": "C"}));
+        assert_eq!(
+            child.judge(&ctx, &third, &tool_info()).await,
+            RuleDecision::Allow
+        );
+        // Another chat still asks.
+        let other = scoped_rules(tool.clone(), "app:synthetic-scoped-rules-other");
+        assert!(matches!(
+            other.judge(&ctx, &third, &tool_info()).await,
+            RuleDecision::Ask(_)
+        ));
+    }
+
+    /// A once-only offer keeps nothing lasting, whatever the owner pressed.
+    #[tokio::test]
+    async fn a_once_offer_keeps_no_grant() {
+        use aidaemon_policies::ApprovalGrants;
+        let session = "app:synthetic-scoped-rules-once";
+        let offer = GrantOffer::once(tracker_scope("send"));
+        let request = sdk::OwnerApprovalRequest::plain(
+            "Send it",
+            "tracker send 1",
+            sdk::ApprovalRisk::High,
+            Vec::new(),
+        );
+        let approvals = OwnerApprovals::default();
+        let response = granted_answer(Some(&offer), ApprovalResponse::AllowAlways);
+        assert!(matches!(response, ApprovalResponse::AllowOnce));
+        approvals.record_answer(session, &request, Some(&offer), &response);
+        assert!(!approvals.grants_for(session).covers(&request).await);
+        assert!(
+            !aidaemon_tools::semantics::ScopedGrants::for_session(session)
+                .covers(&tracker_scope("send"))
+        );
     }
 
     #[test]

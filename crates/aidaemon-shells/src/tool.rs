@@ -22,9 +22,9 @@ use tokio::sync::broadcast;
 use aidaemon_tools::OutcomeTool as Tool;
 use aidaemon_tools::owner_answers::OwnerAnsweredCalls;
 use aidaemon_tools::semantics::{
-    ApprovalCall, ApprovalResponse, OwnerApprovalNeed, ToolCallContext, ToolCallMetadata,
-    ToolCallOutcome, ToolCallSemantics, ToolCapabilities, ToolOutcomeStatus, ToolSemantics,
-    TrustRoots, UserRole,
+    ApprovalCall, ApprovalKind, ApprovalResponse, GrantOffer, OwnerApprovalNeed, ToolCallContext,
+    ToolCallMetadata, ToolCallOutcome, ToolCallSemantics, ToolCapabilities, ToolOutcomeStatus,
+    ToolSemantics, TrustRoots, UserRole,
 };
 
 use crate::{ShellInfo, ShellOutput, ShellRegistry};
@@ -195,6 +195,21 @@ impl Tool for SharedTerminalTool {
                 "additionalProperties": false
             }
         })
+    }
+
+    /// Each typed line is allowed on its own: the card offers Allow once
+    /// only, as the answer covers that one line.
+    fn approval_card_kind(&self, _request: &aidaemon_core::OwnerApprovalRequest) -> ApprovalKind {
+        ApprovalKind::CommandOnce
+    }
+
+    /// The exact line, once: no session or lasting grant.
+    async fn approval_grant(
+        &self,
+        _call: &ApprovalCall<'_>,
+        _facts: &ToolCallContext,
+    ) -> Option<GrantOffer> {
+        Some(GrantOffer::exact_call_once())
     }
 
     async fn record_owner_answer(
@@ -443,5 +458,31 @@ mod tests {
 
         let screen = tool.execute(&read.to_string(), &facts).await.unwrap();
         assert!(screen.output.contains("sum:42"), "{}", screen.output);
+    }
+
+    /// Typing a line is allowed once: the card offers no session or
+    /// lasting grant, and a session answer still covers only that line.
+    #[tokio::test]
+    async fn a_typed_line_is_offered_once_only() {
+        let tool = SharedTerminalTool::new(ShellRegistry::new(ShellsConfig::default()));
+        let facts = owner_facts("app:s2");
+        let typed = json!({"action": "type", "text": "ls"});
+        let call = ApprovalCall::as_sent(&typed);
+        let offer = tool.approval_grant(&call, &facts).await.expect("an offer");
+        assert_eq!(offer, GrantOffer::exact_call_once());
+        let request = aidaemon_core::OwnerApprovalRequest::plain(
+            "Run in this conversation's terminal: ls",
+            "type ls",
+            aidaemon_core::ApprovalRisk::High,
+            Vec::new(),
+        );
+        assert!(matches!(
+            tool.approval_card_kind(&request),
+            ApprovalKind::CommandOnce
+        ));
+        assert!(matches!(
+            ApprovalResponse::AllowAlways.capped_to(&offer),
+            ApprovalResponse::AllowOnce
+        ));
     }
 }

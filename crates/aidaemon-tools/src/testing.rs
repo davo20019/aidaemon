@@ -74,13 +74,18 @@ pub struct KernelCall {
     pub output: String,
     /// The card the owner was asked with, if the tool asked.
     pub asked: Option<aidaemon_core::OwnerApprovalRequest>,
+    /// What the tool let the owner grant on that card
+    /// ([`OutcomeTool::approval_grant`]), captured when it asked.
+    pub offer: Option<crate::semantics::GrantOffer>,
 }
 
 /// Call `tool` as the agent kernel does for a tool that judges its own owner
 /// approvals: ask `owner_approval_request` with `facts`; when it asks, hand
 /// `answer` (`None`: no answer) back through `record_owner_answer` and run
 /// the call only when the owner approved. A decline or no answer never runs
-/// it, as with the kernel.
+/// it, as with the kernel. As the runtime does, the tool's offer
+/// ([`OutcomeTool::approval_grant`]) is captured when it asks, and `answer`
+/// is capped to it before the tool records it.
 pub async fn call_through_kernel<T: OutcomeTool + ?Sized>(
     tool: &T,
     arguments: &str,
@@ -93,7 +98,15 @@ pub async fn call_through_kernel<T: OutcomeTool + ?Sized>(
         crate::semantics::OwnerApprovalNeed::Ask(request) => Some(request),
         _ => None,
     };
+    let offer = match asked {
+        Some(_) => tool.approval_grant(&call, &facts).await,
+        None => None,
+    };
     if asked.is_some() {
+        let answer = match (&offer, answer) {
+            (Some(offer), Some(answer)) => Some(answer.capped_to(offer)),
+            (_, answer) => answer,
+        };
         tool.record_owner_answer(&call, &facts, answer.clone())
             .await;
         match answer {
@@ -101,19 +114,25 @@ pub async fn call_through_kernel<T: OutcomeTool + ?Sized>(
                 return Ok(KernelCall {
                     output: "Error: Denied by user.".to_string(),
                     asked,
+                    offer,
                 });
             }
             None => {
                 return Ok(KernelCall {
                     output: "Error: no answer from the owner. Action denied.".to_string(),
                     asked,
+                    offer,
                 });
             }
             Some(_) => {}
         }
     }
     let output = call_with_facts(tool, arguments, facts).await?;
-    Ok(KernelCall { output, asked })
+    Ok(KernelCall {
+        output,
+        asked,
+        offer,
+    })
 }
 
 /// `tool.call_with(arguments, facts)`: [`call_with_facts`] as a method.

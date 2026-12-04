@@ -727,6 +727,9 @@ pub(crate) fn spawn_dashboard_or_health_server(
         heartbeat_wake_tx,
     } = dependencies;
     let health_port = config.daemon.health_port;
+    // The health and dashboard server is the daemon itself: a site on its
+    // port is never a run's own work.
+    aidaemon_tools::local_sites::note_daemon_ports(&[health_port]);
     let health_bind = config.daemon.health_bind.clone();
     let health_pool = pool.clone();
     let health_event_store = event_store.clone();

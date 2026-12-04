@@ -21,8 +21,16 @@
 //! site is kept by the key the browser approves sites under
 //! ([`crate::web::local_site_key`]), so only names that resolve to this
 //! computer alone are ever noted; any other host stays gated.
+//!
+//! Each noted site keeps where it came from ([`SiteProvenance`]): a site
+//! the work brought up itself ([`note_work_owned`], or one a folder the
+//! request owns serves) is the work's own, and a tool may act on it as on
+//! its own files ([`is_work_owned`]); a site the owner's request or a
+//! trusted output only named ([`note`]) may be opened, but acting on it is
+//! still the owner's call. The daemon's own listeners ([`note_daemon_ports`])
+//! are never the work's own, whatever printed them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,8 +41,59 @@ const MAX_PER_SESSION: usize = 64;
 /// How many addresses one text is searched for (each costs a lookup).
 const MAX_URLS_PER_TEXT: usize = 16;
 
-static SITES: LazyLock<Mutex<HashMap<String, HashMap<String, Instant>>>> =
+/// Where a noted site came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum SiteProvenance {
+    /// The owner's own request, or a trusted output, named it: it may be
+    /// opened, but it is not the work's own.
+    OwnerNamed,
+    /// The work brought it up itself (a call that set something up on this
+    /// computer within the run's authority, or one run inside the run's own
+    /// write scope, or a folder the request owns serves it).
+    WorkOwned,
+}
+
+/// One noted site: when it was last noted and its strongest provenance.
+#[derive(Debug, Clone, Copy)]
+struct Noted {
+    at: Instant,
+    provenance: SiteProvenance,
+}
+
+static SITES: LazyLock<Mutex<HashMap<String, HashMap<String, Noted>>>> =
     LazyLock::new(Mutex::default);
+
+/// The ports the daemon itself listens on (its health or dashboard server,
+/// its client gateway): a site there is the daemon, never the work's own.
+static DAEMON_PORTS: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(Mutex::default);
+
+/// Record ports the daemon itself listens on (on loopback), so a local
+/// site on one is never taken for the work's own ([`is_work_owned`]),
+/// whatever output printed its address. Port 0 is ignored.
+pub fn note_daemon_ports(ports: &[u16]) {
+    let Ok(mut known) = DAEMON_PORTS.lock() else {
+        return;
+    };
+    known.extend(ports.iter().copied().filter(|port| *port != 0));
+}
+
+/// Whether `site` (a URL, or a site key as [`crate::web::local_site_key`]
+/// gives it: `host:port` for `localhost` and IP literals) is on a port the
+/// daemon itself listens on ([`note_daemon_ports`]). A key without a port
+/// (a dev site's own name) is judged by the URL it came from, never here.
+pub fn is_daemon_listener(site: &str) -> bool {
+    let port = if site.contains("://") {
+        reqwest::Url::parse(site)
+            .ok()
+            .and_then(|url| url.port_or_known_default())
+    } else {
+        site.rsplit_once(':')
+            .and_then(|(host, port)| (!host.is_empty()).then_some(port))
+            .and_then(|port| port.parse::<u16>().ok())
+    };
+    port.is_some_and(|port| DAEMON_PORTS.lock().is_ok_and(|known| known.contains(&port)))
+}
 
 /// The folders each grant session's request owns ([`note_folders`]): a
 /// site one of them serves, by the project's own configuration, is the
@@ -72,8 +131,17 @@ fn urls_in(text: &str) -> Vec<String> {
 /// The site keys of the addresses in `text` that point at this computer
 /// alone. Resolves names, so it blocks.
 pub fn local_sites_in(text: &str) -> Vec<String> {
+    sites_in(text, false)
+}
+
+/// [`local_sites_in`], leaving out addresses on the daemon's own listeners
+/// when `skip_daemon` holds.
+fn sites_in(text: &str, skip_daemon: bool) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for url in urls_in(text) {
+        if skip_daemon && is_daemon_listener(&url) {
+            continue;
+        }
         if let Some(key) = crate::web::local_site_key(&url)
             && !keys.contains(&key)
         {
@@ -137,8 +205,26 @@ pub fn served_within(cwd: &str, write_roots: &[String]) -> bool {
         .any(|root| root.parent().is_some() && cwd.starts_with(&root))
 }
 
-/// Note `keys` as sites the work in `grant_session` set up or was asked for.
+/// Note `keys` as sites the owner's request (or a trusted output) named for
+/// the work in `grant_session` ([`SiteProvenance::OwnerNamed`]). A site
+/// already noted as the work's own stays so.
 pub fn note(grant_session: &str, keys: &[String]) {
+    note_with(grant_session, keys, SiteProvenance::OwnerNamed);
+}
+
+/// Note `keys` as sites the work in `grant_session` brought up itself
+/// ([`SiteProvenance::WorkOwned`]). A key on one of the daemon's own
+/// listeners ([`is_daemon_listener`]) is noted as owner-named at most.
+pub fn note_work_owned(grant_session: &str, keys: &[String]) {
+    let (daemon, own): (Vec<String>, Vec<String>) = keys
+        .iter()
+        .cloned()
+        .partition(|key| is_daemon_listener(key));
+    note_with(grant_session, &own, SiteProvenance::WorkOwned);
+    note_with(grant_session, &daemon, SiteProvenance::OwnerNamed);
+}
+
+fn note_with(grant_session: &str, keys: &[String], provenance: SiteProvenance) {
     if grant_session.trim().is_empty() || keys.is_empty() {
         return;
     }
@@ -147,14 +233,19 @@ pub fn note(grant_session: &str, keys: &[String]) {
     };
     let now = Instant::now();
     let session = sites.entry(grant_session.to_string()).or_default();
-    session.retain(|_, at| now.duration_since(*at) < KEEP_FOR);
+    session.retain(|_, noted| now.duration_since(noted.at) < KEEP_FOR);
     for key in keys {
-        session.insert(key.clone(), now);
+        let noted = session.entry(key.clone()).or_insert(Noted {
+            at: now,
+            provenance,
+        });
+        noted.at = now;
+        noted.provenance = noted.provenance.max(provenance);
     }
     while session.len() > MAX_PER_SESSION {
         let Some(oldest) = session
             .iter()
-            .min_by_key(|(_, at)| **at)
+            .min_by_key(|(_, noted)| noted.at)
             .map(|(key, _)| key.clone())
         else {
             break;
@@ -164,30 +255,69 @@ pub fn note(grant_session: &str, keys: &[String]) {
 }
 
 /// Note the local sites written in `text` (the owner's request, or a
-/// trusted tool output) for `grant_session`. Name lookups run off the async
-/// workers.
+/// trusted tool output) for `grant_session`, as owner-named. Name lookups
+/// run off the async workers.
 pub async fn note_sites_in(grant_session: &str, text: &str) {
+    note_sites_in_as(grant_session, text, SiteProvenance::OwnerNamed).await;
+}
+
+/// Note the local sites written in the output of a call that set something
+/// up within the run's authority ([`set_up_locally`], [`served_within`])
+/// for `grant_session`, as the work's own. Addresses on the daemon's own
+/// listeners are left out.
+pub async fn note_work_owned_sites_in(grant_session: &str, text: &str) {
+    note_sites_in_as(grant_session, text, SiteProvenance::WorkOwned).await;
+}
+
+async fn note_sites_in_as(grant_session: &str, text: &str, provenance: SiteProvenance) {
     if grant_session.trim().is_empty() || !text.contains("http") {
         return;
     }
     let text = text.to_string();
-    let keys = tokio::task::spawn_blocking(move || local_sites_in(&text))
+    let skip_daemon = provenance == SiteProvenance::WorkOwned;
+    let keys = tokio::task::spawn_blocking(move || sites_in(&text, skip_daemon))
         .await
         .unwrap_or_default();
-    note(grant_session, &keys);
+    match provenance {
+        SiteProvenance::WorkOwned => note_work_owned(grant_session, &keys),
+        SiteProvenance::OwnerNamed => note(grant_session, &keys),
+    }
+}
+
+/// Where the local site `key` the work in `grant_session` may open came
+/// from, if it may: the strongest provenance noted for it, or
+/// [`SiteProvenance::WorkOwned`] when one of the folders its request owns
+/// serves it ([`note_folders`], [`project_hosts`]).
+pub fn provenance(grant_session: &str, key: &str) -> Option<SiteProvenance> {
+    let noted = SITES.lock().ok().and_then(|sites| {
+        sites
+            .get(grant_session)
+            .and_then(|session| session.get(key))
+            .filter(|noted| noted.at.elapsed() < KEEP_FOR)
+            .map(|noted| noted.provenance)
+    });
+    if noted == Some(SiteProvenance::WorkOwned) {
+        return noted;
+    }
+    if served_from_owned(grant_session, key) {
+        return Some(SiteProvenance::WorkOwned);
+    }
+    noted
 }
 
 /// Whether the work in `grant_session` set up the local site `key`, or the
 /// owner's request named it, or one of the folders its request owns serves
 /// it ([`note_folders`], [`project_hosts`]).
 pub fn is_noted(grant_session: &str, key: &str) -> bool {
-    let noted = SITES.lock().is_ok_and(|sites| {
-        sites
-            .get(grant_session)
-            .and_then(|session| session.get(key))
-            .is_some_and(|at| at.elapsed() < KEEP_FOR)
-    });
-    noted || served_from_owned(grant_session, key)
+    provenance(grant_session, key).is_some()
+}
+
+/// Whether the local site `key` is the own work of `grant_session`: brought
+/// up by it ([`note_work_owned`]) or served by a folder its request owns,
+/// and not one of the daemon's own listeners. A site the owner only named
+/// is not.
+pub fn is_work_owned(grant_session: &str, key: &str) -> bool {
+    !is_daemon_listener(key) && provenance(grant_session, key) == Some(SiteProvenance::WorkOwned)
 }
 
 /// Record the folders the request in `grant_session` owns (made by its own
@@ -666,5 +796,61 @@ mod tests {
         // Nothing is noted without a session.
         note("", &["other.localhost".to_string()]);
         assert!(!is_noted("", "other.localhost"));
+    }
+
+    /// A site the work brought up is its own; one the owner only named may
+    /// be opened but is not; noting it as named later keeps it the work's.
+    #[test]
+    fn work_owned_and_owner_named_sites_are_kept_apart() {
+        let session = "app:synthetic-provenance-1";
+        note(session, &["named.localhost".to_string()]);
+        note_work_owned(session, &["built.localhost".to_string()]);
+        assert!(is_noted(session, "named.localhost"));
+        assert!(!is_work_owned(session, "named.localhost"));
+        assert_eq!(
+            provenance(session, "named.localhost"),
+            Some(SiteProvenance::OwnerNamed)
+        );
+        assert!(is_noted(session, "built.localhost"));
+        assert!(is_work_owned(session, "built.localhost"));
+        note(session, &["built.localhost".to_string()]);
+        assert!(is_work_owned(session, "built.localhost"));
+        // Named first, then brought up: the work's own.
+        note_work_owned(session, &["named.localhost".to_string()]);
+        assert!(is_work_owned(session, "named.localhost"));
+        // Another session has neither.
+        assert!(!is_noted("app:synthetic-provenance-2", "built.localhost"));
+        assert!(!is_work_owned(
+            "app:synthetic-provenance-2",
+            "built.localhost"
+        ));
+    }
+
+    /// The daemon's own listener is never the work's own, even when a set-up
+    /// command printed its address.
+    #[tokio::test]
+    async fn the_daemons_own_listener_is_never_the_works_own() {
+        note_daemon_ports(&[48_123]);
+        assert!(is_daemon_listener("127.0.0.1:48123"));
+        assert!(is_daemon_listener("http://localhost:48123/health"));
+        assert!(!is_daemon_listener("127.0.0.1:48124"));
+        assert!(!is_daemon_listener("shop.localhost"));
+        let session = "app:synthetic-provenance-daemon";
+        note_work_owned(
+            session,
+            &["127.0.0.1:48123".to_string(), "127.0.0.1:48124".to_string()],
+        );
+        assert!(!is_work_owned(session, "127.0.0.1:48123"));
+        assert!(is_noted(session, "127.0.0.1:48123"));
+        assert!(is_work_owned(session, "127.0.0.1:48124"));
+        // A set-up output naming the daemon's listener adds nothing for it.
+        let other = "app:synthetic-provenance-daemon-2";
+        note_work_owned_sites_in(
+            other,
+            "dev server on http://127.0.0.1:48125/ and status at http://127.0.0.1:48123/",
+        )
+        .await;
+        assert!(is_work_owned(other, "127.0.0.1:48125"));
+        assert!(!is_noted(other, "127.0.0.1:48123"));
     }
 }

@@ -61,7 +61,7 @@ pub use conversation::{
     render_summary_note, turns_to_summarize, verbatim_tokens, wait_threshold,
 };
 pub use egress::EgressGuard;
-pub use grants::SessionGrants;
+pub use grants::{GrantLifetime, GrantOffer, GrantScope, ScopedGrants, SessionGrants};
 pub use instructions::{
     InstructionSource, NestedInstructions, OBSTACLE_GUIDANCE, ProjectInstructions,
 };

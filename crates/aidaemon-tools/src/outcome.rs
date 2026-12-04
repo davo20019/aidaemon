@@ -126,6 +126,25 @@ pub trait OutcomeTool: ToolSemantics {
     fn approval_card_kind(&self, _request: &aidaemon_core::OwnerApprovalRequest) -> ApprovalKind {
         ApprovalKind::Command
     }
+    /// What the owner may grant on a card asked for `call` (from
+    /// [`ToolSemantics::owner_approval_request`]): the typed scope an
+    /// approval covers and the longest it may last. The runtime captures
+    /// the offer when it asks, so the answer is recorded for the scope the
+    /// card showed even if live state changed meanwhile; it sends the card
+    /// with no button beyond `max` and caps an answer to it. With a
+    /// reusable scope ([`crate::semantics::GrantScope::is_reusable`]) and a
+    /// tool that does not keep its own grants, a session answer is kept in
+    /// [`ToolCallContext::scoped_grants`] and later calls in that scope run
+    /// without a card. `None` (the default): the card covers the exact
+    /// call, as the tool's [`Self::approval_card_kind`] and
+    /// [`Self::approval_card_mode`] say.
+    async fn approval_grant(
+        &self,
+        _call: &ApprovalCall<'_>,
+        _facts: &ToolCallContext,
+    ) -> Option<crate::semantics::GrantOffer> {
+        None
+    }
     /// Apply the owner's answer to a card asked for `call` (from
     /// [`ToolSemantics::owner_approval_request`]) to the tool's own grant
     /// stores. `None`: the card timed out or never reached the owner. The

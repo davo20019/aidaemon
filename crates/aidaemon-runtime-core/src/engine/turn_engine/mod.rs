@@ -1079,6 +1079,7 @@ impl TurnEngine<'_> {
             tools: crate::approvals::ApprovalTools::new(self.tools().iter().cloned()),
             run_declines: run_declines.clone(),
             device_cap: spawn_family.device_cap().clone(),
+            offers: Default::default(),
         };
         let rules = Arc::new(rules);
         let approvals = self.owner_approvals().clone();

@@ -473,7 +473,8 @@ pub(super) async fn watch_run(
                 stdout_buf_writer.lock().await,
                 display_buf_writer.lock().await
             );
-            aidaemon_tools::local_sites::note_sites_in(&grant_session_for_task, &said).await;
+            aidaemon_tools::local_sites::note_work_owned_sites_in(&grant_session_for_task, &said)
+                .await;
         }
     }
     if run_phase.phase() != crate::run_state::RunPhase::Succeeded {

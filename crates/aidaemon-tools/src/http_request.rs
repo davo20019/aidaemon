@@ -1582,6 +1582,19 @@ impl HttpRequestTool {
     /// risk, with subject `"{METHOD} {url}"` (the canonical URL, so grants
     /// match it exactly) and up to 500 characters of the body in the summary.
     pub fn owner_approval_request(args: &Value) -> Option<aidaemon_core::OwnerApprovalRequest> {
+        Self::owner_approval_request_for(args, "")
+    }
+
+    /// [`Self::owner_approval_request`] for a call made for the work in
+    /// `grant_session`: a read (GET, HEAD or OPTIONS without a body or an
+    /// override header) of a local site that work brought up itself
+    /// ([`crate::local_sites::is_work_owned`]) needs no card, as the
+    /// browser opens it without one. A site the owner only named, or one on
+    /// the daemon's own listener, still asks; a write always asks.
+    pub fn owner_approval_request_for(
+        args: &Value,
+        grant_session: &str,
+    ) -> Option<aidaemon_core::OwnerApprovalRequest> {
         let mut args = args.clone();
         let url = args["url"]
             .as_str()
@@ -1604,6 +1617,13 @@ impl HttpRequestTool {
             || !Self::authority_override_headers(headers).is_empty();
         let local_site = Self::local_site_needing_owner(&url);
         if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") && body.is_none() && !overrides {
+            let work_owned = local_site.as_deref().is_some_and(|site| {
+                !grant_session.trim().is_empty()
+                    && crate::local_sites::is_work_owned(grant_session, site)
+            });
+            if work_owned {
+                return None;
+            }
             return local_site.map(|site| {
                 aidaemon_core::OwnerApprovalRequest::plain(
                     format!(
@@ -1679,6 +1699,7 @@ impl HttpRequestTool {
             mandate_preapproved,
             mandate_execution,
             kernel_approved,
+            "",
             &mut created_resource_id,
         )
         .await
@@ -1721,6 +1742,7 @@ impl HttpRequestTool {
         mandate_preapproved: bool,
         mandate_execution: bool,
         kernel_approved: Option<&crate::semantics::ApprovalScope>,
+        grant_session: &str,
         created_resource_id: &mut Option<String>,
     ) -> anyhow::Result<(String, Option<u16>, Option<TruncationInfo>)> {
         let mut args: Value = serde_json::from_str(arguments)?;
@@ -1947,7 +1969,7 @@ impl HttpRequestTool {
         // grant. Nothing in the arguments can stand in for either.
         let mandate_grant = mandate_execution && mandate_preapproved;
         if !mandate_grant
-            && let Some(request) = Self::owner_approval_request(&args)
+            && let Some(request) = Self::owner_approval_request_for(&args, grant_session)
             && !Self::scope_covers(kernel_approved, &request.subject)
         {
             anyhow::bail!(
@@ -2458,6 +2480,7 @@ impl Tool for HttpRequestTool {
                 exec_ctx.mandate_preapproved,
                 exec_ctx.mandate_execution,
                 exec_ctx.kernel_approved.as_ref(),
+                exec_ctx.grants_session(),
                 &mut created_resource_id,
             )
             .await?;
@@ -2539,7 +2562,7 @@ impl crate::semantics::ToolSemantics for HttpRequestTool {
         if facts.trusted_session || facts.mandate_preapproved {
             return crate::semantics::OwnerApprovalNeed::NotNeeded;
         }
-        match Self::owner_approval_request(call.arguments) {
+        match Self::owner_approval_request_for(call.arguments, facts.grants_session()) {
             Some(request) => crate::semantics::OwnerApprovalNeed::Ask(request),
             None => crate::semantics::OwnerApprovalNeed::NotNeeded,
         }
@@ -2840,6 +2863,35 @@ mod tests {
             Ok((text, _, _)) => assert!(!text.contains("Request blocked"), "{text}"),
             Err(error) => assert!(!error.to_string().contains("requires approval"), "{error}"),
         }
+    }
+
+    /// A read of a local site the work brought up itself needs no card (the
+    /// browser opens it without one too); one the owner only named, a
+    /// write to the work's own site, and another session's site still ask.
+    #[test]
+    fn a_read_of_the_works_own_local_site_needs_no_card() {
+        let session = "app:synthetic-http-work-owned";
+        crate::local_sites::note_work_owned(session, &["built.localhost".to_string()]);
+        crate::local_sites::note(session, &["named.localhost".to_string()]);
+        let get = |url: &str| json!({"method": "GET", "url": url});
+        assert!(
+            HttpRequestTool::owner_approval_request_for(&get("http://built.localhost/"), session)
+                .is_none()
+        );
+        assert!(
+            HttpRequestTool::owner_approval_request_for(&get("http://named.localhost/"), session)
+                .is_some()
+        );
+        assert!(
+            HttpRequestTool::owner_approval_request_for(
+                &get("http://built.localhost/"),
+                "app:synthetic-http-other"
+            )
+            .is_some()
+        );
+        assert!(HttpRequestTool::owner_approval_request(&get("http://built.localhost/")).is_some());
+        let post = json!({"method": "POST", "url": "http://built.localhost/orders", "body": "{}"});
+        assert!(HttpRequestTool::owner_approval_request_for(&post, session).is_some());
     }
 
     #[test]

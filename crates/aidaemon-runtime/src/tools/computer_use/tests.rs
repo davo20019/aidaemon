@@ -188,11 +188,9 @@ async fn coordinate_click_flags_unverified_and_observation_clears_it() {
     let asked = run
         .asked
         .expect("a click where the app cannot be identified must ask the owner");
-    assert!(
-        matches!(
-            tool.approval_card_kind(&asked),
-            aidaemon_tools::semantics::ApprovalKind::CommandOnce
-        ),
+    assert_eq!(
+        run.offer,
+        Some(aidaemon_tools::semantics::GrantOffer::exact_call_once()),
         "{asked:?}"
     );
     // The approved click flags the result unverified and marks the task.
@@ -292,7 +290,7 @@ fn consequential_subject_binds_the_exact_action() {
 #[tokio::test]
 async fn app_control_is_asked_through_the_kernel() {
     use crate::tools::traits::{ApprovalCall, OwnerApprovalNeed, ToolSemantics};
-    use aidaemon_tools::semantics::{ApprovalKind, ApprovalResponse};
+    use aidaemon_tools::semantics::{ApprovalResponse, GrantOffer, GrantScope};
 
     let dir = TempDir::new().unwrap();
     let tool = test_tool(
@@ -329,10 +327,13 @@ async fn app_control_is_asked_through_the_kernel() {
         "{}",
         request.summary
     );
-    assert!(matches!(
-        tool.approval_card_kind(&request),
-        ApprovalKind::Command
-    ));
+    assert_eq!(
+        tool.approval_grant(&ApprovalCall::as_sent(&args), &facts)
+            .await,
+        Some(GrantOffer::session(GrantScope::AppTarget {
+            app: "com.apple.calculator".to_string()
+        }))
+    );
 
     // Allow Once covers one call.
     let run = aidaemon_tools::testing::call_through_kernel(
@@ -397,7 +398,7 @@ async fn app_control_is_asked_through_the_kernel() {
 /// and a point whose app cannot be identified ask every time.
 #[tokio::test]
 async fn clicks_in_an_approved_app_run_without_a_card() {
-    use aidaemon_tools::semantics::{ApprovalKind, ApprovalResponse};
+    use aidaemon_tools::semantics::{ApprovalResponse, GrantOffer, GrantScope};
 
     let dir = TempDir::new().unwrap();
     let tool = test_tool(
@@ -432,11 +433,13 @@ async fn clicks_in_an_approved_app_run_without_a_card() {
 
     // The first click in the app asks for the app, with a session choice.
     let run = through_kernel(click(500.0, 500.0), ApprovalResponse::AllowSession).await;
-    let asked = run.asked.expect("the first click in an app must ask");
-    assert!(matches!(
-        tool.approval_card_kind(&asked),
-        ApprovalKind::Command
-    ));
+    run.asked.expect("the first click in an app must ask");
+    assert_eq!(
+        run.offer,
+        Some(GrantOffer::session(GrantScope::AppTarget {
+            app: "com.apple.calculator".to_string()
+        }))
+    );
     assert!(
         !run.output.contains("through the agent kernel"),
         "{}",
@@ -454,21 +457,15 @@ async fn clicks_in_an_approved_app_run_without_a_card() {
 
     // A sheet's default button in the same app still asks, once.
     let run = through_kernel(click(500.0, 950.0), ApprovalResponse::AllowOnce).await;
-    let asked = run.asked.expect("a dialog's default button must ask");
-    assert!(matches!(
-        tool.approval_card_kind(&asked),
-        ApprovalKind::CommandOnce
-    ));
+    run.asked.expect("a dialog's default button must ask");
+    assert_eq!(run.offer, Some(GrantOffer::exact_call_once()));
     let run = through_kernel(click(500.0, 950.0), ApprovalResponse::Deny).await;
     assert!(run.asked.is_some(), "a default button asks every time");
 
     // A point whose app cannot be identified asks every time.
     let run = through_kernel(click(50.0, 50.0), ApprovalResponse::Deny).await;
-    let asked = run.asked.expect("an unidentified app must ask");
-    assert!(matches!(
-        tool.approval_card_kind(&asked),
-        ApprovalKind::CommandOnce
-    ));
+    run.asked.expect("an unidentified app must ask");
+    assert_eq!(run.offer, Some(GrantOffer::exact_call_once()));
 }
 
 #[tokio::test]

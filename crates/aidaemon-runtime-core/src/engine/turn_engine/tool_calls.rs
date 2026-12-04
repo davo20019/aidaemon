@@ -735,13 +735,14 @@ impl TurnEngine<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        let reports_sites = trust == sdk::SourceTrust::Trusted
-            || matches!(
-                &executed,
-                ExecutedOutcome::Returned { outcome, status }
-                    if aidaemon_tools::local_sites::set_up_locally(*status, &outcome.metadata.semantics)
-            )
-            || matches!(
+        // What set something up within the run's authority, or ran inside
+        // its own write scope, brought up the sites it reports: they are
+        // the work's own. A trusted output that did neither only names them.
+        let sets_up_sites = matches!(
+            &executed,
+            ExecutedOutcome::Returned { outcome, status }
+                if aidaemon_tools::local_sites::set_up_locally(*status, &outcome.metadata.semantics)
+        ) || matches!(
                 &executed,
                 ExecutedOutcome::Returned { outcome, status }
                     if !status.is_failure()
@@ -753,11 +754,16 @@ impl TurnEngine<'_> {
                             .is_some_and(|cwd| {
                                 aidaemon_tools::local_sites::served_within(cwd, &write_roots)
                             })
-            );
-        if reports_sites && let ExecutedOutcome::Returned { outcome, .. } = &executed {
+        );
+        if let ExecutedOutcome::Returned { outcome, .. } = &executed {
             let grant =
                 crate::approvals::grant_session(self.approval_session_id(), scope.session_id);
-            aidaemon_tools::local_sites::note_sites_in(&grant, &outcome.output).await;
+            if sets_up_sites {
+                aidaemon_tools::local_sites::note_work_owned_sites_in(&grant, &outcome.output)
+                    .await;
+            } else if trust == sdk::SourceTrust::Trusted {
+                aidaemon_tools::local_sites::note_sites_in(&grant, &outcome.output).await;
+            }
         }
         // The first untrusted read records the turn as tainted at once, so a
         // run that never finishes still taints later turns that see it.

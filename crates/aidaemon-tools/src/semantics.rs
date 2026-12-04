@@ -2416,6 +2416,15 @@ impl ToolCallContext {
             &self.grant_session
         }
     }
+
+    /// The typed-scope grants the owner gave the work this call is part of
+    /// ([`Self::grants_session`]: the chat, shared by its sub-agents). The
+    /// runtime checks them before asking about a call whose tool offers a
+    /// reusable scope ([`crate::OutcomeTool::approval_grant`]); a tool may
+    /// read them too.
+    pub fn scoped_grants(&self) -> std::sync::Arc<ScopedGrants> {
+        ScopedGrants::for_session(self.grants_session())
+    }
 }
 
 /// Filesystem targets a tool call declared that fall outside the compiled
@@ -2515,6 +2524,54 @@ pub enum ApprovalKind {
     /// The agent asks the owner to do something themselves on a live surface
     /// (sign in, enter a code): Done or Not now, this one time only.
     Handoff,
+}
+
+pub use aidaemon_policies::{GrantLifetime, GrantOffer, GrantScope, ScopedGrants};
+
+/// The card kind a card for `offer` is sent as, from the kind the tool
+/// asked for: a once-only offer turns a standard command card into a
+/// one-time card, so no session or persistent button is offered. Other
+/// kinds (goal confirmations, hand-offs) already offer nothing lasting.
+pub fn offered_card_kind(offer: &GrantOffer, kind: ApprovalKind) -> ApprovalKind {
+    match (offer.max, kind) {
+        (GrantLifetime::Once, ApprovalKind::Command) => ApprovalKind::CommandOnce,
+        _ => kind,
+    }
+}
+
+/// The permission mode a card for `offer` is sent with, from the tool's
+/// own: an offer that lasts at most the session keeps every button
+/// session-scoped (Cautious), so the card never advertises Always.
+pub fn offered_card_mode(offer: &GrantOffer, mode: PermissionMode) -> PermissionMode {
+    match offer.max {
+        GrantLifetime::Once | GrantLifetime::Session => PermissionMode::Cautious,
+        GrantLifetime::Persistent => mode,
+    }
+}
+
+impl ApprovalResponse {
+    /// How long this answer asks an approval to last (`None`: Deny).
+    pub fn grant_lifetime(&self) -> Option<GrantLifetime> {
+        match self {
+            ApprovalResponse::AllowOnce => Some(GrantLifetime::Once),
+            ApprovalResponse::AllowSession => Some(GrantLifetime::Session),
+            ApprovalResponse::AllowAlways => Some(GrantLifetime::Persistent),
+            ApprovalResponse::Deny => None,
+        }
+    }
+
+    /// This answer as it stands under `offer`: one that asks for longer
+    /// than the offer's `max` is capped to it (Always on a session offer is
+    /// Allow for session; any Allow on a once offer is Allow once). Deny
+    /// stays Deny.
+    pub fn capped_to(self, offer: &GrantOffer) -> ApprovalResponse {
+        match self.grant_lifetime().map(|asked| offer.cap(asked)) {
+            None => ApprovalResponse::Deny,
+            Some(GrantLifetime::Once) => ApprovalResponse::AllowOnce,
+            Some(GrantLifetime::Session) => ApprovalResponse::AllowSession,
+            Some(GrantLifetime::Persistent) => ApprovalResponse::AllowAlways,
+        }
+    }
 }
 
 /// Response to an approval request from the user.
