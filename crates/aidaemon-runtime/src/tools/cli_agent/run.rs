@@ -1707,9 +1707,14 @@ impl RunHandles {
             let peer = binding.peer_id.clone();
             let runs = self.runs.clone();
             let run = cli_run_id(task_id);
-            events = events.on_write(Arc::new(move |path: &str| {
-                super::team::note_files(&runs, &tree, &peer, &run, &[path.to_string()]);
-            }));
+            let (built_tree, built_peer) = (tree.clone(), peer.clone());
+            events = events
+                .on_write(Arc::new(move |path: &str| {
+                    super::team::note_files(&runs, &tree, &peer, &run, &[path.to_string()]);
+                }))
+                .on_build(Arc::new(move |from, to| {
+                    built_tree.note_build(&built_peer, from, to);
+                }));
         }
 
         let mut command_args = prep.args.clone();

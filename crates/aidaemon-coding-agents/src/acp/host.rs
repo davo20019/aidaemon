@@ -276,6 +276,41 @@ struct HostState {
     completed: Option<bool>,
     /// The error reply that ended the run (see `AgentHost::protocol_error`).
     protocol_error: Option<String>,
+    /// Tool calls announced before their input was known (OpenCode's
+    /// `pending` call has no path or command yet), by id: each goes on once
+    /// an update brings its details, or when it ends.
+    announced: Vec<Value>,
+}
+
+/// Whether a tool call already names what it acts on: the command a run
+/// executes, the paths anything else touches (ACP's `kind`, a protocol
+/// enum). A call of no such kind needs nothing more.
+fn tool_call_has_details(call: &Value) -> bool {
+    match call.get("kind").and_then(Value::as_str) {
+        Some("execute") => text_of(call.get("rawInput"), COMMAND_KEYS).is_some(),
+        Some("read" | "edit" | "delete" | "move") => !locations(call).is_empty(),
+        Some("fetch") => text_of(call.get("rawInput"), URL_KEYS).is_some(),
+        _ => true,
+    }
+}
+
+/// `call` with what `update` adds: its fields where the update gives them
+/// (non-null, non-empty), the call's own otherwise.
+fn merged_tool_call(call: &Value, update: &Value) -> Value {
+    let mut merged = call.clone();
+    for key in ["kind", "title", "name", "locations", "rawInput"] {
+        let given = update.get(key).filter(|value| match value {
+            Value::Null => false,
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(fields) => !fields.is_empty(),
+            Value::String(text) => !text.is_empty(),
+            _ => true,
+        });
+        if let Some(value) = given {
+            merged[key] = value.clone();
+        }
+    }
+    merged
 }
 
 /// Starts an [`AcpHost`].
@@ -658,19 +693,48 @@ impl AcpHost {
             // run's reader records the step without reading its title.
             "tool_call" => {
                 state.message.clear();
+                // Announced before its input is known: it goes on when an
+                // update says what it touches or runs.
+                if update.get("status").and_then(Value::as_str) == Some("pending")
+                    && !tool_call_has_details(update)
+                {
+                    state.announced.push(update.clone());
+                    return Vec::new();
+                }
                 vec![tool_call_line(update)]
             }
-            "tool_call_update" => match update.get("status").and_then(Value::as_str) {
-                Some(status @ ("completed" | "failed")) => vec![
-                    json!({
-                        "type": "tool_call_update",
-                        "id": update.get("toolCallId"),
-                        "status": status,
-                    })
-                    .to_string(),
-                ],
-                _ => Vec::new(),
-            },
+            "tool_call_update" => {
+                let id = update.get("toolCallId");
+                let ends = matches!(
+                    update.get("status").and_then(Value::as_str),
+                    Some("completed" | "failed")
+                );
+                let mut lines = Vec::new();
+                if let Some(index) = state
+                    .announced
+                    .iter()
+                    .position(|call| call.get("toolCallId") == id)
+                {
+                    let merged = merged_tool_call(&state.announced[index], update);
+                    if ends || tool_call_has_details(&merged) {
+                        state.announced.remove(index);
+                        lines.push(tool_call_line(&merged));
+                    } else {
+                        state.announced[index] = merged;
+                    }
+                }
+                if ends {
+                    lines.push(
+                        json!({
+                            "type": "tool_call_update",
+                            "id": id,
+                            "status": update.get("status"),
+                        })
+                        .to_string(),
+                    );
+                }
+                lines
+            }
             "plan" => {
                 vec![json!({"type": "acp.plan", "entries": update.get("entries")}).to_string()]
             }
@@ -1183,6 +1247,96 @@ mod tests {
         host.resume = resume.map(Arc::from);
         let sent = BufReader::new(child.stdout.take().unwrap()).lines();
         (child, host, sent)
+    }
+
+    /// OpenCode announces a tool call before its input is known and names
+    /// the file it writes or the command it runs only in the next update:
+    /// the step goes on once it does, with them, and ends as before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_call_announced_before_its_input_goes_on_with_it() {
+        use crate::{AgentEvent, AgentStep, StepTool};
+        let (_child, host, _sent) = hosted(None);
+        let events = |update: Value| -> Vec<AgentEvent> {
+            host.on_update(&update)
+                .iter()
+                .flat_map(|line| super::super::events::read_events(line))
+                .collect()
+        };
+        assert!(
+            events(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "w1", "kind": "edit",
+            "status": "pending", "title": "write", "locations": [], "rawInput": {}})
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            events(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "w1", "kind": "edit",
+                "status": "in_progress", "locations": [{"path": "/w/project/hello.py"}],
+                "rawInput": {"filePath": "/w/project/hello.py"}})
+            ),
+            vec![AgentEvent::Step(AgentStep {
+                id: Some("w1".into()),
+                parent: None,
+                tool: StepTool::Edit {
+                    path: Some("/w/project/hello.py".into())
+                },
+            })]
+        );
+        assert_eq!(
+            events(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "w1", "status": "completed"})
+            ),
+            vec![AgentEvent::StepEnded {
+                id: "w1".into(),
+                failed: false
+            }]
+        );
+        // A command: its cwd alone is not what it runs.
+        assert!(
+            events(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "r1", "kind": "execute",
+            "status": "pending", "title": "bash", "locations": [{"path": "/w/project"}],
+            "rawInput": {"cwd": "/w/project"}})
+            )
+            .is_empty()
+        );
+        let ran = events(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "r1",
+            "kind": "execute", "status": "in_progress",
+            "rawInput": {"command": "python3 -m pytest -q", "cwd": "/w/project"}}),
+        );
+        assert!(
+            matches!(&ran[..], [AgentEvent::Step(AgentStep { tool: StepTool::Run { program: Some(p), .. }, .. })] if p == "python3"),
+            "{ran:?}"
+        );
+        assert!(
+            events(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "r1",
+            "kind": "execute", "status": "in_progress",
+            "rawInput": {"command": "python3 -m pytest -q"}})
+            )
+            .is_empty(),
+            "announced once"
+        );
+        // One that ends before saying more still shows, then ends.
+        events(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "x1", "kind": "edit", "status": "pending"}),
+        );
+        let ended = events(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "x1", "status": "failed"}),
+        );
+        assert!(
+            matches!(
+                &ended[..],
+                [
+                    AgentEvent::Step(_),
+                    AgentEvent::StepEnded { failed: true, .. }
+                ]
+            ),
+            "{ended:?}"
+        );
     }
 
     const LOADS: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#;

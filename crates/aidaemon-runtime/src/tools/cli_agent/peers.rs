@@ -1028,6 +1028,15 @@ pub(super) struct RuntimePeerLauncher {
     started: std::time::SystemTime,
 }
 
+/// What the member a worktree is for did in it, as its team kept it: the
+/// files it wrote (relative to its copy's top) and when its builds ran.
+fn worktree_work(tree: &PeerTree, worktree: &PeerWorktree) -> WorktreeWork {
+    WorktreeWork {
+        wrote: tree.wrote_by(&worktree.peer_id),
+        builds: tree.builds_of(&worktree.peer_id),
+    }
+}
+
 impl RuntimePeerLauncher {
     /// Release every worktree this tree provisioned (its root has ended).
     pub(super) async fn release_worktrees(&self) {
@@ -1036,6 +1045,7 @@ impl RuntimePeerLauncher {
         let Ok(tool) = self.upgrade_tool() else {
             return;
         };
+        let tree = self.tree.clone();
         for worktree in worktrees {
             // A run still working in it (the owner's follow-up to the peer,
             // which outlives this tree's root) keeps it until that run ends:
@@ -1046,6 +1056,7 @@ impl RuntimePeerLauncher {
                     "A peer worktree is still in use: released once its run ends"
                 );
                 let tool = tool.clone();
+                let tree = tree.clone();
                 tokio::spawn(async move {
                     while folder_in_use(&tool, &worktree.path).await {
                         let changed = tool.claims_changed.notified();
@@ -1054,30 +1065,29 @@ impl RuntimePeerLauncher {
                             () = tokio::time::sleep(Duration::from_secs(10)) => {}
                         }
                     }
-                    let wrote = tool
-                        .run_handles()
-                        .runs
-                        .wrote_under(Path::new(&worktree.path));
-                    if let Err(error) = release_peer_worktree_keeping(
+                    let work = worktree_work(&tree, &worktree);
+                    match release_peer_worktree_keeping(
                         tool.backend.as_ref(),
                         &worktree,
-                        Some(&wrote),
+                        Some(&work),
                     )
                     .await
                     {
-                        tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
+                        Ok(released) => post_kept_apart(&tree, &worktree, &released),
+                        Err(error) => {
+                            tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
+                        }
                     }
                 });
                 continue;
             }
-            let wrote = tool
-                .run_handles()
-                .runs
-                .wrote_under(Path::new(&worktree.path));
-            if let Err(error) =
-                release_peer_worktree_keeping(tool.backend.as_ref(), &worktree, Some(&wrote)).await
+            let work = worktree_work(&tree, &worktree);
+            match release_peer_worktree_keeping(tool.backend.as_ref(), &worktree, Some(&work)).await
             {
-                tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
+                Ok(released) => post_kept_apart(&tree, &worktree, &released),
+                Err(error) => {
+                    tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
+                }
             }
         }
     }
@@ -2310,6 +2320,47 @@ pub(super) struct ReleasedWorktree {
     /// made) were kept apart from its branch: a ref a resume brings them
     /// back from ([`restore_peer_worktree`]). `None` when there were none.
     pub(super) left_out: Option<String>,
+    /// The files kept there, relative to the worktree.
+    pub(super) left_out_files: Vec<String>,
+}
+
+/// The topic of the daemon's post naming files a member's build or test
+/// made that were kept off its branch (a marker the daemon itself writes).
+const KEPT_APART_TOPIC: &str = "kept off branch";
+
+/// Tell the team on `tree` what releasing `worktree` kept off its branch
+/// (`released`): the files and how to take one, so the lead or the owner
+/// can if one was work after all.
+pub(super) fn post_kept_apart(
+    tree: &PeerTree,
+    worktree: &PeerWorktree,
+    released: &ReleasedWorktree,
+) {
+    let Some(name) = released.left_out.as_deref() else {
+        return;
+    };
+    const SHOWN: usize = 10;
+    let mut files = released
+        .left_out_files
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = released.left_out_files.len().saturating_sub(SHOWN);
+    if more > 0 {
+        files.push_str(&format!(" and {more} more"));
+    }
+    let body = format!(
+        "{} left new files that changed while its build or test ran: {files}. They are kept off \
+         branch {} (taken as that run's output), at `{name}`. If one is work, take it with \
+         `git checkout {name} -- <file>`.",
+        aidaemon_coding_agents::peer::shown_peer_id(&worktree.peer_id),
+        worktree.branch,
+    );
+    if let Err(why) = tree.post_system_message(None, KEPT_APART_TOPIC, body) {
+        warn!(%why, "Could not tell a team what was kept off a member's branch");
+    }
 }
 
 /// The ref that keeps what a peer's worktree on `branch` left that no agent
@@ -2330,18 +2381,44 @@ pub(super) async fn release_peer_worktree(
     release_peer_worktree_keeping(backend, worktree, None).await
 }
 
-/// [`release_peer_worktree`], knowing the files its agents `wrote` (with
-/// their own edit steps): the branch takes the tracked files' changes and
-/// the new files they wrote, and a new file none of them wrote (a build's
-/// or a test's output) goes to [`left_out_ref`] instead, kept but not
-/// merged with the branch. `None`: everything goes on the branch.
+/// What the agents working in a worktree did, as their runs recorded it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct WorktreeWork {
+    /// The files they wrote with their own edit steps
+    /// (`PeerTree::wrote_by`), absolute or relative to the worktree.
+    pub(super) wrote: Vec<String>,
+    /// When their builds and tests ran (`PeerTree::builds_of`).
+    pub(super) builds: Vec<(std::time::SystemTime, std::time::SystemTime)>,
+}
+
+/// How long after a build or test ended a file it made may still be
+/// written (a slow flush, a child process ending).
+const BUILD_SETTLE: Duration = Duration::from_secs(2);
+
+impl WorktreeWork {
+    /// Whether a new file last changed at `modified` that no edit step
+    /// wrote is a build's or a test's output: it changed while one ran.
+    fn built(&self, modified: std::time::SystemTime) -> bool {
+        self.builds
+            .iter()
+            .any(|(from, to)| modified >= *from && modified <= *to + BUILD_SETTLE)
+    }
+}
+
+/// [`release_peer_worktree`], knowing what its agents did (`work`): the
+/// branch takes the tracked files' changes and every new file but those a
+/// build or test made while it ran (and no edit step wrote), which go to
+/// [`left_out_ref`] instead, kept but not merged with the branch. A new
+/// file made another way (a command that writes it) is the member's work.
+/// `None`: everything goes on the branch.
 pub(super) async fn release_peer_worktree_keeping(
     backend: &dyn ExecutionBackend,
     worktree: &PeerWorktree,
-    wrote: Option<&[String]>,
+    work: Option<&WorktreeWork>,
 ) -> Result<ReleasedWorktree, String> {
     let mut committed = false;
     let mut left_out = None;
+    let mut left_out_files = Vec::new();
     if Path::new(&worktree.path).is_dir() {
         let dirty = git_cmd(
             backend,
@@ -2354,12 +2431,12 @@ pub(super) async fn release_peer_worktree_keeping(
                 "aidaemon peer {}: work left uncommitted when its run ended",
                 worktree.peer_id
             );
-            let leftover = match wrote {
+            let leftover = match work {
                 None => {
                     git_cmd(backend, &worktree.path, vec!["add".into(), "-A".into()]).await?;
                     Vec::new()
                 }
-                Some(wrote) => stage_written(backend, &worktree.path, wrote).await?,
+                Some(work) => stage_work(backend, &worktree.path, work).await?,
             };
             let staged = !git_cmd(
                 backend,
@@ -2399,6 +2476,7 @@ pub(super) async fn release_peer_worktree_keeping(
             }
             if !leftover.is_empty() {
                 left_out = Some(keep_apart(backend, worktree, &leftover).await?);
+                left_out_files = leftover;
             }
         }
         git_cmd(
@@ -2460,16 +2538,17 @@ pub(super) async fn release_peer_worktree_keeping(
         kept_branch: (!empty).then(|| worktree.branch.clone()),
         committed,
         left_out,
+        left_out_files,
     })
 }
 
-/// Stage in `dir` every change to a tracked file and each new file an
-/// agent wrote (`wrote`, absolute or relative to `dir`); the new files
-/// that were left unstaged, relative to `dir`.
-async fn stage_written(
+/// Stage in `dir` every change to a tracked file and each new file that is
+/// the agents' work ([`release_peer_worktree_keeping`]); the new files a
+/// build or test made, left unstaged, relative to `dir`.
+async fn stage_work(
     backend: &dyn ExecutionBackend,
     dir: &str,
-    wrote: &[String],
+    work: &WorktreeWork,
 ) -> Result<Vec<String>, String> {
     git_cmd(backend, dir, vec!["add".into(), "-u".into()]).await?;
     let untracked = git_cmd(
@@ -2485,10 +2564,19 @@ async fn stage_written(
     .await?;
     let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let top = resolve(Path::new(dir));
-    let written: Vec<PathBuf> = wrote.iter().map(|path| resolve(&top.join(path))).collect();
+    let written: Vec<PathBuf> = work
+        .wrote
+        .iter()
+        .map(|path| resolve(&top.join(path)))
+        .collect();
     let mut leftover = Vec::new();
     for file in untracked.split('\0').filter(|f| !f.is_empty()) {
-        if written.contains(&resolve(&top.join(file))) {
+        let path = top.join(file);
+        let built = !written.contains(&resolve(&path))
+            && std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| work.built(modified));
+        if !built {
             git_cmd(
                 backend,
                 dir,

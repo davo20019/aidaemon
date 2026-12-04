@@ -184,6 +184,7 @@ async fn worktree_provisioning_creates_isolated_branch_and_directory() {
             kept_branch: None,
             committed: false,
             left_out: None,
+            left_out_files: Vec::new(),
         }
     );
     let branches = std::process::Command::new("git")
@@ -276,8 +277,9 @@ async fn a_released_peer_worktree_is_restored_from_its_branch() {
 }
 
 /// A released peer's branch takes its changes to tracked files and the new
-/// files its agent wrote, not what a build or test left (which the lead
-/// would merge); those are kept apart, and a resume brings them back.
+/// files its agent made (with an edit step or a command of its own), not
+/// what a build or test made while it ran (which the lead would merge);
+/// those are kept apart, and a resume brings them back.
 #[tokio::test]
 async fn a_released_peer_branch_holds_only_what_its_agents_wrote() {
     let repo = tempfile::tempdir().unwrap();
@@ -308,18 +310,27 @@ async fn a_released_peer_branch_holds_only_what_its_agents_wrote() {
     let dir = std::path::Path::new(&worktree.path);
     std::fs::write(dir.join("store.py"), "v2\n").unwrap();
     std::fs::write(dir.join("report.py"), "new work\n").unwrap();
+    // Made by a command of its own (`cat > notes.md`), before its test ran.
+    std::fs::write(dir.join("notes.md"), "shell work\n").unwrap();
+    let test_began = std::time::SystemTime::now();
     std::fs::create_dir(dir.join("__pycache__")).unwrap();
     std::fs::write(dir.join("__pycache__/store.pyc"), "bytecode").unwrap();
-    let wrote = vec![dir.join("report.py").to_string_lossy().into_owned()];
+    let work = peer_mod::WorktreeWork {
+        wrote: vec![dir.join("report.py").to_string_lossy().into_owned()],
+        builds: vec![(test_began, std::time::SystemTime::now())],
+    };
 
     let released =
-        peer_mod::release_peer_worktree_keeping(backend.as_ref(), &worktree, Some(&wrote))
+        peer_mod::release_peer_worktree_keeping(backend.as_ref(), &worktree, Some(&work))
             .await
             .unwrap();
     assert!(released.committed);
     let branch = &worktree.branch;
     let files = git(&["ls-tree", "-r", "--name-only", branch]);
-    assert_eq!(files.lines().collect::<Vec<_>>(), ["report.py", "store.py"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["notes.md", "report.py", "store.py"]
+    );
     assert_eq!(git(&["show", &format!("{branch}:store.py")]), "v2");
     let kept = released.left_out.expect("the build's output is kept apart");
     assert_eq!(
@@ -346,6 +357,50 @@ async fn a_released_peer_branch_holds_only_what_its_agents_wrote() {
     peer_mod::release_peer_worktree(backend.as_ref(), &restored)
         .await
         .unwrap();
+}
+
+/// What a release kept off a member's branch is told on its team's board,
+/// with how to take a file, so the lead or the owner can if it was work.
+#[test]
+fn what_was_kept_off_a_branch_is_told_on_the_board() {
+    use aidaemon_coding_agents::peer::{PeerTree, PeerWorkspaceMode, SYSTEM_PEER_ID};
+    let tree = PeerTree::new("lead-agent", "Lead", None, PeerLimits::default());
+    let (peer, _, _) = tree
+        .reserve_child("peer-root", "helper", "Fix it", PeerWorkspaceMode::Worktree)
+        .unwrap();
+    let worktree = peer_mod::PeerWorktree {
+        git_root: "/w/main".into(),
+        path: "/w/copy".into(),
+        branch: "aidaemon/peer-t-peer-1-abc".into(),
+        base: None,
+        peer_id: peer.clone(),
+    };
+    let mut released = peer_mod::ReleasedWorktree {
+        kept_branch: Some(worktree.branch.clone()),
+        committed: true,
+        left_out: None,
+        left_out_files: Vec::new(),
+    };
+    peer_mod::post_kept_apart(&tree, &worktree, &released);
+    assert!(tree.read_messages("peer-root", 0, false).is_empty());
+    released.left_out = Some("refs/aidaemon/left-out/aidaemon/peer-t-peer-1-abc".into());
+    released.left_out_files = vec!["CHANGES.md".into(), "__pycache__/a.pyc".into()];
+    peer_mod::post_kept_apart(&tree, &worktree, &released);
+    let board = tree.read_messages("peer-root", 0, false);
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].from_peer, SYSTEM_PEER_ID);
+    assert!(
+        board[0].body.contains("CHANGES.md, __pycache__/a.pyc"),
+        "{}",
+        board[0].body
+    );
+    assert!(
+        board[0]
+            .body
+            .contains("git checkout refs/aidaemon/left-out/aidaemon/peer-t-peer-1-abc -- <file>"),
+        "{}",
+        board[0].body
+    );
 }
 
 #[tokio::test]

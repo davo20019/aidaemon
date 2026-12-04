@@ -1075,25 +1075,6 @@ impl RunStates {
         }
     }
 
-    /// Every file any run's coding agent wrote ([`Self::wrote`]) inside
-    /// `dir`: what agents working there meant to change, apart from what
-    /// their builds and tests left behind.
-    pub fn wrote_under(&self, dir: &std::path::Path) -> Vec<String> {
-        let resolve = |path: &std::path::Path| {
-            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-        };
-        let dir = resolve(dir);
-        let mut found: Vec<String> = Vec::new();
-        for entry in self.lock().values() {
-            for path in &entry.state.wrote {
-                if resolve(std::path::Path::new(path)).starts_with(&dir) && !found.contains(path) {
-                    found.push(path.clone());
-                }
-            }
-        }
-        found
-    }
-
     /// Run `id`'s coding agent has used `tokens` so far.
     pub fn tokens(&self, id: &str, tokens: u64) {
         let set = match self.lock().get_mut(id) {
@@ -1734,24 +1715,6 @@ pub struct RunMeasure {
 
 #[cfg(test)]
 mod tests {
-    /// What agents wrote inside one folder, from every run, once each.
-    #[test]
-    fn writes_are_found_by_folder() {
-        let runs = RunStates::default();
-        runs.begin("cli-agent-a", "app:synthetic", "A", None);
-        runs.begin("cli-agent-b", "app:synthetic", "B", None);
-        runs.wrote("cli-agent-a", "/synthetic/wt-1/report.py");
-        runs.wrote("cli-agent-b", "/synthetic/wt-1/report.py");
-        runs.wrote("cli-agent-b", "/synthetic/wt-1/sub/x.py");
-        runs.wrote("cli-agent-b", "/synthetic/wt-10/other.py");
-        let mut found = runs.wrote_under(std::path::Path::new("/synthetic/wt-1"));
-        found.sort();
-        assert_eq!(
-            found,
-            ["/synthetic/wt-1/report.py", "/synthetic/wt-1/sub/x.py"]
-        );
-    }
-
     use super::*;
 
     /// An erased conversation's run records go, another's stay, and a late
