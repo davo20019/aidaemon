@@ -850,41 +850,8 @@ impl ConversationRuntime for PendingRuntime {
     }
 }
 
-/// A build or test a team member's agent ran is kept with when it ran: what
-/// it made then is told apart from the member's own work.
-#[tokio::test]
-async fn a_members_test_run_keeps_when_it_ran() {
-    let db = tempfile::NamedTempFile::new().unwrap();
-    let store = Arc::new(TestStore::open(db.path().to_str().unwrap()).await);
-    let runs = Arc::new(crate::run_state::RunStates::default());
-    runs.begin("cli-agent-m1", "app:synthetic-build", "Claude Code", None);
-    let builds = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = builds.clone();
-    let agent = aidaemon_coding_agents::CodingAgents::builtin().for_program("claude");
-    let mut recorder = crate::tools::cli_agent_events::AgentEventRecorder::new(
-        agent,
-        store as Arc<dyn CliAgentStore>,
-        7,
-        runs.clone(),
-        "cli-agent-m1".to_string(),
-    )
-    .on_build(Arc::new(move |from, to| {
-        seen.lock().unwrap().push((from, to))
-    }));
-    let before = std::time::SystemTime::now();
-    recorder
-        .read(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"printf x > notes.md && python3 -m pytest -q"}}]}}"#)
-        .await;
-    recorder
-        .read(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false}]}}"#)
-        .await;
-    let builds = builds.lock().unwrap().clone();
-    assert_eq!(builds.len(), 1, "{builds:?}");
-    assert!(builds[0].0 >= before && builds[0].1 >= builds[0].0);
-}
-
-/// is kept, each event is kept in order with each permission decision,
 /// A launched agent's output is read into typed events: its session id
+/// is kept, each event is kept in order with each permission decision,
 /// and its latest step is its run's activity, in words that never carry
 /// a command line.
 #[tokio::test]

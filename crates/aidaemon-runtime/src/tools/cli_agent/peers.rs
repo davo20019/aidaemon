@@ -1028,15 +1028,6 @@ pub(super) struct RuntimePeerLauncher {
     started: std::time::SystemTime,
 }
 
-/// What the member a worktree is for did in it, as its team kept it: the
-/// files it wrote (relative to its copy's top) and when its builds ran.
-fn worktree_work(tree: &PeerTree, worktree: &PeerWorktree) -> WorktreeWork {
-    WorktreeWork {
-        wrote: tree.wrote_by(&worktree.peer_id),
-        builds: tree.builds_of(&worktree.peer_id),
-    }
-}
-
 impl RuntimePeerLauncher {
     /// Release every worktree this tree provisioned (its root has ended).
     pub(super) async fn release_worktrees(&self) {
@@ -1065,14 +1056,7 @@ impl RuntimePeerLauncher {
                             () = tokio::time::sleep(Duration::from_secs(10)) => {}
                         }
                     }
-                    let work = worktree_work(&tree, &worktree);
-                    match release_peer_worktree_keeping(
-                        tool.backend.as_ref(),
-                        &worktree,
-                        Some(&work),
-                    )
-                    .await
-                    {
+                    match release_peer_worktree(tool.backend.as_ref(), &worktree).await {
                         Ok(released) => post_kept_apart(&tree, &worktree, &released),
                         Err(error) => {
                             tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
@@ -1081,9 +1065,7 @@ impl RuntimePeerLauncher {
                 });
                 continue;
             }
-            let work = worktree_work(&tree, &worktree);
-            match release_peer_worktree_keeping(tool.backend.as_ref(), &worktree, Some(&work)).await
-            {
+            match release_peer_worktree(tool.backend.as_ref(), &worktree).await {
                 Ok(released) => post_kept_apart(&tree, &worktree, &released),
                 Err(error) => {
                     tracing::warn!(%error, worktree = %worktree.path, "Could not release a peer worktree");
@@ -2316,21 +2298,21 @@ pub(super) struct ReleasedWorktree {
     pub(super) kept_branch: Option<String>,
     /// Whether uncommitted changes were committed to the branch first.
     pub(super) committed: bool,
-    /// Where files it left that no agent wrote (what a build or test
-    /// made) were kept apart from its branch: a ref a resume brings them
-    /// back from ([`restore_peer_worktree`]). `None` when there were none.
+    /// Where new links it left to paths outside the worktree were kept
+    /// apart from its branch: a ref a resume brings them back from
+    /// ([`restore_peer_worktree`]). `None` when there were none.
     pub(super) left_out: Option<String>,
     /// The files kept there, relative to the worktree.
     pub(super) left_out_files: Vec<String>,
 }
 
-/// The topic of the daemon's post naming files a member's build or test
-/// made that were kept off its branch (a marker the daemon itself writes).
+/// The topic of the daemon's post naming links a member left that were
+/// kept off its branch (a marker the daemon itself writes).
 const KEPT_APART_TOPIC: &str = "kept off branch";
 
 /// Tell the team on `tree` what releasing `worktree` kept off its branch
-/// (`released`): the files and how to take one, so the lead or the owner
-/// can if one was work after all.
+/// (`released`): the links and how to take one, so the lead or the owner
+/// can if one was meant.
 pub(super) fn post_kept_apart(
     tree: &PeerTree,
     worktree: &PeerWorktree,
@@ -2352,8 +2334,8 @@ pub(super) fn post_kept_apart(
         files.push_str(&format!(" and {more} more"));
     }
     let body = format!(
-        "{} left new files that changed while its build or test ran: {files}. They are kept off \
-         branch {} (taken as that run's output), at `{name}`. If one is work, take it with \
+        "{} left new links to paths outside its worktree: {files}. They are kept off branch {} \
+         (a path on this machine is not work to merge), at `{name}`. To take one anyway: \
          `git checkout {name} -- <file>`.",
         aidaemon_coding_agents::peer::shown_peer_id(&worktree.peer_id),
         worktree.branch,
@@ -2363,58 +2345,22 @@ pub(super) fn post_kept_apart(
     }
 }
 
-/// The ref that keeps what a peer's worktree on `branch` left that no agent
-/// wrote, out of the branch the lead merges.
+/// The ref that keeps the links a peer's worktree on `branch` left to paths
+/// outside it, out of the branch the lead merges.
 fn left_out_ref(branch: &str) -> String {
     format!("refs/aidaemon/left-out/{branch}")
 }
 
 /// Release a peer worktree: commit what the peer left uncommitted to its own
 /// branch (its work is never discarded), remove the worktree, and delete the
-/// branch when it holds nothing beyond the commit it started from. Every
-/// change goes on the branch: for a worktree whose agents' writes are not
-/// known ([`release_peer_worktree_keeping`] when they are).
+/// branch when it holds nothing beyond the commit it started from. The
+/// branch takes every change but a new link to a path outside the worktree
+/// (an agent's `ln -s` to the main checkout's `node_modules`, say), which
+/// would not resolve, or would clash, where the branch is merged: those go
+/// to [`left_out_ref`], kept but not merged with the branch.
 pub(super) async fn release_peer_worktree(
     backend: &dyn ExecutionBackend,
     worktree: &PeerWorktree,
-) -> Result<ReleasedWorktree, String> {
-    release_peer_worktree_keeping(backend, worktree, None).await
-}
-
-/// What the agents working in a worktree did, as their runs recorded it.
-#[derive(Debug, Clone, Default)]
-pub(super) struct WorktreeWork {
-    /// The files they wrote with their own edit steps
-    /// (`PeerTree::wrote_by`), absolute or relative to the worktree.
-    pub(super) wrote: Vec<String>,
-    /// When their builds and tests ran (`PeerTree::builds_of`).
-    pub(super) builds: Vec<(std::time::SystemTime, std::time::SystemTime)>,
-}
-
-/// How long after a build or test ended a file it made may still be
-/// written (a slow flush, a child process ending).
-const BUILD_SETTLE: Duration = Duration::from_secs(2);
-
-impl WorktreeWork {
-    /// Whether a new file last changed at `modified` that no edit step
-    /// wrote is a build's or a test's output: it changed while one ran.
-    fn built(&self, modified: std::time::SystemTime) -> bool {
-        self.builds
-            .iter()
-            .any(|(from, to)| modified >= *from && modified <= *to + BUILD_SETTLE)
-    }
-}
-
-/// [`release_peer_worktree`], knowing what its agents did (`work`): the
-/// branch takes the tracked files' changes and every new file but those a
-/// build or test made while it ran (and no edit step wrote), which go to
-/// [`left_out_ref`] instead, kept but not merged with the branch. A new
-/// file made another way (a command that writes it) is the member's work.
-/// `None`: everything goes on the branch.
-pub(super) async fn release_peer_worktree_keeping(
-    backend: &dyn ExecutionBackend,
-    worktree: &PeerWorktree,
-    work: Option<&WorktreeWork>,
 ) -> Result<ReleasedWorktree, String> {
     let mut committed = false;
     let mut left_out = None;
@@ -2431,13 +2377,7 @@ pub(super) async fn release_peer_worktree_keeping(
                 "aidaemon peer {}: work left uncommitted when its run ended",
                 worktree.peer_id
             );
-            let leftover = match work {
-                None => {
-                    git_cmd(backend, &worktree.path, vec!["add".into(), "-A".into()]).await?;
-                    Vec::new()
-                }
-                Some(work) => stage_work(backend, &worktree.path, work).await?,
-            };
+            let leftover = stage_work(backend, &worktree.path).await?;
             let staged = !git_cmd(
                 backend,
                 &worktree.path,
@@ -2542,14 +2482,10 @@ pub(super) async fn release_peer_worktree_keeping(
     })
 }
 
-/// Stage in `dir` every change to a tracked file and each new file that is
-/// the agents' work ([`release_peer_worktree_keeping`]); the new files a
-/// build or test made, left unstaged, relative to `dir`.
-async fn stage_work(
-    backend: &dyn ExecutionBackend,
-    dir: &str,
-    work: &WorktreeWork,
-) -> Result<Vec<String>, String> {
+/// Stage in `dir` every change to a tracked file and every new file but a
+/// link to a path outside `dir` ([`release_peer_worktree`]); those links,
+/// left unstaged, relative to `dir`.
+async fn stage_work(backend: &dyn ExecutionBackend, dir: &str) -> Result<Vec<String>, String> {
     git_cmd(backend, dir, vec!["add".into(), "-u".into()]).await?;
     let untracked = git_cmd(
         backend,
@@ -2562,32 +2498,58 @@ async fn stage_work(
         ],
     )
     .await?;
-    let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let top = resolve(Path::new(dir));
-    let written: Vec<PathBuf> = work
-        .wrote
-        .iter()
-        .map(|path| resolve(&top.join(path)))
-        .collect();
+    let top = Path::new(dir);
     let mut leftover = Vec::new();
     for file in untracked.split('\0').filter(|f| !f.is_empty()) {
-        let path = top.join(file);
-        let built = !written.contains(&resolve(&path))
-            && std::fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|modified| work.built(modified));
-        if !built {
+        if links_outside(top, file) {
+            leftover.push(file.to_string());
+        } else {
             git_cmd(
                 backend,
                 dir,
                 vec!["add".into(), "--".into(), file.to_string()],
             )
             .await?;
-        } else {
-            leftover.push(file.to_string());
         }
     }
     Ok(leftover)
+}
+
+/// Whether `file` (relative to `top`) is a symbolic link whose target, as
+/// written, lies outside `top`: an absolute path elsewhere, or a relative
+/// one that climbs out. Judged on the link's text, so a dangling link is
+/// judged too.
+fn links_outside(top: &Path, file: &str) -> bool {
+    use std::path::Component;
+    let path = top.join(file);
+    let Ok(target) = std::fs::read_link(&path) else {
+        return false;
+    };
+    let tops = [
+        top.to_path_buf(),
+        std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf()),
+    ];
+    if target.is_absolute() {
+        return !tops.iter().any(|top| target.starts_with(top));
+    }
+    // Relative: walk it from the link's folder; outside once it climbs
+    // above `top`.
+    let mut depth = Path::new(file)
+        .parent()
+        .map_or(0, |parent| parent.components().count());
+    for part in target.components() {
+        match part {
+            Component::ParentDir => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            Component::Normal(_) => depth += 1,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Keep `files` (new, unstaged, relative to the worktree) on a commit off
@@ -2617,7 +2579,7 @@ async fn keep_apart(
             "HEAD".into(),
             "-m".into(),
             format!(
-                "aidaemon peer {}: files its run left that no agent wrote",
+                "aidaemon peer {}: links its run left to paths outside its worktree",
                 worktree.peer_id
             ),
         ],

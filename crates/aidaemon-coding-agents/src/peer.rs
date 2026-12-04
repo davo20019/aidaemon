@@ -465,9 +465,6 @@ struct TreeInner {
     /// Not kept across a restart: a restored peer is shown its exchange's
     /// posts again, which is safe.
     shown: HashMap<String, u64>,
-    /// When each member's builds and tests ran, by member
-    /// ([`PeerTree::note_build`]). Not kept across a restart.
-    builds: Vec<(String, std::time::SystemTime, std::time::SystemTime)>,
 }
 
 impl TreeInner {
@@ -587,7 +584,6 @@ impl PeerTree {
                 held_for_members: Vec::new(),
                 owner_runs: Vec::new(),
                 shown: HashMap::new(),
-                builds: Vec::new(),
             }),
         })
     }
@@ -736,7 +732,6 @@ impl PeerTree {
                 held_for_members: Vec::new(),
                 owner_runs: Vec::new(),
                 shown: HashMap::new(),
-                builds: Vec::new(),
             }),
         }))
     }
@@ -1324,44 +1319,6 @@ impl PeerTree {
             }
         }
         found
-    }
-
-    /// Every file member `peer` wrote with its own edit steps, over all its
-    /// exchanges ([`Self::note_writes`]), each relative to the top of its
-    /// own copy.
-    pub fn wrote_by(&self, peer: &str) -> Vec<String> {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut files: Vec<String> = Vec::new();
-        for writes in inner.writes.iter().filter(|w| w.peer == peer) {
-            for file in &writes.files {
-                if !files.contains(file) {
-                    files.push(file.clone());
-                }
-            }
-        }
-        files
-    }
-
-    /// Member `peer`'s agent ran a build or test from `from` to `to`: what
-    /// it made then is that build's output, not the member's work.
-    pub fn note_build(&self, peer: &str, from: std::time::SystemTime, to: std::time::SystemTime) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .builds
-            .push((peer.to_string(), from, to));
-    }
-
-    /// When member `peer`'s builds and tests ran ([`Self::note_build`]).
-    pub fn builds_of(&self, peer: &str) -> Vec<(std::time::SystemTime, std::time::SystemTime)> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .builds
-            .iter()
-            .filter(|(member, _, _)| member == peer)
-            .map(|(_, from, to)| (*from, *to))
-            .collect()
     }
 
     /// Member `from` asks the owner `question` (a decision only the owner
@@ -3289,24 +3246,6 @@ mod tests {
                 .is_empty(),
             "after they end, it is the merge"
         );
-    }
-
-    /// A member's writes and builds stay with the team, over its runs and
-    /// exchanges, for when its copy is put away.
-    #[test]
-    fn a_members_writes_and_builds_stay_with_its_team() {
-        let tree = PeerTree::new("claude", "Lead", None, PeerLimits::default());
-        let (a, _, _) = tree
-            .reserve_child(ROOT_PEER_ID, "codex", "A", PeerWorkspaceMode::Worktree)
-            .unwrap();
-        tree.note_writes(&a, Some("lead-1".into()), &["x.py".into()]);
-        tree.note_writes(&a, Some("lead-2".into()), &["x.py".into(), "y.py".into()]);
-        tree.note_writes(ROOT_PEER_ID, Some("lead-2".into()), &["z.py".into()]);
-        assert_eq!(tree.wrote_by(&a), ["x.py", "y.py"]);
-        let at = |s| std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(s);
-        tree.note_build(&a, at(1), at(2));
-        tree.note_build(ROOT_PEER_ID, at(3), at(4));
-        assert_eq!(tree.builds_of(&a), [(at(1), at(2))]);
     }
 
     /// A finished member's check names the notes to it it never saw.

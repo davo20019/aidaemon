@@ -276,12 +276,16 @@ async fn a_released_peer_worktree_is_restored_from_its_branch() {
         .unwrap();
 }
 
-/// A released peer's branch takes its changes to tracked files and the new
-/// files its agent made (with an edit step or a command of its own), not
-/// what a build or test made while it ran (which the lead would merge);
-/// those are kept apart, and a resume brings them back.
+/// A released peer's branch takes its changes to tracked files and its new
+/// files, however made, and links within its copy, but not a link to a path
+/// outside it (an agent's `ln -s` to the main checkout's `node_modules`),
+/// which would not resolve, or would clash, where the lead merges; those
+/// are kept apart, and a resume brings them back.
+#[cfg(unix)]
 #[tokio::test]
-async fn a_released_peer_branch_holds_only_what_its_agents_wrote() {
+async fn a_released_peer_branch_holds_no_link_out_of_its_copy() {
+    use std::os::unix::fs::symlink;
+    let elsewhere = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path().to_string_lossy().into_owned();
     let backend = aidaemon_tools::testing::active_execution_backend();
@@ -310,47 +314,42 @@ async fn a_released_peer_branch_holds_only_what_its_agents_wrote() {
     let dir = std::path::Path::new(&worktree.path);
     std::fs::write(dir.join("store.py"), "v2\n").unwrap();
     std::fs::write(dir.join("report.py"), "new work\n").unwrap();
-    // Made by a command of its own (`cat > notes.md`), before its test ran.
-    std::fs::write(dir.join("notes.md"), "shell work\n").unwrap();
-    let test_began = std::time::SystemTime::now();
-    std::fs::create_dir(dir.join("__pycache__")).unwrap();
-    std::fs::write(dir.join("__pycache__/store.pyc"), "bytecode").unwrap();
-    let work = peer_mod::WorktreeWork {
-        wrote: vec![dir.join("report.py").to_string_lossy().into_owned()],
-        builds: vec![(test_began, std::time::SystemTime::now())],
-    };
+    std::fs::create_dir(dir.join("docs")).unwrap();
+    symlink("../report.py", dir.join("docs/latest.py")).unwrap();
+    symlink(elsewhere.path(), dir.join("node_modules")).unwrap();
+    symlink("../../vendor", dir.join("vendor")).unwrap();
 
-    let released =
-        peer_mod::release_peer_worktree_keeping(backend.as_ref(), &worktree, Some(&work))
-            .await
-            .unwrap();
+    let released = peer_mod::release_peer_worktree(backend.as_ref(), &worktree)
+        .await
+        .unwrap();
     assert!(released.committed);
     let branch = &worktree.branch;
     let files = git(&["ls-tree", "-r", "--name-only", branch]);
     assert_eq!(
         files.lines().collect::<Vec<_>>(),
-        ["notes.md", "report.py", "store.py"]
+        ["docs/latest.py", "report.py", "store.py"]
     );
     assert_eq!(git(&["show", &format!("{branch}:store.py")]), "v2");
-    let kept = released.left_out.expect("the build's output is kept apart");
+    assert_eq!(released.left_out_files, ["node_modules", "vendor"]);
+    let kept = released.left_out.expect("the links out are kept apart");
     assert_eq!(
-        git(&["show", &format!("{kept}:__pycache__/store.pyc")]),
-        "bytecode"
+        git(&["show", &format!("{kept}:node_modules")]),
+        elsewhere.path().to_string_lossy()
     );
 
     let restored =
         peer_mod::restore_peer_worktree(backend.as_ref(), &root, &tree_id, "peer-1", branch)
             .await
             .unwrap();
-    let back = std::path::Path::new(&restored.path).join("__pycache__/store.pyc");
-    assert_eq!(std::fs::read_to_string(back).unwrap(), "bytecode");
+    let back = std::path::Path::new(&restored.path).join("node_modules");
+    assert_eq!(std::fs::read_link(back).unwrap(), elsewhere.path());
     let status = std::process::Command::new("git")
         .args(["-C", &restored.path, "status", "--porcelain"])
         .output()
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&status.stdout).trim(),
-        "?? __pycache__/",
+        "?? node_modules\n?? vendor",
         "back untracked, as it was"
     );
     assert!(git(&["for-each-ref", &kept]).is_empty(), "its ref is gone");
@@ -384,13 +383,13 @@ fn what_was_kept_off_a_branch_is_told_on_the_board() {
     peer_mod::post_kept_apart(&tree, &worktree, &released);
     assert!(tree.read_messages("peer-root", 0, false).is_empty());
     released.left_out = Some("refs/aidaemon/left-out/aidaemon/peer-t-peer-1-abc".into());
-    released.left_out_files = vec!["CHANGES.md".into(), "__pycache__/a.pyc".into()];
+    released.left_out_files = vec!["node_modules".into(), "vendor".into()];
     peer_mod::post_kept_apart(&tree, &worktree, &released);
     let board = tree.read_messages("peer-root", 0, false);
     assert_eq!(board.len(), 1);
     assert_eq!(board[0].from_peer, SYSTEM_PEER_ID);
     assert!(
-        board[0].body.contains("CHANGES.md, __pycache__/a.pyc"),
+        board[0].body.contains("node_modules, vendor"),
         "{}",
         board[0].body
     );

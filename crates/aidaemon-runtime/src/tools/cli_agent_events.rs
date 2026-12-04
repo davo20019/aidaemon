@@ -52,8 +52,6 @@ impl RecordedRun {
 
 /// Told each file an agent writes, as it writes it.
 pub(crate) type OnWrite = Arc<dyn Fn(&str) + Send + Sync>;
-/// Told when a build or test the agent ran started and ended.
-pub(crate) type OnBuild = Arc<dyn Fn(std::time::SystemTime, std::time::SystemTime) + Send + Sync>;
 
 pub(super) struct AgentEventRecorder {
     agent: Arc<dyn CodingAgent>,
@@ -72,16 +70,11 @@ pub(super) struct AgentEventRecorder {
     structured: bool,
     /// The commands it ran, as its steps named them (`failed == None`: no end seen).
     ran: Vec<RecordedRun>,
-    /// When each command it ran started, by step id: a build's or test's
-    /// span goes to [`Self::on_build`].
-    ran_since: std::collections::HashMap<String, std::time::SystemTime>,
     /// What it ended its run with ([`AgentEvent::Reported`]).
     reported: Option<(String, Option<aidaemon_coding_agents::Report>)>,
     /// Told of each file it writes with an edit step, as it writes it
     /// ([`Self::on_write`]).
     on_write: Option<OnWrite>,
-    /// Told of each build or test it ran, with when ([`Self::on_build`]).
-    on_build: Option<OnBuild>,
 }
 
 impl AgentEventRecorder {
@@ -102,23 +95,14 @@ impl AgentEventRecorder {
             steps: HashSet::new(),
             structured: false,
             ran: Vec::new(),
-            ran_since: std::collections::HashMap::new(),
             reported: None,
             on_write: None,
-            on_build: None,
         }
     }
 
     /// Tell `on_write` of each file the agent writes with an edit step, as
     /// it writes it (a team member's write, compared with the others'
     /// at once).
-    /// Tell `on_build` when each build or test the agent runs started and
-    /// ended (a team member's, to tell its output from its work).
-    pub(super) fn on_build(mut self, on_build: OnBuild) -> Self {
-        self.on_build = Some(on_build);
-        self
-    }
-
     pub(super) fn on_write(mut self, on_write: OnWrite) -> Self {
         self.on_write = Some(on_write);
         self
@@ -204,10 +188,6 @@ impl AgentEventRecorder {
                         subcommand,
                         also,
                     } => {
-                        if let Some(id) = &step.id {
-                            self.ran_since
-                                .insert(id.clone(), std::time::SystemTime::now());
-                        }
                         self.ran.push(RecordedRun {
                             id: step.id.clone(),
                             program: program.clone(),
@@ -235,13 +215,11 @@ impl AgentEventRecorder {
                         .iter()
                         .map(|program| (program.clone(), run.subcommand.clone()))
                         .chain(run.also.iter().cloned());
-                    let mut built = false;
                     for (program, subcommand) in commands {
                         if aidaemon_tools::command_effects::runs_project_code_of(
                             &program,
                             subcommand.as_deref(),
                         ) {
-                            built = true;
                             self.runs.check_ran(
                                 &self.run_id,
                                 &program,
@@ -249,12 +227,6 @@ impl AgentEventRecorder {
                                 Some(*failed),
                             );
                         }
-                    }
-                    // When it ran: what a build or test leaves is told
-                    // apart from the agent's own work by when it was made.
-                    let since = self.ran_since.remove(id);
-                    if built && let (Some(since), Some(on_build)) = (since, &self.on_build) {
-                        on_build(since, std::time::SystemTime::now());
                     }
                 }
             }
