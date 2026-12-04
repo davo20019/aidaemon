@@ -1,6 +1,6 @@
 # clients/app: agent guide
 
-The AIDaemon app: one Rust crate on Native Shell (nsh 0.8.0 from crates.io,
+The AIDaemon app: one Rust crate on Native Shell (nsh 0.8.1 from crates.io,
 with the matching nsh CLI in CI and releases; `scripts/ci-nsh-pin.py` and
 `scripts/ci-nsh-runtime.sh` stay ready to carry any future `[patch.crates-io]`
 pin into `nsh package` and its Android Java runtime) for desktop, web,
@@ -78,7 +78,7 @@ projects, so the empty first screen (terminal, coding agent, chat) shows.
 ## Invariants
 
 - Read the nsh guides before writing UI (nsh repo `skills/nsh`, tag
-  v0.8.0): components run once, only bindings rerun; never invent an API,
+  v0.8.1): components run once, only bindings rerun; never invent an API,
   look it up in the resolved crate source.
 - Features build only from `src/ui/` (tokens, motion, styled controls). No
   raw colours, radii or font sizes in `src/features/`; a missing look is a

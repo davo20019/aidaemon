@@ -11,7 +11,7 @@ This directory is its own Cargo workspace; the root workspace excludes it.
 
 ## Run
 
-Needs the `nsh` CLI 0.8.0 (`brew install longbridge/tap/nsh`) and the repository's Rust toolchain.
+Needs the `nsh` CLI 0.8.1 (`brew install longbridge/tap/nsh`) and the repository's Rust toolchain.
 
 ```sh
 nsh run                 # macOS/Linux/Windows window, against the local daemon

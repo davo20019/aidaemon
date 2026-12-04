@@ -16,7 +16,7 @@ env:
   CODEX_CLI_VERSION: "0.151.0"
   # The app (clients/app) toolchain: the web bundle needs the nsh CLI and the
   # wasm-bindgen CLI matching the app's wasm-bindgen crate.
-  NSH_VERSION: "0.8.0"
+  NSH_VERSION: "0.8.1"
   NSH_LINUX_SHA256: "fe6790b05448eae72c31638d998022c11053e5eeca8d01f3a846088e8d266f8c"
   NSH_MACOS_SHA256: "b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9"
   WASM_BINDGEN_CLI_VERSION: "0.2.129"
