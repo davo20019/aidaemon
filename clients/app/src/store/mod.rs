@@ -1415,9 +1415,13 @@ impl Store {
             return;
         }
         match event {
-            MediaEvent::Frame { w, h, uri, .. } => {
-                self.live_frame
-                    .set(Some(crate::ui::LiveFrame { uri, w, h }));
+            MediaEvent::Frame { seq, w, h, uri } => {
+                self.live_frame.set(Some(crate::ui::LiveFrame {
+                    seq,
+                    uri: uri.into(),
+                    w,
+                    h,
+                }));
             }
             MediaEvent::Closed(why) => {
                 self.media.replace(None);

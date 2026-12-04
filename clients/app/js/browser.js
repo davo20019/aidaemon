@@ -400,19 +400,6 @@ export class Socket {
   }
 }
 
-function b64(bytes) {
-  let text = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(text);
-}
-
-/**
- * A live view's frame socket (protocol 1.30): sends the ticket first, turns
- * each binary frame into a data: URI for the app and acks it, and passes
- * the other headers on as JSON. Nothing typed is kept here.
- */
 /**
  * A live view driven by a mouse and keyboard: the page's keys go to the
  * agent's browser while `event(down, code, key, mods)` says it took them
@@ -441,8 +428,18 @@ export class KeyCapture {
   }
 }
 
+/**
+ * A live view's frame socket (protocol 1.30): sends the ticket first, hands
+ * each binary frame to `frame(seq, w, h, url)` as a blob URL and acks it,
+ * and passes the other headers on to `event` as JSON. A blob URL keeps the
+ * picture's bytes as they came: no base64 here, and none for the app to
+ * decode. Nothing typed is kept here.
+ */
 export class MediaSocket {
-  constructor(url, ticket, event) {
+  constructor(url, ticket, event, frame) {
+    // The latest frames' blob URLs: an older one is let go once the
+    // picture showing it is surely loaded.
+    this.urls = [];
     this.ws = openSocket(url, "");
     this.ws.binaryType = "arraybuffer";
     this.ws.onopen = () => this.ws.send(JSON.stringify({ type: "auth", ticket }));
@@ -458,16 +455,21 @@ export class MediaSocket {
         return;
       }
       if (header.type === "frame") {
-        const mime = header.codec === "png" ? "image/png" : "image/jpeg";
+        const type = header.codec === "png" ? "image/png" : "image/jpeg";
         // Acked first: whatever happens drawing it, the next frame comes.
         this.send(JSON.stringify({ type: "ack", seq: header.seq }));
-        const uri = `data:${mime};base64,${b64(bytes.subarray(4 + length))}`;
-        event("frame", JSON.stringify({ seq: header.seq, w: header.w, h: header.h, uri }));
+        const shown = URL.createObjectURL(new Blob([bytes.subarray(4 + length)], { type }));
+        this.urls.push(shown);
+        while (this.urls.length > 3) URL.revokeObjectURL(this.urls.shift());
+        frame(header.seq, header.w, header.h, shown);
       } else {
         event("header", JSON.stringify(header));
       }
     };
-    this.ws.onclose = (c) => event("close", c.reason || "the live view closed");
+    this.ws.onclose = (c) => {
+      this.release();
+      event("close", c.reason || "the live view closed");
+    };
     this.ws.onerror = () => {};
   }
   send(text) {
@@ -475,6 +477,12 @@ export class MediaSocket {
   }
   close() {
     this.ws.close();
+    this.release();
+  }
+  /** Lets every frame's blob URL go: the view is closing. */
+  release() {
+    for (const url of this.urls) URL.revokeObjectURL(url);
+    this.urls = [];
   }
 }
 

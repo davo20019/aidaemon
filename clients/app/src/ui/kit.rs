@@ -2300,10 +2300,13 @@ fn viewer_text_btn(label: &'static str, main: bool, on_press: impl Fn() + 'stati
     )
 }
 
-/// One picture of a live view: its `data:` URI and its shape.
+/// One picture of a live view: its number, its URI (a `data:` URI, or on
+/// the web a blob URL) and its shape. Compared by number first, so a new
+/// picture is told apart without reading its bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveFrame {
-    pub uri: String,
+    pub seq: u64,
+    pub uri: SharedString,
     pub w: u32,
     pub h: u32,
 }
@@ -2469,13 +2472,11 @@ fn live_dialog(screen: std::rc::Rc<LiveScreen>) -> View {
     // new picture.
     let tapped = signal(None::<(f32, f32)>);
     {
-        let seen = signal(0u64);
+        let seen = signal(None::<u64>);
         effect(move || {
-            let changed = frame.with(|f| f.as_ref().map(|f| f.uri.len() as u64));
-            if let Some(len) = changed
-                && len != seen.get_untracked()
-            {
-                seen.set(len);
+            let changed = frame.with(|f| f.as_ref().map(|f| f.seq));
+            if changed.is_some() && changed != seen.get_untracked() {
+                seen.set(changed);
                 tapped.set(None);
             }
         });

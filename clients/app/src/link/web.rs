@@ -85,7 +85,12 @@ extern "C" {
 
     type MediaSocket;
     #[wasm_bindgen(constructor)]
-    fn new(url: &str, ticket: &str, event: &Closure<dyn FnMut(String, String)>) -> MediaSocket;
+    fn new(
+        url: &str,
+        ticket: &str,
+        event: &Closure<dyn FnMut(String, String)>,
+        frame: &Closure<dyn FnMut(f64, u32, u32, String)>,
+    ) -> MediaSocket;
     #[wasm_bindgen(method, js_name = send)]
     fn send_media(this: &MediaSocket, text: &str);
     #[wasm_bindgen(method, js_name = close)]
@@ -857,15 +862,28 @@ pub fn open_shell(store: Store, epoch: u64, url: String, ticket: String) {
 }
 
 /// Open a live view's frame socket on the page's own WebSocket (protocol
-/// 1.30). The page turns each frame into a `data:` URI and acks it.
+/// 1.30). The page hands each frame over as a blob URL (its bytes as they
+/// came: nothing to encode or decode here) and acks it.
 pub fn open_live(store: Store, epoch: u64, url: String, ticket: String) {
     use aidaemon_client_core::surfaces::MediaEvent;
     use aidaemon_client_protocol::media::MediaHeader;
-    let (events_tx, mut events) = mpsc::unbounded::<(String, String)>();
-    let on_event = Closure::<dyn FnMut(String, String)>::new(move |kind: String, text: String| {
-        let _ = events_tx.unbounded_send((kind, text));
+    enum FromPage {
+        Frame(u64, u32, u32, String),
+        Other(String, String),
+    }
+    let (events_tx, mut events) = mpsc::unbounded::<FromPage>();
+    let on_event = Closure::<dyn FnMut(String, String)>::new({
+        let events_tx = events_tx.clone();
+        move |kind: String, text: String| {
+            let _ = events_tx.unbounded_send(FromPage::Other(kind, text));
+        }
     });
-    let socket = std::rc::Rc::new(MediaSocket::new(&url, &ticket, &on_event));
+    let on_frame = Closure::<dyn FnMut(f64, u32, u32, String)>::new(
+        move |seq: f64, w: u32, h: u32, url: String| {
+            let _ = events_tx.unbounded_send(FromPage::Frame(seq as u64, w, h, url));
+        },
+    );
+    let socket = std::rc::Rc::new(MediaSocket::new(&url, &ticket, &on_event, &on_frame));
     // With a mouse and keyboard, the page's keys go to the agent's browser
     // while the owner is in control.
     let keys = (!crate::ui::touch()).then(|| {
@@ -891,7 +909,7 @@ pub fn open_live(store: Store, epoch: u64, url: String, ticket: String) {
         let capture = KeyCapture::new(&on_key);
         (capture, on_key)
     });
-    let keep = std::rc::Rc::new(std::cell::RefCell::new(Some((on_event, keys))));
+    let keep = std::rc::Rc::new(std::cell::RefCell::new(Some((on_event, on_frame, keys))));
     store.media_attached(
         epoch,
         crate::store::MediaLink {
@@ -901,27 +919,22 @@ pub fn open_live(store: Store, epoch: u64, url: String, ticket: String) {
             }),
             close: Box::new(move || {
                 socket.close_media();
-                if let Some((_, Some((capture, _)))) = keep.borrow_mut().take() {
+                if let Some((_, _, Some((capture, _)))) = keep.borrow_mut().take() {
                     capture.stop_keys();
                 }
             }),
         },
     );
     spawn(async move {
-        while let Some((kind, text)) = events.next().await {
-            let event = match kind.as_str() {
-                "frame" => {
-                    let Ok(f) = serde_json::from_str::<serde_json::Value>(&text) else {
-                        continue;
-                    };
-                    let number = |key: &str| f[key].as_u64().unwrap_or(0);
-                    MediaEvent::Frame {
-                        seq: number("seq"),
-                        w: u32::try_from(number("w")).unwrap_or(0),
-                        h: u32::try_from(number("h")).unwrap_or(0),
-                        uri: f["uri"].as_str().unwrap_or_default().to_owned(),
-                    }
+        while let Some(from) = events.next().await {
+            let (kind, text) = match from {
+                FromPage::Frame(seq, w, h, uri) => {
+                    store.media_event(epoch, MediaEvent::Frame { seq, w, h, uri });
+                    continue;
                 }
+                FromPage::Other(kind, text) => (kind, text),
+            };
+            let event = match kind.as_str() {
                 "header" => match serde_json::from_str::<MediaHeader>(&text)
                     .ok()
                     .and_then(aidaemon_client_core::surfaces::header_event)
