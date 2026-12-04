@@ -257,6 +257,41 @@ impl TargetFacts {
     pub fn needs_owner(&self, action: &str) -> bool {
         self.scope(action) == ActionScope::PointOfAction
     }
+
+    /// Whether `action` on this target remains a one-time point of action even
+    /// on a local dev site owned by the current work (`WorkOwned`): credentials,
+    /// payment/OTP autofill fields, file uploads, downloads, non-HTTP(S) link
+    /// schemes, or unreadable DOM facts.
+    pub fn is_sensitive_even_when_work_owned(&self, action: &str) -> bool {
+        match self {
+            Self::NoPage | Self::Missing => false,
+            Self::Unreadable => true,
+            Self::Element(facts) => match action {
+                "fill" => {
+                    matches!(facts.input_type.as_deref(), Some("password" | "file"))
+                        || has_sensitive_autocomplete(facts)
+                }
+                "click" => match facts.link_scheme.as_deref() {
+                    Some("http" | "https") => facts.link_download,
+                    Some(_) => true,
+                    None => false,
+                },
+                _ => true,
+            },
+        }
+    }
+}
+
+fn has_sensitive_autocomplete(facts: &ElementFacts) -> bool {
+    facts.autocomplete.as_deref().is_some_and(|tokens| {
+        tokens.split_ascii_whitespace().any(|token| {
+            token.starts_with("cc-")
+                || matches!(
+                    token,
+                    "current-password" | "new-password" | "one-time-code" | "transaction-amount"
+                )
+        })
+    })
 }
 
 fn role_is(facts: &ElementFacts, roles: &[&str]) -> bool {
@@ -327,6 +362,11 @@ pub fn site_origin(url: &str) -> Option<String> {
 /// number), and `<select>` outside a form or in a GET form. `autocomplete` is a
 /// typed token list (HTML autofill field names), matched exactly per token.
 pub fn fill_scope(facts: &ElementFacts) -> ActionScope {
+    if matches!(facts.input_type.as_deref(), Some("password" | "file"))
+        || has_sensitive_autocomplete(facts)
+    {
+        return ActionScope::PointOfAction;
+    }
     if facts.tag == "select" {
         let posts = !matches!(facts.form_method.as_deref(), None | Some("get"));
         return if posts {
@@ -335,21 +375,7 @@ pub fn fill_scope(facts: &ElementFacts) -> ActionScope {
             ActionScope::Ordinary
         };
     }
-    if !facts.editable
-        || matches!(facts.input_type.as_deref(), Some("password" | "file"))
-        || facts.autocomplete.as_deref().is_some_and(|tokens| {
-            tokens.split_ascii_whitespace().any(|token| {
-                token.starts_with("cc-")
-                    || matches!(
-                        token,
-                        "current-password"
-                            | "new-password"
-                            | "one-time-code"
-                            | "transaction-amount"
-                    )
-            })
-        })
-    {
+    if !facts.editable {
         return ActionScope::PointOfAction;
     }
     ActionScope::Ordinary
@@ -716,6 +742,13 @@ mod tests {
             assert_eq!(fill_scope(&facts), ActionScope::Site, "{facts:?}");
             assert!(!fill_needs_owner(&facts), "{facts:?}");
         }
+        assert_eq!(
+            fill_scope(&ElementFacts {
+                autocomplete: Some("cc-exp-month".into()),
+                ..element("select")
+            }),
+            ActionScope::PointOfAction
+        );
         // `ELEMENT_FACTS_FN` marks range/color as editable; the constant's
         // nonText list must not classify them as non-fillable buttons.
         assert!(!ELEMENT_FACTS_FN.contains("'range', 'color'"));

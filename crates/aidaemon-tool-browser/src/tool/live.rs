@@ -106,6 +106,11 @@ impl LiveState {
         lock(&self.owner_typed).contains(target_id)
     }
 
+    #[cfg(test)]
+    pub(super) fn mark_owner_typed_for_test(&self, target_id: &str) {
+        lock(&self.owner_typed).insert(target_id.to_string());
+    }
+
     /// The owner is on one of the browser's tabs: a handoff waits there, they
     /// control it, or a live view shows it.
     pub fn owner_engaged(&self) -> bool {

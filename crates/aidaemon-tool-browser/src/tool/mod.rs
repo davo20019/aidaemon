@@ -62,6 +62,13 @@ const BUTTON_SITE_CHANGED: &str = "Approval required: the button this click targ
      site the owner has not approved buttons on (the page changed after the call was judged). \
      Nothing was done; retry the action to ask the owner.";
 
+/// The refusal when a work-owned local dev site clearance no longer applies
+/// under the action lock (the page moved to another site, hit a daemon
+/// listener, or the owner typed into the tab after the call was judged).
+const WORK_OWNED_SITE_CHANGED: &str = "Approval required: this tab is no longer on the \
+     work-owned local site cleared for this action (or you typed into it after the call was \
+     judged). Nothing was done; retry the action to ask the owner.";
+
 /// Maximum allowed size of a `script` argument for `execute_js`. Generous for
 /// legitimate automation (64 KiB covers virtually any real workflow) while
 /// bounding potential abuse via enormous payloads.
@@ -287,6 +294,9 @@ struct Clearance {
     /// The site (origin) whose button the owner approved this exact click
     /// on, once.
     button_site: Option<String>,
+    /// The work-owned local dev site (origin) cleared for this call without a
+    /// card; re-verified under the action lock before execution.
+    work_owned_site: Option<String>,
     /// `render_pdf`: the digest of the source file's content the gate
     /// judged (and the owner approved, when it asked). The render refuses
     /// any other content.
@@ -316,10 +326,53 @@ fn local_site_request(key: &str) -> aidaemon_core::OwnerApprovalRequest {
     }
 }
 
+/// What an owner's approval of a browser card may grant, captured when the
+/// card is minted so `record_owner_answer` never recomputes scope against a
+/// tab that navigated while the card waited.
+#[derive(Debug, Clone)]
+enum PendingBrowserGrant {
+    LocalSite(String),
+    ButtonSite(String),
+    OrdinarySite(String),
+    OnceOnly,
+}
+
+impl PendingBrowserGrant {
+    fn to_grant_offer(&self) -> aidaemon_tools::semantics::GrantOffer {
+        use aidaemon_tools::semantics::{GrantOffer, GrantScope};
+        match self {
+            Self::LocalSite(key) => GrantOffer::session(GrantScope::Custom {
+                class: "browser_local_site".to_string(),
+                target: key.clone(),
+            }),
+            Self::ButtonSite(site) => GrantOffer::session(GrantScope::SiteActs {
+                origin: site.clone(),
+                tier: "buttons".to_string(),
+            }),
+            Self::OrdinarySite(site) => GrantOffer::session(GrantScope::SiteActs {
+                origin: site.clone(),
+                tier: "ordinary".to_string(),
+            }),
+            Self::OnceOnly => GrantOffer::exact_call_once(),
+        }
+    }
+}
+
+/// Captured subject and grant scope for a pending browser approval card.
+#[derive(Debug, Clone)]
+struct PendingBrowserOffer {
+    subject: String,
+    grant: PendingBrowserGrant,
+}
+
 /// What a browser call needs from the owner before it runs.
 enum BrowserApproval {
     /// The call runs without asking the owner.
-    NotNeeded,
+    NotNeeded {
+        /// Set when cleared because the active tab is on a work-owned local
+        /// dev site; re-checked under the action lock before execution.
+        work_owned_site: Option<String>,
+    },
     /// The owner must approve `request` first. A point-of-action approval
     /// covers only this call; an ordinary mutation's session approval marks
     /// the session approved.
@@ -329,6 +382,9 @@ enum BrowserApproval {
         /// A site-scoped click's site (origin): a session approval of the
         /// card covers buttons on it; Allow Once only this click.
         button_site: Option<String>,
+        /// Typed scope offered on this card (captured for `approval_grant`
+        /// and `record_owner_answer`).
+        grant: PendingBrowserGrant,
     },
 }
 
@@ -998,6 +1054,12 @@ pub struct BrowserTool {
     /// (`record_owner_answer`) after the card `owner_approval_request` asked
     /// for, and consumed by the call. The tool never asks the owner itself.
     owner_answers: aidaemon_tools::owner_answers::OwnerAnsweredCalls,
+    /// Minted approval offers captured when `owner_approval_request` builds a
+    /// card, keyed by `(session_id, args_digest)` so `approval_grant` and
+    /// `record_owner_answer` record the exact origin/scope shown on the card
+    /// even if the tab navigates while waiting.
+    pending_offers:
+        tokio::sync::Mutex<std::collections::HashMap<(String, String), PendingBrowserOffer>>,
     /// Bounded navigation/DOM-ready timeout (resolved + clamped from config).
     /// Used by `action_navigate` after `goto` and by the `action_click`
     /// nav-race when a click triggers a navigation.
@@ -1169,6 +1231,7 @@ impl BrowserTool {
             live: Arc::default(),
             viewport,
             owner_answers: Default::default(),
+            pending_offers: Default::default(),
             nav_timeout,
             element_timeout,
             action_timeout,
@@ -1193,6 +1256,7 @@ impl BrowserTool {
             live: Arc::default(),
             viewport: aidaemon_surfaces::Size { w: 1280, h: 720 },
             owner_answers: Default::default(),
+            pending_offers: Default::default(),
             nav_timeout: Duration::from_secs(30),
             element_timeout: Duration::from_secs(10),
             action_timeout: Duration::from_secs(30),
@@ -1330,6 +1394,7 @@ impl BrowserTool {
                 request: local_site_request(&key),
                 point_of_action: false,
                 button_site: None,
+                grant: PendingBrowserGrant::LocalSite(key),
             };
         }
 
@@ -1368,6 +1433,7 @@ impl BrowserTool {
                 },
                 point_of_action: true,
                 button_site: None,
+                grant: PendingBrowserGrant::OnceOnly,
             };
         }
 
@@ -1380,24 +1446,50 @@ impl BrowserTool {
                 | BrowserRiskClass::Navigation
                 | BrowserRiskClass::Administrative
         ) {
-            return BrowserApproval::NotNeeded;
+            return BrowserApproval::NotNeeded {
+                work_owned_site: None,
+            };
         }
 
         // The scheduler already carries durable owner confirmation, and the
         // common dispatcher sets this fact only for the exact call. Arbitrary
         // JS remains sensitive and always requires a live owner decision.
         if args.trusted_session && !risk.sensitive {
-            return BrowserApproval::NotNeeded;
+            return BrowserApproval::NotNeeded {
+                work_owned_site: None,
+            };
         }
 
         // How far an approval of a click or fill reaches comes from its
         // target's typed DOM facts, never from the words in its selector.
-        let scope = if matches!(args.action, "click" | "fill") {
-            self.target_facts(args.session_id, args.selector)
-                .await
-                .scope(args.action)
+        let target_facts = if matches!(args.action, "click" | "fill") {
+            Some(self.target_facts(args.session_id, args.selector).await)
         } else {
-            policy::ActionScope::Ordinary
+            None
+        };
+
+        // A local dev site the current work itself set up or serves from its
+        // own write scope (never a daemon listener, never a tab the owner typed
+        // into) is already inside the run's write authority. Normal dev/test
+        // interactions (fills, selects, clicks, submits, and JS) need no card
+        // there; passwords, payment/OTP autofill fields, file uploads,
+        // downloads, non-HTTP(S) links, and unreadable elements still ask once.
+        if !args.trusted_session
+            && let Some(site) = self.active_work_owned_site(args.session_id).await
+        {
+            let sensitive_target = target_facts
+                .as_ref()
+                .is_some_and(|facts| facts.is_sensitive_even_when_work_owned(args.action));
+            if !sensitive_target {
+                return BrowserApproval::NotNeeded {
+                    work_owned_site: Some(site),
+                };
+            }
+        }
+
+        let scope = match &target_facts {
+            Some(facts) => facts.scope(args.action),
+            None => policy::ActionScope::Ordinary,
         };
         // A site-scoped click whose site cannot be told (an opaque page)
         // cannot be covered by a site approval, so it asks every time.
@@ -1415,7 +1507,9 @@ impl BrowserTool {
                 .is_button_site_approved(args.session_id, site)
                 .await
             {
-                return BrowserApproval::NotNeeded;
+                return BrowserApproval::NotNeeded {
+                    work_owned_site: None,
+                };
             }
             let summary = self.build_prompt(args, &risk).await;
             return BrowserApproval::Ask {
@@ -1426,6 +1520,7 @@ impl BrowserTool {
                 ),
                 point_of_action: false,
                 button_site: Some(site.clone()),
+                grant: PendingBrowserGrant::ButtonSite(site.clone()),
             };
         }
 
@@ -1440,17 +1535,15 @@ impl BrowserTool {
                 .is_session_approved(args.session_id, site)
                 .await
         {
-            return BrowserApproval::NotNeeded;
+            return BrowserApproval::NotNeeded {
+                work_owned_site: None,
+            };
         }
 
         let mut warnings = Vec::new();
         if risk.sensitive {
             warnings.push(POINT_OF_ACTION_SENSITIVE.to_string());
-            let typed_here = match self.sessions.active_target_id(args.session_id).await {
-                Some(target) => self.live.owner_typed(&target),
-                None => false,
-            };
-            if typed_here {
+            if self.owner_typed_active_tab(args.session_id).await {
                 warnings.push(OWNER_TYPED_HERE.to_string());
             }
         }
@@ -1460,13 +1553,23 @@ impl BrowserTool {
         let summary = self.build_prompt(args, &risk).await;
         let subject = Self::call_subject(args, &summary);
         let card = if args.action == "execute_js" {
-            let origin = self
-                .active_site(args.session_id)
-                .await
-                .unwrap_or_else(|| "current page".to_string());
+            let origin = match &page_site {
+                Some(site) => site.clone(),
+                None => self
+                    .active_origin_for_prompt(args.session_id)
+                    .await
+                    .unwrap_or_else(|| "current page".to_string()),
+            };
             Some(Box::new(execute_js_card(&origin, args.script)))
         } else {
             None
+        };
+        let grant = if point_of_action {
+            PendingBrowserGrant::OnceOnly
+        } else if let Some(site) = &page_site {
+            PendingBrowserGrant::OrdinarySite(site.clone())
+        } else {
+            PendingBrowserGrant::OnceOnly
         };
         BrowserApproval::Ask {
             request: aidaemon_core::OwnerApprovalRequest {
@@ -1482,6 +1585,7 @@ impl BrowserTool {
             },
             point_of_action,
             button_site: None,
+            grant,
         }
     }
 
@@ -1502,23 +1606,89 @@ impl BrowserTool {
         format!("{summary} [call {}]", &digest[..16])
     }
 
-    /// The site (origin) of the session's active page, from its live URL
-    /// (else the last one recorded); `None` with no page or an opaque origin.
-    async fn active_site(&self, session_id: &str) -> Option<String> {
+    /// The live URL of the session's active page (else the last one recorded).
+    async fn active_url(&self, session_id: &str) -> Option<String> {
         let target = self.sessions.active_target_id(session_id).await?;
         let tab = self.sessions.tab(session_id, &target).await?;
-        let url = match tab.page.url().await {
-            Some(url) => url,
+        match tab.page.url().await {
+            Some(url) => Some(url),
             None => {
                 self.sessions
                     .list_tabs(session_id)
                     .await
                     .into_iter()
                     .find(|view| view.active)?
-                    .url?
+                    .url
             }
-        };
+        }
+    }
+
+    /// The site (origin) of the session's active page, from its live URL
+    /// (else the last one recorded); `None` with no page or an opaque origin.
+    async fn active_site(&self, session_id: &str) -> Option<String> {
+        let url = self.active_url(session_id).await?;
         policy::site_origin(&url)
+    }
+
+    /// Whether the owner typed into this session's active tab.
+    async fn owner_typed_active_tab(&self, session_id: &str) -> bool {
+        match self.sessions.active_target_id(session_id).await {
+            Some(target) => self.live.owner_typed(&target),
+            None => false,
+        }
+    }
+
+    /// The origin of the session's active page if and only if it is a
+    /// work-owned local dev site (created by or served from this run's write
+    /// scope), NOT one of the daemon's own listeners, and NOT a tab the owner
+    /// typed into.
+    async fn active_work_owned_site(&self, session_id: &str) -> Option<String> {
+        let url = self.active_url(session_id).await?;
+        if aidaemon_tools::local_sites::is_daemon_listener(&url) {
+            return None;
+        }
+        let key = policy::local_site_key(&url)?;
+        if !aidaemon_tools::local_sites::is_work_owned(&self.sessions.grant_key(session_id), &key) {
+            return None;
+        }
+        if self.owner_typed_active_tab(session_id).await {
+            return None;
+        }
+        policy::site_origin(&url)
+    }
+
+    /// Verify under the action lock that `page`'s live URL is still the
+    /// work-owned local dev site cleared for this call (not a daemon listener,
+    /// still work-owned, same origin, and owner has not typed into the tab).
+    async fn verify_work_owned_on_page(
+        &self,
+        page: &dyn PageHandle,
+        session_id: &str,
+        cleared_site: &str,
+    ) -> Result<(), String> {
+        if self.owner_typed_active_tab(session_id).await {
+            warn!("owner typed into browser tab after work-owned clearance; denying");
+            return Err(WORK_OWNED_SITE_CHANGED.to_string());
+        }
+        let Some(live_url) = page.url().await else {
+            return Err(WORK_OWNED_SITE_CHANGED.to_string());
+        };
+        if aidaemon_tools::local_sites::is_daemon_listener(&live_url) {
+            warn!("browser page reached a daemon listener under work-owned clearance; denying");
+            return Err(WORK_OWNED_SITE_CHANGED.to_string());
+        }
+        let Some(key) = policy::local_site_key(&live_url) else {
+            warn!("browser page left local site under work-owned clearance; denying");
+            return Err(WORK_OWNED_SITE_CHANGED.to_string());
+        };
+        if !aidaemon_tools::local_sites::is_work_owned(&self.sessions.grant_key(session_id), &key) {
+            return Err(WORK_OWNED_SITE_CHANGED.to_string());
+        }
+        if policy::site_origin(&live_url).as_deref() != Some(cleared_site) {
+            warn!("browser page changed origin under work-owned clearance; denying");
+            return Err(WORK_OWNED_SITE_CHANGED.to_string());
+        }
+        Ok(())
     }
 
     /// The typed facts of the element `selector` targets on the session's
@@ -1564,6 +1734,18 @@ impl BrowserTool {
             return Err(format!("Element not found '{selector}'"));
         }
         if clearance.point_of_action {
+            return Ok(facts);
+        }
+        if let Some(cleared_site) = clearance.work_owned_site.as_deref() {
+            self.verify_work_owned_on_page(page, session_id, cleared_site)
+                .await?;
+            if facts.is_sensitive_even_when_work_owned(action) {
+                warn!(
+                    action,
+                    "browser target became sensitive on work-owned site after clearance; denying"
+                );
+                return Err(POINT_OF_ACTION_CHANGED.to_string());
+            }
             return Ok(facts);
         }
         match facts.scope(action) {
@@ -1623,10 +1805,11 @@ impl BrowserTool {
             return GateDecision::Deny(RENDER_SOURCE_CHANGED.to_string());
         }
         match need {
-            BrowserApproval::NotNeeded => GateDecision::Allow {
+            BrowserApproval::NotNeeded { work_owned_site } => GateDecision::Allow {
                 clearance: Clearance {
                     point_of_action: args.trusted_session,
                     button_site: None,
+                    work_owned_site,
                     render_source,
                 },
             },
@@ -1634,12 +1817,14 @@ impl BrowserTool {
                 request,
                 point_of_action,
                 button_site,
+                grant: _,
             } => {
                 if self.owner_answers.take(args.session_id, &request.subject) {
                     GateDecision::Allow {
                         clearance: Clearance {
                             point_of_action: point_of_action || args.trusted_session,
                             button_site,
+                            work_owned_site: None,
                             render_source,
                         },
                     }
@@ -1682,6 +1867,28 @@ impl BrowserTool {
         })
     }
 
+    /// Digest of a call's raw JSON arguments for keying a captured pending
+    /// offer between `owner_approval_request`, `approval_grant`, and
+    /// `record_owner_answer`.
+    fn pending_offer_key(session_id: &str, arguments: &Value) -> (String, String) {
+        let digest = hex::encode(Sha256::digest(arguments.to_string().as_bytes()));
+        (session_id.to_string(), digest[..16].to_string())
+    }
+
+    async fn store_pending_offer(
+        &self,
+        session_id: &str,
+        arguments: &Value,
+        offer: PendingBrowserOffer,
+    ) {
+        const MAX_PENDING_OFFERS: usize = 64;
+        let mut offers = self.pending_offers.lock().await;
+        if offers.len() >= MAX_PENDING_OFFERS {
+            offers.clear();
+        }
+        offers.insert(Self::pending_offer_key(session_id, arguments), offer);
+    }
+
     /// The card the kernel sends for a call, judged from the session state
     /// the call will run in. A call `run_action` refuses before its gate (no
     /// session, a rejected script, a target that cannot be approved) asks nothing.
@@ -1689,7 +1896,7 @@ impl BrowserTool {
         &self,
         arguments: &Value,
         facts: &ToolCallContext,
-    ) -> Option<(aidaemon_core::OwnerApprovalRequest, bool, Option<String>)> {
+    ) -> Option<(aidaemon_core::OwnerApprovalRequest, PendingBrowserGrant)> {
         let session_id = facts.session_id.as_str();
         if session_id.is_empty() {
             return None;
@@ -1703,12 +1910,8 @@ impl BrowserTool {
             return None;
         }
         match self.approval_need(&args).await {
-            BrowserApproval::NotNeeded => None,
-            BrowserApproval::Ask {
-                request,
-                point_of_action,
-                button_site,
-            } => Some((request, point_of_action, button_site)),
+            BrowserApproval::NotNeeded { .. } => None,
+            BrowserApproval::Ask { request, grant, .. } => Some((request, grant)),
         }
     }
 
@@ -2546,7 +2749,31 @@ impl BrowserTool {
         Ok(format!("Scrolled {direction} {amount} pixels"))
     }
 
-    async fn action_execute_js(&self, args: &Value, session_id: &str) -> Result<String, String> {
+    /// Under the action lock, verify that a non-point-of-action `execute_js`
+    /// clearance still applies to the live page (still the work-owned local
+    /// dev site, not a daemon listener, and owner has not typed into the tab).
+    async fn recheck_js_clearance(
+        &self,
+        page: &dyn PageHandle,
+        session_id: &str,
+        clearance: &Clearance,
+    ) -> Result<(), String> {
+        if clearance.point_of_action {
+            return Ok(());
+        }
+        let Some(cleared_site) = clearance.work_owned_site.as_deref() else {
+            return Err(WORK_OWNED_SITE_CHANGED.to_string());
+        };
+        self.verify_work_owned_on_page(page, session_id, cleared_site)
+            .await
+    }
+
+    async fn action_execute_js(
+        &self,
+        args: &Value,
+        session_id: &str,
+        clearance: &Clearance,
+    ) -> Result<String, String> {
         let script = args
             .get("script")
             .and_then(|v| v.as_str())
@@ -2560,6 +2787,8 @@ impl BrowserTool {
         // dispatch) but BEFORE the script is evaluated, so an approved execute_js
         // still cannot read out a private host the page redirected to post-load.
         self.ensure_current_url_allowed(&page, session_id).await?;
+        self.recheck_js_clearance(&*page, session_id, clearance)
+            .await?;
 
         let result = page.evaluate(script).await?;
 
@@ -2809,7 +3038,7 @@ impl BrowserTool {
                 .await
                 .map(DispatchResult::text_only),
             "execute_js" => self
-                .action_execute_js(args, session_id)
+                .action_execute_js(args, session_id, clearance)
                 .await
                 .map(DispatchResult::text_only),
             "wait" => self
@@ -3300,9 +3529,32 @@ impl Tool for BrowserTool {
         }
     }
 
-    /// Keep the owner's approval for the call it was asked for: a
+    /// Typed scope and lifetime offered on a browser approval card:
+    /// point-of-action cards are strictly `Once`; site-scoped clicks, ordinary
+    /// mutations, and local-site opens are capped at `Session` so the runtime
+    /// never advertises a durable "Always allow" grant.
+    async fn approval_grant(
+        &self,
+        call: &aidaemon_tools::semantics::ApprovalCall<'_>,
+        facts: &ToolCallContext,
+    ) -> Option<aidaemon_tools::semantics::GrantOffer> {
+        let session_id = facts.session_id.as_str();
+        if session_id.is_empty() {
+            return None;
+        }
+        let key = Self::pending_offer_key(session_id, call.arguments);
+        if let Some(pending) = self.pending_offers.lock().await.get(&key) {
+            return Some(pending.grant.to_grant_offer());
+        }
+        self.kernel_approval_need(call.arguments, facts)
+            .await
+            .map(|(_, grant)| grant.to_grant_offer())
+    }
+
+    /// Keep the owner's approval for the exact offer minted on the card: a
     /// point-of-action or Allow Once approval covers this exact call alone;
-    /// a session approval of an ordinary mutation marks the session approved.
+    /// a session approval applies to the captured site/scope shown on the
+    /// card (never recomputed from a tab that moved while waiting).
     async fn record_owner_answer(
         &self,
         call: &aidaemon_tools::semantics::ApprovalCall<'_>,
@@ -3310,51 +3562,48 @@ impl Tool for BrowserTool {
         response: Option<aidaemon_tools::semantics::ApprovalResponse>,
     ) {
         use aidaemon_tools::semantics::ApprovalResponse;
+        let session_id = facts.session_id.as_str();
+        let key = Self::pending_offer_key(session_id, call.arguments);
+        let captured = self.pending_offers.lock().await.remove(&key);
         let Some(response) = response else {
             return;
         };
         if matches!(response, ApprovalResponse::Deny) {
             return;
         }
-        let local_site = Self::action_args(
-            call.arguments,
-            facts.session_id.as_str(),
-            facts.trusted_session,
-        );
-        if let Some(args) = local_site
-            && let Some(key) = self.unapproved_local_site(&args).await
-        {
-            let expires_at = matches!(response, ApprovalResponse::AllowOnce)
-                .then(|| tokio::time::Instant::now() + LOCAL_SITE_ONCE);
-            self.sessions
-                .approve_local_site(args.session_id, key, expires_at)
-                .await;
-            return;
-        }
-        let Some((request, point_of_action, button_site)) =
-            self.kernel_approval_need(call.arguments, facts).await
-        else {
-            return;
+        let pending = match captured {
+            Some(pending) => pending,
+            None => match self.kernel_approval_need(call.arguments, facts).await {
+                Some((request, grant)) => PendingBrowserOffer {
+                    subject: request.subject,
+                    grant,
+                },
+                None => return,
+            },
         };
-        let session_id = facts.session_id.as_str();
-        let page_site = self.active_site(session_id).await;
-        match (response, button_site) {
-            // A site-scoped click's session approval covers buttons on that
-            // site (origin) for the browser session, nothing else.
-            (ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways, Some(site))
-                if !point_of_action =>
-            {
+        let session_wide = matches!(
+            response,
+            ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways
+        );
+        match pending.grant {
+            PendingBrowserGrant::LocalSite(local_key) => {
+                let expires_at = matches!(response, ApprovalResponse::AllowOnce)
+                    .then(|| tokio::time::Instant::now() + LOCAL_SITE_ONCE);
+                self.sessions
+                    .approve_local_site(session_id, local_key, expires_at)
+                    .await;
+            }
+            PendingBrowserGrant::ButtonSite(site) if session_wide => {
                 self.sessions.approve_button_site(session_id, site).await;
             }
-            (ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways, None)
-                if !point_of_action && page_site.is_some() =>
-            {
-                // Covers ordinary mutation on the page's site only.
-                if let Some(site) = &page_site {
-                    self.sessions.mark_session_approved(session_id, site).await;
-                }
+            PendingBrowserGrant::OrdinarySite(site) if session_wide => {
+                self.sessions.mark_session_approved(session_id, &site).await;
             }
-            _ => self.owner_answers.approve(session_id, &request.subject),
+            PendingBrowserGrant::ButtonSite(_)
+            | PendingBrowserGrant::OrdinarySite(_)
+            | PendingBrowserGrant::OnceOnly => {
+                self.owner_answers.approve(session_id, &pending.subject);
+            }
         }
     }
 
@@ -3519,7 +3768,18 @@ impl aidaemon_tools::semantics::ToolSemantics for BrowserTool {
         facts: &ToolCallContext,
     ) -> aidaemon_tools::semantics::OwnerApprovalNeed {
         match self.kernel_approval_need(call.arguments, facts).await {
-            Some((request, ..)) => aidaemon_tools::semantics::OwnerApprovalNeed::Ask(request),
+            Some((request, grant)) => {
+                self.store_pending_offer(
+                    facts.session_id.as_str(),
+                    call.arguments,
+                    PendingBrowserOffer {
+                        subject: request.subject.clone(),
+                        grant,
+                    },
+                )
+                .await;
+                aidaemon_tools::semantics::OwnerApprovalNeed::Ask(request)
+            }
             None => aidaemon_tools::semantics::OwnerApprovalNeed::Unjudged,
         }
     }

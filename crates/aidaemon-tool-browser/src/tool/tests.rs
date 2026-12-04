@@ -5673,6 +5673,7 @@ async fn a_target_that_changed_after_judgment_is_refused_before_the_click() {
             clearance: super::Clearance {
                 point_of_action: false,
                 button_site: None,
+                work_owned_site: None,
                 render_source: None,
             }
         }
@@ -5693,6 +5694,7 @@ async fn a_target_that_changed_after_judgment_is_refused_before_the_click() {
     let cleared = super::Clearance {
         point_of_action: true,
         button_site: None,
+        work_owned_site: None,
         render_source: None,
     };
     assert!(
@@ -5824,6 +5826,7 @@ async fn a_button_approval_does_not_follow_the_page_to_another_site() {
     let once = super::Clearance {
         point_of_action: false,
         button_site: Some("https://mock.example".to_string()),
+        work_owned_site: None,
         render_source: None,
     };
     assert!(
@@ -5971,7 +5974,7 @@ async fn render_pdf_binds_its_approval_to_the_source_content() {
     };
     let subject = |need: super::BrowserApproval| match need {
         super::BrowserApproval::Ask { request, .. } => request.subject,
-        super::BrowserApproval::NotNeeded => panic!("a page with a script asks"),
+        super::BrowserApproval::NotNeeded { .. } => panic!("a page with a script asks"),
     };
     let first = subject(tool.approval_need(&args).await);
     std::fs::write(&source, "<h1>Swapped</h1><script>2</script>").unwrap();
@@ -6255,5 +6258,239 @@ fn inspect_page_output_keeps_a_small_value_unchanged() {
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&out).unwrap(),
         value
+    );
+}
+
+/// On a work-owned local dev site (brought up by the run or served from its
+/// write scope), ordinary fills, selects, clicks, POST submits, and JS run
+/// with zero cards; sensitive targets (passwords, payment fields, file
+/// uploads, download links, and owner-typed tabs) still ask one-time, and
+/// owner-named local sites (like an existing local app) stay gated.
+#[tokio::test]
+async fn work_owned_local_site_skips_cards_except_sensitive_and_owner_typed() {
+    let backend = backend_with_facts(&[
+        (
+            "#title",
+            super::backend::MockFacts::Element(super::policy::ElementFacts {
+                tag: "input".into(),
+                input_type: Some("text".into()),
+                editable: true,
+                ..Default::default()
+            }),
+        ),
+        (
+            "#country-filter",
+            super::backend::MockFacts::Element(super::policy::ElementFacts {
+                tag: "select".into(),
+                ..Default::default()
+            }),
+        ),
+        ("#save", post_submit()),
+        ("#pass", password_field()),
+        (
+            "#export",
+            super::backend::MockFacts::Element(super::policy::ElementFacts {
+                tag: "a".into(),
+                link_scheme: Some("http".into()),
+                link_download: true,
+                ..Default::default()
+            }),
+        ),
+    ])
+    .with_url("http://127.0.0.1:8291/");
+    let (tool, mock, recorder) = approving_tool(backend, ApprovalResponse::AllowSession);
+    aidaemon_tools::local_sites::note_work_owned(
+        "sess-work-owned",
+        &["127.0.0.1:8291".to_string()],
+    );
+    aidaemon_tools::local_sites::note("sess-work-owned", &["127.0.0.1:8292".to_string()]);
+    let facts = || aidaemon_tools::testing::call_facts("sess-work-owned");
+
+    tool.call_with(&local_navigate("http://127.0.0.1:8291/"), facts())
+        .await
+        .unwrap();
+    for call in [
+        json!({ "action": "fill", "selector": "#title", "value": "Andes" }),
+        json!({ "action": "fill", "selector": "#country-filter", "value": "Peru" }),
+        json!({ "action": "click", "selector": "#save" }),
+        json!({ "action": "execute_js", "script": "return document.title;" }),
+    ] {
+        tool.call_with(&call.to_string(), facts()).await.unwrap();
+    }
+    assert_eq!(
+        recorder.count().await,
+        0,
+        "work-owned local site dev actions must not spam approval cards"
+    );
+
+    // Password fill and download link still ask one-time even on a work-owned site.
+    tool.call_with(
+        &json!({ "action": "fill", "selector": "#pass", "value": "secret" }).to_string(),
+        facts(),
+    )
+    .await
+    .unwrap();
+    tool.call_with(
+        &json!({ "action": "click", "selector": "#export" }).to_string(),
+        facts(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorder.count().await, 2);
+    assert!(
+        recorder
+            .kinds()
+            .await
+            .iter()
+            .all(|k| matches!(k, ApprovalKind::CommandOnce))
+    );
+
+    // Once the owner types into the tab, JS on the work-owned site asks one-time.
+    let target = tool
+        .tool
+        .sessions
+        .active_target_id("sess-work-owned")
+        .await
+        .expect("active target");
+    tool.tool.live.mark_owner_typed_for_test(&target);
+    tool.call_with(
+        &json!({ "action": "execute_js", "script": "return 1;" }).to_string(),
+        facts(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorder.count().await, 3);
+    assert!(matches!(
+        recorder.kinds().await[2],
+        ApprovalKind::CommandOnce
+    ));
+
+    // An owner-named local site (not work-owned) still asks for execute_js.
+    let (tool2, _mock2, recorder2) = approving_tool(
+        MockBackend::new().with_url("http://127.0.0.1:8292/"),
+        ApprovalResponse::AllowSession,
+    );
+    tool2
+        .call_with(&local_navigate("http://127.0.0.1:8292/"), facts())
+        .await
+        .unwrap();
+    tool2
+        .call_with(
+            &json!({ "action": "execute_js", "script": "return 2;" }).to_string(),
+            facts(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        recorder2.count().await,
+        1,
+        "owner-named local site must still ask for execute_js"
+    );
+    assert!(matches!(
+        recorder2.kinds().await[0],
+        ApprovalKind::CommandOnce
+    ));
+
+    // Daemon listener ports are never treated as work-owned even if noted.
+    aidaemon_tools::local_sites::note_daemon_ports(&[8293]);
+    aidaemon_tools::local_sites::note_work_owned(
+        "sess-work-owned",
+        &["127.0.0.1:8293".to_string()],
+    );
+    mock.set_page_url("http://127.0.0.1:8293/").await;
+    assert_eq!(
+        tool.tool.active_work_owned_site("sess-work-owned").await,
+        None,
+        "daemon listener must never count as work-owned"
+    );
+}
+
+/// A work-owned clearance must be refused under the action lock if the page
+/// redirected away to another site or the owner typed into the tab.
+#[tokio::test]
+async fn work_owned_clearance_refuses_post_approval_redirect() {
+    let backend = Arc::new(MockBackend::new().with_url("http://127.0.0.1:8294/"));
+    let (media_tx, _media_rx) = mpsc::channel(8);
+    let tool = BrowserTool::with_backend(backend.clone(), media_tx);
+    aidaemon_tools::local_sites::note_work_owned("sess-wo-moved", &["127.0.0.1:8294".to_string()]);
+    let (page, _guard) = tool.page_for("sess-wo-moved").await.unwrap();
+    let clearance = super::Clearance {
+        point_of_action: false,
+        button_site: None,
+        work_owned_site: Some("http://127.0.0.1:8294".to_string()),
+        render_source: None,
+    };
+    assert!(
+        tool.recheck_js_clearance(&*page, "sess-wo-moved", &clearance)
+            .await
+            .is_ok()
+    );
+    backend.set_page_url("https://other.example/").await;
+    let err = tool
+        .recheck_js_clearance(&*page, "sess-wo-moved", &clearance)
+        .await
+        .unwrap_err();
+    assert!(err.contains("Approval required"), "{err}");
+}
+
+/// `approval_grant` returns typed session/once offers, and `record_owner_answer`
+/// applies the origin captured when the card was minted even if the tab
+/// navigated to another site while the card waited.
+#[tokio::test]
+async fn browser_approval_grant_captures_origin_against_tab_navigation_race() {
+    use aidaemon_tools::OutcomeTool;
+    use aidaemon_tools::semantics::{
+        ApprovalCall, GrantLifetime, GrantScope, OwnerApprovalNeed, ToolSemantics,
+    };
+
+    let backend = Arc::new(backend_with_facts(&[(
+        "#btn",
+        super::backend::MockFacts::Element(super::policy::ElementFacts {
+            tag: "button".into(),
+            ..Default::default()
+        }),
+    )]));
+    let (media_tx, _media_rx) = mpsc::channel(8);
+    let tool = BrowserTool::with_backend(backend.clone(), media_tx);
+    let facts = aidaemon_tools::testing::call_facts("sess-capture");
+    open_page(&&tool, "sess-capture").await;
+    backend.set_page_url("https://shop.example/").await;
+
+    let args = json!({ "action": "click", "selector": "#btn" });
+    let call = ApprovalCall::as_sent(&args);
+    assert!(matches!(
+        tool.owner_approval_request(&call, &facts).await,
+        OwnerApprovalNeed::Ask(_)
+    ));
+    let offer = tool
+        .approval_grant(&call, &facts)
+        .await
+        .expect("captured offer");
+    assert_eq!(offer.max, GrantLifetime::Session);
+    assert_eq!(
+        offer.scope,
+        GrantScope::SiteActs {
+            origin: "https://shop.example".to_string(),
+            tier: "buttons".to_string(),
+        }
+    );
+
+    // Tab navigates away BEFORE the owner answers.
+    backend.set_page_url("https://evil.example/").await;
+    tool.record_owner_answer(&call, &facts, Some(ApprovalResponse::AllowSession))
+        .await;
+
+    assert!(
+        tool.sessions
+            .is_button_site_approved("sess-capture", "https://shop.example")
+            .await,
+        "captured origin must receive the grant"
+    );
+    assert!(
+        !tool
+            .sessions
+            .is_button_site_approved("sess-capture", "https://evil.example")
+            .await,
+        "site the tab navigated to while waiting must NOT receive the grant"
     );
 }
