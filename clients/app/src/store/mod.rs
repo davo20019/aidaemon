@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aidaemon_client_core::client::{Client, Context, Effect};
+use aidaemon_client_core::client::{Client, Context, Effect, Touched};
 use aidaemon_client_core::machine::Update;
 use aidaemon_client_core::state::{Line, LiveTurn, SessionView, ViewRequest};
 use aidaemon_client_protocol::{
@@ -365,6 +365,58 @@ struct Reads {
     rows: Memo<BTreeMap<String, RowFacts>>,
 }
 
+/// The client, as the screens read it. A read follows every change but a
+/// streamed word ([`Touched::Streamed`]); only [`ClientCell::with_streamed`]
+/// follows those too. A reply streams a word at a time, and before this
+/// every word re-ran every read of the client (each page's, the
+/// transcript's rows, the sidebar's): now it re-runs the reply's text.
+#[derive(Clone, Copy)]
+struct ClientCell {
+    /// Never read tracked: what follows the client tracks `rev`.
+    value: Signal<Client>,
+    /// Bumped by every change but a streamed word.
+    rev: Signal<u64>,
+    /// Bumped by a streamed word.
+    streamed: Signal<u64>,
+}
+
+impl ClientCell {
+    fn new() -> Self {
+        Self {
+            value: signal_with(Client::new(), SignalEquals::Never),
+            rev: signal(0),
+            streamed: signal(0),
+        }
+    }
+
+    /// `f` of the client, following every change but a streamed word.
+    fn with<R>(&self, f: impl FnOnce(&Client) -> R) -> R {
+        self.rev.with(|_| ());
+        self.value.with_untracked(f)
+    }
+
+    /// `f` of the client, following streamed words too.
+    fn with_streamed<R>(&self, f: impl FnOnce(&Client) -> R) -> R {
+        self.streamed.with(|_| ());
+        self.with(f)
+    }
+
+    fn with_untracked<R>(&self, f: impl FnOnce(&Client) -> R) -> R {
+        self.value.with_untracked(f)
+    }
+
+    /// Changes the client: `streamed` when the change is only a streamed
+    /// word ([`Client::touches`]), which only streamed readers follow.
+    fn update(&self, streamed: bool, f: impl FnOnce(&mut Client)) {
+        self.value.update(f);
+        if streamed {
+            self.streamed.update(|r| *r += 1);
+        } else {
+            self.rev.update(|r| *r += 1);
+        }
+    }
+}
+
 /// A conversation as its row and header show it.
 #[derive(Clone, Debug, PartialEq)]
 struct RowFacts {
@@ -423,7 +475,7 @@ impl RowFacts {
 }
 
 impl Reads {
-    fn new(client: Signal<Client>, list_rev: Signal<u64>) -> Self {
+    fn new(client: ClientCell, list_rev: Signal<u64>) -> Self {
         Self {
             connection: computed(move || client.with(|c| c.connection.clone())),
             refreshing: computed(move || client.with(Client::is_refreshing)),
@@ -501,7 +553,7 @@ impl Reads {
 
 #[derive(Clone, Copy)]
 pub struct Store {
-    client: Signal<Client>,
+    client: ClientCell,
     /// Bumped by every change of the client except a streamed word or
     /// status that changed no conversation's row: what the list reads
     /// track, so a reply streaming does not re-read every row.
@@ -691,7 +743,7 @@ pub struct Store {
 
 impl Store {
     pub fn new() -> Self {
-        let client = signal_with(Client::new(), SignalEquals::Never);
+        let client = ClientCell::new();
         let list_rev = signal(0u64);
         Self {
             client,
@@ -819,12 +871,18 @@ impl Store {
 
     /// [`Self::act`]; `quiet`: the caller decides whether the list changed.
     fn act_quietly<R>(&self, quiet: bool, f: impl FnOnce(&mut Client) -> R) -> R {
+        self.act_as(quiet, false, f)
+    }
+
+    /// [`Self::act_quietly`]; `streamed`: the change is only a streamed
+    /// word ([`ClientCell::update`]).
+    fn act_as<R>(&self, quiet: bool, streamed: bool, f: impl FnOnce(&mut Client) -> R) -> R {
         // The client and the list's revision notify together.
         batch(|| {
             let mut result = None;
             let linked = self.outbox.with(|o| o.is_some());
             let mut outgoing = Vec::new();
-            self.client.update(|client| {
+            self.client.update(streamed, |client| {
                 result = Some(f(client));
                 if linked {
                     outgoing = client.take_outgoing();
@@ -931,9 +989,17 @@ impl Store {
 
     fn apply(&self, update: Update) {
         let cx = self.context();
-        // An ephemeral event about one conversation (a streamed word, what
-        // the turn is doing) changes the list only if that conversation's
-        // row changed.
+        // A streamed word grows its turn's text and nothing else (the core
+        // says so, tested there): only the reply's text reads it again.
+        if let Touched::Streamed(_) = self.client.with_untracked(|c| c.touches(&update)) {
+            let effects = self.act_as(true, true, |client| client.update(update, &cx));
+            for effect in effects {
+                self.effect(effect);
+            }
+            return;
+        }
+        // An ephemeral event about one conversation (what the turn is
+        // doing) changes the list only if that conversation's row changed.
         let quiet = match &update {
             Update::Frame(aidaemon_client_protocol::ServerFrame::Event {
                 seq: None,
@@ -3334,8 +3400,24 @@ impl Store {
         self.read(|c| c.sending(id).to_vec())
     }
 
+    /// Conversation `id`'s running turn as of its last change but a
+    /// streamed word: its status and tools. Its text so far is
+    /// [`Self::streamed`].
     pub fn live(&self, id: &str) -> Option<LiveTurn> {
         self.read(|c| c.state.sessions.get(id).and_then(|v| v.live.clone()))
+    }
+
+    /// The text conversation `id`'s running turn has streamed so far,
+    /// following each word.
+    pub fn streamed(&self, id: &str) -> String {
+        self.client.with_streamed(|c| {
+            c.state
+                .sessions
+                .get(id)
+                .and_then(|v| v.live.as_ref())
+                .map(|l| l.streamed.clone())
+                .unwrap_or_default()
+        })
     }
 
     /// A turn runs, or work it handed to the background does.

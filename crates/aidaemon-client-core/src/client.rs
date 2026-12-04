@@ -448,6 +448,15 @@ pub struct MemoriesState {
     pub archived: Vec<MemoryItem>,
 }
 
+/// What an update changes ([`Client::touches`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Touched {
+    /// Only the streamed text of the turn running in this conversation.
+    Streamed(String),
+    /// Anything else (or nothing).
+    Any,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Client {
     pub state: State,
@@ -715,6 +724,27 @@ impl Client {
 
     pub fn is_online(&self) -> bool {
         self.connection == Connection::Online
+    }
+
+    /// What `update` will change, for a screen deciding what to read again
+    /// (asked before it is applied): a streamed word only grows its turn's
+    /// text, and a screen that shows anything else need not look again.
+    pub fn touches(&self, update: &Update) -> Touched {
+        if let Update::Frame(ServerFrame::Event {
+            seq: None,
+            event: Event::TurnDelta { turn_id, .. },
+            ..
+        }) = update
+            && let Some(session) = self.state.sessions.iter().find_map(|(id, view)| {
+                view.live
+                    .as_ref()
+                    .is_some_and(|live| &live.turn_id == turn_id)
+                    .then(|| id.clone())
+            })
+        {
+            return Touched::Streamed(session);
+        }
+        Touched::Any
     }
 
     /// What the link reported.
@@ -6141,6 +6171,47 @@ mod tests {
             &cx(None),
         );
         assert_eq!(client.memories, Read::Ready(MemoriesState::default()));
+    }
+
+    #[test]
+    fn a_streamed_word_touches_only_its_turns_text() {
+        for selected in [Some("app:a"), Some("app:b"), None] {
+            let here = cx(selected);
+            let mut client = Client::new();
+            for json in [
+                r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:a","event":{"type":"user_message","session_id":"app:a","text":"hi","origin":"app"}}"#,
+                r#"{"type":"event","seq":2,"at_ms":2,"session_id":"app:a","event":{"type":"turn_started","turn_id":"t1","session_id":"app:a","origin":"app"}}"#,
+                r#"{"type":"event","at_ms":3,"session_id":"app:a","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"tool_started","name":"read_file","summary":"a.rs"}}}"#,
+            ] {
+                client.update(frame(json), &here);
+            }
+            let word = frame(
+                r#"{"type":"event","at_ms":4,"session_id":"app:a","event":{"type":"turn_delta","turn_id":"t1","text":"Hello"}}"#,
+            );
+            assert_eq!(client.touches(&word), Touched::Streamed("app:a".into()));
+            let before = format!("{client:?}");
+            assert!(client.update(word, &here).is_empty());
+            let live = client
+                .state
+                .sessions
+                .get_mut("app:a")
+                .and_then(|v| v.live.as_mut())
+                .unwrap();
+            assert_eq!(live.streamed, "Hello");
+            // Nothing else changed: with the word taken back, the client is
+            // as it was.
+            live.streamed.clear();
+            assert_eq!(format!("{client:?}"), before, "selected: {selected:?}");
+        }
+        // Anything else may change more: a status, a word for a turn not
+        // running here, a word with a seq.
+        let client = Client::new();
+        for json in [
+            r#"{"type":"event","at_ms":3,"session_id":"app:a","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"thinking"}}}"#,
+            r#"{"type":"event","at_ms":4,"session_id":"app:a","event":{"type":"turn_delta","turn_id":"t9","text":"Hello"}}"#,
+        ] {
+            assert_eq!(client.touches(&frame(json)), Touched::Any);
+        }
     }
 
     #[test]

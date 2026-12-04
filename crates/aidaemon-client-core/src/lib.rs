@@ -53,7 +53,7 @@ pub mod tools;
 
 pub use client::{
     Client, ComposerTarget, ComposerTargetView, Connection, Context, Effect, Felt, MemoriesState,
-    Read,
+    Read, Touched,
 };
 #[cfg(target_os = "ios")]
 pub use keystore::KeychainKeyStore;

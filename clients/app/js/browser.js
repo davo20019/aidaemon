@@ -13,16 +13,40 @@ const REMOTE_KEY = "aidaemon.remote";
 const ENDPOINT_KEY = "aidaemon.endpoint";
 let pending = null;
 
-function idb(mode, run) {
+// One connection to the key store for the page's life (each open is a
+// connection the browser keeps until it is closed), opened again only if
+// the browser closes it.
+let database = null;
+
+function openDatabase() {
+  if (!database) {
+    database = new Promise((resolve, reject) => {
+      const open = indexedDB.open(DB, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("keys");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        db.onclose = () => (database = null);
+        db.onversionchange = () => {
+          db.close();
+          database = null;
+        };
+        resolve(db);
+      };
+    }).catch((error) => {
+      database = null;
+      throw error;
+    });
+  }
+  return database;
+}
+
+async function idb(mode, run) {
+  const db = await openDatabase();
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open(DB, 1);
-    open.onupgradeneeded = () => open.result.createObjectStore("keys");
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const request = run(open.result.transaction("keys", mode).objectStore("keys"));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    };
+    const request = run(db.transaction("keys", mode).objectStore("keys"));
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
 }
 
@@ -39,9 +63,12 @@ export function origin() {
 /** The paired device's id, or "" when this browser is not paired. */
 export async function deviceId() {
   try {
+    // No id, not paired: the key store is not opened for it (the pairing
+    // screen asks every second).
     const id = localStorage.getItem(DEVICE_KEY);
+    if (!id) return "";
     const key = await idb("readonly", (s) => s.get("device"));
-    return id && key ? id : "";
+    return key ? id : "";
   } catch {
     return "";
   }

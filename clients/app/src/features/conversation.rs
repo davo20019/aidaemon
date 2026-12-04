@@ -3095,7 +3095,7 @@ pub(crate) fn compact_markdown(
 fn live(store: Store, session: String) -> View {
     let streamed = {
         let session = session.clone();
-        computed(move || store.live(&session).map(|l| l.streamed).unwrap_or_default())
+        computed(move || store.streamed(&session))
     };
     let status = computed({
         let session = session.clone();
