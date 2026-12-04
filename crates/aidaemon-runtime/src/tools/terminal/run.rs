@@ -27,6 +27,8 @@ impl TerminalTool {
             confined,
             status_tx,
             launch_trust,
+            origin,
+            device_cap,
         } = request;
         let has_write_targets = !write_paths.is_empty() || !write_roots.is_empty();
         let command_semantics = terminal_run_semantics_from_access(true, has_write_targets);
@@ -524,6 +526,8 @@ impl TerminalTool {
                 let task_processes_for_notify = self.task_processes.clone();
                 let dedupe_key_for_notify = dedupe_key.clone();
                 let owner_task_id_for_notify = owner_task_id.clone();
+                let origin_for_notify = origin.clone();
+                let device_cap_for_notify = device_cap.clone();
                 let tool_call_id_for_notify = tool_call_id.map(str::to_string);
                 let event_store_for_notify = self.event_store.clone();
                 let backend_for_notify = self.backend.clone();
@@ -1116,15 +1120,30 @@ impl TerminalTool {
                                             command = %LoggedCommand(&command_for_notify),
                                             "Re-engaging agent loop to process background command output"
                                         );
+                                        // The continuation runs as the request
+                                        // that started the command did, capped
+                                        // if its device capped it; without a
+                                        // typed origin here, the agent resolves
+                                        // the chat's recorded one.
+                                        let capped = device_cap_for_notify
+                                            .as_ref()
+                                            .is_some_and(|cap| cap.is_capped());
+                                        let (user_role, channel_ctx) =
+                                            match origin_for_notify.as_ref() {
+                                                Some(origin) => origin.for_continuation(capped),
+                                                None => (
+                                                    aidaemon_tools::semantics::UserRole::Owner,
+                                                    crate::device_cap::continuation_context(capped),
+                                                ),
+                                            };
                                         let (continued, _followup_end) = run_background_continuation(
                                             agent.as_ref(),
                                             ConversationRequest {
                                                 session_id: session_for_notify.clone(),
                                                 user_text: followup,
                                                 status_tx: None,
-                                                user_role: aidaemon_tools::semantics::UserRole::Owner,
-                                                channel_ctx: aidaemon_channels::context::ChannelContext::internal(
-                                                ),
+                                                user_role,
+                                                channel_ctx,
                                                 heartbeat: None,
                                                 parent_task_id,
                                                 parent_tool_call_id: tool_call_id_for_notify

@@ -269,6 +269,10 @@ pub(super) struct RunCall {
     /// ([`crate::device_cap`]): the turn that answers its chat when it ends
     /// stays capped if the request was.
     pub(super) device_cap: Option<crate::device_cap::DeviceCap>,
+    /// Who sent the request that launched it and in which chat
+    /// ([`crate::device_cap::TurnOrigin`]): the turn that answers its chat
+    /// when it ends runs as that request did.
+    pub(super) origin: Option<crate::device_cap::TurnOrigin>,
 }
 
 /// What a run shares with its entry in the tool's task table.
@@ -866,6 +870,10 @@ impl CliAgentTool {
                 .spawn_family
                 .as_ref()
                 .map(|family| family.device_cap().clone()),
+            origin: prep
+                .spawn_family
+                .as_ref()
+                .and_then(crate::authority::SpawnFamily::origin),
         };
 
         if prep.thread_wait.is_some() || prep.folder_wait.is_some() {
@@ -1397,6 +1405,10 @@ impl CliAgentTool {
                 .spawn_family
                 .as_ref()
                 .map(|family| family.device_cap().clone()),
+            origin: prep
+                .spawn_family
+                .as_ref()
+                .and_then(crate::authority::SpawnFamily::origin),
         };
 
         let handles = self.run_handles();

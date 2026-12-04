@@ -78,6 +78,14 @@ pub struct ToolExecCtx<'a> {
     /// Owned fallback judge for detached/background coding-agent runs whose
     /// permission requests arrive after the launching tool batch returns.
     pub detached_judge: Option<Arc<crate::approvals::DetachedNestedJudge>>,
+    /// Who sent the request this call works for and in which chat, handed
+    /// to the tool in its call context's extensions: a tool that starts
+    /// work the runtime continues later (a background command) continues
+    /// it as that request, never as the internal owner channel.
+    pub continuation_origin: Option<crate::device_cap::TurnOrigin>,
+    /// The request's device ceiling, handed to the tool in its call
+    /// context's extensions: work it continues later stays capped.
+    pub device_cap: Option<crate::device_cap::DeviceCap>,
 }
 
 /// No adapter (native or MCP) is registered under the requested name, so the

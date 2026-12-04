@@ -351,3 +351,208 @@ fn test_reengagement_allowed_has_a_session_backstop() {
     let later = t0 + REENGAGE_WINDOW + Duration::from_secs(1);
     assert!(reengagement_allowed(&mut log, "s", "one more job", later));
 }
+
+/// What a continuation was asked to run as.
+#[derive(Clone)]
+struct Continued {
+    session_id: String,
+    user_role: aidaemon_tools::semantics::UserRole,
+    channel_ctx: aidaemon_channels::context::ChannelContext,
+    parent_task_id: Option<String>,
+}
+
+/// Records the continuation a background command asked for.
+#[derive(Default)]
+struct CapturingConversationRuntime(tokio::sync::Mutex<Vec<Continued>>);
+
+#[async_trait::async_trait]
+impl ConversationRuntime for CapturingConversationRuntime {
+    async fn continue_conversation(
+        &self,
+        request: ConversationRequest,
+    ) -> anyhow::Result<aidaemon_channels::ports::AgentResponseEnvelope> {
+        self.0.lock().await.push(Continued {
+            session_id: request.session_id.clone(),
+            user_role: request.user_role,
+            channel_ctx: request.channel_ctx.clone(),
+            parent_task_id: request.parent_task_id.clone(),
+        });
+        AnsweringConversationRuntime
+            .continue_conversation(request)
+            .await
+    }
+
+    async fn record_continuation_delivery(
+        &self,
+        _session_id: &str,
+        _delivery: aidaemon_events::ResponseDeliveryData,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run a command that outlives the foreground wait as `facts`' call and
+/// return the continuation its end asked for.
+async fn background_continuation(facts: ToolCallContext) -> Continued {
+    let db_file = tempfile::NamedTempFile::new().unwrap();
+    let db_path = db_file.path().display().to_string();
+    let state = Arc::new(work_store(&db_path).await);
+    let tool = TerminalTool::new(
+        aidaemon_tools::testing::active_execution_backend(),
+        vec!["*".to_string()],
+        1,
+        4000,
+        PermissionMode::Yolo,
+        state.pool(),
+    )
+    .await
+    .with_stores(state.clone(), state.clone());
+    let runtime = Arc::new(CapturingConversationRuntime::default());
+    let weak: std::sync::Weak<dyn ConversationRuntime> =
+        Arc::downgrade(&(runtime.clone() as Arc<dyn ConversationRuntime>));
+    tool.set_agent(weak);
+    let response = tool
+        .call_with(
+            r#"{"action":"run","command":"sleep 2; echo build-finished-line-1; echo build-finished-line-2; echo build-finished-line-3"}"#,
+            facts,
+        )
+        .await
+        .unwrap();
+    assert!(response.contains("Moved to background (pid="), "{response}");
+    for _ in 0..80 {
+        if let Some(request) = runtime.0.lock().await.first().cloned() {
+            return request;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    panic!("the background command's end asked for no continuation");
+}
+
+fn origin_facts(
+    session_id: &str,
+    user_role: aidaemon_tools::semantics::UserRole,
+    channel_ctx: &aidaemon_channels::context::ChannelContext,
+    cap: &crate::device_cap::DeviceCap,
+) -> ToolCallContext {
+    let mut facts = ToolCallContext {
+        session_id: session_id.to_string(),
+        task_id: Some("task-origin".to_string()),
+        user_role: Some(user_role),
+        ..Default::default()
+    };
+    facts
+        .extensions
+        .insert(crate::device_cap::TurnOrigin::of_turn(
+            user_role,
+            channel_ctx,
+        ));
+    facts.extensions.insert(cap.clone());
+    facts
+}
+
+/// The owner's private app request that put a command in the background
+/// is continued as that request: owner, private, never the internal
+/// channel (whose continuation refused the owner's private-only work).
+#[tokio::test]
+async fn a_background_commands_continuation_keeps_the_owners_private_chat() {
+    let mut ctx = aidaemon_channels::context::ChannelContext::private("app");
+    ctx.channel_id = Some("app:synthetic-owner".to_string());
+    ctx.in_run = Some(aidaemon_channels::context::RunThread {
+        run: "run-1".to_string(),
+        working_dir: None,
+        queue_only: false,
+    });
+    let cap = crate::device_cap::DeviceCap::new();
+    let request = background_continuation(origin_facts(
+        "app:synthetic-owner",
+        aidaemon_tools::semantics::UserRole::Owner,
+        &ctx,
+        &cap,
+    ))
+    .await;
+    assert_eq!(request.session_id, "app:synthetic-owner");
+    assert_eq!(
+        request.user_role,
+        aidaemon_tools::semantics::UserRole::Owner
+    );
+    assert_eq!(
+        request.channel_ctx.visibility,
+        aidaemon_core::ChannelVisibility::Private
+    );
+    assert_eq!(request.channel_ctx.platform, "app");
+    assert!(request.channel_ctx.in_run.is_none());
+    assert!(request.channel_ctx.sender_ceiling.is_none());
+    assert_eq!(request.parent_task_id.as_deref(), Some("task-origin"));
+}
+
+/// A guest's request in a group chat is continued as the guest's, in that
+/// group: never escalated to the internal owner channel.
+#[tokio::test]
+async fn a_background_commands_continuation_keeps_a_guests_group_chat() {
+    let mut ctx = aidaemon_channels::context::ChannelContext::private("telegram");
+    ctx.visibility = aidaemon_core::ChannelVisibility::PrivateGroup;
+    ctx.channel_id = Some("telegram:-100synthetic".to_string());
+    ctx.sender_id = Some("telegram:synthetic-guest".to_string());
+    let cap = crate::device_cap::DeviceCap::new();
+    let request = background_continuation(origin_facts(
+        "telegram:-100synthetic",
+        aidaemon_tools::semantics::UserRole::Guest,
+        &ctx,
+        &cap,
+    ))
+    .await;
+    assert_eq!(
+        request.user_role,
+        aidaemon_tools::semantics::UserRole::Guest
+    );
+    assert_eq!(
+        request.channel_ctx.visibility,
+        aidaemon_core::ChannelVisibility::PrivateGroup
+    );
+    assert_eq!(
+        request.channel_ctx.sender_id.as_deref(),
+        Some("telegram:synthetic-guest")
+    );
+}
+
+/// A request its device capped is continued capped, even when the cap
+/// rose after the command started (a steer from the capped device).
+#[tokio::test]
+async fn a_background_commands_continuation_keeps_the_device_cap() {
+    let ctx = aidaemon_channels::context::ChannelContext::private("app");
+    let cap = crate::device_cap::DeviceCap::new();
+    let facts = origin_facts(
+        "app:synthetic-reader",
+        aidaemon_tools::semantics::UserRole::Owner,
+        &ctx,
+        &cap,
+    );
+    cap.raise();
+    let request = background_continuation(facts).await;
+    assert_eq!(
+        request.channel_ctx.sender_ceiling,
+        Some(aidaemon_channels::context::SenderCeiling::Medium)
+    );
+    assert_eq!(
+        request.channel_ctx.visibility,
+        aidaemon_core::ChannelVisibility::Private
+    );
+}
+
+/// With no typed origin (a call made outside a turn), the continuation
+/// keeps the internal channel; the agent resolves the chat's recorded
+/// origin from there.
+#[tokio::test]
+async fn a_background_commands_continuation_without_an_origin_stays_internal() {
+    let request = background_continuation(ToolCallContext {
+        session_id: "app:synthetic-owner".to_string(),
+        task_id: Some("task-origin".to_string()),
+        user_role: Some(aidaemon_tools::semantics::UserRole::Owner),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(
+        request.channel_ctx.visibility,
+        aidaemon_core::ChannelVisibility::Internal
+    );
+}

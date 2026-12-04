@@ -677,18 +677,27 @@ impl Agent {
     /// Re-enter an unfinished conversation with runtime-produced evidence.
     /// Unlike a channel ingress turn, this must not be interpreted as new
     /// owner intent or let worker output broaden the request's target scope.
+    ///
+    /// A continuation that reaches here on the daemon's internal channel is
+    /// given its request's recorded origin (`crate::device_cap::TurnOrigin`)
+    /// when the chat has one: whichever caller built it, a person's chat is
+    /// never continued as the internal owner channel (which would refuse an
+    /// owner's private-only work and hand a guest's request the owner's
+    /// reach), and a capped request stays capped.
     pub async fn handle_internal_continuation(
         &self,
         request: &crate::spawn::ConversationRequest,
     ) -> anyhow::Result<String> {
+        let (user_role, channel_ctx) =
+            continuation_origin(crate::host::TurnHost::settings(self), request).await;
         self.engine()
             .handle_message_impl(
                 &request.session_id,
                 &request.user_text,
                 &[],
                 request.status_tx.clone(),
-                request.user_role,
-                request.channel_ctx.clone(),
+                user_role,
+                channel_ctx,
                 request.heartbeat.clone(),
                 None,
                 true,
@@ -823,5 +832,171 @@ impl Agent {
         if let Err(e) = tokio::fs::copy(&self.config_path, &lastgood).await {
             warn!(error = %e, "Failed to stamp lastgood config");
         }
+    }
+}
+
+/// The role and context `request` continues its chat with: its own, unless
+/// it came on the internal channel and the chat recorded the origin of the
+/// request it continues ([`crate::device_cap::resolve_continuation_origin`]).
+async fn continuation_origin(
+    settings: &dyn aidaemon_tools::services::SettingsStore,
+    request: &crate::spawn::ConversationRequest,
+) -> (UserRole, ChannelContext) {
+    if request.channel_ctx.visibility == aidaemon_core::ChannelVisibility::Internal
+        && let Some(origin) = crate::device_cap::resolve_continuation_origin(
+            settings,
+            &request.session_id,
+            request.parent_task_id.as_deref(),
+            request.channel_ctx.sender_ceiling.is_some(),
+        )
+        .await
+    {
+        return origin;
+    }
+    (request.user_role, request.channel_ctx.clone())
+}
+
+#[cfg(test)]
+mod continuation_origin_tests {
+    use super::*;
+    use aidaemon_channels::context::SenderCeiling;
+    use aidaemon_core::ChannelVisibility;
+
+    #[derive(Default)]
+    struct Settings(std::sync::Mutex<HashMap<String, String>>);
+
+    #[async_trait::async_trait]
+    impl aidaemon_tools::services::SettingsStore for Settings {
+        async fn get_setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        async fn set_setting(&self, key: &str, value: &str) -> anyhow::Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+    }
+
+    fn internal_request(
+        session_id: &str,
+        parent_task_id: Option<&str>,
+        capped: bool,
+    ) -> crate::spawn::ConversationRequest {
+        crate::spawn::ConversationRequest {
+            session_id: session_id.to_string(),
+            user_text: "[Background command finished]".to_string(),
+            status_tx: None,
+            user_role: UserRole::Owner,
+            channel_ctx: crate::device_cap::continuation_context(capped),
+            heartbeat: None,
+            parent_task_id: parent_task_id.map(str::to_string),
+            parent_tool_call_id: None,
+            parent_result_id: None,
+            clock: None,
+        }
+    }
+
+    fn group(sender: &str) -> ChannelContext {
+        let mut ctx = ChannelContext::private("telegram");
+        ctx.visibility = ChannelVisibility::PrivateGroup;
+        ctx.channel_id = Some("telegram:-100synthetic".to_string());
+        ctx.sender_id = Some(sender.to_string());
+        ctx
+    }
+
+    /// Whichever caller built it on the internal channel (a restart's
+    /// resume, the answer once runs end), a continuation of the owner's
+    /// private request runs as it, capped if the caller says so.
+    #[tokio::test]
+    async fn an_internal_continuation_gets_its_requests_recorded_origin() {
+        let settings = Settings::default();
+        let mut ctx = ChannelContext::private("app");
+        ctx.channel_id = Some("app:synthetic-owner".to_string());
+        let origin = crate::device_cap::TurnOrigin::of_turn(UserRole::Owner, &ctx);
+        crate::device_cap::record_turn_origin(&settings, "app:synthetic-owner", "task-1", &origin)
+            .await;
+
+        let (role, resolved) = continuation_origin(
+            &settings,
+            &internal_request("app:synthetic-owner", Some("task-1"), false),
+        )
+        .await;
+        assert_eq!(role, UserRole::Owner);
+        assert_eq!(resolved.visibility, ChannelVisibility::Private);
+        assert!(resolved.sender_ceiling.is_none());
+
+        let (_, resolved) = continuation_origin(
+            &settings,
+            &internal_request("app:synthetic-owner", Some("task-1"), true),
+        )
+        .await;
+        assert_eq!(resolved.visibility, ChannelVisibility::Private);
+        assert_eq!(resolved.sender_ceiling, Some(SenderCeiling::Medium));
+    }
+
+    /// In a group chat a guest's request is continued as the guest's, even
+    /// after the owner wrote later: never as the internal owner channel.
+    #[tokio::test]
+    async fn an_internal_continuation_of_a_guests_request_stays_the_guests() {
+        let settings = Settings::default();
+        let chat = "telegram:-100synthetic";
+        let guest = crate::device_cap::TurnOrigin::of_turn(
+            UserRole::Guest,
+            &group("telegram:synthetic-guest"),
+        );
+        let owner = crate::device_cap::TurnOrigin::of_turn(
+            UserRole::Owner,
+            &group("telegram:synthetic-owner"),
+        );
+        crate::device_cap::record_turn_origin(&settings, chat, "task-guest", &guest).await;
+        crate::device_cap::record_turn_origin(&settings, chat, "task-owner", &owner).await;
+
+        let (role, resolved) = continuation_origin(
+            &settings,
+            &internal_request(chat, Some("task-guest"), false),
+        )
+        .await;
+        assert_eq!(role, UserRole::Guest);
+        assert_eq!(resolved.visibility, ChannelVisibility::PrivateGroup);
+        assert_eq!(
+            resolved.sender_id.as_deref(),
+            Some("telegram:synthetic-guest")
+        );
+    }
+
+    /// A request already carrying its chat is left as it is, and a chat
+    /// with no recorded origin (a trigger's, a worker's) stays internal.
+    #[tokio::test]
+    async fn a_continuation_with_its_own_chat_or_no_record_is_unchanged() {
+        let settings = Settings::default();
+        let (role, resolved) = continuation_origin(
+            &settings,
+            &internal_request("trigger:synthetic", None, false),
+        )
+        .await;
+        assert_eq!(role, UserRole::Owner);
+        assert_eq!(resolved.visibility, ChannelVisibility::Internal);
+
+        crate::device_cap::record_turn_origin(
+            &settings,
+            "telegram:-100synthetic",
+            "task-owner",
+            &crate::device_cap::TurnOrigin::of_turn(
+                UserRole::Owner,
+                &group("telegram:synthetic-owner"),
+            ),
+        )
+        .await;
+        let mut request = internal_request("telegram:-100synthetic", Some("task-owner"), false);
+        request.user_role = UserRole::Guest;
+        request.channel_ctx = group("telegram:synthetic-guest");
+        let (role, resolved) = continuation_origin(&settings, &request).await;
+        assert_eq!(role, UserRole::Guest);
+        assert_eq!(
+            resolved.sender_id.as_deref(),
+            Some("telegram:synthetic-guest")
+        );
     }
 }

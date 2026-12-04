@@ -174,6 +174,229 @@ pub async fn capped_session(
     read_capped(settings).await.iter().any(|s| s == session_id)
 }
 
+/// Who a request came from and in which chat: the role and channel
+/// context its turn ran with, kept so the turns the runtime starts later to
+/// continue it (a background command's result, a coding agent's end, the
+/// answer once its runs end, a restart's resume) run as that request did,
+/// never as the daemon's own internal owner channel.
+///
+/// Built from the turn's typed role and context only ([`TurnOrigin::of_turn`]),
+/// never from what a message or its output says.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnOrigin {
+    /// The role the request's sender had.
+    #[serde(with = "role_serde")]
+    pub user_role: aidaemon_tools::semantics::UserRole,
+    /// The request's channel context, without its per-message fields.
+    pub channel_ctx: aidaemon_channels::context::ChannelContext,
+}
+
+mod role_serde {
+    use aidaemon_tools::semantics::UserRole;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(role: &UserRole, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match role {
+            UserRole::Owner => "owner",
+            UserRole::Guest => "guest",
+            UserRole::Public => "public",
+        })
+    }
+
+    /// An unknown label reads as the least trusted role.
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<UserRole, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "owner" => UserRole::Owner,
+            "guest" => UserRole::Guest,
+            _ => UserRole::Public,
+        })
+    }
+}
+
+impl TurnOrigin {
+    /// The origin of a turn that ran as `user_role` in `channel_ctx`. The
+    /// fields that belong to one message only (the run thread it was posted
+    /// in, a fresh coding-agent session it asked for, the agents its client
+    /// listed) are dropped: a continuation is not that message again.
+    pub fn of_turn(
+        user_role: aidaemon_tools::semantics::UserRole,
+        channel_ctx: &aidaemon_channels::context::ChannelContext,
+    ) -> Self {
+        let mut channel_ctx = channel_ctx.clone();
+        channel_ctx.in_run = None;
+        channel_ctx.fresh_agent_session = false;
+        channel_ctx.agents = Vec::new();
+        Self {
+            user_role,
+            channel_ctx,
+        }
+    }
+
+    /// The role and context a continuation of this request runs with. The
+    /// device ceiling only rises: a request that came capped stays capped,
+    /// and `capped_now` (the request's live cap) caps an uncapped one.
+    pub fn for_continuation(
+        &self,
+        capped_now: bool,
+    ) -> (
+        aidaemon_tools::semantics::UserRole,
+        aidaemon_channels::context::ChannelContext,
+    ) {
+        let mut ctx = Self::of_turn(self.user_role, &self.channel_ctx).channel_ctx;
+        if capped_now || ctx.sender_ceiling.is_some() {
+            ctx.sender_ceiling = Some(aidaemon_channels::context::SenderCeiling::Medium);
+        }
+        (self.user_role, ctx)
+    }
+
+    /// Whether more than one person may write into the chat.
+    fn shared_chat(&self) -> bool {
+        !matches!(
+            self.channel_ctx.visibility,
+            aidaemon_core::ChannelVisibility::Private | aidaemon_core::ChannelVisibility::Internal
+        )
+    }
+}
+
+/// A chat's recorded request origins: each turn's by its task, and the
+/// latest request a person sent.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct SessionOrigins {
+    #[serde(default)]
+    latest: Option<TurnOrigin>,
+    #[serde(default)]
+    turns: Vec<(String, TurnOrigin)>,
+}
+
+/// The settings key prefix of a chat's recorded request origins.
+const TURN_ORIGINS_KEY: &str = "runtime.turn_origins";
+/// Turns' origins a chat remembers; the oldest are forgotten first.
+const TURN_ORIGINS_KEPT: usize = 64;
+static TURN_ORIGINS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn turn_origins_key(session_id: &str) -> String {
+    format!("{TURN_ORIGINS_KEY}:{session_id}")
+}
+
+async fn read_origins(
+    settings: &dyn aidaemon_tools::services::SettingsStore,
+    session_id: &str,
+) -> Option<SessionOrigins> {
+    let raw = settings
+        .get_setting(&turn_origins_key(session_id))
+        .await
+        .ok()
+        .flatten()?;
+    serde_json::from_str(&raw).ok()
+}
+
+async fn write_origins(
+    settings: &dyn aidaemon_tools::services::SettingsStore,
+    session_id: &str,
+    task_id: &str,
+    origin: &TurnOrigin,
+    latest: bool,
+) {
+    let _held = TURN_ORIGINS.lock().await;
+    let existing = read_origins(settings, session_id).await;
+    // A chat no person has written into yet (a trigger's, a worker's, a
+    // sub-agent's own session) gets no record: nothing continues it as a
+    // person's request.
+    if !latest && existing.is_none() {
+        return;
+    }
+    let mut origins = existing.unwrap_or_default();
+    origins.turns.retain(|(task, _)| task != task_id);
+    origins.turns.push((task_id.to_string(), origin.clone()));
+    let over = origins.turns.len().saturating_sub(TURN_ORIGINS_KEPT);
+    origins.turns.drain(..over);
+    if latest {
+        origins.latest = Some(origin.clone());
+    }
+    if let Ok(raw) = serde_json::to_string(&origins)
+        && let Err(error) = settings
+            .set_setting(&turn_origins_key(session_id), &raw)
+            .await
+    {
+        tracing::warn!(%error, "Could not record a request's origin");
+    }
+}
+
+/// Record the origin of a person's request in chat `session_id` (task
+/// `task_id`): continuations of that task run as it did, and it becomes the
+/// chat's latest origin.
+pub async fn record_turn_origin(
+    settings: &dyn aidaemon_tools::services::SettingsStore,
+    session_id: &str,
+    task_id: &str,
+    origin: &TurnOrigin,
+) {
+    write_origins(settings, session_id, task_id, origin, true).await;
+}
+
+/// Record the origin a turn the runtime started (a continuation, an
+/// internal turn) ran with, by its task only: a continuation of it runs the
+/// same, and the chat's latest person's origin stays as it was. Only for a
+/// chat a person's request was already recorded in.
+pub async fn record_task_origin(
+    settings: &dyn aidaemon_tools::services::SettingsStore,
+    session_id: &str,
+    task_id: &str,
+    origin: &TurnOrigin,
+) {
+    write_origins(settings, session_id, task_id, origin, false).await;
+}
+
+/// The recorded origin a continuation of chat `session_id` runs as. The
+/// task it continues (`parent_task_id`) is matched exactly, so in a chat
+/// several people write into one person's work is never continued as
+/// another's; a task with no record (one from before origins were kept,
+/// one forgotten, one no person's request started) has none, and is never
+/// given another request's. A continuation of no task gets the chat's
+/// latest request's: as it was in a one-person chat, and in a shared chat
+/// with no sender and the least trusted role, since it was nobody's own.
+pub async fn lookup_turn_origin(
+    settings: &dyn aidaemon_tools::services::SettingsStore,
+    session_id: &str,
+    parent_task_id: Option<&str>,
+) -> Option<TurnOrigin> {
+    let origins = read_origins(settings, session_id).await?;
+    if let Some(parent) = parent_task_id {
+        return origins
+            .turns
+            .into_iter()
+            .rev()
+            .find(|(task, _)| task == parent)
+            .map(|(_, origin)| origin);
+    }
+    let mut latest = origins.latest?;
+    if latest.shared_chat() {
+        latest.user_role = aidaemon_tools::semantics::UserRole::Public;
+        latest.channel_ctx.sender_id = None;
+        latest.channel_ctx.sender_name = None;
+        latest.channel_ctx.workspace_grant = None;
+    }
+    Some(latest)
+}
+
+/// The role and context a continuation of chat `session_id` (of task
+/// `parent_task_id`) runs with, from its recorded origin
+/// ([`lookup_turn_origin`]), capped when `capped_now`; `None` when no
+/// origin is recorded (the caller keeps its own, internal context).
+pub async fn resolve_continuation_origin(
+    settings: &dyn aidaemon_tools::services::SettingsStore,
+    session_id: &str,
+    parent_task_id: Option<&str>,
+    capped_now: bool,
+) -> Option<(
+    aidaemon_tools::semantics::UserRole,
+    aidaemon_channels::context::ChannelContext,
+)> {
+    lookup_turn_origin(settings, session_id, parent_task_id)
+        .await
+        .map(|origin| origin.for_continuation(capped_now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +460,175 @@ mod tests {
         mark_session(&settings, "app:synthetic-1", false).await;
         assert!(!capped_session(&settings, "app:synthetic-1").await);
         assert!(capped_session(&settings, "app:synthetic-2").await);
+    }
+
+    use aidaemon_channels::context::{ChannelContext, RunThread, SenderCeiling};
+    use aidaemon_core::ChannelVisibility;
+    use aidaemon_tools::semantics::UserRole;
+
+    fn owner_app() -> ChannelContext {
+        let mut ctx = ChannelContext::private("app");
+        ctx.channel_id = Some("app:synthetic-owner".to_string());
+        ctx.sender_id = Some("app:owner".to_string());
+        ctx
+    }
+
+    fn group(sender: &str) -> ChannelContext {
+        let mut ctx = ChannelContext::private("telegram");
+        ctx.visibility = ChannelVisibility::PrivateGroup;
+        ctx.channel_id = Some("telegram:-100synthetic".to_string());
+        ctx.sender_id = Some(sender.to_string());
+        ctx.sender_name = Some("Jordan Lee".to_string());
+        ctx.channel_member_names = vec!["Alice Rivera".to_string(), "Jordan Lee".to_string()];
+        ctx
+    }
+
+    #[test]
+    fn a_turns_origin_keeps_its_chat_and_drops_the_message_only_fields() {
+        let mut ctx = group("telegram:synthetic-guest");
+        ctx.in_run = Some(RunThread {
+            run: "run-1".to_string(),
+            working_dir: None,
+            queue_only: false,
+        });
+        ctx.fresh_agent_session = true;
+        let origin = TurnOrigin::of_turn(UserRole::Guest, &ctx);
+        assert_eq!(origin.user_role, UserRole::Guest);
+        assert!(origin.channel_ctx.in_run.is_none());
+        assert!(!origin.channel_ctx.fresh_agent_session);
+        assert!(origin.channel_ctx.agents.is_empty());
+        let mut kept = ctx.clone();
+        kept.in_run = None;
+        kept.fresh_agent_session = false;
+        assert_eq!(origin.channel_ctx, kept);
+    }
+
+    #[test]
+    fn a_continuations_cap_only_rises() {
+        let origin = TurnOrigin::of_turn(UserRole::Owner, &owner_app());
+        let (role, ctx) = origin.for_continuation(false);
+        assert_eq!(role, UserRole::Owner);
+        assert_eq!(ctx.visibility, ChannelVisibility::Private);
+        assert!(ctx.sender_ceiling.is_none());
+        let (_, ctx) = origin.for_continuation(true);
+        assert_eq!(ctx.sender_ceiling, Some(SenderCeiling::Medium));
+
+        let mut capped = owner_app();
+        capped.sender_ceiling = Some(SenderCeiling::Medium);
+        let origin = TurnOrigin::of_turn(UserRole::Owner, &capped);
+        let (_, ctx) = origin.for_continuation(false);
+        assert_eq!(ctx.sender_ceiling, Some(SenderCeiling::Medium));
+    }
+
+    #[test]
+    fn an_origin_survives_a_round_trip() {
+        let origin = TurnOrigin::of_turn(UserRole::Guest, &group("telegram:synthetic-guest"));
+        let raw = serde_json::to_string(&origin).unwrap();
+        assert_eq!(serde_json::from_str::<TurnOrigin>(&raw).unwrap(), origin);
+    }
+
+    /// In a group chat, a continuation of one person's request runs as that
+    /// person's, even after someone else (the owner) wrote later.
+    #[tokio::test]
+    async fn a_continuation_gets_its_own_tasks_origin_not_the_latest() {
+        let settings = Settings::default();
+        let chat = "telegram:-100synthetic";
+        let guest = TurnOrigin::of_turn(UserRole::Guest, &group("telegram:synthetic-guest"));
+        let owner = TurnOrigin::of_turn(UserRole::Owner, &group("telegram:synthetic-owner"));
+        record_turn_origin(&settings, chat, "task-guest", &guest).await;
+        record_turn_origin(&settings, chat, "task-owner", &owner).await;
+
+        let found = lookup_turn_origin(&settings, chat, Some("task-guest")).await;
+        assert_eq!(found, Some(guest.clone()));
+        let (role, ctx) = resolve_continuation_origin(&settings, chat, Some("task-guest"), false)
+            .await
+            .unwrap();
+        assert_eq!(role, UserRole::Guest);
+        assert_eq!(ctx.visibility, ChannelVisibility::PrivateGroup);
+        assert_eq!(ctx.sender_id.as_deref(), Some("telegram:synthetic-guest"));
+        assert_eq!(
+            lookup_turn_origin(&settings, chat, Some("task-owner")).await,
+            Some(owner)
+        );
+        // A task with no record is never given another request's origin.
+        assert_eq!(
+            lookup_turn_origin(&settings, chat, Some("task-unknown")).await,
+            None
+        );
+        // No task named: the latest request's chat, as nobody's own.
+        let latest = lookup_turn_origin(&settings, chat, None).await.unwrap();
+        assert_eq!(latest.user_role, UserRole::Public);
+        assert_eq!(
+            latest.channel_ctx.visibility,
+            ChannelVisibility::PrivateGroup
+        );
+        assert!(latest.channel_ctx.sender_id.is_none());
+        // Another chat has nothing recorded.
+        assert_eq!(lookup_turn_origin(&settings, "app:other", None).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_one_person_chats_latest_origin_is_its_owners() {
+        let settings = Settings::default();
+        let chat = "app:synthetic-owner";
+        let origin = TurnOrigin::of_turn(UserRole::Owner, &owner_app());
+        record_turn_origin(&settings, chat, "task-1", &origin).await;
+        assert_eq!(
+            lookup_turn_origin(&settings, chat, None).await,
+            Some(origin.clone())
+        );
+        let (role, ctx) = resolve_continuation_origin(&settings, chat, None, true)
+            .await
+            .unwrap();
+        assert_eq!(role, UserRole::Owner);
+        assert_eq!(ctx.visibility, ChannelVisibility::Private);
+        assert_eq!(ctx.sender_ceiling, Some(SenderCeiling::Medium));
+    }
+
+    /// The runtime's own turns are recorded by task in a person's chat, and
+    /// never become its latest request; a chat no person wrote into gets no
+    /// record at all.
+    #[tokio::test]
+    async fn the_runtimes_own_turns_are_kept_by_task_only() {
+        let settings = Settings::default();
+        let internal = TurnOrigin::of_turn(UserRole::Owner, &ChannelContext::internal());
+        record_task_origin(&settings, "trigger:synthetic", "task-trigger", &internal).await;
+        assert_eq!(
+            lookup_turn_origin(&settings, "trigger:synthetic", Some("task-trigger")).await,
+            None
+        );
+
+        let chat = "app:synthetic-owner";
+        let origin = TurnOrigin::of_turn(UserRole::Owner, &owner_app());
+        record_turn_origin(&settings, chat, "task-1", &origin).await;
+        record_task_origin(&settings, chat, "task-internal", &internal).await;
+        assert_eq!(
+            lookup_turn_origin(&settings, chat, Some("task-internal")).await,
+            Some(internal)
+        );
+        assert_eq!(
+            lookup_turn_origin(&settings, chat, None).await,
+            Some(origin)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chat_remembers_its_latest_turns_origins_only() {
+        let settings = Settings::default();
+        let chat = "app:synthetic-owner";
+        let origin = TurnOrigin::of_turn(UserRole::Owner, &owner_app());
+        for turn in 0..=TURN_ORIGINS_KEPT {
+            record_turn_origin(&settings, chat, &format!("task-{turn}"), &origin).await;
+        }
+        assert_eq!(
+            lookup_turn_origin(&settings, chat, Some("task-0")).await,
+            None
+        );
+        assert!(
+            lookup_turn_origin(&settings, chat, Some(&format!("task-{TURN_ORIGINS_KEPT}")))
+                .await
+                .is_some()
+        );
     }
 
     #[test]

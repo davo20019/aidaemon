@@ -658,6 +658,14 @@ pub trait ToolDispatch: TurnHost {
         if let Some(detached) = ctx.detached_judge.clone() {
             facts.extensions.insert(detached);
         }
+        // The request's origin and device ceiling, for a tool that starts
+        // work the runtime continues later (`crate::device_cap`).
+        if let Some(origin) = ctx.continuation_origin.clone() {
+            facts.extensions.insert(origin);
+        }
+        if let Some(cap) = ctx.device_cap.clone() {
+            facts.extensions.insert(cap);
+        }
         // A child inherits this turn's authority, not a re-resolution.
         if dispatch.spawns_child_agents
             && let Some(turn_authority) = ctx.turn_authority

@@ -250,6 +250,8 @@ struct SpawnFamilyState {
     produced_files: aidaemon_tools::semantics::ProducedFiles,
     /// The request's device ceiling, shared by every run of the tree.
     device_cap: crate::device_cap::DeviceCap,
+    /// Who sent the request and in which chat, set by its root turn.
+    origin: std::sync::Mutex<Option<crate::device_cap::TurnOrigin>>,
 }
 
 /// One request's tree of plain sub-agents: its running count, how many it
@@ -338,7 +340,29 @@ impl SpawnFamily {
             owned_folders: Default::default(),
             produced_files: Default::default(),
             device_cap: Default::default(),
+            origin: Default::default(),
         }))
+    }
+
+    /// Record the origin of the request this tree works for: the role and
+    /// chat its root turn ran with ([`crate::device_cap::TurnOrigin`]). The
+    /// first one set stays, so a sub-agent's own turn never replaces its
+    /// root's.
+    pub fn set_origin(&self, origin: crate::device_cap::TurnOrigin) {
+        let mut slot = self.0.origin.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(origin);
+        }
+    }
+
+    /// The origin of the request this tree works for, once its root turn
+    /// set it: a continuation of the tree's work runs as that request did.
+    pub fn origin(&self) -> Option<crate::device_cap::TurnOrigin> {
+        self.0
+            .origin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The request's device ceiling ([`crate::device_cap`]), shared by

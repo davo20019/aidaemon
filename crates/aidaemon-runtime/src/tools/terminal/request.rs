@@ -72,6 +72,13 @@ pub(super) struct TerminalRunRequest<'a> {
     /// The trust of this run's output under the turn's roots, recorded
     /// with the process if it moves to the background.
     pub(super) launch_trust: aidaemon_core::SourceTrust,
+    /// Who sent the request this run works for and in which chat, when the
+    /// run's result goes back to that same chat: the turn that continues it
+    /// runs as that request did (`crate::device_cap::TurnOrigin`).
+    pub(super) origin: Option<crate::device_cap::TurnOrigin>,
+    /// The request's device ceiling: a capped request's continuation runs
+    /// capped too.
+    pub(super) device_cap: Option<crate::device_cap::DeviceCap>,
 }
 
 /// Whether a run is confined: a single configuration switch. Commands from

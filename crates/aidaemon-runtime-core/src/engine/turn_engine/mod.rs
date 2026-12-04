@@ -826,12 +826,44 @@ impl TurnEngine<'_> {
         if channel_ctx.sender_ceiling.is_some() {
             spawn_family.device_cap().raise();
         }
+        // Who sent the request and in which chat, for the turns the
+        // runtime starts later to continue its work (a background
+        // command's result, a coding agent's end, the answer once its runs
+        // end, a restart's resume): they run as this request did, never as
+        // the daemon's internal owner channel. The tree's root sets it; a
+        // continuation's own turn carries the origin it was resolved to.
+        let origin = crate::device_cap::TurnOrigin::of_turn(user_role, &channel_ctx);
+        spawn_family.set_origin(origin.clone());
+        if self.depth() == 0 {
+            if !internal_continuation
+                && channel_ctx.visibility != aidaemon_core::ChannelVisibility::Internal
+            {
+                crate::device_cap::record_turn_origin(
+                    self.settings(),
+                    session_id,
+                    &task_id,
+                    &origin,
+                )
+                .await;
+            } else {
+                crate::device_cap::record_task_origin(
+                    self.settings(),
+                    session_id,
+                    &task_id,
+                    &origin,
+                )
+                .await;
+            }
+        }
         // Remembered past a restart: a capped request's turn or jobs are
         // continued capped. A message the owner sends from an uncapped
         // device (a phone, the computer) clears it; the daemon's own
-        // continuations leave it as it is.
+        // continuations (which keep their request's chat and role) leave
+        // it as it is, so an older request's continuation never clears the
+        // cap a newer capped message set.
         if channel_ctx.sender_ceiling.is_some()
-            || (user_role == UserRole::Owner
+            || (!internal_continuation
+                && user_role == UserRole::Owner
                 && channel_ctx.visibility != aidaemon_core::ChannelVisibility::Internal)
         {
             crate::device_cap::mark_session(
@@ -1304,12 +1336,18 @@ impl TurnEngine<'_> {
         // In a chat other people write into, each request is attributed to
         // whoever sent it: the current one now, earlier ones from the
         // senders recorded when they ran.
+        // A continuation's text is the runtime's, not its sender's: it
+        // records no sender and is attributed to no one (earlier requests
+        // still are, from their records).
         let turn_senders = crate::untrusted::record_turn_sender(
             self.settings(),
             session_id,
             &turn_id,
             channel_ctx.visibility,
-            channel_ctx.sender_id.as_deref(),
+            channel_ctx
+                .sender_id
+                .as_deref()
+                .filter(|_| !internal_continuation),
         )
         .await
         .unwrap_or_else(|error| {
@@ -1322,11 +1360,13 @@ impl TurnEngine<'_> {
             &turn_senders,
             channel_ctx.visibility,
         );
-        crate::untrusted::attribute_request(
-            &mut state.messages,
-            channel_ctx.visibility,
-            channel_ctx.sender_id.as_deref(),
-        );
+        if !internal_continuation {
+            crate::untrusted::attribute_request(
+                &mut state.messages,
+                channel_ctx.visibility,
+                channel_ctx.sender_id.as_deref(),
+            );
+        }
         // A turn whose input is someone else's, or whose transcript still
         // holds a turn that read untrusted content, starts tainted.
         let tainted_turns = crate::untrusted::tainted_turns(self.settings(), session_id)
@@ -2071,6 +2111,8 @@ impl crate::turn::bootstrap::StopSessionWork for TurnEngine<'_> {
                 lone_root_call: false,
                 nested: None,
                 detached_judge: None,
+                continuation_origin: None,
+                device_cap: None,
             },
         )
         .await
