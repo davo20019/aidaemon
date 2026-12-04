@@ -92,6 +92,7 @@ pub(super) async fn watch_run(
     let mut loop_detected = false;
     let mut loop_pattern_count: Option<usize> = None;
     let mut timed_out_reason: Option<String> = None;
+    let mut stalled_error_reason: Option<String> = None;
     // A command a guard stopped it for: its end says so.
     let mut blocked_command: Option<crate::run_state::BlockedCommand> = None;
 
@@ -183,6 +184,9 @@ pub(super) async fn watch_run(
                 match line {
                     Ok(Some(text)) => {
                         last_output_at = Instant::now();
+                        if let Some(host) = agent_host_for_task.as_ref() {
+                            host.on_stderr_line(&text);
+                        }
                         if loop_detector.add_line(&text) && !loop_detected {
                             loop_detected = true;
                             loop_pattern_count = loop_detector.get_loop_pattern();
@@ -206,6 +210,29 @@ pub(super) async fn watch_run(
                     last_output_at = now;
                 } else {
                     active_elapsed = active_elapsed.saturating_add(tick_delta);
+                    if let Some(error) = agent_host_for_task
+                        .as_ref()
+                        .and_then(|host| host.stalled_error())
+                    {
+                        warn!(
+                            task_id = %task_id_for_notify,
+                            pid = pid_for_kill,
+                            tool = %tool_name_owned,
+                            %error,
+                            "CLI agent reported a fatal stream error and made no further protocol progress; stopping process"
+                        );
+                        {
+                            let mut buf = display_buf_writer.lock().await;
+                            append_bounded_line(&mut buf, "[killed] ", &error, BUFFER_CAP);
+                        }
+                        if let Some(host) = agent_host_for_task.as_ref() {
+                            host.interrupt().await;
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                        kill_process(&backend_for_task, &process_handle_for_task).await;
+                        stalled_error_reason = Some(error);
+                        break;
+                    }
                     let reason = if let Some(cap) =
                         background_timeout.filter(|cap| active_elapsed >= *cap)
                     {
@@ -320,8 +347,9 @@ pub(super) async fn watch_run(
     }
 
     let timed_out = timed_out_reason.is_some();
+    let stalled = stalled_error_reason.is_some();
     let blocked = blocked_command.is_some();
-    let exit_code = if loop_detected || timed_out || blocked {
+    let exit_code = if loop_detected || timed_out || stalled || blocked {
         None
     } else {
         match child.wait().await {
@@ -395,7 +423,7 @@ pub(super) async fn watch_run(
             "It couldn't sign in on its last run.",
             None,
         );
-    } else if exit_code == Some(0) && !loop_detected && !timed_out && !blocked {
+    } else if exit_code == Some(0) && !loop_detected && !timed_out && !stalled && !blocked {
         crate::tools::agent_mode::mark_ready_after_run(&tool_name_owned);
     }
     // A run that failed on its own (not stopped by the runtime): its
@@ -403,6 +431,7 @@ pub(super) async fn watch_run(
     let out_of_usage = if exit_code.is_some_and(|code| code != 0)
         && !loop_detected
         && !timed_out
+        && !stalled
         && !blocked
         && !auth_failed
     {
@@ -428,9 +457,11 @@ pub(super) async fn watch_run(
             turn_completed: agent_host_for_task
                 .as_ref()
                 .is_some_and(|host| host.completed()),
-            protocol_error: agent_host_for_task
-                .as_ref()
-                .and_then(|host| host.protocol_error()),
+            protocol_error: stalled_error_reason.clone().or_else(|| {
+                agent_host_for_task
+                    .as_ref()
+                    .and_then(|host| host.protocol_error())
+            }),
             timed_out,
             expects_change,
             changed_something,
@@ -456,7 +487,12 @@ pub(super) async fn watch_run(
         changed_something,
     });
     {
-        let status = if loop_detected || timed_out || blocked || auth_failed || exit_code.is_none()
+        let status = if loop_detected
+            || timed_out
+            || stalled
+            || blocked
+            || auth_failed
+            || exit_code.is_none()
         {
             aidaemon_tools::semantics::ToolOutcomeStatus::FailedPermanent
         } else if exit_code == Some(0) {
@@ -507,6 +543,14 @@ pub(super) async fn watch_run(
                 persisted_output: reason.clone(),
                 response: None,
                 error: Some(reason),
+            }
+        } else if let Some(ref error) = stalled_error_reason {
+            CliCompletionResult {
+                success: false,
+                authentication_failed: false,
+                persisted_output: error.clone(),
+                response: None,
+                error: Some(error.clone()),
             }
         } else if let Some(ref reason) = timed_out_reason {
             CliCompletionResult {

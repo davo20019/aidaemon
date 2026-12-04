@@ -308,6 +308,29 @@ mod tests {
             }
         );
         assert_eq!(check_models(&ready, "sh", &[], None).await.models, None);
+        // Agents that report models via `configOptions` (e.g. OpenCode 1.19+).
+        let config_options = probe(agent(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"opencode/synthetic-free","options":[{"value":"openrouter/synthetic-a","name":"OpenRouter/Synthetic A"},{"value":"opencode/synthetic-free","name":"Synthetic Free"}]}]}}"#,
+        ));
+        assert_eq!(
+            check_models(&config_options, "sh", &[], None).await,
+            Checked {
+                readiness: Readiness::Ready,
+                models: Some(AgentModels {
+                    current: Some("opencode/synthetic-free".into()),
+                    available: vec![
+                        AgentModel {
+                            id: "openrouter/synthetic-a".into(),
+                            name: "OpenRouter/Synthetic A".into(),
+                        },
+                        AgentModel {
+                            id: "opencode/synthetic-free".into(),
+                            name: "Synthetic Free".into(),
+                        },
+                    ],
+                }),
+            }
+        );
         let refused = probe(agent(
             r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"This client is no longer supported for this account."}}"#,
         ));

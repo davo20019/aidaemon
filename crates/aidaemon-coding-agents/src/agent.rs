@@ -351,6 +351,10 @@ pub trait AgentHost: Send + Sync {
     /// while the judge decides.
     async fn on_line(&self, line: &str) -> Vec<String>;
 
+    /// Observe one stderr line from the running agent process. Default is a
+    /// no-op for hosts that read only stdout.
+    fn on_stderr_line(&self, _line: &str) {}
+
     /// What it answered so far.
     fn answers(&self) -> HostAnswers;
 
@@ -371,6 +375,16 @@ pub trait AgentHost: Send + Sync {
     /// request the host made (ACP: an `error` reply, such as a session it
     /// could not start), in the agent's own words: why its run failed.
     fn protocol_error(&self) -> Option<String> {
+        None
+    }
+
+    /// A structured error the agent emitted out of band (for example,
+    /// OpenCode's `ERROR` log line when a primary stream fails and its ACP
+    /// server leaves `session/prompt` unanswered) that has persisted without
+    /// any further protocol progress. When `Some`, the watcher stops the
+    /// hung process and surfaces this error instead of waiting out the idle
+    /// limit.
+    fn stalled_error(&self) -> Option<String> {
         None
     }
 

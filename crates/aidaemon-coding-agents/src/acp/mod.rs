@@ -63,6 +63,11 @@ pub struct AcpAgent {
     /// Its own sign-in holds one per model provider (OpenCode): work handed
     /// to it runs without those on a subscription plan.
     per_provider_sign_ins: bool,
+    /// OpenCode's ACP server logs fatal LLM stream errors only to its log
+    /// file unless `--print-logs` is passed, and can leave `session/prompt`
+    /// unanswered. When set, `prepare()` adds `--print-logs --log-level ERROR`
+    /// and the host observes those structured stderr logfmt lines.
+    reads_opencode_error_logs: bool,
     /// How its own sign-in's usage windows are read, when they can be.
     usage_readout: Option<crate::UsageReadout>,
 }
@@ -94,6 +99,7 @@ impl AcpAgent {
             default_sign_in: crate::SignInMethod::Own,
             own_delegation: crate::Delegation::Allowed,
             per_provider_sign_ins: false,
+            reads_opencode_error_logs: false,
             usage_readout: None,
         }
     }
@@ -169,6 +175,7 @@ impl AcpAgent {
             account: "Its own OpenCode sign-ins, one per model provider (API keys or plans).",
             own_delegation: crate::Delegation::Warned(OPENCODE_OWN_SIGN_INS),
             per_provider_sign_ins: true,
+            reads_opencode_error_logs: true,
             ..Self::custom("OpenCode", "opencode", &["acp"])
         }
     }
@@ -345,19 +352,48 @@ impl CodingAgent for AcpAgent {
             return Err(format!("{} has no checked mode", self.name));
         }
         // Its protocol server, unless the launch already starts it.
-        let own = &launch.args[launch.start.min(launch.args.len())..];
-        if !self.serve.iter().all(|arg| own.contains(arg)) {
+        let start = launch.start.min(launch.args.len());
+        if !self
+            .serve
+            .iter()
+            .all(|arg| launch.args[start..].contains(arg))
+        {
             launch.args.extend(self.serve.iter().cloned());
         }
+        // OpenCode's ACP server logs fatal LLM stream errors only to its log
+        // file unless `--print-logs` is passed, and can leave `session/prompt`
+        // unanswered. Emit ERROR-level logs to stderr (unless the owner set
+        // their own log flags) so `AcpHost` can surface the real error instead
+        // of waiting out the idle limit.
+        if self.reads_opencode_error_logs {
+            let own = &launch.args[start..];
+            let has_print_logs = own.iter().any(|arg| arg == "--print-logs");
+            let has_log_level = own
+                .iter()
+                .any(|arg| arg == "--log-level" || arg.starts_with("--log-level="));
+            if !has_print_logs {
+                launch.args.push("--print-logs".to_string());
+            }
+            if !has_log_level {
+                launch.args.push("--log-level".to_string());
+                launch.args.push("ERROR".to_string());
+            }
+        }
+        let starter = host::AcpHostStarter {
+            agent: self.name.clone(),
+            working_dir: request.working_dir.map(str::to_string),
+            model: request.model.map(str::to_string),
+            resume: request.resume.map(str::to_string),
+            mcp_servers: request.mcp_servers.to_vec(),
+        };
+        let host: Box<dyn crate::HostStarter> = if self.reads_opencode_error_logs {
+            Box::new(host::OpenCodeHostStarter(starter))
+        } else {
+            Box::new(starter)
+        };
         Ok(Plan {
             prompt: PromptPlacement::Host,
-            host: Some(Box::new(host::AcpHostStarter {
-                agent: self.name.clone(),
-                working_dir: request.working_dir.map(str::to_string),
-                model: request.model.map(str::to_string),
-                resume: request.resume.map(str::to_string),
-                mcp_servers: request.mcp_servers.to_vec(),
-            })),
+            host: Some(host),
             // Whether its session can be continued is the agent's word once
             // it runs (its session event's `resumable`).
             ..Plan::plain()
@@ -549,7 +585,21 @@ mod tests {
         agent
             .prepare(&request(PermissionMode::EveryCommand, true), &mut launch)
             .unwrap();
-        assert_eq!(launch.args, ["acp"]);
+        assert_eq!(launch.args, ["acp", "--print-logs", "--log-level", "ERROR"]);
+        // Owner-provided log flags are preserved rather than duplicated.
+        let mut custom = Launch {
+            args: vec![
+                "acp".into(),
+                "--print-logs".into(),
+                "--log-level".into(),
+                "WARN".into(),
+            ],
+            start: 0,
+        };
+        agent
+            .prepare(&request(PermissionMode::EveryCommand, true), &mut custom)
+            .unwrap();
+        assert_eq!(custom.args, ["acp", "--print-logs", "--log-level", "WARN"]);
         // Other agents hand nothing different to delegated work.
         let gemini = AcpAgent::gemini();
         assert_eq!(

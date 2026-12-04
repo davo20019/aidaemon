@@ -219,10 +219,11 @@ pub(crate) fn current_model(session: &Value) -> Option<String> {
     (!id.trim().is_empty()).then(|| id.to_string())
 }
 
-/// The models a session offers, as `session/new` lists them
-/// (`models.availableModels`: each one's id and name).
+/// The models a session offers, as `session/new` lists them: ACP's
+/// `models.availableModels`, else the `model` config option's `options`
+/// (flat `{value, name}` entries or grouped `{group, options: [...]}`).
 pub(crate) fn available_models(session: &Value) -> Vec<crate::AgentModel> {
-    session
+    let from_models: Vec<crate::AgentModel> = session
         .pointer("/models/availableModels")
         .and_then(Value::as_array)
         .into_iter()
@@ -242,7 +243,56 @@ pub(crate) fn available_models(session: &Value) -> Vec<crate::AgentModel> {
                 name: name.to_string(),
             })
         })
-        .collect()
+        .collect();
+    if !from_models.is_empty() {
+        return from_models;
+    }
+
+    // Machine format: ACP `configOptions` entry with `category == "model"`,
+    // whose `options` are either flat `{value, name}` items or
+    // `SessionConfigSelectGroup` objects carrying a nested `options` array.
+    let Some(options) = session
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|option| option.get("category").and_then(Value::as_str) == Some("model"))
+        .and_then(|option| option.get("options"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    let push_entry = |entry: &Value, out: &mut Vec<crate::AgentModel>| {
+        let Some(id) = entry
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(id);
+        out.push(crate::AgentModel {
+            id: id.to_string(),
+            name: name.to_string(),
+        });
+    };
+    for entry in options {
+        if let Some(grouped) = entry.get("options").and_then(Value::as_array) {
+            for item in grouped {
+                push_entry(item, &mut out);
+            }
+        } else {
+            push_entry(entry, &mut out);
+        }
+    }
+    out
 }
 
 /// The answer to a permission request: the option of the kind wanted, the
@@ -274,8 +324,14 @@ struct HostState {
     answers: HostAnswers,
     /// Its turn ended, and how: `Some(true)` with `end_turn`.
     completed: Option<bool>,
+    /// The host asked the agent to stop (`session/cancel`): a subsequent
+    /// `end_turn` reply is a cancelled turn, never a completed one.
+    interrupted: bool,
     /// The error reply that ended the run (see `AgentHost::protocol_error`).
     protocol_error: Option<String>,
+    /// A structured primary `stream error` seen on OpenCode's stderr that has
+    /// not yet been followed by protocol progress or a prompt reply.
+    pending_stream_error: Option<(std::time::Instant, String)>,
     /// Tool calls announced before their input was known (OpenCode's
     /// `pending` call has no path or command yet), by id: each goes on once
     /// an update brings its details, or when it ends.
@@ -324,6 +380,30 @@ pub struct AcpHostStarter {
     pub resume: Option<String>,
     /// Host-injected MCP servers passed in `session/new` / `session/load`.
     pub mcp_servers: Vec<crate::McpEndpoint>,
+}
+
+/// Starts an [`AcpHost`] for OpenCode, enabling structured stderr stream-error
+/// observation without changing [`AcpHostStarter`]'s public fields.
+pub(crate) struct OpenCodeHostStarter(pub AcpHostStarter);
+
+#[async_trait]
+impl HostStarter for OpenCodeHostStarter {
+    async fn start(
+        self: Box<Self>,
+        stdin: ChildStdin,
+        judge: Arc<dyn ActionJudge>,
+        prompt: &str,
+    ) -> Arc<dyn AgentHost> {
+        let starter = self.0;
+        let mut host = AcpHost::new(stdin, judge, starter.working_dir, prompt);
+        host.agent = Arc::from(starter.agent);
+        host.model = starter.model.map(Arc::from);
+        host.resume = starter.resume.map(Arc::from);
+        host.mcp_servers = Arc::from(starter.mcp_servers);
+        host.reads_opencode_error_logs = true;
+        host.stdin.write(&initialize_line()).await;
+        Arc::new(host)
+    }
 }
 
 #[async_trait]
@@ -431,6 +511,13 @@ fn is_trusted_mcp_tool_call(tool_call: &Value, servers: &[crate::McpEndpoint]) -
     })
 }
 
+/// How long a primary OpenCode `stream error` on stderr must sit with no
+/// subsequent stdout protocol progress before the host treats the turn as
+/// stalled on that error. Stays above OpenCode's backoff cap (30s without a
+/// `Retry-After` header) while still stopping a silent hang far sooner than
+/// the 600s idle limit.
+const STREAM_ERROR_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Hosts one agent's session for its run.
 #[derive(Clone)]
 pub struct AcpHost {
@@ -446,6 +533,12 @@ pub struct AcpHost {
     resume: Option<Arc<str>>,
     /// Host-injected MCP servers passed to `session/new` / `session/load`.
     mcp_servers: Arc<[crate::McpEndpoint]>,
+    /// Whether stderr lines should be checked for OpenCode's logfmt
+    /// `stream error` records.
+    reads_opencode_error_logs: bool,
+    /// Grace window before a silent `pending_stream_error` surfaces as
+    /// `stalled_error`.
+    stream_error_grace: std::time::Duration,
     state: Arc<Mutex<HostState>>,
 }
 
@@ -465,6 +558,8 @@ impl AcpHost {
             model: None,
             resume: None,
             mcp_servers: Arc::from(Vec::<crate::McpEndpoint>::new()),
+            reads_opencode_error_logs: false,
+            stream_error_grace: STREAM_ERROR_GRACE,
             state: Arc::default(),
         }
     }
@@ -536,6 +631,7 @@ impl AcpHost {
             return String::new();
         };
         state.completed = Some(completed);
+        state.pending_stream_error = None;
         state.message.trim().to_string()
     }
 
@@ -636,7 +732,13 @@ impl AcpHost {
                     .get("stopReason")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
-                let completed = stop == "end_turn";
+                let interrupted = self.state.lock().is_ok_and(|state| state.interrupted);
+                let completed = stop == "end_turn" && !interrupted;
+                let stop_label = if interrupted && stop == "end_turn" {
+                    "cancelled"
+                } else {
+                    stop
+                };
                 let message = self.end(completed);
                 // Its turn is over: closing stdin lets it exit.
                 self.stdin.close().await;
@@ -656,7 +758,7 @@ impl AcpHost {
                             "type": "result",
                             "subtype": "error",
                             "is_error": true,
-                            "result": format!("The agent stopped ({stop}). {message}").trim().to_string(),
+                            "result": format!("The agent stopped ({stop_label}). {message}").trim().to_string(),
                             "final_message": message,
                         })
                         .to_string(),
@@ -680,6 +782,9 @@ impl AcpHost {
         if state.loading {
             return Vec::new();
         }
+        // Any live session update (including reasoning/usage updates) means
+        // the session recovered and is making progress.
+        state.pending_stream_error = None;
         match kind {
             "agent_message_chunk" => {
                 if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
@@ -825,6 +930,9 @@ impl AgentHost for AcpHost {
         let method = message.get("method").and_then(Value::as_str);
         match (method, message.get("id")) {
             (Some(method), Some(id)) => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.pending_stream_error = None;
+                }
                 let host = self.clone();
                 let method = method.to_string();
                 let id = id.clone();
@@ -838,6 +946,35 @@ impl AgentHost for AcpHost {
                 .map(|update| self.on_update(update))
                 .unwrap_or_default(),
             _ => Vec::new(),
+        }
+    }
+
+    fn on_stderr_line(&self, line: &str) {
+        if !self.reads_opencode_error_logs {
+            return;
+        }
+        let session_id = {
+            let Ok(state) = self.state.lock() else {
+                return;
+            };
+            if state.completed.is_some() || state.protocol_error.is_some() || state.loading {
+                return;
+            }
+            let Some(session_id) = state.session_id.as_deref() else {
+                return;
+            };
+            session_id.to_string()
+        };
+        let Some(error) = super::opencode::parse_stream_error(line, &session_id) else {
+            return;
+        };
+        if let Ok(mut state) = self.state.lock()
+            && state.completed.is_none()
+            && state.protocol_error.is_none()
+            && !state.loading
+            && state.session_id.as_deref() == Some(session_id.as_str())
+        {
+            state.pending_stream_error = Some((std::time::Instant::now(), error));
         }
     }
 
@@ -859,6 +996,15 @@ impl AgentHost for AcpHost {
             .and_then(|state| state.protocol_error.clone())
     }
 
+    fn stalled_error(&self) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        if state.completed.is_some() || state.protocol_error.is_some() {
+            return None;
+        }
+        let (seen_at, error) = state.pending_stream_error.as_ref()?;
+        (seen_at.elapsed() >= self.stream_error_grace).then(|| error.clone())
+    }
+
     fn completed(&self) -> bool {
         self.state
             .lock()
@@ -866,11 +1012,10 @@ impl AgentHost for AcpHost {
     }
 
     async fn interrupt(&self) {
-        let session = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| state.session_id.clone());
+        let session = self.state.lock().ok().and_then(|mut state| {
+            state.interrupted = true;
+            state.session_id.clone()
+        });
         if let Some(session_id) = session {
             let mut line = json!({
                 "jsonrpc": "2.0",
@@ -1539,6 +1684,195 @@ mod tests {
         let reply: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(reply["id"], 99);
         assert_eq!(reply["result"]["outcome"]["optionId"], "allow-1");
+        host.close().await;
+        let _ = child.wait().await;
+    }
+
+    #[test]
+    fn available_models_reads_flat_and_grouped_config_options() {
+        // Flat configOptions shape (as OpenCode 1.19.6 sends in `session/new`).
+        let flat = json!({
+            "sessionId": "ses_synthetic",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "opencode/synthetic-free",
+                    "options": [
+                        {"value": "openrouter/synthetic-alpha", "name": "OpenRouter/Synthetic Alpha"},
+                        {"value": "opencode/synthetic-free", "name": ""}
+                    ]
+                },
+                {
+                    "id": "mode",
+                    "category": "mode",
+                    "currentValue": "build",
+                    "options": [{"value": "build", "name": "Build"}]
+                }
+            ]
+        });
+        assert_eq!(
+            current_model(&flat).as_deref(),
+            Some("opencode/synthetic-free")
+        );
+        assert_eq!(
+            available_models(&flat),
+            vec![
+                crate::AgentModel {
+                    id: "openrouter/synthetic-alpha".into(),
+                    name: "OpenRouter/Synthetic Alpha".into(),
+                },
+                crate::AgentModel {
+                    id: "opencode/synthetic-free".into(),
+                    name: "opencode/synthetic-free".into(),
+                },
+            ]
+        );
+
+        // Grouped configOptions shape (`SessionConfigSelectGroup`).
+        let grouped = json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "options": [
+                    {
+                        "group": "openrouter",
+                        "name": "OpenRouter",
+                        "options": [
+                            {"value": "openrouter/synthetic-a", "name": "Synthetic A"}
+                        ]
+                    },
+                    {
+                        "group": "other",
+                        "name": "Other",
+                        "options": [
+                            {"value": "other/synthetic-b", "name": "Synthetic B"}
+                        ]
+                    }
+                ]
+            }]
+        });
+        assert_eq!(
+            available_models(&grouped),
+            vec![
+                crate::AgentModel {
+                    id: "openrouter/synthetic-a".into(),
+                    name: "Synthetic A".into(),
+                },
+                crate::AgentModel {
+                    id: "other/synthetic-b".into(),
+                    name: "Synthetic B".into(),
+                },
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn interrupted_turn_with_end_turn_reply_is_not_marked_completed() {
+        let (_child, host, mut sent) = hosted(None);
+        host.on_line(LOADS).await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/new
+        host.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"synthetic-acp-cancel"}}"#)
+            .await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/prompt
+        host.interrupt().await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/cancel
+        let ended = host
+            .on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        let ended: Value = serde_json::from_str(&ended[0]).unwrap();
+        assert_eq!(ended["is_error"], true);
+        assert!(ended["result"].as_str().unwrap().contains("cancelled"));
+        assert!(!host.completed());
+        assert!(host.unfinished());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_stderr_stream_error_stalls_after_grace_and_clears_on_progress() {
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut host = AcpHost::new(
+            stdin,
+            Arc::new(crate::AllowAll),
+            Some("/w/project".into()),
+            "review",
+        );
+        host.reads_opencode_error_logs = true;
+        host.stream_error_grace = std::time::Duration::from_millis(20);
+        use tokio::io::AsyncBufReadExt;
+        let mut sent = tokio::io::BufReader::new(stdout).lines();
+
+        host.on_line(LOADS).await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/new
+        host.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_synthetic_err"}}"#)
+            .await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/prompt
+
+        let err_line = concat!(
+            r#"timestamp=2026-12-04T23:12:25.406Z level=ERROR run=abc12345 "#,
+            r#"message="stream error" providerID=opencode modelID=synthetic-free "#,
+            r#"session.id=ses_synthetic_err small=false agent=build mode=primary "#,
+            r#"error.error="AI_APICallError: Free usage limit reached.""#
+        );
+        // Before any session is open, stderr lines are ignored.
+        {
+            let mut early_child = tokio::process::Command::new("cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("cat");
+            let mut early_host = AcpHost::new(
+                early_child.stdin.take().unwrap(),
+                Arc::new(crate::AllowAll),
+                Some("/w/project".into()),
+                "review",
+            );
+            early_host.reads_opencode_error_logs = true;
+            early_host.stream_error_grace = std::time::Duration::from_millis(1);
+            early_host.on_stderr_line(err_line);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            assert_eq!(early_host.stalled_error(), None);
+            early_host.close().await;
+            let _ = early_child.wait().await;
+        }
+
+        host.on_stderr_line(err_line);
+        // Before grace elapses, any live session update (e.g. reasoning thoughts)
+        // clears the pending error.
+        host.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ses_synthetic_err",
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": "Thinking after retry..."}
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert_eq!(host.stalled_error(), None);
+
+        // When no protocol progress follows, the error surfaces after grace.
+        host.on_stderr_line(err_line);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert_eq!(
+            host.stalled_error().as_deref(),
+            Some("AI_APICallError: Free usage limit reached.")
+        );
         host.close().await;
         let _ = child.wait().await;
     }
