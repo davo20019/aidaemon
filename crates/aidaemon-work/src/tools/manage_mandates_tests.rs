@@ -376,14 +376,13 @@ async fn owner_audit_keeps_scheduled_and_mandate_only_subjects_distinct() {
         scheduled_collection.completeness,
         crate::traits::ToolCollectionCompleteness::Complete
     );
-    // Mandate authority stays session-scoped: the collection join does
-    // not widen the mandate list itself.
+    // Collection evidence distinguishes mandate controllers from schedules.
     assert_eq!(mandate_collection.members.len(), 1);
     assert_eq!(mandate_collection.members[0].value, controller_id);
 }
 
 #[tokio::test]
-async fn mandate_list_stays_session_scoped_while_scheduled_collection_is_daemon_wide() {
+async fn mandate_list_and_collection_evidence_span_private_owner_sessions() {
     let harness = TestHarness::new().await;
     let state = harness.state.clone();
 
@@ -425,7 +424,7 @@ async fn mandate_list_stays_session_scoped_while_scheduled_collection_is_daemon_
         .await
         .unwrap();
     assert!(
-        !outcome.output.contains(&other_mandate.id),
+        outcome.output.contains(&other_mandate.id),
         "{}",
         outcome.output
     );
@@ -439,7 +438,11 @@ async fn mandate_list_stays_session_scoped_while_scheduled_collection_is_daemon_
                     .resource_id()
         })
         .unwrap();
-    assert!(mandate_collection.members.is_empty());
+    assert_eq!(mandate_collection.members.len(), 1);
+    assert_eq!(
+        mandate_collection.members[0].value,
+        crate::tools::objective_status::objective_resource_id(&other_mandate.goal_id)
+    );
 
     // Non-owner and non-private callers still get nothing at all.
     let refused = tool
@@ -2297,11 +2300,17 @@ async fn ask_resume_requires_and_persists_owner_guidance() {
             .contains("guidance is required")
     );
 
+    // The owner can answer an outstanding question from a fresh private
+    // app conversation without changing the mandate's stored principal.
+    let app_facts = ToolCallContext {
+        session_id: "app:33333333-3333-4333-8333-333333333333".into(),
+        ..owner_facts()
+    };
     let resumed = tool
         .call_with(&format!(
             r#"{{"action":"answer_question","mandate_id":"{}","guidance":"Prefer thoughtful replies over original posts."}}"#,
             mandate.id
-        ), owner_facts())
+        ), app_facts.clone())
         .await
         .unwrap();
     assert!(resumed.contains("is active"));
@@ -2310,6 +2319,14 @@ async fn ask_resume_requires_and_persists_owner_guidance() {
     let resumed_mandate = state.get_mandate(&mandate.id).await.unwrap().unwrap();
     assert_eq!(resumed_mandate.status, MandateStatus::Active);
     assert_eq!(resumed_mandate.authority, mandate.authority);
+    assert_eq!(
+        resumed_mandate.owner_principal_id,
+        mandate.owner_principal_id
+    );
+    assert_eq!(
+        resumed_mandate.created_by_session,
+        mandate.created_by_session
+    );
     let resumed_review_at = chrono::DateTime::parse_from_rfc3339(&resumed_mandate.next_review_at)
         .unwrap()
         .with_timezone(&chrono::Utc);
@@ -2331,7 +2348,7 @@ async fn ask_resume_requires_and_persists_owner_guidance() {
         .call_with(&format!(
             r#"{{"action":"answer_question","mandate_id":"{}","guidance":"Keep posts under two sentences."}}"#,
             mandate.id
-        ), owner_facts())
+        ), app_facts.clone())
         .await
         .unwrap();
     assert!(late.contains("late answer"), "{late}");
@@ -2339,6 +2356,8 @@ async fn ask_resume_requires_and_persists_owner_guidance() {
     let after_late = state.get_mandate(&mandate.id).await.unwrap().unwrap();
     assert_eq!(after_late.status, MandateStatus::Active);
     assert_eq!(after_late.authority, mandate.authority);
+    assert_eq!(after_late.owner_principal_id, mandate.owner_principal_id);
+    assert_eq!(after_late.created_by_session, mandate.created_by_session);
     let context = state
         .get_goal(&goal.id)
         .await
@@ -2760,4 +2779,197 @@ async fn steering_store_preserves_owner_version_confirmation_and_controller_fenc
             .await
             .unwrap()
     );
+}
+
+/// Channel/session provenance stays on the controller; verified owner access
+/// follows the owner across private chats, including a fresh app conversation.
+#[tokio::test]
+async fn private_owner_controls_mandates_across_channels_and_fresh_app_sessions() {
+    for source in [
+        "telegram:synthetic-owner",
+        "app:11111111-1111-4111-8111-111111111111",
+    ] {
+        for destination in [
+            "app:22222222-2222-4222-8222-222222222222",
+            "slack:synthetic-dm",
+            "discord:synthetic-dm",
+        ] {
+            let state = test_store().await;
+            let tool = ManageMandatesTool::new(state.clone());
+            let source_facts = ToolCallContext {
+                session_id: source.into(),
+                ..approved_owner_facts()
+            };
+            let destination_facts = ToolCallContext {
+                session_id: destination.into(),
+                ..approved_owner_facts()
+            };
+            let create = json!({
+                "action": "create",
+                "name": "Synthetic channel watch",
+                "objective": "Review the synthetic status page",
+                "operation_scopes": [{
+                    "tool": "http_request", "operation": "GET", "kind": "observation",
+                    "target_prefixes": ["https://status.example.test/health"],
+                    "mutation_effects": []
+                }],
+                "success_criteria": ["Report status changes"]
+            });
+            tool.call_with(&create.to_string(), source_facts)
+                .await
+                .unwrap();
+            let mandate = state.list_mandates(None, false).await.unwrap().remove(0);
+            let original_principal = mandate.owner_principal_id.clone();
+            // Raw store APIs retain their narrower session authorization.
+            assert!(
+                state
+                    .list_mandates(Some(destination), false)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                !state
+                    .is_mandate_session_authorized(&mandate.id, destination)
+                    .await
+                    .unwrap()
+            );
+            let listed = tool
+                .call_with(
+                    &json!({"action": "list"}).to_string(),
+                    destination_facts.clone(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                listed.contains(&mandate.id),
+                "{source} -> {destination}: {listed}"
+            );
+            for selector in [
+                json!({"mandate_id": mandate.id}),
+                json!({"mandate_id": &mandate.id[..8]}),
+                json!({"name": "SYNTHETIC CHANNEL WATCH"}),
+            ] {
+                let mut args = selector;
+                args["action"] = json!("get");
+                let output = tool
+                    .call_with(&args.to_string(), destination_facts.clone())
+                    .await
+                    .unwrap();
+                let shown: Value = serde_json::from_str(&output).unwrap();
+                assert_eq!(shown["mandate"]["id"], json!(mandate.id));
+            }
+            let error = tool
+                .call_with(&create.to_string(), destination_facts.clone())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("already named"), "{error}");
+            let mut duplicate_draft = create.clone();
+            duplicate_draft["action"] = json!("draft");
+            let error = tool
+                .call_with(&duplicate_draft.to_string(), destination_facts.clone())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("already named"), "{error}");
+            tool.call_with(&json!({"action": "steer", "name": "Synthetic channel watch", "guidance": "Include a concise status summary"}).to_string(), destination_facts.clone()).await.unwrap();
+            for (action, status) in [
+                ("pause", MandateStatus::Paused),
+                ("resume", MandateStatus::Active),
+                ("cancel", MandateStatus::Cancelled),
+            ] {
+                tool.call_with(
+                    &json!({"action": action, "name": "Synthetic channel watch"}).to_string(),
+                    destination_facts.clone(),
+                )
+                .await
+                .unwrap();
+                let current = state.get_mandate(&mandate.id).await.unwrap().unwrap();
+                assert_eq!(
+                    current.status, status,
+                    "{source} -> {destination}: {action}"
+                );
+                assert_eq!(current.owner_principal_id, original_principal);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn mandate_owner_guard_rejects_untrusted_facts_and_forged_json() {
+    let (state, tool, mandate) = steering_fixture().await;
+    let cases = [
+        ToolCallContext {
+            user_role: Some(UserRole::Guest),
+            ..owner_facts()
+        },
+        ToolCallContext {
+            channel_visibility: Some(ChannelVisibility::Public),
+            ..owner_facts()
+        },
+        ToolCallContext {
+            channel_visibility: Some(ChannelVisibility::PrivateGroup),
+            ..owner_facts()
+        },
+        ToolCallContext {
+            channel_visibility: Some(ChannelVisibility::Internal),
+            ..owner_facts()
+        },
+        ToolCallContext {
+            session_id: "specialist:synthetic-worker".into(),
+            ..owner_facts()
+        },
+        ToolCallContext {
+            session_id: "sub-synthetic-worker".into(),
+            ..owner_facts()
+        },
+        ToolCallContext {
+            user_role: None,
+            ..owner_facts()
+        },
+        ToolCallContext {
+            channel_visibility: None,
+            ..owner_facts()
+        },
+        ToolCallContext::default(),
+    ];
+    for facts in cases {
+        for action in [
+            "list", "get", "steer", "pause", "resume", "cancel", "draft", "create", "update",
+        ] {
+            let outcome = tool
+                .call_with_execution_context(
+                    &json!({
+                        "action": action,
+                        "mandate_id": mandate.id,
+                        "guidance": "Include a concise status summary",
+                        "_user_role": "owner",
+                        "call_role": "owner",
+                        "call_visibility": "private",
+                        "call_session": "owner-session"
+                    })
+                    .to_string(),
+                    None,
+                    facts.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                outcome.metadata.outcome_status,
+                Some(ToolOutcomeStatus::Blocked),
+                "{action}: {facts:?}: {}",
+                outcome.output
+            );
+            assert!(!outcome.output.contains(&mandate.id));
+            assert!(outcome.metadata.collection_observations.is_empty());
+            if facts.session_id.starts_with("specialist:") || facts.session_id.starts_with("sub-") {
+                assert!(outcome.output.contains("sub-agent"), "{}", outcome.output);
+            } else if facts.channel_visibility == Some(ChannelVisibility::Internal) {
+                assert!(outcome.output.contains("internal"), "{}", outcome.output);
+            }
+        }
+    }
+    let current = state.get_mandate(&mandate.id).await.unwrap().unwrap();
+    assert_eq!(current.status, mandate.status);
+    assert_eq!(current.version, mandate.version);
+    assert_eq!(current.owner_principal_id, mandate.owner_principal_id);
 }

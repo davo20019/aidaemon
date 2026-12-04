@@ -130,6 +130,10 @@ impl Fixture {
     }
 
     async fn watching(&self, name: &str) -> String {
+        self.watching_in(name, "owner-session").await
+    }
+
+    async fn watching_in(&self, name: &str, session_id: &str) -> String {
         ManageMandatesTool::new(self.state.clone())
             .call_with(
                 &json!({
@@ -143,7 +147,10 @@ impl Fixture {
                     "success_criteria": ["The status page is reviewed without unauthorized action"],
                 })
                 .to_string(),
-                approved_owner(),
+                ToolCallContext {
+                    session_id: session_id.into(),
+                    ..approved_owner()
+                },
             )
             .await
             .unwrap()
@@ -528,7 +535,10 @@ async fn a_client_edits_scheduled_work_in_place() {
         .owner_edit(&watch.id, Some("Renamed"), None, None, None)
         .await
         .unwrap();
-    assert!(!changed && said.contains("ask in a conversation"), "{said}");
+    assert!(
+        !changed && said.contains("change through their mandate"),
+        "{said}"
+    );
 }
 
 #[tokio::test]
@@ -635,10 +645,6 @@ async fn only_the_owner_in_a_private_chat_sees_automations() {
         },
         ToolCallContext {
             channel_visibility: Some(ChannelVisibility::Public),
-            ..owner()
-        },
-        ToolCallContext {
-            channel_visibility: Some(ChannelVisibility::Internal),
             ..owner()
         },
     ] {
@@ -1155,4 +1161,213 @@ async fn a_moved_schedule_action_names_its_new_home_and_runs_nothing() {
         outcome.output
     );
     assert_eq!(f.scheduled_status("Oven").await, "active");
+}
+
+#[tokio::test]
+async fn a_private_app_owner_controls_a_telegram_watch() {
+    let f = fixture().await;
+    let source = "telegram:synthetic-owner";
+    let created = f.watching_in("Cross-channel watch", source).await;
+    assert!(created.contains("Activated mandate"), "{created}");
+    let mandate = f
+        .state
+        .list_mandates(Some(source), false)
+        .await
+        .unwrap()
+        .remove(0);
+    let original_principal = mandate.owner_principal_id.clone();
+    let facts = || ToolCallContext {
+        session_id: format!("app:{}", uuid::Uuid::new_v4()),
+        ..owner()
+    };
+    for action in ["list", "show"] {
+        let result = f
+            .tool
+            .call_with_execution_context(
+                &json!({"action": action, "name": "Cross-channel watch", "kind": "watching"})
+                    .to_string(),
+                None,
+                facts(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.metadata.outcome_status,
+            Some(ToolOutcomeStatus::Succeeded),
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output.contains("Cross-channel watch"),
+            "{}",
+            result.output
+        );
+    }
+    for (action, expected_status) in [
+        ("pause", "paused"),
+        ("resume", "active"),
+        ("cancel", "cancelled"),
+    ] {
+        let result = f
+            .tool
+            .call_with_execution_context(
+                &json!({"action": action, "name": "Cross-channel watch", "kind": "watching"})
+                    .to_string(),
+                None,
+                facts(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.metadata.outcome_status,
+            Some(ToolOutcomeStatus::Succeeded),
+            "{}",
+            result.output
+        );
+        let saved = f.state.get_mandate(&mandate.id).await.unwrap().unwrap();
+        assert_eq!(saved.status.as_str(), expected_status);
+        assert_eq!(saved.owner_principal_id, original_principal);
+    }
+}
+
+#[tokio::test]
+async fn watching_history_outside_private_owner_control_remains_session_scoped() {
+    let f = fixture().await;
+    let source = "telegram:synthetic-history-owner";
+    f.watching_in("Private status watch", source).await;
+    let mandate = f
+        .state
+        .list_mandates(Some(source), false)
+        .await
+        .unwrap()
+        .remove(0);
+    for visibility in [
+        ChannelVisibility::Public,
+        ChannelVisibility::PrivateGroup,
+        ChannelVisibility::Internal,
+    ] {
+        for session_id in [source, "app:synthetic-other-chat"] {
+            let result = f
+                .tool
+                .call_with_execution_context(
+                    &json!({"action": "history", "id": mandate.id, "kind": "watching"}).to_string(),
+                    None,
+                    ToolCallContext {
+                        session_id: session_id.into(),
+                        channel_visibility: Some(visibility),
+                        ..owner()
+                    },
+                )
+                .await
+                .unwrap();
+            if session_id == source {
+                assert_eq!(
+                    result.metadata.outcome_status,
+                    Some(ToolOutcomeStatus::Succeeded),
+                    "{}",
+                    result.output
+                );
+                assert!(
+                    result
+                        .output
+                        .contains("No runs found yet for \"Private status watch\"."),
+                    "{}",
+                    result.output
+                );
+            } else {
+                assert_eq!(
+                    result.metadata.outcome_status,
+                    Some(ToolOutcomeStatus::CompletedWithNegativeResult),
+                    "{}",
+                    result.output
+                );
+                assert!(
+                    !result.output.contains("Private status watch"),
+                    "{}",
+                    result.output
+                );
+                assert!(
+                    !result.output.contains("**Watching History**"),
+                    "{}",
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn internal_automation_refusal_identifies_internal_visibility() {
+    let f = fixture().await;
+    for action in ["list", "show", "pause", "resume", "cancel"] {
+        let result = f
+            .tool
+            .call_with_execution_context(
+                &json!({"action": action, "name": "Synthetic watch"}).to_string(),
+                None,
+                ToolCallContext {
+                    channel_visibility: Some(ChannelVisibility::Internal),
+                    ..owner()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.metadata.outcome_status,
+            Some(ToolOutcomeStatus::Blocked)
+        );
+        assert_eq!(
+            result.output,
+            "Automations cannot be seen or changed from an internal system turn (visibility is internal, not a private owner chat)."
+        );
+    }
+}
+
+#[tokio::test]
+async fn watching_name_collisions_cross_sessions_only_for_verified_private_owners() {
+    let f = fixture().await;
+    let source = "telegram:synthetic-name-owner";
+    let target = format!("app:{}", uuid::Uuid::new_v4());
+    let created = f.watching_in("Shared watch name", source).await;
+    assert!(created.contains("Activated mandate"), "{created}");
+    assert_eq!(
+        live_name_holder(f.state.as_ref(), &target, "Shared watch name", false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        live_name_holder(f.state.as_ref(), source, "Shared watch name", false)
+            .await
+            .unwrap(),
+        Some("a watching one")
+    );
+    assert_eq!(
+        live_name_holder(f.state.as_ref(), &target, "shared WATCH name", true)
+            .await
+            .unwrap(),
+        Some("a watching one")
+    );
+
+    let output = crate::tools::schedule_task::ScheduleTaskTool::new(f.state.clone())
+        .call_with(
+            &json!({
+                "task": "Summarize the synthetic project status",
+                "when": "every day at 9am",
+                "name": "Shared watch name",
+            })
+            .to_string(),
+            ToolCallContext {
+                session_id: target,
+                ..approved_owner()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        output,
+        "An automation is already named \"Shared watch name\" (a watching one); pick another name or cancel that one first."
+    );
+    assert!(f.state.get_scheduled_goals().await.unwrap().is_empty());
+    assert_eq!(f.state.list_mandates(None, false).await.unwrap().len(), 1);
 }

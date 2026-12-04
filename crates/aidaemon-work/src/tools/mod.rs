@@ -7,6 +7,7 @@ pub mod manage_goal_tasks;
 pub mod manage_mandates;
 pub mod mandate_review;
 pub mod objective_status;
+pub mod owner_control;
 pub mod scheduled_goal_runs;
 pub mod track_requirements;
 
