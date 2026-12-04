@@ -126,7 +126,10 @@ pub fn build_approval_message_markdown(
     risk_level: RiskLevel,
     warnings: &[String],
 ) -> String {
-    let display_cmd = truncate_command(command);
+    // Markdown syntax: the channel adapters recognise any triple-backtick
+    // prefix as a fence, so longer outer fences alone are not safe. Escape
+    // embedded fences visibly; the app retains the original literal text.
+    let display_cmd = truncate_command(command).replace('`', "\\`");
     let (risk_icon, risk_label, risk_subtitle) = risk_header(risk_level);
 
     let mut text = format!(
@@ -600,6 +603,25 @@ pub fn build_goal_confirmation_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_fallback_keeps_nested_fences_inside_literal_block() {
+        for command in [
+            "```js\nexecute();\n```",
+            "before ````` after",
+            "simple command",
+        ] {
+            let rendered = build_approval_message_markdown(command, RiskLevel::Medium, &[]);
+            let block = rendered.split("**Requested action**\n").nth(1).unwrap();
+            let (fence, rest) = block.split_once('\n').unwrap();
+            assert!(fence.len() >= 3);
+            assert!(fence.bytes().all(|b| b == b'`'));
+            let escaped = command.replace('`', "\\`");
+            assert!(!escaped.contains(fence));
+            assert_eq!(rest, format!("{escaped}\n{fence}"));
+            assert_eq!(block.matches("```").count(), 2);
+        }
+    }
 
     #[test]
     fn risk_header_medium_is_approval_needed() {

@@ -404,11 +404,30 @@ fn detail_of(card: &aidaemon_core::ApprovalCard) -> Option<String> {
     }
 }
 
+/// Legacy display text is not an authority subject. Keep the entire prompt in
+/// the detail whenever it cannot safely fit a short, single-line heading.
+fn legacy_display(display: &str) -> (String, Option<String>) {
+    let first = display
+        .split(['\n', '\r'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let short = first.chars().count() <= 100 && !first.is_empty();
+    if !display.contains(['\n', '\r']) && short && display.chars().count() <= 100 {
+        return (display.to_owned(), None);
+    }
+    let heading = if short { first } else { "Review this request" };
+    (heading.to_owned(), Some(display.to_owned()))
+}
+
 fn approval_of(id: String, tapped: &TappedApproval<'_>) -> Approval {
     let ask = &tapped.ask;
     let (summary, detail, card) = match ask.card {
         Some(card) => (card_headline(card), detail_of(card), Some(card_of(card))),
-        None => (ask.command.to_string(), None, None),
+        None => {
+            let (summary, detail) = legacy_display(ask.command);
+            (summary, detail, None)
+        }
     };
     Approval {
         id,
@@ -533,6 +552,60 @@ mod tests {
             expires_at_ms: now_ms() + 60_000,
             not_from: not_from.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn legacy_prompts_preserve_every_byte_without_long_headings() {
+        for display in [
+            "x".repeat(5000),
+            "Review the call\rcomplete tail".into(),
+            format!("{}short action", " ".repeat(200)),
+            "Review the call\n```js\nexecute();\n```\ncomplete tail".into(),
+            format!("{}\ncomplete tail", "é".repeat(200)),
+        ] {
+            let tapped = TappedApproval {
+                session_id: "app:synthetic-session",
+                channel: APP_CHANNEL.into(),
+                ask: ApprovalAsk {
+                    command: &display,
+                    card: None,
+                    risk_level: RiskLevel::Medium,
+                    warnings: &[],
+                    permission_mode: Default::default(),
+                    one_time_only: true,
+                },
+                kind: ApprovalKind::CommandOnce,
+                expires_at_ms: None,
+            };
+            let approval = approval_of("test".into(), &tapped);
+            assert_eq!(approval.detail.as_deref(), Some(display.as_str()));
+            assert!(approval.summary.chars().count() <= 100);
+            assert!(!approval.summary.contains(['\n', '\r']));
+        }
+        assert_eq!(legacy_display("Open a page"), ("Open a page".into(), None));
+    }
+
+    #[test]
+    fn unsupported_decisions_do_not_consume_the_pending_answer() {
+        let book = approvals();
+        let (id, mut answer) = book.ask(own(None));
+        for decision in [
+            ApprovalDecision::ApproveSession,
+            ApprovalDecision::ApproveAlways,
+        ] {
+            let error = book
+                .resolve(&id, decision, None, None, None, false)
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert!(answer.try_recv().is_err());
+            assert_eq!(book.pending().len(), 1);
+        }
+        book.resolve(&id, ApprovalDecision::ApproveOnce, None, None, None, false)
+            .unwrap();
+        assert!(matches!(
+            answer.try_recv(),
+            Ok((ApprovalResponse::AllowOnce, _))
+        ));
     }
 
     #[test]
