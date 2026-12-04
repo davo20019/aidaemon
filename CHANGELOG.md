@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The terminal relay has forward secrecy and a key per direction:** each session's keys come from a fresh daemon key, so a later leak of the daemon's long-term key does not open recorded sessions, and the Mini App link says the daemon speaks v2 so the relay cannot talk the page down.
 - **Coding agents survive a daemon restart:** each run is tagged before it starts, so a restarted daemon finds and ends the processes a crash left behind, then resumes a cut-off agent once when that is safe; a planned restart lets running agents save their sessions first.
 - **App:** one set of components by role for every screen (buttons, links, destructive actions with a confirm, metadata sizes, an agent's state in one colour, the same words for the same thing); a chat's Terminal tab starts its shell only while it is in sight, and conversations' shells are listed and ended under Terminals.
+- **App sidebar on a phone:** project drag handles show only after turning on Reorder (so rows scroll), the Settings dot opens Automations when that is what needs you, and chat rows name their platform.
 - **A released member worktree holds what its agents wrote,** not build output: other new files are kept aside on a ref of their own and never merged.
 - **Releases and CI take about half the time.**
 
