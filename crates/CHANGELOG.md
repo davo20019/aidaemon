@@ -12,7 +12,7 @@ stability promise.
 
 ## [Unreleased]
 
-## [0.27.4] - 2026-12-03
+## [0.28.0] - 2026-12-03
 
 ### Added
 
@@ -24,6 +24,7 @@ stability promise.
 
 ### Changed
 
+- **Breaking (`aidaemon-channels`, public-contract tier):** `RunChange` and `ChatRun` gain `team`, `seen_checks`, `tokens` and `wrote`, so struct literals of them need the new fields (hence 0.28.0).
 - `aidaemon-bridge-proto` (no stability promise): protocol v2 adds ML-KEM-768 to both handshakes; `frame::Version` replaces `frame::VERSION`, and frame, sealer, opener and handshake functions take a version. `MAX_HANDSHAKE_FRAME` is 2048 (was 1024); `aidaemon-bridge` takes its handshake limit from it, so redeploy the bridge before pages speak v2.
 - rustls is built with `prefer-post-quantum` in every crate that names it.
 - `aidaemon-shells`: typed `ShellOutput` (data, resync, resized).
