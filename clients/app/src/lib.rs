@@ -56,6 +56,44 @@ pub fn fed() -> bool {
     FEED.lock().is_ok_and(|f| f.is_empty())
 }
 
+/// The commands whose ids [`sent`] gives.
+const LOGGED: &[&str] = &[
+    "get_changes",
+    "get_history",
+    "get_settings",
+    "list_models",
+    "get_session_model",
+    "set_session_model",
+    "edit_queued",
+    "archive_session",
+    "delete_session",
+    "revert_file",
+    "set_session_project",
+    "delete_project",
+    "open_surface",
+    "send_message",
+    "list_project_files",
+    "read_project_file",
+    "list_devices",
+    "pair_eink_device",
+    "set_eink_access",
+    "set_eink_terminal",
+    "revoke_device",
+    "get_system",
+    "cancel_task",
+    "get_run",
+    "resolve_approval",
+    "rename_agent",
+    "list_memories",
+    "edit_memory",
+    "archive_memory",
+    "restore_memory",
+    "forget_memory",
+    "model_setup",
+    "close_shell",
+    "open_shell",
+];
+
 /// Hand `updates` to the [`Offline`] root, as the link would.
 pub fn feed(updates: impl IntoIterator<Item = aidaemon_client_core::Update>) {
     if let Ok(mut feed) = FEED.lock() {
@@ -105,62 +143,29 @@ pub fn sent(kind: &str) -> Option<String> {
 pub fn Offline() -> impl IntoElement {
     let store = store::Store::new();
     provide_context(store);
+    // The commands seen already: each is read once, not every tick (the
+    // queue only grows here, with nothing to answer it).
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
     set_interval(std::time::Duration::from_millis(20), move || {
         let updates = FEED
             .lock()
             .map(|mut f| std::mem::take(&mut *f))
             .unwrap_or_default();
         store.update_all(updates);
-        for kind in [
-            "get_changes",
-            "get_history",
-            "get_settings",
-            "list_models",
-            "get_session_model",
-            "set_session_model",
-            "edit_queued",
-            "archive_session",
-            "delete_session",
-            "revert_file",
-            "set_session_project",
-            "delete_project",
-            "open_surface",
-            "send_message",
-            "list_project_files",
-            "read_project_file",
-            "list_devices",
-            "pair_eink_device",
-            "set_eink_access",
-            "set_eink_terminal",
-            "revoke_device",
-            "get_system",
-            "cancel_task",
-            "get_run",
-            "resolve_approval",
-            "rename_agent",
-            "list_memories",
-            "edit_memory",
-            "archive_memory",
-            "restore_memory",
-            "forget_memory",
-            "model_setup",
-            "close_shell",
-            "open_shell",
-        ] {
-            if let Some(id) = store.queued_id(kind)
-                && let Ok(mut sent) = SENT.lock()
-                && !sent.iter().any(|(i, _)| *i == id)
-            {
-                sent.push((id, kind.to_owned()));
-            }
-        }
-        for (log, kind) in [(&SETTINGS_SENT, "change_settings"), (&SETUP_SENT, "setup")] {
-            if let Ok(mut sent) = log.lock() {
-                for (id, json) in store.queued_of(kind) {
-                    if !sent.iter().any(|(i, _)| *i == id) {
-                        sent.push((id, json));
+        for (id, kind, json) in store.queued_new(&mut seen.borrow_mut()) {
+            let log = match kind.as_str() {
+                "change_settings" => &SETTINGS_SENT,
+                "setup" => &SETUP_SENT,
+                kind if LOGGED.contains(&kind) => {
+                    if let Ok(mut sent) = SENT.lock() {
+                        sent.push((id, kind.to_owned()));
                     }
+                    continue;
                 }
+                _ => continue,
+            };
+            if let Ok(mut sent) = log.lock() {
+                sent.push((id, json));
             }
         }
     });

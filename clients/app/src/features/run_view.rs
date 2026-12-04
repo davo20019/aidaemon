@@ -120,6 +120,24 @@ pub fn run_view(store: Store, id: String) -> View {
     // What the owner opened or closed, kept here: a run's update draws its
     // exchange again, and what was open stays open.
     let folds: Folds = signal(Vec::new());
+    // Folded: the runs before the one the view is on.
+    let at = {
+        let id = id.clone();
+        computed(move || thread.with(|runs| runs.iter().position(|run| run.id == id).unwrap_or(0)))
+    };
+    let folded = computed(move || if earlier_shown.get() { 0 } else { at.get() });
+    let total = computed(move || thread.with(Vec::len));
+    let shown = computed(move || {
+        let skip = folded.get();
+        thread.with(|runs| {
+            runs.iter()
+                .cloned()
+                .enumerate()
+                .skip(skip)
+                .collect::<Vec<_>>()
+        })
+    });
+    let opened_id = id.clone();
     view()
         .w_full()
         .flex_1()
@@ -128,61 +146,77 @@ pub fn run_view(store: Store, id: String) -> View {
         .border_color(colors::LINE)
         .child(header(store, latest, who))
         .child(exchange_nav(store, thread, nav_id))
-        .child(scroll().flex_1().element_ref(&scroller).child(
-            view().px_3().pt_3().pb_4().gap_4().child(dynamic(move || {
-                // Drawn again once the opened run's record is read or the
-                // session's direct-agent state changes.
-                let _ = ready.get();
-                let direct = direct_agent.get();
-                let runs = thread.get();
-                let id = id.clone();
-                let total = runs.len();
-                // Folded: the runs before the one the view is on.
-                let at = runs.iter().position(|run| run.id == id).unwrap_or(0);
-                let folded = if earlier_shown.get() { 0 } else { at };
-                Some(untracked(move || {
-                    let mut list = view().gap_4();
-                    if folded > 0 {
-                        let words = match folded {
-                            1 => "1 earlier exchange".to_owned(),
-                            n => format!("{n} earlier exchanges"),
-                        };
-                        list = list.child(
-                            view()
-                                .flex_row()
-                                .justify_center()
-                                .child(ui::action(words, move || earlier_shown.set(true))),
-                        );
-                    } else if at > 0 {
-                        list = list.child(
-                            view()
-                                .flex_row()
-                                .justify_center()
-                                .child(ui::action("Hide earlier exchanges", move || {
-                                    earlier_shown.set(false)
-                                })),
-                        );
-                    }
-                    let mut first_visible = true;
-                    for (index, run) in runs.into_iter().enumerate().skip(folded) {
-                        if !first_visible {
-                            list = list.child(ui::separator());
-                        }
-                        first_visible = false;
-                        let this = run.id == id;
-                        let exchange = exchange(
-                            store, composer, folds, latest, run, index, total, this, direct,
-                        );
-                        list = list.child(if this {
-                            exchange.element_ref(&opened)
+        .child(
+            scroll().flex_1().element_ref(&scroller).child(
+                view()
+                    .px_3()
+                    .pt_3()
+                    .pb_4()
+                    .gap_4()
+                    .child(dynamic(move || {
+                        let (folded, at) = (folded.get(), at.get());
+                        if folded > 0 {
+                            let words = match folded {
+                                1 => "1 earlier exchange".to_owned(),
+                                n => format!("{n} earlier exchanges"),
+                            };
+                            Some(untracked(move || {
+                                view()
+                                    .flex_row()
+                                    .justify_center()
+                                    .child(ui::action(words, move || earlier_shown.set(true)))
+                            }))
+                        } else if at > 0 {
+                            Some(untracked(move || {
+                                view()
+                                    .flex_row()
+                                    .justify_center()
+                                    .child(ui::action("Hide earlier exchanges", move || {
+                                        earlier_shown.set(false)
+                                    }))
+                            }))
                         } else {
-                            exchange
-                        });
-                    }
-                    list
-                }))
-            })),
-        ))
+                            None
+                        }
+                    }))
+                    // An exchange each, by its run: a run's update draws its own
+                    // exchange again, not the thread's others.
+                    .child(each(
+                        shown,
+                        |(_, run): &(usize, RunSummary)| run.id.clone(),
+                        move |item, place| {
+                            let this = item.with_untracked(|(_, run)| run.id == opened_id);
+                            let steady =
+                                computed(move || item.with(|(at, run)| (*at, steady(run))));
+                            let step = computed(move || item.with(|(_, run)| run.step.clone()));
+                            view()
+                                .gap_4()
+                                .child(when(move || place.get() > 0, ui::separator))
+                                .child(dynamic(move || {
+                                    // The run it was opened on reads its record
+                                    // (its task's words): drawn again once read.
+                                    if this {
+                                        let _ = ready.get();
+                                    }
+                                    let direct = direct_agent.get();
+                                    let total = total.get();
+                                    let (index, run) = steady.get();
+                                    Some(untracked(move || {
+                                        let exchange = exchange(
+                                            store, composer, folds, latest, run, step, index,
+                                            total, this, direct,
+                                        );
+                                        if this {
+                                            exchange.element_ref(&opened)
+                                        } else {
+                                            exchange
+                                        }
+                                    }))
+                                }))
+                        },
+                    )),
+            ),
+        )
         .child(follow_up(store, composer, latest, who, direct_agent))
 }
 
@@ -415,6 +449,7 @@ fn exchange(
     folds: Folds,
     latest: Memo<Option<RunSummary>>,
     run: RunSummary,
+    step: Memo<String>,
     index: usize,
     total: usize,
     this: bool,
@@ -426,12 +461,25 @@ fn exchange(
     }
     block
         .child(asked(store, composer, latest, &run, this, direct))
-        .child(answer(store, composer, latest, &run, this))
+        .child(answer(store, composer, latest, &run, step, this))
         .child(if this {
             steps(store, &run, folds)
         } else {
             more(store, &run)
         })
+}
+
+/// `run` as its exchange is drawn: without what changes with each step
+/// of a running one (what it does now, its tokens, what it wrote and the
+/// checks it ran), which this view either reads live or does not show.
+fn steady(run: &RunSummary) -> RunSummary {
+    RunSummary {
+        step: String::new(),
+        tokens: None,
+        wrote: Vec::new(),
+        seen_checks: Vec::new(),
+        ..run.clone()
+    }
 }
 
 /// Quiet metadata strip over each exchange in a multi-exchange thread:
@@ -663,16 +711,20 @@ fn answer(
     composer: Composer,
     latest: Memo<Option<RunSummary>>,
     run: &RunSummary,
+    step: Memo<String>,
     this: bool,
 ) -> View {
     let mut said = view().gap_2();
     if run.phase == RunPhase::Running {
-        let step = if run.step.is_empty() {
-            "Working".to_string()
-        } else {
-            run.step.clone()
-        };
-        return said.child(ui::working(step));
+        return said.child(ui::working(move || {
+            step.with(|step| {
+                if step.is_empty() {
+                    SharedString::from("Working")
+                } else {
+                    SharedString::from(step.clone())
+                }
+            })
+        }));
     }
     let reply = run
         .result
@@ -1152,35 +1204,41 @@ fn steps(store: Store, run: &RunSummary, folds: Folds) -> View {
     );
     let coding = store.is_coding(&run.session_id);
     let run_id = run.id.clone();
-    view().child(dynamic(move || {
-        let Read::Ready(detail) = store.run_view() else {
-            return None;
-        };
-        let has = !detail.steps.is_empty()
-            || !detail.plan.is_empty()
-            || !detail.permissions.is_empty()
-            || detail.model.is_some()
-            || detail.usage.is_some();
-        let run_id = run_id.clone();
-        has.then(|| {
-            untracked(move || {
-                let count = detail.steps.len();
-                let label = if count == 0 {
-                    "Details".to_string()
-                } else if count == 1 {
-                    "1 step".to_string()
-                } else {
-                    format!("{count} steps")
-                };
-                view()
-                    .gap_1()
-                    .child(ui::quiet_disclosure(label, open))
-                    .child(ui::unfold(open, move || {
-                        body(store, detail.clone(), coding, folds, run_id.clone())
-                    }))
+    let detail = computed(move || match store.run_view() {
+        Read::Ready(detail) => Some(detail),
+        _ => None,
+    });
+    // "3 steps", or none when it kept nothing to show.
+    let label = computed(move || {
+        detail.with(|detail| {
+            let detail = detail.as_ref()?;
+            let has = !detail.steps.is_empty()
+                || !detail.plan.is_empty()
+                || !detail.permissions.is_empty()
+                || detail.model.is_some()
+                || detail.usage.is_some();
+            has.then(|| match detail.steps.len() {
+                0 => "Details".to_string(),
+                1 => "1 step".to_string(),
+                count => format!("{count} steps"),
             })
         })
-    }))
+    });
+    view().child(when(
+        move || label.with(Option::is_some),
+        move || {
+            let run_id = run_id.clone();
+            view()
+                .gap_1()
+                .child(ui::quiet_disclosure(
+                    move || SharedString::from(label.get().unwrap_or_default()),
+                    open,
+                ))
+                .child(ui::unfold(open, move || {
+                    body(store, detail, coding, folds, run_id.clone())
+                }))
+        },
+    ))
 }
 
 /// The runs of run `id`'s thread, oldest first: its first run and every
@@ -1483,71 +1541,134 @@ fn note(words: String) -> View {
 }
 
 /// The run's steps, plan, permissions, and what it ran on and cost.
-fn body(store: Store, detail: RunDetail, coding: bool, folds: Folds, run_id: String) -> View {
-    let mut page = view().gap_3().pt_1().pl(px(4.0));
-    if !detail.plan.is_empty() {
-        let mut plan = view().gap_1();
-        for item in &detail.plan {
-            let (glyph, tone) = match item.status {
-                RunPlanStatus::Done => (Glyph::Check, Tone::Success),
-                RunPlanStatus::InProgress => (Glyph::Work, Tone::Accent),
-                _ => (Glyph::Dot, Tone::Neutral),
-            };
-            plan = plan.child(line(glyph, tone, item.text.clone(), false));
-        }
-        page = page.child(section("Plan", plan));
-    }
-    if !detail.steps.is_empty() {
-        let mut steps = view().gap_1();
-        for (first, row) in rows(&detail.steps) {
-            steps = steps.child(match row {
-                Row::Work(group) => work(
-                    store,
-                    group,
-                    coding,
-                    fold_state(folds, (run_id.clone(), Fold::Work(first)), false),
-                ),
-                Row::HandOffs(group) => hand_offs(store, group),
-                Row::Alone(step) => step_row(store, &step, coding),
-            });
-        }
-        page = page.child(steps);
-    }
-    // Only what was not simply allowed is worth a line: a run that may do
-    // anything has every action allowed, which its steps already show.
-    let allowed = detail
-        .permissions
-        .iter()
-        .filter(|permission| permission.outcome == RunPermissionOutcome::Allowed)
-        .count();
-    if allowed < detail.permissions.len() {
-        let mut asked = view().gap_1();
-        for permission in detail
-            .permissions
-            .iter()
-            .filter(|permission| permission.outcome != RunPermissionOutcome::Allowed)
-        {
-            let (glyph, tone, outcome) = match permission.outcome {
-                RunPermissionOutcome::Refused => (Glyph::Warning, Tone::Danger, "refused"),
-                RunPermissionOutcome::Declined => (Glyph::Warning, Tone::Warning, "declined"),
-                RunPermissionOutcome::Unanswered => (Glyph::Warning, Tone::Warning, "not answered"),
-                _ => (Glyph::Dot, Tone::Neutral, ""),
-            };
-            let mut words = format!("{} · {outcome}", permission.label);
-            if let Some(why) = &permission.reason {
-                words.push_str(&format!(": {why}"));
-            }
-            asked = asked.child(line(glyph, tone, words, false));
-        }
-        if allowed > 0 {
-            let words = match allowed {
-                1 => "1 other action allowed".to_string(),
-                n => format!("{n} other actions allowed"),
-            };
-            asked = asked.child(line(Glyph::Check, Tone::Neutral, words, false));
-        }
-        page = page.child(section("Permissions", asked));
-    }
+fn body(
+    store: Store,
+    detail: Memo<Option<RunDetail>>,
+    coding: bool,
+    folds: Folds,
+    run_id: String,
+) -> View {
+    // Each part reads its own piece of the record, and the steps are a row
+    // each: a new step draws its row (or the fold it joins) again, not
+    // the whole list.
+    let plan =
+        computed(move || detail.with(|d| d.as_ref().map(|d| d.plan.clone()).unwrap_or_default()));
+    let rows =
+        computed(move || detail.with(|d| d.as_ref().map(|d| rows(&d.steps)).unwrap_or_default()));
+    let permissions = computed(move || {
+        detail.with(|d| {
+            d.as_ref()
+                .map(|d| d.permissions.clone())
+                .unwrap_or_default()
+        })
+    });
+    let facts = computed(move || detail.with(|d| d.as_ref().map(facts).unwrap_or_default()));
+    view()
+        .gap_3()
+        .pt_1()
+        .pl(px(4.0))
+        .child(dynamic(move || {
+            let items = plan.get();
+            (!items.is_empty()).then(|| {
+                untracked(move || {
+                    let mut plan = view().gap_1();
+                    for item in &items {
+                        let (glyph, tone) = match item.status {
+                            RunPlanStatus::Done => (Glyph::Check, Tone::Success),
+                            RunPlanStatus::InProgress => (Glyph::Work, Tone::Accent),
+                            _ => (Glyph::Dot, Tone::Neutral),
+                        };
+                        plan = plan.child(line(glyph, tone, item.text.clone(), false));
+                    }
+                    section("Plan", plan)
+                })
+            })
+        }))
+        .child(when(
+            move || rows.with(|rows| !rows.is_empty()),
+            move || {
+                let run_id = run_id.clone();
+                view().gap_1().child(each(
+                    rows,
+                    |(first, _): &(usize, Row)| *first,
+                    move |row, _| {
+                        let first = row.with_untracked(|(first, _)| *first);
+                        // The fold keeps its state while steps join it.
+                        let open = fold_state(folds, (run_id.clone(), Fold::Work(first)), false);
+                        dynamic(move || {
+                            let (_, row) = row.get();
+                            Some(untracked(move || match row {
+                                Row::Work(group) => work(store, group, coding, open),
+                                Row::HandOffs(group) => hand_offs(store, group),
+                                Row::Alone(step) => step_row(store, &step, coding),
+                            }))
+                        })
+                    },
+                ))
+            },
+        ))
+        .child(dynamic(move || {
+            let permissions = permissions.get();
+            // Only what was not simply allowed is worth a line: a run that
+            // may do anything has every action allowed, which its steps
+            // already show.
+            let allowed = permissions
+                .iter()
+                .filter(|permission| permission.outcome == RunPermissionOutcome::Allowed)
+                .count();
+            (allowed < permissions.len()).then(|| {
+                untracked(move || {
+                    let mut asked = view().gap_1();
+                    for permission in permissions
+                        .iter()
+                        .filter(|permission| permission.outcome != RunPermissionOutcome::Allowed)
+                    {
+                        let (glyph, tone, outcome) = match permission.outcome {
+                            RunPermissionOutcome::Refused => {
+                                (Glyph::Warning, Tone::Danger, "refused")
+                            }
+                            RunPermissionOutcome::Declined => {
+                                (Glyph::Warning, Tone::Warning, "declined")
+                            }
+                            RunPermissionOutcome::Unanswered => {
+                                (Glyph::Warning, Tone::Warning, "not answered")
+                            }
+                            _ => (Glyph::Dot, Tone::Neutral, ""),
+                        };
+                        let mut words = format!("{} · {outcome}", permission.label);
+                        if let Some(why) = &permission.reason {
+                            words.push_str(&format!(": {why}"));
+                        }
+                        asked = asked.child(line(glyph, tone, words, false));
+                    }
+                    if allowed > 0 {
+                        let words = match allowed {
+                            1 => "1 other action allowed".to_string(),
+                            n => format!("{n} other actions allowed"),
+                        };
+                        asked = asked.child(line(Glyph::Check, Tone::Neutral, words, false));
+                    }
+                    section("Permissions", asked)
+                })
+            })
+        }))
+        .child(dynamic(move || {
+            let facts = facts.get();
+            (!facts.is_empty()).then(|| {
+                untracked(move || {
+                    let mut list = view().gap_1();
+                    for fact in facts {
+                        list = list.child(ui::meta(fact).selectable(true));
+                    }
+                    list
+                })
+            })
+        }))
+}
+
+/// The record's facts under its steps: model, tokens and cost, folder,
+/// the agent's session.
+fn facts(detail: &RunDetail) -> Vec<String> {
     let mut facts = Vec::new();
     if let Some(model) = &detail.model {
         facts.push(format!("Model: {model}"));
@@ -1569,14 +1690,7 @@ fn body(store: Store, detail: RunDetail, coding: bool, folds: Folds, run_id: Str
     if let Some(session) = &detail.agent_session_id {
         facts.push(format!("Session: {session}"));
     }
-    if !facts.is_empty() {
-        let mut list = view().gap_1();
-        for fact in facts {
-            list = list.child(ui::meta(fact).selectable(true));
-        }
-        page = page.child(list);
-    }
-    page
+    facts
 }
 
 /// A row of the steps list.

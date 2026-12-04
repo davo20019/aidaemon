@@ -1,6 +1,7 @@
 //! How fast the app's own work is on the real engine, headless: startup,
 //! a long conversation, a long sidebar, idle and streamed replies (into a
-//! long conversation, and with many runs held). Ignored by
+//! long conversation, and with many runs held), a tool's output, and an
+//! open agent's view as it takes steps. Ignored by
 //! default; `cargo test --release --test perf -- --ignored --nocapture`.
 
 use std::time::{Duration, Instant};
@@ -180,6 +181,84 @@ fn perf_report() -> Result<(), String> {
     std::thread::sleep(Duration::from_millis(150));
     let (tool_wall, tool_cpu) = (t.elapsed(), cpu() - c0);
 
+    // A running agent's view open, one exchange of six: each step it takes
+    // reads its record again (`get_run`), a step longer each time.
+    feed((0..6u64).map(|i| {
+        // The running one has no reply yet: its row in the conversation
+        // opens its view.
+        let (phase, ended) = if i == 5 {
+            ("running", String::new())
+        } else {
+            (
+                "succeeded",
+                format!(
+                    r#","ended_at_ms":{},"result":{{"text":"Exchange {i} done: the synthetic module is tidy."}}"#,
+                    2000 + i
+                ),
+            )
+        };
+        frame(&format!(
+            r#"{{"type":"event","seq":{},"at_ms":40000,"session_id":"app:perf-1","event":{{"type":"run_updated","run":{{"id":"rv-{i}","session_id":"app:perf-1","label":"Synthetic exchange {i}","agent":"Codex","phase":"{phase}","background":true,"started_at_ms":{}{ended},"thread":"rv-0"}}}}}}"#,
+            2000 + i,
+            1000 + i,
+        ))
+    }));
+    feed([frame(
+        r#"{"type":"event","at_ms":40001,"session_id":"app:perf-1","event":{"type":"run_step","run_id":"rv-5","session_id":"app:perf-1","step":"Warming up","at_ms":40001}}"#,
+    )]);
+    std::thread::sleep(Duration::from_millis(300));
+    app.press("label:/Warming up.*show its steps/ >> nth=0")?;
+    let mut asked = wait_sent("get_run")?;
+    let record = |n: usize| {
+        let steps = (0..n)
+            .map(|k| {
+                let state = if k + 1 == n { "started" } else { "done" };
+                let kind = ["read", "edit", "run"][k % 3];
+                format!(
+                    r#"{{"words":"Step {k} on synthetic_{k}.rs","state":"{state}","kind":"{kind}","path":"/w/synthetic/synthetic_{k}.rs"}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"run_id":"rv-5","task":"Tidy the synthetic module","steps":[{steps}],"model":"synthetic-model","usage":{{"input_tokens":{},"output_tokens":{}}}}}"#,
+            1000 * n,
+            100 * n
+        )
+    };
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{asked}","result":{{"type":"run","run":{}}}}}"#,
+        record(1)
+    ))]);
+    app.wait_for("text:Tidy the synthetic module")?;
+    std::thread::sleep(Duration::from_millis(200));
+    let (c0, t) = (cpu(), Instant::now());
+    for i in 0..STEPS {
+        feed([frame(&format!(
+            r#"{{"type":"event","at_ms":{},"session_id":"app:perf-1","event":{{"type":"run_step","run_id":"rv-5","session_id":"app:perf-1","step":"Step {i} on synthetic_{i}.rs","at_ms":{}}}}}"#,
+            41_000 + i,
+            41_000 + i
+        ))]);
+        let mut next = None;
+        for _ in 0..500 {
+            match sent("get_run") {
+                Some(id) if id != asked => {
+                    next = Some(id);
+                    break;
+                }
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        asked = next.ok_or("the open run's record was not read again")?;
+        feed([frame(&format!(
+            r#"{{"type":"ack","request_id":"{asked}","result":{{"type":"run","run":{}}}}}"#,
+            record(i + 2)
+        ))]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    let (steps_wall, steps_cpu) = (t.elapsed(), cpu() - c0);
+
     println!("PERF startup_ms={:.1}", ms(startup));
     println!("PERF sidebar_{SESSIONS}_ms={:.1}", ms(sidebar));
     println!("PERF open_{HIST}_msgs_ms={:.1}", ms(open_long));
@@ -196,10 +275,19 @@ fn perf_report() -> Result<(), String> {
         runs_cpu,
     );
     report("tool_output_400_chunks", tool_wall, tool_cpu);
+    println!(
+        "PERF run_view_{STEPS}_steps wall_ms={:.0} cpu_ms={:.0} cpu_per_step_ms={:.2} cpu_pct={:.0}",
+        ms(steps_wall),
+        ms(steps_cpu),
+        ms(steps_cpu) / STEPS as f64,
+        ms(steps_cpu) / ms(steps_wall) * 100.0
+    );
     Ok(())
 }
 
 const RUNS: usize = 300;
+/// The steps a running agent takes while its view is open.
+const STEPS: usize = 150;
 
 fn report(name: &str, wall: Duration, cpu: Duration) {
     println!(
