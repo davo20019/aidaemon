@@ -1189,12 +1189,9 @@ fn subview_head(store: Store, reordering: Signal<bool>) -> View {
                             return None;
                         }
                         Some(untracked(move || {
-                            ui::btn(
-                                if on { "Done" } else { "Reorder" },
-                                ui::Variant::Ghost,
-                                ui::Size::Sm,
-                                move || reordering.set(!on),
-                            )
+                            ui::action(if on { "Done" } else { "Reorder" }, move || {
+                                reordering.set(!on)
+                            })
                         }))
                     }))
                 } else {

@@ -1732,7 +1732,11 @@ fn projects_can_be_pinned_dragged_into_order_and_deleted() -> Result<(), String>
     app.press("Pin to the top")?;
     app.wait_for("label:Project Echo blog, pinned, 0 conversations")?;
     assert!(above(app.screen(), "Echo blog", "Acme site"));
-    // Its handle drags a project a place up.
+    // On touch the handles show only once Reorder is on, so they never
+    // take the list's scrolls; one then drags a project a place up.
+    assert!(!app.screen().matches("id:drag:project-delta")?);
+    app.press("Reorder")?;
+    app.wait_for("id:drag:project-delta")?;
     assert!(above(app.screen(), "Charlie docs", "Delta api"));
     app.drag(
         "id:drag:project-delta",
@@ -1757,16 +1761,12 @@ fn projects_can_be_pinned_dragged_into_order_and_deleted() -> Result<(), String>
     )?;
     app.press("Back to all conversations >> nth=0")?;
     app.wait_for("label:Project Echo blog, pinned, 0 conversations")?;
-    // Home's projects drag the same way, in the main list.
+    // Home's projects have no handles on touch; a finger moves one from
+    // its menu.
     assert!(above(app.screen(), "Acme site", "Beta app"));
-    app.drag(
-        "id:drag:project-beta",
-        nsh_engine::Point {
-            x: Points(0.0),
-            y: Points(-31.0),
-        },
-        nsh_testing::DragOptions::default(),
-    )?;
+    assert!(!app.screen().matches("id:drag:project-beta")?);
+    open_menu(&mut app, "Project Beta app, 0 conversations", "Move up")?;
+    app.press("Move up")?;
     app.wait_until(
         "Beta app above Acme site",
         std::time::Duration::from_secs(5),
