@@ -1424,3 +1424,176 @@ async fn shutdown_drain_refuses_new_launches_and_stops_running_agent() {
         .unwrap();
     assert!(refused.contains("shutting down"), "{refused}");
 }
+
+/// A hosted agent whose `stalled_error` fires from a stderr error stops before
+/// `idle_timeout` and settles with `RunFailure::Errored` carrying the agent's
+/// error rather than `RunFailure::NoProgress`.
+#[cfg(unix)]
+#[tokio::test]
+async fn stalled_host_stderr_error_stops_run_with_errored_instead_of_no_progress() {
+    use aidaemon_coding_agents::{
+        ActionJudge, AgentHost, CodingAgent, HostAnswers, HostStarter, Launch, PermissionMode,
+        Plan, PromptPlacement, RunRequest,
+    };
+
+    struct StallingHost {
+        stalled: std::sync::Mutex<Option<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentHost for StallingHost {
+        async fn on_line(&self, line: &str) -> Vec<String> {
+            vec![line.to_string()]
+        }
+
+        fn on_stderr_line(&self, line: &str) {
+            if let Some(error) = line.strip_prefix("FATAL_STREAM_ERROR: ")
+                && let Ok(mut slot) = self.stalled.lock()
+            {
+                *slot = Some(error.to_string());
+            }
+        }
+
+        fn answers(&self) -> HostAnswers {
+            HostAnswers::default()
+        }
+
+        fn unfinished(&self) -> bool {
+            true
+        }
+
+        fn stalled_error(&self) -> Option<String> {
+            self.stalled.lock().ok().and_then(|slot| slot.clone())
+        }
+
+        async fn close(&self) {}
+    }
+
+    struct StallingStarter;
+
+    #[async_trait::async_trait]
+    impl HostStarter for StallingStarter {
+        async fn start(
+            self: Box<Self>,
+            _stdin: tokio::process::ChildStdin,
+            _judge: Arc<dyn ActionJudge>,
+            _prompt: &str,
+        ) -> Arc<dyn AgentHost> {
+            Arc::new(StallingHost {
+                stalled: std::sync::Mutex::new(None),
+            })
+        }
+    }
+
+    struct StallingAgent;
+
+    impl CodingAgent for StallingAgent {
+        fn name(&self) -> &str {
+            "Synthetic Stalling Agent"
+        }
+
+        fn launches(&self, program: &str) -> bool {
+            program == "bash"
+        }
+
+        fn modes(&self) -> &[PermissionMode] {
+            &[PermissionMode::FullAccess]
+        }
+
+        fn can_run(&self, _mode: PermissionMode, _read_only: bool, _can_host: bool) -> bool {
+            true
+        }
+
+        fn prepare(&self, _request: &RunRequest<'_>, _launch: &mut Launch) -> Result<Plan, String> {
+            Ok(Plan {
+                prompt: PromptPlacement::LastArgument,
+                host: Some(Box::new(StallingStarter)),
+                ..Plan::plain()
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct TerminalObserver(std::sync::Mutex<Vec<aidaemon_channels::turns::RunChange>>);
+
+    impl aidaemon_channels::turns::TurnObserver for TerminalObserver {
+        fn turn_started(&self, _turn: &aidaemon_channels::turns::TurnStart<'_>) {}
+        fn turn_status(
+            &self,
+            _session_id: &str,
+            _turn: u64,
+            _update: &aidaemon_tools::status::StatusUpdate,
+        ) {
+        }
+        fn turn_finished(&self, _turn: &aidaemon_channels::turns::TurnFinish<'_>) {}
+        fn run_changed(&self, change: &aidaemon_channels::turns::RunChange) {
+            self.0.lock().unwrap().push(change.clone());
+        }
+    }
+
+    let (mut tool, _db) = setup_bash_tool().await;
+    tool.coding_agents = tool.coding_agents.clone().preferring(StallingAgent);
+    // Long idle timeout: only the host's `stalled_error` can stop the run quickly.
+    tool.idle_timeout = Duration::from_secs(60);
+    tool.background_timeout = Duration::from_secs(60);
+    let runs = Arc::new(crate::run_state::RunStates::default());
+    let watch = aidaemon_channels::turns::TurnWatch::default();
+    let observer = Arc::new(TerminalObserver::default());
+    watch.set(observer.clone());
+    runs.report_to(watch);
+    tool.set_runs(runs.clone());
+
+    let chat = "app:synthetic-stalled-error";
+    let started = tool
+        .call_with_status_under_contract(
+            r#"{"action":"run","tool":"bash-agent","prompt":"echo 'FATAL_STREAM_ERROR: Free usage limit reached.' >&2; sleep 30","async_mode":true}"#,
+            None,
+            false,
+            false,
+            &aidaemon_tools::testing::call_facts(chat),
+        )
+        .await
+        .unwrap();
+    let task_id = started_task_id(&started);
+
+    tool.wait_for_finish(&task_id, Duration::from_secs(5)).await;
+    let verdict = tool
+        .running
+        .lock()
+        .await
+        .get(&task_id)
+        .and_then(|agent| agent.verdict.get().cloned())
+        .expect("stalled run should finish and record its verdict");
+    assert!(!verdict.success);
+    assert!(
+        verdict.text.contains("Free usage limit reached."),
+        "expected provider error in verdict, got: {}",
+        verdict.text
+    );
+    let run_id = cli_run_id(&task_id);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let terminal = loop {
+        let found = observer
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|change| change.id == run_id && change.view.phase.is_terminal())
+            .cloned();
+        if let Some(change) = found {
+            break change;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stalled run never reported a terminal RunChange"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(terminal.view.phase, crate::run_state::RunPhase::Failed);
+    assert_eq!(
+        terminal.view.reason.as_deref(),
+        Some("It stopped on an error: Free usage limit reached.")
+    );
+    assert!(terminal.view.out_of_usage.is_none());
+}

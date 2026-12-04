@@ -115,6 +115,126 @@ fn without_plans(auth: Option<&str>, existing: Option<&str>) -> Result<Option<St
     Ok(Some(config.to_string()))
 }
 
+/// Extract the `error.error` value from an OpenCode primary `stream error`
+/// logfmt line on stderr (`--print-logs --log-level ERROR`) for
+/// `expected_session_id`.
+///
+/// OpenCode's ACP server can log a fatal LLM stream error and leave
+/// `session/prompt` unanswered indefinitely. Reading its structured logfmt
+/// fields lets the host surface the provider's own error rather than waiting
+/// for the idle limit.
+pub(super) fn parse_stream_error(line: &str, expected_session_id: &str) -> Option<String> {
+    if expected_session_id.is_empty() {
+        return None;
+    }
+    let mut level: Option<String> = None;
+    let mut message: Option<String> = None;
+    let mut session_id: Option<String> = None;
+    let mut small: Option<String> = None;
+    let mut error_text: Option<String> = None;
+
+    // Machine format: OpenCode's logfmt stderr lines (`key=value` or
+    // `key="quoted value"`).
+    for (key, value) in parse_logfmt(line) {
+        match key {
+            "level" => level = Some(value),
+            "message" => message = Some(value),
+            "session.id" => session_id = Some(value),
+            "small" => small = Some(value),
+            "error.error" => error_text = Some(value),
+            _ => {}
+        }
+    }
+
+    if level.as_deref() != Some("ERROR")
+        || message.as_deref() != Some("stream error")
+        || session_id.as_deref() != Some(expected_session_id)
+        || small.as_deref() != Some("false")
+    {
+        return None;
+    }
+
+    error_text
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// Parse one logfmt line into `(key, unescaped_value)` pairs.
+fn parse_logfmt(line: &str) -> Vec<(&str, String)> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut pairs = Vec::new();
+
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let key_start = i;
+        while i < len && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len || bytes[i] != b'=' {
+            while i < len && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        let key = &line[key_start..i];
+        i += 1; // skip '='
+        if i >= len {
+            pairs.push((key, String::new()));
+            break;
+        }
+        let value = if bytes[i] == b'"' {
+            i += 1; // skip opening quote
+            let mut out = String::new();
+            while i < len {
+                let b = bytes[i];
+                if b == b'\\' && i + 1 < len {
+                    i += 1;
+                    match bytes[i] {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        _ => {
+                            let ch = line[i..].chars().next().unwrap();
+                            out.push('\\');
+                            out.push(ch);
+                            i += ch.len_utf8();
+                            continue;
+                        }
+                    }
+                    i += 1;
+                } else if b == b'"' {
+                    i += 1; // skip closing quote
+                    break;
+                } else {
+                    let ch = line[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            out
+        } else {
+            let val_start = i;
+            while i < len && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            line[val_start..i].to_string()
+        };
+        if !key.is_empty() {
+            pairs.push((key, value));
+        }
+    }
+    pairs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +304,45 @@ mod tests {
         assert_eq!(disabled(&config), ["groq", "anthropic"]);
         let value: serde_json::Value = serde_json::from_str(&config).unwrap();
         assert_eq!(value["model"], "openrouter/synthetic");
+    }
+
+    #[test]
+    fn primary_stream_error_is_extracted_from_opencode_logfmt() {
+        let primary = concat!(
+            r#"timestamp=2026-12-04T23:12:25.406Z level=ERROR run=abc12345 "#,
+            r#"message="stream error" providerID=opencode modelID=synthetic-free "#,
+            r#"session.id=ses_synthetic123 small=false agent=build mode=primary "#,
+            r#"error.error="AI_APICallError: Free usage limit reached. Subscribe to continue.""#
+        );
+        assert_eq!(
+            parse_stream_error(primary, "ses_synthetic123").as_deref(),
+            Some("AI_APICallError: Free usage limit reached. Subscribe to continue.")
+        );
+        // Background title-generator error (`small=true`) is ignored.
+        let title = concat!(
+            r#"timestamp=2026-12-04T23:12:31.059Z level=ERROR run=abc12345 "#,
+            r#"message="stream error" providerID=opencode modelID=synthetic-free "#,
+            r#"session.id=ses_synthetic123 small=true agent=title mode=primary "#,
+            r#"error.error="AI_RetryError: Failed after 3 attempts.""#
+        );
+        assert_eq!(parse_stream_error(title, "ses_synthetic123"), None);
+        // Different session or non-ERROR level is ignored.
+        assert_eq!(parse_stream_error(primary, "ses_other"), None);
+        let warn = primary.replace("level=ERROR", "level=WARN");
+        assert_eq!(parse_stream_error(&warn, "ses_synthetic123"), None);
+        let other_msg = primary.replace(r#"message="stream error""#, r#"message="cleanup failed""#);
+        assert_eq!(parse_stream_error(&other_msg, "ses_synthetic123"), None);
+        // Escaped quotes inside `error.error` are unescaped.
+        let escaped = r#"level=ERROR message="stream error" session.id=ses_1 small=false error.error="Provider said \"quota exceeded\"""#;
+        assert_eq!(
+            parse_stream_error(escaped, "ses_1").as_deref(),
+            Some(r#"Provider said "quota exceeded""#)
+        );
+        // Unknown escape before a multi-byte UTF-8 char and unterminated quotes never panic.
+        let non_ascii_escape = r#"level=ERROR message="stream error" session.id=ses_1 small=false error.error="path \é broken"#;
+        assert_eq!(
+            parse_stream_error(non_ascii_escape, "ses_1").as_deref(),
+            Some(r#"path \é broken"#)
+        );
     }
 }
