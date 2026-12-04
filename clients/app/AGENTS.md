@@ -19,6 +19,7 @@ nsh test --target tui      # the terminal build
 CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang \
 AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar \
 nsh package --target web   # .nsh/out/AIDaemon; needs wasm-bindgen-cli 0.2.129
+./web-opt.sh               # binaryen's wasm-opt over it, where installed (releases run it)
 ```
 
 The phones build the library alone (`src/main.rs` is the desktops' binary):

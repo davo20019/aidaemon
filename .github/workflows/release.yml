@@ -436,7 +436,8 @@ jobs:
         with:
           # nsh package also compiles native crates (glib-sys and the rest of
           # the GTK 4 stack), as the Linux app job does.
-          packages: clang-18 llvm-18 libgtk-4-dev clang pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwayland-dev
+          # binaryen and brotli: web-opt.sh's pass over the main module.
+          packages: clang-18 llvm-18 libgtk-4-dev clang pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwayland-dev binaryen brotli
 
       - name: Install nsh CLI
         run: |
@@ -463,6 +464,7 @@ jobs:
           nsh --version
           python3 ../../scripts/ci-nsh-pin.py  # the nsh pin, for .nsh/rust
           nsh package --target web
+          ./web-opt.sh
 
       - name: Package
         run: |
