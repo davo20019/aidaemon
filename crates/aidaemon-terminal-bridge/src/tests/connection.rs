@@ -332,8 +332,9 @@ fn test_derive_relay_cipher_round_trip() {
     let client_pub = client_secret.public_key().to_sec1_point(false);
     let client_pub_b64 = b64_encode(client_pub.as_bytes());
     let daemon_cipher =
-        TerminalBridge::derive_relay_cipher(&daemon_secret, relay_session_id, &client_pub_b64)
-            .expect("daemon cipher");
+        crate::bridge::kx::derive_v1(&daemon_secret, relay_session_id, &client_pub_b64)
+            .expect("daemon cipher")
+            .send;
 
     let daemon_pub = daemon_secret.public_key();
     let shared = diffie_hellman(client_secret.to_nonzero_scalar(), daemon_pub.as_affine());
@@ -378,12 +379,10 @@ fn test_derive_relay_cipher_session_id_mismatch_breaks_decryption() {
 
     let client_pub = client_secret.public_key().to_sec1_point(false);
     let client_pub_b64 = b64_encode(client_pub.as_bytes());
-    let daemon_cipher = TerminalBridge::derive_relay_cipher(
-        &daemon_secret,
-        "relay-session-correct",
-        &client_pub_b64,
-    )
-    .expect("daemon cipher");
+    let daemon_cipher =
+        crate::bridge::kx::derive_v1(&daemon_secret, "relay-session-correct", &client_pub_b64)
+            .expect("daemon cipher")
+            .send;
 
     let daemon_pub = daemon_secret.public_key();
     let shared = diffie_hellman(client_secret.to_nonzero_scalar(), daemon_pub.as_affine());

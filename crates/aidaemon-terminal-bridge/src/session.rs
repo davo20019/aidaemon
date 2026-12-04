@@ -4,7 +4,11 @@ use super::*;
 
 pub(crate) struct CryptoSession {
     pub(crate) session_id: String,
-    pub(crate) cipher: Aes256Gcm,
+    /// Daemon → client. Under the legacy v1 handshake both directions share
+    /// one key; v2 gives each direction its own (see `bridge::kx`).
+    pub(crate) send_cipher: Aes256Gcm,
+    /// Client → daemon.
+    pub(crate) recv_cipher: Aes256Gcm,
     pub(crate) send_counter: u64,
     pub(crate) recv_counter: u64,
     pub(crate) agent: Option<String>,

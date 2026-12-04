@@ -4,6 +4,7 @@ use super::*;
 
 mod connection;
 mod hello;
+mod kx;
 mod replay;
 mod review;
 mod shell;

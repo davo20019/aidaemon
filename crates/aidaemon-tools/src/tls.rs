@@ -27,4 +27,16 @@ mod tests {
     fn builds_without_a_process_default_provider() {
         assert!(super::client_config().is_ok());
     }
+
+    /// The first key share offered is the post-quantum hybrid, so recorded
+    /// traffic is not exposed to a future quantum computer (rustls's
+    /// `prefer-post-quantum` feature; without it X25519 goes first).
+    #[test]
+    fn offers_the_post_quantum_hybrid_first() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider.kx_groups.first().map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
 }

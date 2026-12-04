@@ -1,0 +1,8 @@
+{
+  "about": "ML-KEM-768 (FIPS 203) interop vector: keygen from seed (d || z), encapsulate with message m. The Rust ml-kem crate and js/vendor/mlkem768.js must both reproduce it.",
+  "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "m": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "ek_sha256": "0b7934c83125c788995e2ba6bd761e33046b3e40571be53e023309a29f398cc9",
+  "ct_sha256": "dbf4e9aa48b078ad46ec1c9c47bda8c2d2fec9d0e7a21bd48d2238a2abedb856",
+  "shared_secret": "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea1"
+}

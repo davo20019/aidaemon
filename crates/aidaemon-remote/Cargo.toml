@@ -39,14 +39,27 @@ url = "2"
 # aws-lc-rs: the crypto provider the rest of the tree already builds (no ring).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 iroh = { version = "1.5", default-features = false, features = ["tls-aws-lc-rs", "portmapper", "fast-apple-datapath"] }
+# Offer the hybrid X25519MLKEM768 key share first, so a session recorded
+# today stays sealed against a future quantum computer.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 
 # A browser (the web app on its own site): aws-lc does not build for wasm,
 # ring does; iroh reaches the relay over a WebSocket there, never UDP.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+# ring has no ML-KEM: `pq_kx` adds X25519MLKEM768 to ring's provider with
+# the pure-Rust ML-KEM (`hazmat`: encapsulation takes our own randomness).
+ml-kem = { version = "0.3", features = ["hazmat", "zeroize"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+zeroize = "1"
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
 futures = "0.3"
+# `pq_kx`'s tests: the hybrid on ring against aws-lc's own.
+ml-kem = { version = "0.3", features = ["hazmat", "zeroize"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "ring", "std"] }
+zeroize = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }

@@ -39,7 +39,7 @@ impl TerminalBridge {
             }
 
             let aad = format!("{}:{}", crypto.session_id, counter);
-            let plaintext = match crypto.cipher.decrypt(
+            let plaintext = match crypto.recv_cipher.decrypt(
                 #[allow(deprecated)]
                 Nonce::from_slice(&iv),
                 Payload {
@@ -406,7 +406,7 @@ impl TerminalBridge {
         let mut iv = [0u8; 12];
         UnwrapErr(SysRng).fill_bytes(&mut iv);
         let ct = crypto
-            .cipher
+            .send_cipher
             .encrypt(
                 #[allow(deprecated)]
                 Nonce::from_slice(&iv),

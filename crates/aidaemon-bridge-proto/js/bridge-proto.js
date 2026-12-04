@@ -1,9 +1,12 @@
 /*
- * aidaemon bridge protocol v1, page side (see ../SPEC.md and ../vectors/v1.golden).
+ * aidaemon bridge protocol v2, page side (see ../SPEC.md and
+ * ../vectors/v2.golden; v1, ../vectors/v1.golden, only as a fallback).
  *
  * A classic script: defines the global `AidaemonBridgeProto`, or exports it
  * through `module.exports` under Node (`require('./bridge-proto.js')`).
- * WebCrypto only, no dependencies. Written for Chrome 80 (Kindle Scribe):
+ * WebCrypto, plus ML-KEM-768 from vendor/mlkem768.js (the global
+ * `AidaemonMlKem768`, loaded before a v2 handshake starts; under Node,
+ * `require('./vendor/mlkem768.js')` first). Written for Chrome 80 (Kindle Scribe):
  * no top-level await, no optional chaining or `??`, no class fields, no
  * String.replaceAll, no Promise.any, no WebAssembly.
  *
@@ -25,12 +28,15 @@
 
   // ---------------------------------------------------------------- constants
 
-  var VERSION = 1;
+  var VERSION_1 = 1;
+  var VERSION_2 = 2;
+  // What pages speak; VERSION_1 only for a daemon from before v2.
+  var VERSION = VERSION_2;
   var HEADER_LEN = 11;
   var TAG_LEN = 16;
   var FLAG_FINAL = 0x01;
   var TYPE = { HELLO: 0x01, HELLO_REPLY: 0x02, FINISH: 0x03, DATA: 0x10, ABORT: 0x7f };
-  var MAX_HANDSHAKE_FRAME = 1024;
+  var MAX_HANDSHAKE_FRAME = 2048;
   var MAX_DATA_FRAME = 64 * 1024;
   var MAX_FRAGMENT = MAX_DATA_FRAME - HEADER_LEN - TAG_LEN;
   var MAX_REQUEST = 16 * 1024 * 1024;
@@ -41,6 +47,9 @@
   var MAX_DEVICE_NAME = 60;
   var MODE_SESSION = 1;
   var MODE_PAIRING = 2;
+  var KEM_EK_LEN = 1184;
+  var KEM_CT_LEN = 1088;
+  var KEM_SEED_LEN = 64;
   var U64_MAX = BigInt('18446744073709551615');
   var CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
   var NAMEPLATE_LEN = 4;
@@ -49,13 +58,20 @@
   var enc = new TextEncoder();
   function ascii(s) { return enc.encode(s); }
 
-  var PROTOCOL_LABEL = ascii('aidaemon-bridge-v1');
-  var SESSION_SIG_PREFIX = ascii('aidaemon-bridge-hs-v1:');
-  var PAIRING_SIG_PREFIX = ascii('aidaemon-bridge-pair-v1:');
-  var INFO_CONFIRM_DAEMON = ascii('aidaemon-bridge-v1 confirm daemon');
-  var INFO_CONFIRM_DEVICE = ascii('aidaemon-bridge-v1 confirm device');
-  var INFO_KEY_D2P = ascii('aidaemon-bridge-v1 key daemon to page');
-  var INFO_KEY_P2D = ascii('aidaemon-bridge-v1 key page to daemon');
+  // Each version's transcript label, signature prefixes and HKDF infos
+  // (SPEC §5–7); v1 and v2 share none.
+  function versionLabels(v) {
+    return {
+      protocol: ascii('aidaemon-bridge-v' + v),
+      sessionSig: ascii('aidaemon-bridge-hs-v' + v + ':'),
+      pairingSig: ascii('aidaemon-bridge-pair-v' + v + ':'),
+      confirmDaemon: ascii('aidaemon-bridge-v' + v + ' confirm daemon'),
+      confirmDevice: ascii('aidaemon-bridge-v' + v + ' confirm device'),
+      keyD2p: ascii('aidaemon-bridge-v' + v + ' key daemon to page'),
+      keyP2d: ascii('aidaemon-bridge-v' + v + ' key page to daemon')
+    };
+  }
+  var LABELS = { 1: versionLabels(1), 2: versionLabels(2) };
   var ROLE_DAEMON = ascii('daemon');
   var ROLE_DEVICE = ascii('device');
   var LABEL_DAEMON_ID = ascii('aidaemon-daemon-id-v1');
@@ -80,6 +96,17 @@
     }
   }
   function fail(code, detail) { throw new BridgeError(code, detail); }
+  /** A frame of another version than expected; `version` is its byte. */
+  function failVersion(v) {
+    var e = new BridgeError('Version', String(v));
+    e.version = v;
+    throw e;
+  }
+  function checkVersion(v) {
+    if (v !== VERSION_1 && v !== VERSION_2) fail('BadArgument', 'version');
+    return v;
+  }
+  function labels(v) { return LABELS[checkVersion(v)]; }
 
   // ------------------------------------------------------------------- bytes
 
@@ -252,20 +279,80 @@
     return new Uint8Array(await subtle.sign('HMAC', k, bytes(message)));
   }
 
-  async function deriveDataKeys(salt, ikm) {
-    return { d2p: await hkdf(salt, ikm, INFO_KEY_D2P), p2d: await hkdf(salt, ikm, INFO_KEY_P2D) };
+  async function deriveDataKeys(version, salt, ikm) {
+    var l = labels(version);
+    return { version: version, d2p: await hkdf(salt, ikm, l.keyD2p), p2d: await hkdf(salt, ikm, l.keyP2d) };
   }
 
-  async function deriveConfirmKeys(salt, ikm) {
-    return { daemon: await hkdf(salt, ikm, INFO_CONFIRM_DAEMON), device: await hkdf(salt, ikm, INFO_CONFIRM_DEVICE) };
+  async function deriveConfirmKeys(version, salt, ikm) {
+    var l = labels(version);
+    return { daemon: await hkdf(salt, ikm, l.confirmDaemon), device: await hkdf(salt, ikm, l.confirmDevice) };
   }
 
-  function sessionTranscript(identityPub, devicePub, eK, eD, nK, nD) {
-    return lp(PROTOCOL_LABEL, new Uint8Array([MODE_SESSION]), identityPub, devicePub, eK, eD, nK, nD);
+  /** ECDH ‖ ss_kem (v2) ‖ secret (pairing): the handshake's ikm (SPEC §5–7). */
+  function handshakeIkm(shared, kemSs, secret) {
+    var parts = [bytes(shared)];
+    if (kemSs) parts.push(bytes(kemSs));
+    if (secret) parts.push(bytes(secret));
+    return concat(parts);
   }
 
-  function pairingTranscript(devicePub, deviceName, eK, nK, identityPub, eD, nD, pairingId) {
-    return lp(PROTOCOL_LABEL, new Uint8Array([MODE_PAIRING]), devicePub, deviceName, eK, nK, identityPub, eD, nD, pairingId);
+  /**
+   * Session transcript T (SPEC §5); `kem` = { kK, cD } for v2, null for v1.
+   */
+  function sessionTranscript(identityPub, devicePub, eK, eD, nK, nD, kem) {
+    var mode = new Uint8Array([MODE_SESSION]);
+    if (!kem) return lp(LABELS[1].protocol, mode, identityPub, devicePub, eK, eD, nK, nD);
+    return lp(LABELS[2].protocol, mode, identityPub, devicePub, eK, kem.kK, eD, kem.cD, nK, nD);
+  }
+
+  /** Pairing transcript T (SPEC §6); `kem` as in sessionTranscript. */
+  function pairingTranscript(devicePub, deviceName, eK, nK, identityPub, eD, nD, pairingId, kem) {
+    var mode = new Uint8Array([MODE_PAIRING]);
+    if (!kem) return lp(LABELS[1].protocol, mode, devicePub, deviceName, eK, nK, identityPub, eD, nD, pairingId);
+    return lp(LABELS[2].protocol, mode, devicePub, deviceName, eK, kem.kK, nK, identityPub, eD, kem.cD, nD, pairingId);
+  }
+
+  // ------------------------------------------------------------------ ML-KEM
+
+  /** The vendored ML-KEM-768 (vendor/mlkem768.js), looked up when used. */
+  function mlkem() {
+    var k = typeof globalThis !== 'undefined' ? globalThis.AidaemonMlKem768 : null;
+    if (!k) fail('KemUnavailable', 'load vendor/mlkem768.js before a v2 handshake');
+    return k;
+  }
+
+  /** A fresh (or, for tests, seeded) ML-KEM-768 key: { kK, secretKey }. */
+  function kemKeygen(seed) {
+    if (seed) {
+      seed = bytes(seed);
+      if (seed.length !== KEM_SEED_LEN) fail('BadArgument', 'kem seed length');
+    }
+    var kp = mlkem().keygen(seed || undefined);
+    return { kK: new Uint8Array(kp.publicKey), secretKey: kp.secretKey };
+  }
+
+  /**
+   * Encapsulate to K_k (the daemon's side; here for tests): { cD, ss }.
+   * A K_k failing FIPS 203's modulus check is 'BadKemKey'. `m` (32
+   * bytes) only for test vectors.
+   */
+  function kemEncapsulate(kK, m) {
+    kK = bytes(kK);
+    if (kK.length !== KEM_EK_LEN) fail('FieldLength', 'K_k has length ' + kK.length);
+    var out;
+    try {
+      out = mlkem().encapsulate(kK, m ? bytes(m) : undefined);
+    } catch (e) {
+      if (e instanceof BridgeError) throw e;
+      fail('BadKemKey');
+    }
+    return { cD: new Uint8Array(out.cipherText), ss: new Uint8Array(out.sharedSecret) };
+  }
+
+  /** Decapsulate C_d (length checked by the parser): ss_kem. */
+  function kemDecapsulate(cD, secretKey) {
+    return new Uint8Array(mlkem().decapsulate(bytes(cD), secretKey));
   }
 
   /** prefix ‖ H(lp(role) ‖ T); role is 'daemon' or 'device'. */
@@ -299,28 +386,33 @@
 
   // ------------------------------------------------------------------ frames
 
-  function header(type, flags, counter) {
+  function header(version, type, flags, counter) {
     var h = new Uint8Array(HEADER_LEN);
-    h[0] = VERSION;
+    h[0] = checkVersion(version);
     h[1] = type;
     h[2] = flags;
     new DataView(h.buffer).setBigUint64(3, BigInt(counter), false);
     return h;
   }
 
-  function encodeFrame(type, flags, counter, body) {
-    return concat([header(type, flags, counter), bytes(body || new Uint8Array(0))]);
+  function encodeFrame(version, type, flags, counter, body) {
+    return concat([header(version, type, flags, counter), bytes(body || new Uint8Array(0))]);
   }
 
-  function handshakeFrame(type, body) { return encodeFrame(type, 0, 0, body); }
-  function abortFrame() { return encodeFrame(TYPE.ABORT, 0, 0, new Uint8Array(0)); }
+  function handshakeFrame(version, type, body) { return encodeFrame(version, type, 0, 0, body); }
+  function abortFrame(version) { return encodeFrame(version, TYPE.ABORT, 0, 0, new Uint8Array(0)); }
 
-  /** Decode a frame (strict header rules); counter is a BigInt. */
-  function decodeFrame(b, maxLen) {
+  /**
+   * Decode a frame (strict header rules); counter is a BigInt. With
+   * `version`, a frame of another version is 'Version' (its byte in
+   * `error.version`); without, either known version is accepted.
+   */
+  function decodeFrame(b, maxLen, version) {
     b = bytes(b);
     if (b.length > maxLen) fail('FrameTooLarge', b.length + ' > ' + maxLen);
     if (b.length < HEADER_LEN) fail('Truncated');
-    if (b[0] !== VERSION) fail('Version', String(b[0]));
+    if (b[0] !== VERSION_1 && b[0] !== VERSION_2) failVersion(b[0]);
+    if (version !== undefined && b[0] !== version) failVersion(b[0]);
     var type = b[1];
     if (type !== TYPE.HELLO && type !== TYPE.HELLO_REPLY && type !== TYPE.FINISH &&
         type !== TYPE.DATA && type !== TYPE.ABORT) fail('UnknownType', String(type));
@@ -335,12 +427,15 @@
       if (counter !== BigInt(0)) fail('HandshakeCounter', String(counter));
       if (type === TYPE.ABORT && body.length !== 0) fail('TrailingBytes');
     }
-    return { type: type, flags: flags, counter: counter, body: body, header: b.subarray(0, HEADER_LEN) };
+    return { version: b[0], type: type, flags: flags, counter: counter, body: body, header: b.subarray(0, HEADER_LEN) };
   }
 
-  /** Decode a handshake frame of the expected type; ABORT → 'Aborted'. */
-  function decodeHandshake(b, expected) {
-    var f = decodeFrame(b, MAX_HANDSHAKE_FRAME);
+  /**
+   * Decode a handshake frame of the expected type and the connection's
+   * version; ABORT → 'Aborted', another version → 'Version'.
+   */
+  function decodeHandshake(b, expected, version) {
+    var f = decodeFrame(b, MAX_HANDSHAKE_FRAME, checkVersion(version));
     if (f.type === TYPE.ABORT) fail('Aborted');
     if (f.type !== expected) fail('UnexpectedFrame', String(f.type));
     return f.body;
@@ -364,7 +459,8 @@
    * send each frame in that order.
    */
   class Sealer {
-    constructor(key) {
+    constructor(key, version) {
+      this._version = checkVersion(version);
       this._key = importAes(key, 'encrypt');
       this._next = BigInt(0);
       this._queue = Promise.resolve();
@@ -378,8 +474,9 @@
       var counter = this._next;
       this._next = counter + BigInt(1);
       var keyPromise = this._key;
+      var version = this._version;
       var job = this._queue.then(async function () {
-        var aad = header(TYPE.DATA, isFinal ? FLAG_FINAL : 0, counter);
+        var aad = header(version, TYPE.DATA, isFinal ? FLAG_FINAL : 0, counter);
         var key = await keyPromise;
         var sealed = await subtle.encrypt({ name: 'AES-GCM', iv: gcmNonce(counter), additionalData: aad, tagLength: 128 }, key, plaintext);
         return concat([aad, new Uint8Array(sealed)]);
@@ -409,7 +506,8 @@
    * order. After any error everything is refused ('Closed').
    */
   class Opener {
-    constructor(key, maxMessage) {
+    constructor(key, maxMessage, version) {
+      this._version = checkVersion(version);
       this._key = importAes(key, 'decrypt');
       this._next = BigInt(0);
       this._max = maxMessage;
@@ -436,7 +534,7 @@
       return job;
     }
     async _openInner(b) {
-      var f = decodeFrame(b, MAX_DATA_FRAME);
+      var f = decodeFrame(b, MAX_DATA_FRAME, this._version);
       if (f.type === TYPE.ABORT) fail('Aborted');
       if (f.type !== TYPE.DATA) fail('UnexpectedFrame', String(f.type));
       if (f.counter !== this._next) fail('Counter', 'expected ' + this._next + ', got ' + f.counter);
@@ -463,7 +561,7 @@
   }
 
   function pageChannel(keys) {
-    return { sealer: new Sealer(keys.p2d), opener: new Opener(keys.d2p, MAX_RESPONSE) };
+    return { sealer: new Sealer(keys.p2d, keys.version), opener: new Opener(keys.d2p, MAX_RESPONSE, keys.version) };
   }
 
   // -------------------------------------------------------------- handshakes
@@ -478,50 +576,78 @@
     if (state._state !== expected) fail('BadState', 'expected ' + expected + ', in ' + state._state);
   }
 
+  // The page's ML-KEM key for one v2 connection (null in v1).
+  function pageKem(version, seed) {
+    return version === VERSION_2 ? kemKeygen(seed) : null;
+  }
+
+  // Read C_d from a v2 reply (nothing from a v1 one) and decapsulate it:
+  // { cD, ss } or null.
+  function readKem(kem, r) {
+    if (!kem) return null;
+    var cD = r.lpFixed(KEM_CT_LEN, 'C_d');
+    return { cD: cD, ss: kemDecapsulate(cD, kem.secretKey) };
+  }
+
   /**
    * Page, session mode (SPEC §5).
    *   const s = new PageSession({ deviceKey, identityPub });
    *   send(await s.hello());
    *   send((await s.onReply(replyFrame)).finish);
    *   const { sealer, opener } = await s.onReady(firstDataFrame);
-   * Options `ephemeral` (ECDH CryptoKeyPair) and `nonce` are for tests only.
+   * `version` defaults to 2 (pass B.VERSION_1 only to reach a daemon from
+   * before v2). Options `ephemeral` (ECDH CryptoKeyPair), `kemSeed` (64
+   * bytes) and `nonce` are for tests only.
    */
   class PageSession {
     constructor(opts) {
       this._deviceKey = opts.deviceKey;
       this._identityPub = bytes(opts.identityPub);
       checkPointShape(this._identityPub, 'identity_pub');
+      this._version = checkVersion(opts.version === undefined ? VERSION : opts.version);
       this._ephemeral = opts.ephemeral || null;
+      this._kemSeed = opts.kemSeed || null;
       this._nK = opts.nonce ? checkNonce(opts.nonce, NONCE_LEN) : randomBytes(NONCE_LEN);
       this._state = 'new';
     }
+    get version() { return this._version; }
     async hello() {
       useOnce(this, 'new');
       this._state = 'hello';
       if (!this._ephemeral) this._ephemeral = await generateEphemeral();
       this._eK = await exportPoint(this._ephemeral.publicKey);
       this._devicePub = await exportPoint(this._deviceKey.publicKey);
+      this._kem = pageKem(this._version, this._kemSeed);
+      this._kemSeed = null;
       var id = await deviceId(this._devicePub);
+      var mode = new Uint8Array([MODE_SESSION]);
       this._state = 'await_reply';
-      return handshakeFrame(TYPE.HELLO, lp(new Uint8Array([MODE_SESSION]), this._eK, this._nK, id));
+      return handshakeFrame(this._version, TYPE.HELLO, this._kem
+        ? lp(mode, this._eK, this._kem.kK, this._nK, id)
+        : lp(mode, this._eK, this._nK, id));
     }
     async onReply(frameBytes) {
       useOnce(this, 'await_reply');
       this._state = 'done';
-      var r = new Reader(decodeHandshake(frameBytes, TYPE.HELLO_REPLY));
+      var version = this._version;
+      var l = labels(version);
+      var r = new Reader(decodeHandshake(frameBytes, TYPE.HELLO_REPLY, version));
       var eD = r.lpFixed(POINT_LEN, 'E_d');
+      var got = readKem(this._kem, r);
       var nD = r.lpFixed(NONCE_LEN, 'N_d');
       var sigD = r.lpFixed(64, 'sig_d');
       r.finish();
       var shared = await ecdh(this._ephemeral, eD, 'E_d');
-      var t = sessionTranscript(this._identityPub, this._devicePub, this._eK, eD, this._nK, nD);
-      await verify(this._identityPub, await signedMessage(SESSION_SIG_PREFIX, 'daemon', t), sigD);
-      var sigK = await sign(this._deviceKey, await signedMessage(SESSION_SIG_PREFIX, 'device', t));
+      var t = sessionTranscript(this._identityPub, this._devicePub, this._eK, eD, this._nK, nD,
+        got ? { kK: this._kem.kK, cD: got.cD } : null);
+      this._kem = null;
+      await verify(this._identityPub, await signedMessage(l.sessionSig, 'daemon', t), sigD);
+      var sigK = await sign(this._deviceKey, await signedMessage(l.sessionSig, 'device', t));
       var th = await sha256(t);
-      this._channel = pageChannel(await deriveDataKeys(th, shared));
+      this._channel = pageChannel(await deriveDataKeys(version, th, handshakeIkm(shared, got ? got.ss : null, null)));
       this._th = th;
       this._state = 'await_ready';
-      return { finish: handshakeFrame(TYPE.FINISH, lp(sigK)) };
+      return { finish: handshakeFrame(version, TYPE.FINISH, lp(sigK)) };
     }
     /**
      * Open the daemon's first DATA frame, which must be the complete
@@ -537,7 +663,7 @@
       if (msg === null) fail('BadMessage', 'ready must be one frame');
       var m = decodeFromDaemon(msg);
       if (m.type !== 'control' || m.json !== READY_JSON) fail('BadMessage', 'expected ready control');
-      return { sealer: ch.sealer, opener: ch.opener, transcriptHash: this._th };
+      return { sealer: ch.sealer, opener: ch.opener, transcriptHash: this._th, version: this._version };
     }
   }
 
@@ -551,6 +677,8 @@
    *   const paired = await parsePairedControl(msg, r.identityPub);
    *   // only now store r.identityPub and paired.routeId; send no DATA
    *   // before `paired` has been opened (the bridge promotes first)
+   * Pages pair in v2 only; `version: B.VERSION_1` is for tests. Options
+   * `ephemeral`, `kemSeed` and `nonce` as in PageSession.
    */
   class PagePairing {
     constructor(opts) {
@@ -559,24 +687,35 @@
       if (this._name.length < 1 || this._name.length > MAX_DEVICE_NAME) fail('BadDeviceName');
       if (!isValidSecret(opts.secret)) fail('BadSecret');
       this._secret = ascii(opts.secret);
+      this._version = checkVersion(opts.version === undefined ? VERSION : opts.version);
       this._ephemeral = opts.ephemeral || null;
+      this._kemSeed = opts.kemSeed || null;
       this._nK = opts.nonce ? checkNonce(opts.nonce, NONCE_LEN) : randomBytes(NONCE_LEN);
       this._state = 'new';
     }
+    get version() { return this._version; }
     async hello() {
       useOnce(this, 'new');
       this._state = 'hello';
       if (!this._ephemeral) this._ephemeral = await generateEphemeral();
       this._eK = await exportPoint(this._ephemeral.publicKey);
       this._devicePub = await exportPoint(this._deviceKey.publicKey);
+      this._kem = pageKem(this._version, this._kemSeed);
+      this._kemSeed = null;
+      var mode = new Uint8Array([MODE_PAIRING]);
       this._state = 'await_reply';
-      return handshakeFrame(TYPE.HELLO, lp(new Uint8Array([MODE_PAIRING]), this._eK, this._nK, this._devicePub, this._name));
+      return handshakeFrame(this._version, TYPE.HELLO, this._kem
+        ? lp(mode, this._eK, this._kem.kK, this._nK, this._devicePub, this._name)
+        : lp(mode, this._eK, this._nK, this._devicePub, this._name));
     }
     async onReply(frameBytes) {
       useOnce(this, 'await_reply');
       this._state = 'done';
-      var r = new Reader(decodeHandshake(frameBytes, TYPE.HELLO_REPLY));
+      var version = this._version;
+      var l = labels(version);
+      var r = new Reader(decodeHandshake(frameBytes, TYPE.HELLO_REPLY, version));
       var eD = r.lpFixed(POINT_LEN, 'E_d');
+      var got = readKem(this._kem, r);
       var nD = r.lpFixed(NONCE_LEN, 'N_d');
       var identityPub = r.lpFixed(POINT_LEN, 'identity_pub');
       var pairingId = r.lpFixed(PAIRING_ID_LEN, 'pairing_id');
@@ -585,17 +724,20 @@
       r.finish();
       var shared = await ecdh(this._ephemeral, eD, 'E_d');
       await importPoint(identityPub, 'ECDSA', ['verify'], 'identity_pub');
-      var t = pairingTranscript(this._devicePub, this._name, this._eK, this._nK, identityPub, eD, nD, pairingId);
+      var t = pairingTranscript(this._devicePub, this._name, this._eK, this._nK, identityPub, eD, nD, pairingId,
+        got ? { kK: this._kem.kK, cD: got.cD } : null);
+      this._kem = null;
       var th = await sha256(t);
-      var ikm = concat([shared, this._secret]);
-      var confirm = await deriveConfirmKeys(th, ikm);
+      var ikm = handshakeIkm(shared, got ? got.ss : null, this._secret);
+      var confirm = await deriveConfirmKeys(version, th, ikm);
       if (!ctEqual(await hmac(confirm.daemon, th), macD)) fail('BadMac');
-      await verify(identityPub, await signedMessage(PAIRING_SIG_PREFIX, 'daemon', t), sigD);
+      await verify(identityPub, await signedMessage(l.pairingSig, 'daemon', t), sigD);
       var macK = await hmac(confirm.device, th);
-      var sigK = await sign(this._deviceKey, await signedMessage(PAIRING_SIG_PREFIX, 'device', t));
-      var ch = pageChannel(await deriveDataKeys(th, ikm));
+      var sigK = await sign(this._deviceKey, await signedMessage(l.pairingSig, 'device', t));
+      var ch = pageChannel(await deriveDataKeys(version, th, ikm));
       return {
-        finish: handshakeFrame(TYPE.FINISH, lp(macK, sigK)),
+        version: version,
+        finish: handshakeFrame(version, TYPE.FINISH, lp(macK, sigK)),
         sealer: ch.sealer,
         opener: ch.opener,
         identityPub: new Uint8Array(identityPub),
@@ -764,6 +906,8 @@
 
   return {
     VERSION: VERSION,
+    VERSION_1: VERSION_1,
+    VERSION_2: VERSION_2,
     TYPE: TYPE,
     FLAG_FINAL: FLAG_FINAL,
     HEADER_LEN: HEADER_LEN,
@@ -774,6 +918,8 @@
     MAX_RESPONSE: MAX_RESPONSE,
     MODE_SESSION: MODE_SESSION,
     MODE_PAIRING: MODE_PAIRING,
+    KEM_EK_LEN: KEM_EK_LEN,
+    KEM_CT_LEN: KEM_CT_LEN,
     CROCKFORD: CROCKFORD,
     READY_JSON: READY_JSON,
     REQUEST_HEADERS: REQUEST_HEADERS,
@@ -827,12 +973,15 @@
       generateEphemeral: generateEphemeral,
       deriveDataKeys: deriveDataKeys,
       deriveConfirmKeys: deriveConfirmKeys,
+      handshakeIkm: handshakeIkm,
       sessionTranscript: sessionTranscript,
       pairingTranscript: pairingTranscript,
       signedMessage: signedMessage,
       handshakeFrame: handshakeFrame,
-      SESSION_SIG_PREFIX: SESSION_SIG_PREFIX,
-      PAIRING_SIG_PREFIX: PAIRING_SIG_PREFIX
+      labels: labels,
+      kemKeygen: kemKeygen,
+      kemEncapsulate: kemEncapsulate,
+      kemDecapsulate: kemDecapsulate
     }
   };
 });

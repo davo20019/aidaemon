@@ -65,7 +65,9 @@ impl Default for Config {
         Self {
             listen: SocketAddr::from(([127, 0, 0, 1], 8787)),
             trusted_proxy_header: None,
-            handshake_frame_max: 1024,
+            // The protocol's own limit: a v2 (hybrid ML-KEM) HELLO is up
+            // to 1442 bytes.
+            handshake_frame_max: aidaemon_bridge_proto::frame::MAX_HANDSHAKE_FRAME,
             data_frame_max: 64 * 1024,
             max_conns_per_daemon: 8,
             max_handshaking_per_daemon: 4,
@@ -96,7 +98,7 @@ pub const OPTIONS: &[(&str, &str)] = &[
         "trusted-proxy-header",
         "client-address header set by a trusted proxy, e.g. X-Forwarded-For (default: none, use the socket address)",
     ),
-    ("handshake-frame-max", "bytes (default 1024)"),
+    ("handshake-frame-max", "bytes (default 2048)"),
     ("data-frame-max", "bytes (default 65536)"),
     ("max-conns-per-daemon", "default 8"),
     ("max-handshaking-per-daemon", "default 4"),

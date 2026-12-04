@@ -261,6 +261,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac",
+ "ml-kem",
  "p256",
  "rand 0.10.3",
  "serde_json",
@@ -821,13 +822,17 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iroh",
+ "ml-kem",
  "n0-future",
+ "rcgen",
+ "rustls",
  "sha2 0.11.1",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -1164,6 +1169,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "libc",
+ "ml-kem",
  "p256",
  "rand 0.10.3",
  "reqwest 0.13.5",
@@ -5132,6 +5138,7 @@ dependencies = [
  "rand_core 0.10.1",
  "sha3",
  "shake",
+ "zeroize",
 ]
 
 [[package]]
@@ -5143,6 +5150,7 @@ dependencies = [
  "ctutils",
  "hybrid-array",
  "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -10113,6 +10121,8 @@ dependencies = [
  "linux-raw-sys 0.12.1",
  "log",
  "memchr",
+ "ml-kem",
+ "module-lattice",
  "num-complex",
  "num-integer",
  "num-traits",
@@ -10130,6 +10140,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rand 0.9.5",
+ "rcgen",
  "regex-automata",
  "regex-syntax",
  "reqwest 0.13.5",
@@ -10143,6 +10154,7 @@ dependencies = [
  "serde_core",
  "serde_json",
  "sha2 0.11.1",
+ "sha3",
  "signature 3.0.0",
  "simd-adler32",
  "simdutf8",

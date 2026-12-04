@@ -264,7 +264,7 @@ async fn promote_raises_the_frame_limit() {
     let (mut daemon, route) = login(addr, &key(1)).await;
 
     let (mut early, conn) = joined(addr, &mut daemon, &route).await;
-    send(&mut early, Message::binary(vec![0u8; 1025])).await;
+    send(&mut early, Message::binary(vec![0u8; 2049])).await;
     expect_closed(&mut early, Some(1009)).await;
     assert_eq!(
         recv_json(&mut daemon).await,
@@ -272,8 +272,8 @@ async fn promote_raises_the_frame_limit() {
     );
 
     let (mut late, conn) = joined(addr, &mut daemon, &route).await;
-    send(&mut late, Message::binary(vec![0u8; 1024])).await;
-    assert_eq!(recv_binary(&mut daemon).await.len(), 4 + 1024);
+    send(&mut late, Message::binary(vec![0u8; 2048])).await;
+    assert_eq!(recv_binary(&mut daemon).await.len(), 4 + 2048);
     promote(&mut daemon, &mut late, conn).await;
     send(&mut late, Message::binary(vec![5u8; 64 * 1024])).await;
     let frame = recv_binary(&mut daemon).await;

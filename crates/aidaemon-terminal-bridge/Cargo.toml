@@ -28,6 +28,8 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
 futures = "0.3"
 hkdf = "0.13"
+# The relay channel's post-quantum half (bridge/kx.rs).
+ml-kem = "0.3"
 hmac = "0.13"
 libc = "0.2"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }

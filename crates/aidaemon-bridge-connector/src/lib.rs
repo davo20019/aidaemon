@@ -282,18 +282,24 @@ impl Connector {
         mut rx: mpsc::Receiver<Vec<u8>>,
         out: mpsc::Sender<Out>,
     ) {
+        // The version the page greeted with (v2 hybrid, or v1 from a page
+        // cached before it); an ABORT goes out in it so the page reads it.
+        let mut version = frame::Version::V1;
         let result = match nameplate {
-            None => self.session_handshake(conn, &mut rx, &out).await,
+            None => {
+                self.session_handshake(conn, &mut rx, &out, &mut version)
+                    .await
+            }
             Some(nameplate) => {
-                self.pairing_handshake(conn, &nameplate, &mut rx, &out)
+                self.pairing_handshake(conn, &nameplate, &mut rx, &out, &mut version)
                     .await
             }
         };
         let mut channel = match result {
             Ok(channel) => channel,
             Err(error) => {
-                info!(%error, "An e-ink handshake was refused");
-                let _ = out.send(Out::Frame(conn, frame::abort())).await;
+                info!(%error, ?version, "An e-ink handshake was refused");
+                let _ = out.send(Out::Frame(conn, frame::abort(version))).await;
                 let _ = out.send(Out::Text(close_json(conn))).await;
                 return;
             }
@@ -354,9 +360,11 @@ impl Connector {
         conn: u32,
         rx: &mut mpsc::Receiver<Vec<u8>>,
         out: &mpsc::Sender<Out>,
+        version: &mut frame::Version,
     ) -> anyhow::Result<DaemonChannel> {
         let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
         let hello = recv_until(rx, deadline).await?;
+        *version = frame::version_of(&hello);
         let Hello::Session(hello) = handshake::parse_hello(&hello)? else {
             anyhow::bail!("a pairing hello on a connection that did not pair");
         };
@@ -380,6 +388,7 @@ impl Connector {
         nameplate: &str,
         rx: &mut mpsc::Receiver<Vec<u8>>,
         out: &mpsc::Sender<Out>,
+        version: &mut frame::Version,
     ) -> anyhow::Result<DaemonChannel> {
         let Some(pending) = self
             .joins
@@ -389,7 +398,7 @@ impl Connector {
         else {
             anyhow::bail!("no pairing was asked for on this nameplate");
         };
-        let outcome = self.pair_over(conn, &pending.code, rx, out).await;
+        let outcome = self.pair_over(conn, &pending.code, rx, out, version).await;
         let answer = match &outcome {
             Ok((_, name)) => Ok(name.clone()),
             Err(_) => Err(ProtocolError::new(
@@ -407,9 +416,11 @@ impl Connector {
         code: &PairingCode,
         rx: &mut mpsc::Receiver<Vec<u8>>,
         out: &mpsc::Sender<Out>,
+        version: &mut frame::Version,
     ) -> anyhow::Result<(DaemonChannel, String)> {
         let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
         let hello = recv_until(rx, deadline).await?;
+        *version = frame::version_of(&hello);
         let Hello::Pairing(hello) = handshake::parse_hello(&hello)? else {
             anyhow::bail!("a session hello on a pairing connection");
         };

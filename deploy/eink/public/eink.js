@@ -197,6 +197,7 @@
   // they are, after `what` ("Could not refresh") when given.
   function plainError(e, what) {
     if (e && e.code === 'no_model') return NO_MODEL;
+    if (isPreV2Answer(e)) return 'AIDaemon on your computer, or the bridge, is too old for this page. Update AIDaemon, then try again.';
     var m = String((e && e.message) || e || '');
     if (/^closed \(\d+\)$/.test(m) || m === 'unexpected message from the bridge') {
       return 'Lost the connection to your computer. Tap Refresh.';
@@ -370,13 +371,22 @@
     var inbox = [];
     var waiters = [];
     var closed = null;
+    var closeCode = 0;
+    // The close as an error; `closeCode` is the WebSocket close code (1009:
+    // the bridge refused a frame over its limit).
+    function closedError() {
+      var e = new Error(closed);
+      e.closeCode = closeCode;
+      return e;
+    }
     ws.onmessage = function (ev) {
       var item = typeof ev.data === 'string' ? { text: ev.data } : { bytes: new Uint8Array(ev.data) };
       if (waiters.length) waiters.shift().resolve(item); else inbox.push(item);
     };
     ws.onclose = function (ev) {
       closed = 'closed (' + ev.code + ')';
-      while (waiters.length) waiters.shift().reject(new Error(closed));
+      closeCode = ev.code;
+      while (waiters.length) waiters.shift().reject(closedError());
     };
     return {
       ws: ws,
@@ -386,7 +396,7 @@
       }),
       next: function (ms) {
         if (inbox.length) return Promise.resolve(inbox.shift());
-        if (closed) return Promise.reject(new Error(closed));
+        if (closed) return Promise.reject(closedError());
         return new Promise(function (resolve, reject) {
           var w = { resolve: resolve, reject: reject };
           waiters.push(w);
@@ -498,18 +508,56 @@
     return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 
+  // Whether a handshake failed the way a daemon or bridge from before v2
+  // (hybrid ML-KEM) answers a v2 HELLO: the old daemon sends a v1 ABORT,
+  // read as a 'Version' error naming version 1; the old bridge closes on
+  // the HELLO's size (1009). Typed fields only.
+  function isPreV2Answer(e) {
+    if (!e) return false;
+    if (e.code === 'Version' && e.version === B.VERSION_1) return true;
+    return e.closeCode === 1009;
+  }
+
+  // One session handshake in `version`; the socket is closed on failure.
+  async function handshakeAs(pinned, version) {
+    var sock = socketTo(BRIDGE + '/v1/connect?route=' + pinned.routeId);
+    try {
+      await sock.opened;
+      var session = new B.PageSession({ deviceKey: pinned.key, identityPub: B.fromHex(pinned.identityPub), version: version });
+      sock.send(await session.hello());
+      var reply = await session.onReply(await nextBytes(sock, 30000));
+      sock.send(reply.finish);
+      var channel = await session.onReady(await nextBytes(sock, 30000));
+      return { sock: sock, channel: channel };
+    } catch (e) {
+      sock.close();
+      throw e;
+    }
+  }
+
+  // Downgrade protection: the page speaks v2 (hybrid P-256 + ML-KEM-768)
+  // and falls back to v1 only for a daemon it has never had a v2 session
+  // with (`pinned.v2` unset: paired before v2), and only when the v2 try
+  // was answered the way a pre-v2 daemon or bridge answers. Once a v2
+  // session (or pairing) succeeds, `pinned.v2` is stored and v1 is never
+  // tried again for that daemon, whatever a relay sends.
   async function connect(pinned) {
     setLink('connecting');
-    var sock = socketTo(BRIDGE + '/v1/connect?route=' + pinned.routeId);
-    await sock.opened;
-    var session = new B.PageSession({ deviceKey: pinned.key, identityPub: B.fromHex(pinned.identityPub) });
-    sock.send(await session.hello());
-    var reply = await session.onReply(await nextBytes(sock, 30000));
-    sock.send(reply.finish);
-    var channel = await session.onReady(await nextBytes(sock, 30000));
+    var done;
+    try {
+      done = await handshakeAs(pinned, B.VERSION_2);
+    } catch (e) {
+      if (pinned.v2 || !isPreV2Answer(e)) throw e;
+      done = await handshakeAs(pinned, B.VERSION_1);
+    }
+    if (done.channel.version === B.VERSION_2 && !pinned.v2) {
+      pinned.v2 = true;
+      try { await dbPut('pinned', pinned); } catch (e) { /* blocked: recorded next time */ }
+    }
+    var sock = done.sock;
     sock.ws.addEventListener('close', function () { link = null; setLink('offline'); });
     setLink('connected');
-    return makeLink(sock, channel, pinned);
+    return makeLink(sock, done.channel, pinned);
   }
 
   async function ensureLink() {
@@ -541,7 +589,9 @@
       var joined = await sock.next(600000);
       if (!joined.text || JSON.parse(joined.text).type !== 'joined') throw new Error('unexpected message');
       $('pair-status').textContent = 'Your daemon answered. Pairing…';
-      var pairing = new B.PagePairing({ deviceKey: key, deviceName: 'Kindle', secret: secret });
+      // Pairing is v2 only (no fallback): a daemon too old for v2 cannot
+      // pair this page, and its pairing is then marked v2 for good.
+      var pairing = new B.PagePairing({ deviceKey: key, deviceName: 'Kindle', secret: secret, version: B.VERSION_2 });
       sock.send(await pairing.hello());
       var r = await pairing.onReply(await nextBytes(sock, 30000));
       sock.send(r.finish);
@@ -550,7 +600,7 @@
       var paired = await B.parsePairedControl(msg, r.identityPub);
       var pinned = {
         key: key, identityPub: B.toHex(r.identityPub), routeId: paired.routeId,
-        daemonId: paired.daemonId, device: paired.device
+        daemonId: paired.daemonId, device: paired.device, v2: true
       };
       await dbPut('pinned', pinned);
       sock.close();

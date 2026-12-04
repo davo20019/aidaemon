@@ -6,8 +6,33 @@ use aes_gcm::{Aes256Gcm, KeyInit};
 
 use crate::error::{Error, Result};
 
-/// The only protocol version.
-pub const VERSION: u8 = 1;
+/// A protocol version: the first byte of every frame. A connection speaks
+/// the version of its HELLO (SPEC §4); every later frame, both ways, carries
+/// the same byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Version {
+    /// Legacy: P-256 ECDH only (SPEC §5–6 as v1).
+    V1 = 1,
+    /// Hybrid: P-256 ECDH and ML-KEM-768 (SPEC §5–6).
+    V2 = 2,
+}
+
+impl Version {
+    /// The version a frame's first byte names, or [`Error::Version`].
+    pub fn from_byte(b: u8) -> Result<Self> {
+        match b {
+            1 => Ok(Version::V1),
+            2 => Ok(Version::V2),
+            other => Err(Error::Version(other)),
+        }
+    }
+
+    /// The version byte.
+    pub fn byte(self) -> u8 {
+        self as u8
+    }
+}
 /// `version ‖ type ‖ flags ‖ counter`.
 pub const HEADER_LEN: usize = 11;
 /// AES-GCM tag length.
@@ -15,8 +40,9 @@ pub const TAG_LEN: usize = 16;
 /// DATA flag: last fragment of a message.
 pub const FLAG_FINAL: u8 = 0x01;
 
-/// Largest handshake frame, header included (before `promote`).
-pub const MAX_HANDSHAKE_FRAME: usize = 1024;
+/// Largest handshake frame, header included (before `promote`). A v2
+/// pairing HELLO, the largest, is at most 1442 bytes.
+pub const MAX_HANDSHAKE_FRAME: usize = 2048;
 /// Largest DATA frame, header and tag included.
 pub const MAX_DATA_FRAME: usize = 64 * 1024;
 /// Largest plaintext one DATA frame carries.
@@ -61,6 +87,7 @@ impl FrameType {
 /// A decoded frame; `body` borrows the input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame<'a> {
+    pub version: Version,
     pub kind: FrameType,
     pub flags: u8,
     pub counter: u64,
@@ -70,13 +97,13 @@ pub struct Frame<'a> {
 impl Frame<'_> {
     /// The 11 header bytes (DATA's associated data).
     pub fn header(&self) -> [u8; HEADER_LEN] {
-        header(self.kind, self.flags, self.counter)
+        header(self.version, self.kind, self.flags, self.counter)
     }
 }
 
-fn header(kind: FrameType, flags: u8, counter: u64) -> [u8; HEADER_LEN] {
+fn header(version: Version, kind: FrameType, flags: u8, counter: u64) -> [u8; HEADER_LEN] {
     let mut h = [0u8; HEADER_LEN];
-    h[0] = VERSION;
+    h[0] = version.byte();
     h[1] = kind as u8;
     h[2] = flags;
     h[3..].copy_from_slice(&counter.to_be_bytes());
@@ -85,26 +112,36 @@ fn header(kind: FrameType, flags: u8, counter: u64) -> [u8; HEADER_LEN] {
 
 /// Encode a frame. Callers use [`handshake_frame`], [`abort`] or a
 /// [`Sealer`]; this does not check the type's rules.
-pub fn encode(kind: FrameType, flags: u8, counter: u64, body: &[u8]) -> Vec<u8> {
+pub fn encode(version: Version, kind: FrameType, flags: u8, counter: u64, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
-    out.extend_from_slice(&header(kind, flags, counter));
+    out.extend_from_slice(&header(version, kind, flags, counter));
     out.extend_from_slice(body);
     out
 }
 
 /// A handshake frame: flags 0, counter 0.
-pub fn handshake_frame(kind: FrameType, body: &[u8]) -> Vec<u8> {
+pub fn handshake_frame(version: Version, kind: FrameType, body: &[u8]) -> Vec<u8> {
     debug_assert!(kind.is_handshake());
-    encode(kind, 0, 0, body)
+    encode(version, kind, 0, 0, body)
 }
 
 /// The ABORT frame: empty body, flags 0, counter 0.
-pub fn abort() -> Vec<u8> {
-    encode(FrameType::Abort, 0, 0, &[])
+pub fn abort(version: Version) -> Vec<u8> {
+    encode(version, FrameType::Abort, 0, 0, &[])
+}
+
+/// The version an ABORT answering `peer_frame` should carry: the peer's,
+/// when its first byte names a known version, else v1 (what a v1 peer, the
+/// only one that could send an unknown byte by mistake, reads).
+pub fn version_of(peer_frame: &[u8]) -> Version {
+    peer_frame
+        .first()
+        .and_then(|b| Version::from_byte(*b).ok())
+        .unwrap_or(Version::V1)
 }
 
 /// Decode a frame no longer than `max_len`, enforcing every per-type rule
-/// the header alone can show: version 1, a known type, handshake and ABORT
+/// the header alone can show: a known version (1 or 2), a known type, handshake and ABORT
 /// frames with flags 0 and counter 0, ABORT with an empty body, DATA with
 /// only the FINAL flag and room for a tag.
 pub fn decode(bytes: &[u8], max_len: usize) -> Result<Frame<'_>> {
@@ -117,9 +154,7 @@ pub fn decode(bytes: &[u8], max_len: usize) -> Result<Frame<'_>> {
     if bytes.len() < HEADER_LEN {
         return Err(Error::Truncated);
     }
-    if bytes[0] != VERSION {
-        return Err(Error::Version(bytes[0]));
-    }
+    let version = Version::from_byte(bytes[0])?;
     let kind = FrameType::from_byte(bytes[1])?;
     let flags = bytes[2];
     let counter = u64::from_be_bytes(bytes[3..HEADER_LEN].try_into().expect("8 bytes"));
@@ -146,6 +181,7 @@ pub fn decode(bytes: &[u8], max_len: usize) -> Result<Frame<'_>> {
         }
     }
     Ok(Frame {
+        version,
         kind,
         flags,
         counter,
@@ -153,10 +189,12 @@ pub fn decode(bytes: &[u8], max_len: usize) -> Result<Frame<'_>> {
     })
 }
 
-/// Decode a handshake frame of exactly `expected` type (1 KiB limit).
-/// ABORT becomes [`Error::Aborted`]; any other type is unexpected.
-pub fn decode_handshake(bytes: &[u8], expected: FrameType) -> Result<&[u8]> {
-    let frame = decode(bytes, MAX_HANDSHAKE_FRAME)?;
+/// Decode a handshake frame of exactly `expected` type and the
+/// connection's `version` ([`MAX_HANDSHAKE_FRAME`] limit). ABORT becomes
+/// [`Error::Aborted`]; any other type is unexpected; another version is
+/// [`Error::Version`].
+pub fn decode_handshake(bytes: &[u8], version: Version, expected: FrameType) -> Result<&[u8]> {
+    let frame = decode_versioned(bytes, version, MAX_HANDSHAKE_FRAME)?;
     if frame.kind == FrameType::Abort {
         return Err(Error::Aborted);
     }
@@ -164,6 +202,16 @@ pub fn decode_handshake(bytes: &[u8], expected: FrameType) -> Result<&[u8]> {
         return Err(Error::UnexpectedFrame(frame.kind as u8));
     }
     Ok(frame.body)
+}
+
+/// [`decode`] for a connection that speaks `version`: a frame of another
+/// version is [`Error::Version`].
+pub fn decode_versioned(bytes: &[u8], version: Version, max_len: usize) -> Result<Frame<'_>> {
+    let frame = decode(bytes, max_len)?;
+    if frame.version != version {
+        return Err(Error::Version(frame.version.byte()));
+    }
+    Ok(frame)
 }
 
 fn nonce(counter: u64) -> aes_gcm::aead::Nonce<Aes256Gcm> {
@@ -180,15 +228,17 @@ fn cipher(key: &[u8; 32]) -> Aes256Gcm {
 /// go up by one per frame.
 pub struct Sealer {
     cipher: Aes256Gcm,
+    version: Version,
     next: u64,
 }
 
 impl Sealer {
-    /// A sealer with this direction's key (`k_d2p` on the daemon,
-    /// `k_p2d` on the page).
-    pub fn new(key: &[u8; 32]) -> Self {
+    /// A sealer for a connection of `version` with this direction's key
+    /// (`k_d2p` on the daemon, `k_p2d` on the page).
+    pub fn new(version: Version, key: &[u8; 32]) -> Self {
         Self {
             cipher: cipher(key),
+            version,
             next: 0,
         }
     }
@@ -209,7 +259,7 @@ impl Sealer {
         let counter = self.next;
         let next = counter.checked_add(1).ok_or(Error::CounterExhausted)?;
         let flags = if final_fragment { FLAG_FINAL } else { 0 };
-        let aad = header(FrameType::Data, flags, counter);
+        let aad = header(self.version, FrameType::Data, flags, counter);
         let sealed = self
             .cipher
             .encrypt(
@@ -247,6 +297,7 @@ impl Sealer {
 /// refuses everything ([`Error::Closed`]): the connection is over.
 pub struct Opener {
     cipher: Aes256Gcm,
+    version: Version,
     next: u64,
     max_message: usize,
     pending: Vec<u8>,
@@ -254,11 +305,13 @@ pub struct Opener {
 }
 
 impl Opener {
-    /// An opener with this direction's key and reassembly limit
-    /// ([`MAX_REQUEST`] on the daemon, [`MAX_RESPONSE`] on the page).
-    pub fn new(key: &[u8; 32], max_message: usize) -> Self {
+    /// An opener for a connection of `version` with this direction's key
+    /// and reassembly limit ([`MAX_REQUEST`] on the daemon, [`MAX_RESPONSE`]
+    /// on the page). A frame of another version is [`Error::Version`].
+    pub fn new(version: Version, key: &[u8; 32], max_message: usize) -> Self {
         Self {
             cipher: cipher(key),
+            version,
             next: 0,
             max_message,
             pending: Vec::new(),
@@ -286,7 +339,7 @@ impl Opener {
     }
 
     fn open_inner(&mut self, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-        let frame = decode(bytes, MAX_DATA_FRAME)?;
+        let frame = decode_versioned(bytes, self.version, MAX_DATA_FRAME)?;
         match frame.kind {
             FrameType::Data => {}
             FrameType::Abort => return Err(Error::Aborted),
@@ -332,9 +385,10 @@ mod tests {
     use super::*;
 
     const KEY: [u8; 32] = [7u8; 32];
+    const V: Version = Version::V2;
 
     fn pair() -> (Sealer, Opener) {
-        (Sealer::new(&KEY), Opener::new(&KEY, MAX_REQUEST))
+        (Sealer::new(V, &KEY), Opener::new(V, &KEY, MAX_REQUEST))
     }
 
     #[test]
@@ -366,16 +420,16 @@ mod tests {
 
     #[test]
     fn reassembly_limit() {
-        let mut s = Sealer::new(&KEY);
-        let mut o = Opener::new(&KEY, 100);
+        let mut s = Sealer::new(V, &KEY);
+        let mut o = Opener::new(V, &KEY, 100);
         let a = s.seal_fragment(&[1; 60], false).unwrap();
         let b = s.seal_fragment(&[1; 60], true).unwrap();
         assert_eq!(o.open(&a).unwrap(), None);
         assert_eq!(o.open(&b), Err(Error::MessageTooLarge { max: 100 }));
         assert_eq!(o.open(&b), Err(Error::Closed));
         // Exactly at the limit is fine.
-        let mut s = Sealer::new(&KEY);
-        let mut o = Opener::new(&KEY, 100);
+        let mut s = Sealer::new(V, &KEY);
+        let mut o = Opener::new(V, &KEY, 100);
         let a = s.seal_fragment(&[1; 100], true).unwrap();
         assert!(o.open(&a).unwrap().is_some());
     }
@@ -387,7 +441,7 @@ mod tests {
             s.seal_fragment(&vec![0; MAX_FRAGMENT + 1], true),
             Err(Error::FrameTooLarge { .. })
         ));
-        let big = encode(FrameType::Data, 1, 0, &vec![0; MAX_DATA_FRAME]);
+        let big = encode(V, FrameType::Data, 1, 0, &vec![0; MAX_DATA_FRAME]);
         assert!(matches!(o.open(&big), Err(Error::FrameTooLarge { .. })));
     }
 
@@ -433,7 +487,7 @@ mod tests {
         let (_, mut o) = pair();
         assert_eq!(o.open(&bad), Err(Error::Decrypt));
         // Wrong key.
-        let mut o = Opener::new(&[8u8; 32], MAX_REQUEST);
+        let mut o = Opener::new(V, &[8u8; 32], MAX_REQUEST);
         assert_eq!(o.open(&f), Err(Error::Decrypt));
         // Truncated tag.
         let (_, mut o) = pair();
@@ -443,52 +497,86 @@ mod tests {
     #[test]
     fn header_rules() {
         let body = [0u8; 16];
-        let mut f = encode(FrameType::Data, 0, 0, &body);
-        f[0] = 2;
-        assert_eq!(decode(&f, 2048), Err(Error::Version(2)));
-        let mut f = encode(FrameType::Data, 0, 0, &body);
+        let mut f = encode(V, FrameType::Data, 0, 0, &body);
+        f[0] = 3;
+        assert_eq!(decode(&f, 2048), Err(Error::Version(3)));
+        f[0] = 0;
+        assert_eq!(decode(&f, 2048), Err(Error::Version(0)));
+        f[0] = 1;
+        assert_eq!(decode(&f, 2048).unwrap().version, Version::V1);
+        assert_eq!(
+            decode_versioned(&f, Version::V2, 2048),
+            Err(Error::Version(1))
+        );
+        let mut f = encode(V, FrameType::Data, 0, 0, &body);
         f[1] = 0x11;
         assert_eq!(decode(&f, 2048), Err(Error::UnknownType(0x11)));
-        let f = encode(FrameType::Data, 0x02, 0, &body);
+        let f = encode(V, FrameType::Data, 0x02, 0, &body);
         assert_eq!(decode(&f, 2048), Err(Error::Flags(0x02)));
-        let f = encode(FrameType::Hello, 0x01, 0, &body);
+        let f = encode(V, FrameType::Hello, 0x01, 0, &body);
         assert_eq!(decode(&f, 2048), Err(Error::Flags(0x01)));
-        let f = encode(FrameType::Finish, 0, 1, &body);
+        let f = encode(V, FrameType::Finish, 0, 1, &body);
         assert_eq!(decode(&f, 2048), Err(Error::HandshakeCounter(1)));
-        let f = encode(FrameType::Abort, 0, 0, &[1]);
+        let f = encode(V, FrameType::Abort, 0, 0, &[1]);
         assert_eq!(decode(&f, 2048), Err(Error::TrailingBytes));
         assert_eq!(decode(&[1, 1, 0], 2048), Err(Error::Truncated));
-        let f = handshake_frame(FrameType::Hello, &[0; 1014]);
+        let f = handshake_frame(
+            V,
+            FrameType::Hello,
+            &[0; MAX_HANDSHAKE_FRAME - HEADER_LEN + 1],
+        );
         assert!(decode(&f, MAX_HANDSHAKE_FRAME).is_err());
-        let f = handshake_frame(FrameType::Hello, &[0; 1013]);
+        let f = handshake_frame(V, FrameType::Hello, &[0; MAX_HANDSHAKE_FRAME - HEADER_LEN]);
         assert!(decode(&f, MAX_HANDSHAKE_FRAME).is_ok());
-        assert!(decode(&abort(), 2048).is_ok());
+        assert!(decode(&abort(V), 2048).is_ok());
+    }
+
+    #[test]
+    fn versions_do_not_cross() {
+        // A v1 frame on a v2 connection is refused before decryption, and
+        // the version byte is in the AAD, so a rewritten byte fails too.
+        let mut s1 = Sealer::new(Version::V1, &KEY);
+        let f = s1.seal_fragment(b"x", true).unwrap();
+        assert_eq!(f[0], 1);
+        let (_, mut o) = pair();
+        assert_eq!(o.open(&f), Err(Error::Version(1)));
+        let mut rewritten = f.clone();
+        rewritten[0] = 2;
+        let (_, mut o) = pair();
+        assert_eq!(o.open(&rewritten), Err(Error::Decrypt));
+        assert_eq!(version_of(&abort(Version::V2)), Version::V2);
+        assert_eq!(version_of(&[9, 1]), Version::V1);
+        assert_eq!(version_of(&[]), Version::V1);
     }
 
     #[test]
     fn handshake_frame_after_handshake_refused() {
         let (_, mut o) = pair();
-        let f = handshake_frame(FrameType::Hello, b"x");
+        let f = handshake_frame(V, FrameType::Hello, b"x");
         assert_eq!(o.open(&f), Err(Error::UnexpectedFrame(0x01)));
         let (_, mut o) = pair();
-        assert_eq!(o.open(&abort()), Err(Error::Aborted));
+        assert_eq!(o.open(&abort(V)), Err(Error::Aborted));
     }
 
     #[test]
     fn decode_handshake_rules() {
-        let f = handshake_frame(FrameType::Finish, b"x");
-        assert_eq!(decode_handshake(&f, FrameType::Finish).unwrap(), b"x");
+        let f = handshake_frame(V, FrameType::Finish, b"x");
+        assert_eq!(decode_handshake(&f, V, FrameType::Finish).unwrap(), b"x");
         assert_eq!(
-            decode_handshake(&f, FrameType::Hello),
+            decode_handshake(&f, Version::V1, FrameType::Finish),
+            Err(Error::Version(2))
+        );
+        assert_eq!(
+            decode_handshake(&f, V, FrameType::Hello),
             Err(Error::UnexpectedFrame(0x03))
         );
         assert_eq!(
-            decode_handshake(&abort(), FrameType::Hello),
+            decode_handshake(&abort(V), V, FrameType::Hello),
             Err(Error::Aborted)
         );
-        let data = encode(FrameType::Data, 1, 0, &[0; 16]);
+        let data = encode(V, FrameType::Data, 1, 0, &[0; 16]);
         assert_eq!(
-            decode_handshake(&data, FrameType::Hello),
+            decode_handshake(&data, V, FrameType::Hello),
             Err(Error::UnexpectedFrame(0x10))
         );
     }

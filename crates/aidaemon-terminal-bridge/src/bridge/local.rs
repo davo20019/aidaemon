@@ -45,7 +45,8 @@ impl TerminalBridge {
             ActiveSession {
                 crypto: CryptoSession {
                     session_id: session_id.clone(),
-                    cipher,
+                    send_cipher: cipher.clone(),
+                    recv_cipher: cipher,
                     send_counter: 0,
                     recv_counter: 0,
                     agent: Some(agent),

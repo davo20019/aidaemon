@@ -62,6 +62,8 @@ inout = { version = "0.2", default-features = false, features = ["block-padding"
 libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
+ml-kem = { version = "0.3", features = ["hazmat", "zeroize"] }
+module-lattice = { version = "0.2", default-features = false, features = ["alloc", "ctutils", "zeroize"] }
 num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
@@ -75,10 +77,11 @@ polyval = { version = "0.7", default-features = false, features = ["hazmat", "ze
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rand = { version = "0.9" }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["blocking", "brotli", "deflate", "form", "gzip", "json", "multipart", "query", "stream"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "prefer-post-quantum", "ring", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 scopeguard = { version = "1" }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -86,6 +89,7 @@ serde-saphyr = { version = "2" }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["alloc", "raw_value"] }
 sha2 = { version = "0.11" }
+sha3 = { version = "0.12" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 sqlx = { version = "0.9", default-features = false, features = ["derive", "runtime-tokio", "sqlite"] }
 sqlx-core = { version = "0.9", features = ["_rt-tokio", "any", "migrate", "offline"] }
@@ -93,6 +97,7 @@ sqlx-sqlite = { version = "0.9", default-features = false, features = ["bundled"
 subtle = { version = "2", features = ["const-generics"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 thiserror = { version = "2" }
+time = { version = "0.3", features = ["macros"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
@@ -154,6 +159,8 @@ inout = { version = "0.2", default-features = false, features = ["block-padding"
 libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
+ml-kem = { version = "0.3", features = ["hazmat", "zeroize"] }
+module-lattice = { version = "0.2", default-features = false, features = ["alloc", "ctutils", "zeroize"] }
 num-integer = { version = "0.1", default-features = false, features = ["i128", "std"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
@@ -167,10 +174,11 @@ polyval = { version = "0.7", default-features = false, features = ["hazmat", "ze
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rand = { version = "0.9" }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["blocking", "brotli", "deflate", "form", "gzip", "json", "multipart", "query", "stream"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "prefer-post-quantum", "ring", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 scopeguard = { version = "1" }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -178,6 +186,7 @@ serde-saphyr = { version = "2" }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["alloc", "raw_value"] }
 sha2 = { version = "0.11" }
+sha3 = { version = "0.12" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 sqlx = { version = "0.9", default-features = false, features = ["derive", "runtime-tokio", "sqlite"] }
 sqlx-core = { version = "0.9", features = ["_rt-tokio", "any", "migrate", "offline"] }
@@ -187,6 +196,7 @@ syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-trai
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit-mut"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 thiserror = { version = "2" }
+time = { version = "0.3", features = ["macros"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
@@ -232,7 +242,7 @@ simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp", "std"] }
 slab = { version = "0.4" }
 spki = { version = "0.8", default-features = false, features = ["pem", "std"] }
-time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+time = { version = "0.3", default-features = false, features = ["formatting", "parsing"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 tokio-stream = { version = "0.1", features = ["fs", "sync"] }
 tokio-util = { version = "0.7", default-features = false, features = ["codec", "io-util"] }
@@ -271,7 +281,7 @@ simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neo
 slab = { version = "0.4" }
 spki = { version = "0.8", default-features = false, features = ["pem", "std"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", default-features = false, features = ["visit"] }
-time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+time = { version = "0.3", default-features = false, features = ["formatting", "parsing"] }
 time-macros = { version = "0.2", default-features = false, features = ["formatting", "parsing"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 tokio-stream = { version = "0.1", features = ["fs", "sync"] }
@@ -310,7 +320,7 @@ simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp", "std"] }
 slab = { version = "0.4" }
 spki = { version = "0.8", default-features = false, features = ["pem", "std"] }
-time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+time = { version = "0.3", default-features = false, features = ["formatting", "parsing"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 tokio-stream = { version = "0.1", features = ["fs", "sync"] }
 tokio-util = { version = "0.7", default-features = false, features = ["codec", "io-util"] }
@@ -349,7 +359,7 @@ simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neo
 slab = { version = "0.4" }
 spki = { version = "0.8", default-features = false, features = ["pem", "std"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", default-features = false, features = ["visit"] }
-time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+time = { version = "0.3", default-features = false, features = ["formatting", "parsing"] }
 time-macros = { version = "0.2", default-features = false, features = ["formatting", "parsing"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 tokio-stream = { version = "0.1", features = ["fs", "sync"] }

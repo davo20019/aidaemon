@@ -10,7 +10,8 @@ use std::fmt;
 pub enum Error {
     /// The frame is shorter than its 11-byte header.
     Truncated,
-    /// The frame's version byte is not 1.
+    /// The frame's version byte is not a known version (1 or 2), or not
+    /// the version the connection speaks.
     Version(u8),
     /// The frame's type byte is not one the spec lists.
     UnknownType(u8),
@@ -41,6 +42,9 @@ pub enum Error {
     WrongMode(u8),
     /// A point was not a 65-byte uncompressed P-256 point on the curve.
     BadPoint(&'static str),
+    /// `K_k` is not a valid ML-KEM-768 encapsulation key (FIPS 203
+    /// modulus check).
+    BadKemKey,
     /// AEAD authentication failed.
     Decrypt,
     /// The device is unknown or revoked (session mode).
@@ -88,6 +92,7 @@ impl fmt::Display for Error {
             Error::FieldLength { field, len } => write!(f, "{field} has wrong length {len}"),
             Error::WrongMode(m) => write!(f, "wrong handshake mode {m}"),
             Error::BadPoint(field) => write!(f, "{field} is not an uncompressed P-256 point"),
+            Error::BadKemKey => write!(f, "K_k is not an ML-KEM-768 encapsulation key"),
             Error::Decrypt => write!(f, "decryption failed"),
             Error::UnknownDevice => write!(f, "unknown or revoked device"),
             Error::DeviceIdMismatch => write!(f, "device key does not match device id"),

@@ -85,7 +85,7 @@ way nothing is proxied over plain http, so no WebSocket is served on `ws://`.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `handshake-frame-max` | 1024 | largest browser frame before the daemon sends `promote` for it (SPEC §7) |
+| `handshake-frame-max` | 2048 | largest browser frame before the daemon sends `promote` for it (SPEC §7; a v2 HELLO is up to 1442 bytes) |
 | `data-frame-max` | 65536 | largest browser frame after `promote`; daemon frames may be 4 bytes more (the conn id) |
 | `max-conns-per-daemon` | 8 | browsers one daemon carries |
 | `max-handshaking-per-daemon` | 4 | of those, not yet promoted; one more is refused so a flood cannot starve real ones |

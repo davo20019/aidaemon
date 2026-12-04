@@ -94,7 +94,9 @@ impl TelegramTerminal {
     }
 
     /// The Mini App URL as links open it: with the bridge's fingerprint
-    /// when it is known, which the page pins without asking.
+    /// when it is known, which the page pins without asking, and the key
+    /// agreement version this daemon speaks (`daemon_kx`), so a relay that
+    /// hides the daemon's v2 support cannot talk the page down to v1.
     fn mini_app_url(&self) -> String {
         let fingerprint = self
             .local_start
@@ -103,7 +105,9 @@ impl TelegramTerminal {
             .filter(|fp| fp.len() == 64 && fp.chars().all(|c| c.is_ascii_hexdigit()));
         match (fingerprint, reqwest::Url::parse(self.web_app_url.trim())) {
             (Some(fp), Ok(mut url)) => {
-                url.query_pairs_mut().append_pair("daemon_fp", &fp);
+                url.query_pairs_mut()
+                    .append_pair("daemon_fp", &fp)
+                    .append_pair("daemon_kx", "2");
                 url.to_string()
             }
             _ => self.web_app_url.clone(),
@@ -1636,5 +1640,69 @@ mod share_tests {
     fn only_the_owner_continues_a_session_on_the_computer() {
         assert!(super::shares_terminal(&[111], 111));
         assert!(!super::shares_terminal(&[111], 222));
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    struct NoSettings;
+
+    #[async_trait]
+    impl SettingsStore for NoSettings {
+        async fn get_setting(&self, _key: &str) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+
+        async fn set_setting(&self, _key: &str, _value: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Bridge(Option<String>);
+
+    #[async_trait]
+    impl LocalAgentStart for Bridge {
+        async fn start_session(
+            &self,
+            _agent: &str,
+            _cwd: Option<&str>,
+            _args: &[String],
+        ) -> anyhow::Result<String> {
+            Ok("relay".to_string())
+        }
+
+        fn daemon_fingerprint(&self) -> Option<String> {
+            self.0.clone()
+        }
+    }
+
+    fn terminal(fingerprint: Option<&str>) -> TelegramTerminal {
+        TelegramTerminal::new(
+            Arc::new(NoSettings),
+            "https://terminal.example.test/app".to_string(),
+            Vec::new(),
+            Some(Arc::new(Bridge(fingerprint.map(str::to_string)))),
+        )
+    }
+
+    #[test]
+    fn the_link_carries_the_fingerprint_and_the_v2_key_agreement() {
+        let fp = "ab".repeat(32);
+        let url = reqwest::Url::parse(&terminal(Some(&fp)).mini_app_url()).unwrap();
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs.get("daemon_fp"), Some(&fp));
+        // The page refuses the legacy agreement from a daemon whose link
+        // says v2, so a relay cannot talk it down.
+        assert_eq!(pairs.get("daemon_kx").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn without_a_fingerprint_the_link_is_the_plain_url() {
+        assert_eq!(
+            terminal(None).mini_app_url(),
+            "https://terminal.example.test/app"
+        );
     }
 }

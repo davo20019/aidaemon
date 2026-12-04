@@ -32,6 +32,8 @@ pub use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey};
 /// The WebSocket crate [`RemoteConnection::websocket`]'s types come from.
 pub use tokio_tungstenite;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod pq_kx;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
@@ -240,6 +242,10 @@ async fn bind(
         .secret_key(secret)
         .alpns(alpns)
         .relay_mode(relays.mode());
+    #[cfg(target_arch = "wasm32")]
+    {
+        builder = builder.crypto_provider(browser_crypto_provider());
+    }
     if let Some(lookup) = relays.lookup() {
         builder = match side {
             Side::Daemon => builder.address_lookup(PkarrPublisher::builder(lookup)),
@@ -250,6 +256,22 @@ async fn bind(
         .bind()
         .await
         .context("could not bind the iroh endpoint")
+}
+
+/// A browser's TLS: ring (aws-lc does not build for wasm) with the hybrid
+/// X25519MLKEM768 offered first, as native builds offer aws-lc's, so a
+/// session recorded today stays sealed against a future quantum computer.
+#[cfg(target_arch = "wasm32")]
+fn browser_crypto_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: std::sync::OnceLock<std::sync::Arc<rustls::crypto::CryptoProvider>> =
+        std::sync::OnceLock::new();
+    PROVIDER
+        .get_or_init(|| {
+            std::sync::Arc::new(pq_kx::with_x25519mlkem768(
+                rustls::crypto::ring::default_provider(),
+            ))
+        })
+        .clone()
 }
 
 /// An app's side: dials daemons by address.

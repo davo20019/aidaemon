@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Assemble deploy/eink/dist: the e-ink page plus the bridge protocol's page
-# side (one source: crates/aidaemon-bridge-proto/js/bridge-proto.js).
+# side (one source: crates/aidaemon-bridge-proto/js/bridge-proto.js) and the
+# ML-KEM-768 bundle it needs (crates/aidaemon-bridge-proto/js/vendor/
+# mlkem768.js, copied byte for byte: already minified, license header kept).
 #
 # Built for a slow e-ink browser on a slow link:
 # - scripts and styles get content-hashed names under assets/ and are cached
@@ -21,11 +23,12 @@ pair_url="${AIDAEMON_EINK_PAIR_URL:-https://app.aidaemon.ai/pair-eink}"
 rm -rf "$here/dist"
 mkdir -p "$here/dist/assets"
 
-python3 - "$here/public" "$root/crates/aidaemon-bridge-proto/js/bridge-proto.js" "$here/dist" "$bridge" "$pair_url" <<'PY'
+python3 - "$here/public" "$root/crates/aidaemon-bridge-proto/js/bridge-proto.js" "$here/dist" "$bridge" "$pair_url" "$root/crates/aidaemon-bridge-proto/js/vendor/mlkem768.js" <<'PY'
 import hashlib, pathlib, re, sys
 public, proto, dist = (pathlib.Path(a) for a in sys.argv[1:4])
 bridge = sys.argv[4]
 pair_url = sys.argv[5]
+mlkem = pathlib.Path(sys.argv[6])
 
 def strip_js(text):
     out, in_block = [], False
@@ -51,6 +54,8 @@ def strip_css(text):
 config = "window.AIDAEMON_EINK_CONFIG = { bridge: '%s', pair_url: '%s' };\n" % (bridge, pair_url)
 assets = {
     'config.js': config,
+    # Verbatim: never strip_js (its /*! license header must stay).
+    'mlkem768.js': mlkem.read_text(),
     'bridge-proto.js': strip_js(proto.read_text()),
     'eink.js': strip_js((public / 'eink.js').read_text()),
     'qr.js': strip_js((public / 'qr.js').read_text()),

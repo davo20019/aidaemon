@@ -3,6 +3,7 @@
 use crate::*;
 
 mod frames;
+pub(crate) mod kx;
 mod local;
 mod record;
 mod relay;
@@ -285,28 +286,18 @@ impl TerminalBridge {
         }
     }
 
-    pub(crate) fn derive_relay_cipher(
-        daemon_private_key: &SecretKey,
+    /// Keys a client hello with this install's long-term key (`kx`).
+    pub(crate) fn key_client_hello(
+        &self,
+        frame: &Value,
         relay_session_id: &str,
         client_pub_b64: &str,
-    ) -> anyhow::Result<Aes256Gcm> {
-        let client_pub_raw = b64_decode(client_pub_b64)?;
-        let client_pub = PublicKey::from_sec1_bytes(&client_pub_raw)?;
-        let shared = diffie_hellman(
-            daemon_private_key.to_nonzero_scalar(),
-            client_pub.as_affine(),
-        );
-
-        let mut salt_hash = Sha256::new();
-        salt_hash.update(relay_session_id.as_bytes());
-        let salt = salt_hash.finalize();
-        #[allow(deprecated)]
-        let hk = Hkdf::<Sha256>::new(Some(&salt), shared.raw_secret_bytes().as_slice());
-        let mut key = [0u8; 32];
-        hk.expand(KEY_INFO, &mut key)
-            .map_err(|_| anyhow::anyhow!("HKDF key expansion failed"))?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|_| anyhow::anyhow!("failed to build AES-256-GCM cipher"))?;
-        Ok(cipher)
+    ) -> anyhow::Result<kx::KeyedHello> {
+        kx::key_client_hello(
+            &self.key_material.private_key,
+            frame,
+            relay_session_id,
+            client_pub_b64,
+        )
     }
 }

@@ -259,6 +259,22 @@ impl TerminalBridge {
             .await?;
             return Ok(());
         }
+        // Keys first, before the hello changes any state: a hello that
+        // cannot be keyed is refused without side effects.
+        let keyed = match self.key_client_hello(frame, relay_session_id, &client_pub_b64) {
+            Ok(keyed) => keyed,
+            Err(err) => {
+                warn!(error = %err, relay_session_id, "Refused a client hello that could not be keyed");
+                Self::send_plain_json(
+                    ws_write,
+                    json!({"type":"error","message":"Invalid client hello payload."}),
+                )
+                .await?;
+                return Ok(());
+            }
+        };
+        let server_ready = keyed.server_ready(relay_session_id, &self.key_material.fingerprint);
+        let ciphers = keyed.ciphers;
         if let Ok(owner_user_id) = self.cfg.user_id.parse::<u64>()
             && let Err(err) = self
                 .host
@@ -341,11 +357,6 @@ impl TerminalBridge {
                 );
             }
         }
-        let cipher = Self::derive_relay_cipher(
-            &self.key_material.private_key,
-            relay_session_id,
-            &client_pub_b64,
-        )?;
 
         // Only tear down an already-bootstrapped session when the client explicitly
         // asks for a fresh start. A plain Mini App reopen resets local replay cursors
@@ -367,7 +378,8 @@ impl TerminalBridge {
         }
 
         if let Some(active) = self.sessions.get_mut(relay_session_id) {
-            active.crypto.cipher = cipher;
+            active.crypto.send_cipher = ciphers.send;
+            active.crypto.recv_cipher = ciphers.recv;
             active.crypto.send_counter = 0;
             active.crypto.recv_counter = 0;
             if !active.crypto.bootstrapped_agent {
@@ -387,15 +399,7 @@ impl TerminalBridge {
                     "Failed to persist Telegram-to-relay session mapping"
                 );
             }
-            Self::send_plain_json(
-                ws_write,
-                json!({
-                    "type":"e2ee_server_ready",
-                    "session_id": relay_session_id,
-                    "fingerprint": self.key_material.fingerprint,
-                }),
-            )
-            .await?;
+            Self::send_plain_json(ws_write, server_ready.clone()).await?;
 
             self.send_encrypted_json_for_session(
                 relay_session_id,
@@ -445,7 +449,8 @@ impl TerminalBridge {
 
         let crypto = CryptoSession {
             session_id: relay_session_id.to_string(),
-            cipher,
+            send_cipher: ciphers.send,
+            recv_cipher: ciphers.recv,
             send_counter: 0,
             recv_counter: 0,
             agent: requested_agent,
@@ -485,15 +490,7 @@ impl TerminalBridge {
             );
         }
 
-        Self::send_plain_json(
-            ws_write,
-            json!({
-                "type":"e2ee_server_ready",
-                "session_id": relay_session_id,
-                "fingerprint": self.key_material.fingerprint,
-            }),
-        )
-        .await?;
+        Self::send_plain_json(ws_write, server_ready.clone()).await?;
 
         self.send_encrypted_json_for_session(
             relay_session_id,
