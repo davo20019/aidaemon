@@ -5102,7 +5102,11 @@ pub fn run_is_news(run: &aidaemon_client_protocol::AutomationRun, seen_ms: u64) 
         && match run.outcome {
             RunOutcome::Failed | RunOutcome::Blocked | RunOutcome::Missed => true,
             RunOutcome::Done => run.summary.as_deref().is_some_and(|s| !s.trim().is_empty()),
-            RunOutcome::Running | RunOutcome::Cancelled | RunOutcome::Unknown => false,
+            // An interrupted run tries again by itself: nothing to read.
+            RunOutcome::Running
+            | RunOutcome::Cancelled
+            | RunOutcome::Interrupted
+            | RunOutcome::Unknown => false,
         }
 }
 
@@ -6535,6 +6539,7 @@ mod tests {
         // A run that was due and never ran is news, though not a failure.
         assert!(run_is_news(&run(200, RunOutcome::Missed, None), 100));
         assert!(!run_is_news(&run(90, RunOutcome::Missed, None), 100));
+        assert!(!run_is_news(&run(200, RunOutcome::Interrupted, None), 100));
     }
 
     /// A missed run arrives in an automation's runs as its own outcome,

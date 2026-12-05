@@ -365,6 +365,7 @@ fn run_outcome(status: &str) -> aidaemon_client_protocol::RunOutcome {
         "blocked" => RunOutcome::Blocked,
         "cancelled" => RunOutcome::Cancelled,
         aidaemon_work::goals::GOAL_RUN_MISSED => RunOutcome::Missed,
+        aidaemon_work::goals::GOAL_RUN_INTERRUPTED => RunOutcome::Interrupted,
         _ => RunOutcome::Unknown,
     }
 }
@@ -2160,6 +2161,10 @@ mod tests {
         assert_eq!(
             run_outcome(aidaemon_work::goals::GOAL_RUN_MISSED),
             RunOutcome::Missed
+        );
+        assert_eq!(
+            run_outcome(aidaemon_work::goals::GOAL_RUN_INTERRUPTED),
+            RunOutcome::Interrupted
         );
         assert_eq!(run_outcome("failed"), RunOutcome::Failed);
         assert_eq!(run_outcome("completed"), RunOutcome::Done);

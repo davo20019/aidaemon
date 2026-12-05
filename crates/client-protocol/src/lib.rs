@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 75;
+pub const PROTOCOL_MINOR: u16 = 76;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -1583,6 +1583,10 @@ pub enum RunOutcome {
     /// was too late to catch up when it came back (protocol 1.28). Not a
     /// failure. An older client reads it as `Unknown`.
     Missed,
+    /// It was cut off before it did anything outside (most often by a
+    /// daemon restart) and tries again on its own (protocol 1.76). Not a
+    /// failure. An older client reads it as `Unknown`.
+    Interrupted,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -5161,6 +5165,12 @@ mod tests {
         assert!(matches!(
             serde_json::from_str::<OlderOutcome>(r#""done""#).unwrap(),
             OlderOutcome::Done
+        ));
+        let interrupted: RunOutcome = serde_json::from_str(r#""interrupted""#).unwrap();
+        assert_eq!(interrupted, RunOutcome::Interrupted);
+        assert!(matches!(
+            serde_json::from_str::<OlderOutcome>(r#""interrupted""#).unwrap(),
+            OlderOutcome::Unknown
         ));
         let later: RunOutcome = serde_json::from_str(r#""postponed""#).unwrap();
         assert_eq!(later, RunOutcome::Unknown);

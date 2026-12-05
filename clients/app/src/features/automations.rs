@@ -130,6 +130,9 @@ fn outcome_word(outcome: RunOutcome) -> (&'static str, Tone) {
         RunOutcome::Cancelled => ("Cancelled", Tone::Neutral),
         // Due while the daemon was off: it never ran. Not a failure.
         RunOutcome::Missed => ("Missed", Tone::Warning),
+        // Cut off (a restart) before it did anything; it runs again by
+        // itself. Not a failure.
+        RunOutcome::Interrupted => ("Interrupted", Tone::Neutral),
         RunOutcome::Unknown => ("Ended", Tone::Neutral),
     }
 }

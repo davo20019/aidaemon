@@ -7337,6 +7337,11 @@
           "const": "missed",
           "description": "It was due but never ran: the daemon was not running then, and it\nwas too late to catch up when it came back (protocol 1.28). Not a\nfailure. An older client reads it as `Unknown`.",
           "type": "string"
+        },
+        {
+          "const": "interrupted",
+          "description": "It was cut off before it did anything outside (most often by a\ndaemon restart) and tries again on its own (protocol 1.76). Not a\nfailure. An older client reads it as `Unknown`.",
+          "type": "string"
         }
       ]
     },
