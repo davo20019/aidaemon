@@ -166,6 +166,9 @@ pub struct ChatRun {
     pub keeps_session: bool,
     /// While running, its live host accepts mid-run notes directly.
     pub accepts_mid_run: bool,
+    /// Running but not started yet: it waits its turn behind another run,
+    /// for its folder or for a free slot.
+    pub queued: bool,
     /// What its coding agent ended with, once it ended ([`crate::turns::RunResult`]).
     pub result: Option<crate::turns::RunResult>,
     /// What it was asked, and by whom.

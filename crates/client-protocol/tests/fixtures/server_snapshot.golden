@@ -127,6 +127,7 @@
           "resets_at_ms": 1767243600000
         },
         "phase": "running",
+        "queued": true,
         "seen_checks": [
           {
             "failures": 1,

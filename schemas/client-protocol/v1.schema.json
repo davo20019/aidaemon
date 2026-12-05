@@ -7699,6 +7699,10 @@
         "phase": {
           "$ref": "#/$defs/RunPhase"
         },
+        "queued": {
+          "description": "Running but not started yet (protocol 1.76): it waits its turn\nbehind another run of its agent's session, for its folder or for a\nfree slot, and `step` says which. It starts by itself; `false` once\nits agent started, or once it ended.",
+          "type": "boolean"
+        },
         "reason": {
           "description": "Once it failed or stopped, why, in plain words from its record.",
           "type": [

@@ -519,6 +519,10 @@ pub struct RunState {
     pub keeps_session: bool,
     /// While running, its live host accepts mid-run notes directly.
     pub accepts_mid_run: bool,
+    /// Running but not started yet ([`RunStates::queued`]): it waits its
+    /// turn behind another run of its agent's session, for its folder or
+    /// for a free slot.
+    pub queued: bool,
     /// When the owner's latest mid-run note was delivered directly to this
     /// live run's host (typed receipt for `follow_up_script`).
     pub last_note_at: Option<DateTime<Utc>>,
@@ -866,6 +870,7 @@ impl RunStates {
             wrote: Vec::new(),
             keeps_session: false,
             accepts_mid_run: false,
+            queued: false,
             last_note_at: None,
             result: None,
             asked: None,
@@ -986,6 +991,7 @@ impl RunStates {
             thread: state.thread.clone(),
             keeps_session: state.keeps_session,
             accepts_mid_run: state.accepts_mid_run && state.ended_at.is_none(),
+            queued: state.queued && state.ended_at.is_none(),
             result: state.result.clone(),
             asked: state.asked.clone(),
             started_at: state.started_at,
@@ -1334,6 +1340,23 @@ impl RunStates {
         }
     }
 
+    /// Whether run `id` is lined up and has not started yet: set when it
+    /// is accepted to wait its turn, cleared when its agent starts.
+    pub fn queued(&self, id: &str, queued: bool) {
+        let set = match self.lock().get_mut(id) {
+            Some(entry)
+                if entry.state.phase == RunPhase::Running && entry.state.queued != queued =>
+            {
+                entry.state.queued = queued;
+                true
+            }
+            _ => false,
+        };
+        if set {
+            self.report(id, false);
+        }
+    }
+
     /// Whether run `id`'s live host accepts mid-run notes while working.
     pub fn set_accepts_mid_run(&self, id: &str, accepts: bool) {
         let set = match self.lock().get_mut(id) {
@@ -1449,6 +1472,7 @@ impl RunStates {
             }
             entry.state.phase = phase;
             entry.state.accepts_mid_run = false;
+            entry.state.queued = false;
             entry.state.ended_at = Some(measured.ended_at);
             entry.state.work_began = measured.work_began;
             entry.state.waited = measured.waited;
@@ -2084,6 +2108,7 @@ mod tests {
             wrote: Vec::new(),
             keeps_session: false,
             accepts_mid_run: false,
+            queued: false,
             last_note_at: None,
             result: None,
             asked: None,

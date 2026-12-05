@@ -95,6 +95,7 @@ pub(super) fn ended_run(
         wrote: Vec::new(),
         keeps_session: false,
         accepts_mid_run: false,
+        queued: false,
         last_note_at: None,
         result: None,
         asked: None,

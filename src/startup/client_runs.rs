@@ -256,6 +256,8 @@ fn cut_off(
     run.phase = aidaemon_client_protocol::RunPhase::Stopped;
     run.ended_at_ms = Some(now.max(run.started_at_ms));
     run.step.clear();
+    run.accepts_mid_run = false;
+    run.queued = false;
     run.reason = Some(CUT_OFF_REASON.to_string());
     if let Some((invocation, events)) = agent {
         for path in aidaemon_runtime::tools::cli_agent::RunProgress::of(events).edited {

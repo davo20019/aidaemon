@@ -109,6 +109,7 @@ fn work_state_of(p: &Participant, now_ms: u64) -> WorkState {
         return WorkState::OutOfUsage;
     }
     match p.latest.phase {
+        RunPhase::Running if p.queued => WorkState::Queued,
         RunPhase::Running => WorkState::Working,
         RunPhase::Failed => WorkState::Failed,
         RunPhase::Stopped if p.latest.stopped_by_owner => WorkState::StoppedByYou,
@@ -237,8 +238,13 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
                 }
                 _ => state_words(p),
             };
-            if p.working() && !p.waiting && !p.latest.step.is_empty() {
-                words = format!("{words} · {}", p.latest.step);
+            if p.working() && !p.waiting && !p.step.is_empty() {
+                // Lined up, its step already says it waits and for what.
+                words = if p.queued {
+                    p.step.clone()
+                } else {
+                    format!("{words} · {}", p.step)
+                };
             }
             if p.runs > 1 {
                 words.push_str(&format!(" · {} runs", p.runs));

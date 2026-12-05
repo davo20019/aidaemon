@@ -14,6 +14,7 @@ stability promise.
 
 ### Added
 
+- `aidaemon-client-protocol` 1.76: `RunSummary::queued`, a run lined up behind another run of its agent's session, its folder or a free slot, that has not started yet.
 - `aidaemon-client-protocol` 1.75: `SessionSummary::run_agents`, the coding agents whose sessions worked in a conversation, from the daemon's kept run records.
 - `aidaemon-client-core`: `Client::workers`, who works in a Code conversation (the agent it is set to, else AIDaemon, then each other agent once).
 

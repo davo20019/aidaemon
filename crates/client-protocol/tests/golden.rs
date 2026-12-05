@@ -285,6 +285,7 @@ fn run() -> RunSummary {
         can_continue: false,
         accepts_mid_run: false,
         keeps_session: None,
+        queued: true,
         result: None,
         asked: None,
         team: Some(RunTeam {

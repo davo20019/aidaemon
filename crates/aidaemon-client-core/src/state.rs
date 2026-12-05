@@ -1283,6 +1283,7 @@ mod tests {
             can_continue: false,
             accepts_mid_run: false,
             keeps_session: None,
+            queued: false,
             result: None,
             asked: None,
             team: None,

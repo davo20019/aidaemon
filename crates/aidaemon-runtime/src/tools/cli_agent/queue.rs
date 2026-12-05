@@ -96,6 +96,7 @@ impl CliAgentTool {
                 _ => WAITING_FOR_SLOT.to_string(),
             }
         };
+        handles.runs.queued(&run_id, true);
         handles.runs.activity(&run_id, initial_activity.clone());
         if let Some(ref tx) = call.status_tx {
             let _ = tx.try_send(StatusUpdate::ToolCancellable {
@@ -430,6 +431,9 @@ impl CliAgentTool {
                     return;
                 }
             };
+            // Started: no longer lined up. Cleared only now, so a run the
+            // shutdown leaves unstarted still reads as waiting.
+            handles.runs.queued(&cli_run_id(&call.task_id), false);
             if !shared
                 .process
                 .start(started.handle.clone(), started.host.clone())

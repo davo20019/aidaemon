@@ -500,6 +500,7 @@ pub fn team_view(
             }
             Some(run) => match run.phase {
                 RunPhase::Running if waiting => LaneState::Waiting,
+                RunPhase::Running if run.queued => LaneState::Queued,
                 RunPhase::Running => LaneState::Working,
                 RunPhase::Succeeded => LaneState::Finished,
                 RunPhase::Failed => LaneState::Failed,
