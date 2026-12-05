@@ -542,6 +542,17 @@ pub(super) async fn refresh_direct_session(
     if found.session_id != call.session_id {
         return;
     }
+    // A team member's session (typed: the run's team record) is the
+    // member's, never the conversation's own with that agent
+    // ([`CliAgentTool::conversation_session_run`]).
+    if handles
+        .runs
+        .get(&run)
+        .and_then(|state| state.team)
+        .is_some_and(|team| team.peer != aidaemon_coding_agents::peer::ROOT_PEER_ID)
+    {
+        return;
+    }
     // Check whether the earlier run has actually finished: its process may
     // have exited and persisted durable completion (`output_summary.is_some()`
     // / `finished == true`) while `deliver_end` is still waiting to stamp
