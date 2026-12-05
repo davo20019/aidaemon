@@ -334,14 +334,30 @@ impl MemoryRetention {
         .execute(&self.pool)
         .await?
         .rows_affected();
+        // An older claim's supersession link may name a claim about to go;
+        // the link is a recomputed pointer (supersession itself is
+        // `valid_to`), so drop it rather than fail the delete on its
+        // foreign key. One transaction so no link is re-made in between.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(
+            "UPDATE memory_claims SET superseded_by_claim_id = NULL
+             WHERE superseded_by_claim_id IN (
+                 SELECT c.id FROM memory_claims c
+                 WHERE c.source_fact_id IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.id = c.source_fact_id)
+             )",
+        )
+        .execute(&mut *tx)
+        .await?;
         deleted += sqlx::query(
             "DELETE FROM memory_claims
              WHERE source_fact_id IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.id = source_fact_id)",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
+        tx.commit().await?;
         deleted += sqlx::query(
             "DELETE FROM memory_spans
              WHERE source_episode_id IS NOT NULL AND NOT EXISTS (
@@ -441,6 +457,60 @@ mod tests {
         .await
         .unwrap()
         .last_insert_rowid()
+    }
+
+    /// A claim whose fact is gone goes even while an older, kept claim's
+    /// supersession link names it: the link is cleared, not a foreign-key
+    /// failure that stops the whole cleanup.
+    #[tokio::test]
+    async fn orphan_claim_named_as_replacement_goes_and_link_clears() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::sqlite::migrate(&pool).await.unwrap();
+        let orphan = sqlx::query(
+            "INSERT INTO memory_claims
+                (subject, predicate, object, claim_text, source_fact_id, provenance, valid_from)
+             VALUES ('owner', 'likes', 'coffee', 'owner likes coffee', 999999, 'test',
+                     '2026-01-02T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        let older = sqlx::query(
+            "INSERT INTO memory_claims
+                (subject, predicate, object, claim_text, provenance, valid_from, valid_to,
+                 superseded_by_claim_id)
+             VALUES ('owner', 'likes', 'tea', 'owner likes tea', 'test',
+                     '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', ?)",
+        )
+        .bind(orphan)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+
+        let retention = MemoryRetention::new(
+            pool.clone(),
+            MemoryRetentionPolicy {
+                superseded_facts_days: 0,
+                episodes_days: 0,
+                behavior_patterns_days: 0,
+                procedures_days: 0,
+                error_solutions_days: 0,
+            },
+        );
+        retention.cleanup_derived_memory().await.unwrap();
+
+        let left: Vec<(i64, Option<i64>)> =
+            sqlx::query_as("SELECT id, superseded_by_claim_id FROM memory_claims")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, vec![(older, None)]);
     }
 
     /// Spans of dropped messages go, in batches over the 500-id limit;
