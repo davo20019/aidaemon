@@ -37,6 +37,9 @@ pub(super) struct TeamBookkeeping {
     /// Questions members asked the owner.
     #[serde(default)]
     pub(super) questions: Vec<aidaemon_coding_agents::peer::OwnerQuestion>,
+    /// The agents that led the team before its lead now.
+    #[serde(default)]
+    pub(super) earlier_leads: Vec<aidaemon_coding_agents::peer::EarlierLead>,
 }
 
 /// One change for the writer.
@@ -183,7 +186,7 @@ impl TeamWriter {
 
 /// Whether a tree is a team yet: its lead delegated or posted. A lead alone
 /// is no team, and is neither kept nor shown.
-fn is_team(snapshot: &PeerTreeSnapshot) -> bool {
+pub(super) fn is_team(snapshot: &PeerTreeSnapshot) -> bool {
     snapshot.peers.len() > 1 || snapshot.next_seq > 1
 }
 
@@ -228,6 +231,7 @@ impl TeamWatch {
                 overlaps: snapshot.overlaps.clone(),
                 writes: snapshot.writes.clone(),
                 questions: snapshot.questions.clone(),
+                earlier_leads: snapshot.earlier_leads.clone(),
             })
             .unwrap_or_default(),
             members: snapshot
@@ -480,5 +484,6 @@ pub(super) fn snapshot_from_record(
         overlaps: bookkeeping.overlaps,
         writes: bookkeeping.writes,
         questions: bookkeeping.questions,
+        earlier_leads: bookkeeping.earlier_leads,
     })
 }

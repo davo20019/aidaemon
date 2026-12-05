@@ -125,6 +125,8 @@ pub(super) struct PeerCoordinator {
     /// Each kept tree's latest lead handler, by tree id: how the owner's
     /// message to a member reaches it as part of its team.
     leads: StdMutex<HashMap<String, TreeLead>>,
+    /// Messages between conversations ([`super::conversation_messages`]).
+    pub(super) messages: super::conversation_messages::ConversationMessages,
 }
 
 /// Whether a conversation's tree led by `lead_agent` is the one its owner
@@ -154,6 +156,10 @@ pub(super) struct TreeContinuity {
     pub(super) fresh: bool,
     /// The run's id, recorded on the continued tree's root.
     pub(super) run_id: String,
+    /// The agent the owner switched the conversation from
+    /// (`SessionModelSetting::took_over_from`): its team becomes this
+    /// lead's once its own lead run has ended ([`PeerCoordinator::move_team`]).
+    pub(super) took_over_from: Option<String>,
 }
 
 impl PeerCoordinator {
@@ -182,6 +188,7 @@ impl PeerCoordinator {
             conversations: std::sync::OnceLock::new(),
             conversation_trees: StdMutex::new(HashMap::new()),
             leads: StdMutex::new(HashMap::new()),
+            messages: Default::default(),
         }))
     }
 
@@ -198,6 +205,14 @@ impl PeerCoordinator {
         available_agents: &[String],
         continuity: Option<TreeContinuity>,
     ) -> RootPeerSession {
+        if let Some(c) = continuity.as_ref().filter(|c| !c.fresh) {
+            self.move_team_to(c);
+        }
+        // The owner's own message (a chat turn of theirs started this run):
+        // the conversation may be woken by other conversations again.
+        if root_ctx.owner_watches && root_ctx.turn.is_some() {
+            self.messages.owner_wrote(&root_ctx.session_id);
+        }
         let continued = continuity.as_ref().filter(|c| !c.fresh).and_then(|c| {
             let kept = self
                 .conversation_trees
@@ -208,7 +223,7 @@ impl PeerCoordinator {
             let same_folder = kept
                 .peer("peer-root")
                 .is_some_and(|root| root.working_dir == root_ctx.working_dir);
-            (same_folder && kept.continue_root(c.run_id.clone())).then_some(kept)
+            (same_folder && kept.continue_root_as(root_agent, c.run_id.clone())).then_some(kept)
         });
         let continued_any = continued.is_some();
         let conversation_lead = continuity.as_ref().map(|c| c.lead.clone());
@@ -239,6 +254,7 @@ impl PeerCoordinator {
                         lead: c.lead.clone(),
                         fresh: false,
                         run_id: c.run_id.clone(),
+                        took_over_from: c.took_over_from.clone(),
                     },
                     owner_post_seq: std::sync::OnceLock::new(),
                 })
@@ -258,8 +274,13 @@ impl PeerCoordinator {
                 // next coordination result: this run starts only once the
                 // lead ends, and the lead should not work that long without
                 // it.
+                // A turn another conversation's message woke is not the
+                // owner's message (its mark is the daemon's own): it waits
+                // for the lead to end instead.
                 if root_ctx.owner_watches
-                    && let Some(message) = root_ctx.lead_task.as_deref()
+                    && let Some(message) = root_ctx.lead_task.as_deref().filter(|task| {
+                        !task.starts_with(super::conversation_messages::WOKEN_BY_CONVERSATION_MARK)
+                    })
                     && let Some(running) = kept.get(&continuity.lead)
                 {
                     match running.post_owner_message(message) {
@@ -323,6 +344,60 @@ impl PeerCoordinator {
             }
         }
         kept.insert(lead, tree);
+    }
+
+    /// The owner switched `continuity`'s conversation to its lead from
+    /// another agent ([`TreeContinuity::took_over_from`]): that agent's team
+    /// (its members, their sessions, its board and open questions) becomes
+    /// this lead's, so the conversation keeps one team whoever leads it.
+    /// Only a team whose lead run has ended and that nothing of still runs
+    /// moves (a lead still working keeps its own; a run queued behind it
+    /// tries again as it starts). The tree is continued under the new lead
+    /// by [`PeerTree::continue_root_as`]; its record follows its lead.
+    /// Whether it moved. Load the earlier agent's team first
+    /// ([`Self::load_conversation_tree`]) when the daemon may have restarted.
+    fn move_team_to(&self, continuity: &TreeContinuity) -> bool {
+        let Some(from) = continuity
+            .took_over_from
+            .as_deref()
+            .filter(|from| *from != continuity.lead.agent)
+        else {
+            return false;
+        };
+        let from_lead = ConversationLead {
+            session_id: continuity.lead.session_id.clone(),
+            agent: from.to_string(),
+        };
+        let mut kept = self
+            .conversation_trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(tree) = kept.get(&from_lead).cloned() else {
+            return false;
+        };
+        if !tree.can_continue() || !super::team::is_team(&tree.roster_snapshot()) {
+            return false;
+        }
+        kept.remove(&from_lead);
+        Self::keep_conversation_tree(&mut kept, continuity.lead.clone(), tree.clone());
+        drop(kept);
+        self.team
+            .watch(&tree, &continuity.lead.session_id, &continuity.lead.agent);
+        info!(tree_id = %tree.id(), session_id = %continuity.lead.session_id, from = %from, to = %continuity.lead.agent, "A conversation's team goes to the agent the owner switched it to");
+        true
+    }
+
+    /// `lead`'s tree while its lead runs.
+    pub(super) fn running_tree(&self, lead: &ConversationLead) -> Option<Arc<PeerTree>> {
+        self.conversation_trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(lead)
+            .filter(|tree| {
+                tree.peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)
+                    .is_some_and(|root| !root.state.is_terminal())
+            })
+            .cloned()
     }
 
     /// The settings key `lead`'s kept tree is saved under.
@@ -558,14 +633,58 @@ impl PeerCoordinator {
 
     /// The latest run of `lead` itself in its conversation's kept team (read
     /// back from its records when the daemon restarted since), if it has one.
+    /// A team another agent took over keeps its earlier leads' runs
+    /// ([`PeerTree::earlier_lead_run`]): an agent that led one of the
+    /// conversation's teams kept in memory before is found there.
     pub(super) async fn lead_run(&self, lead: &ConversationLead) -> Option<String> {
         self.load_conversation_tree(lead).await;
-        self.conversation_trees
+        let kept = self
+            .conversation_trees
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(lead)?
-            .peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)?
-            .run_id
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(root) = kept
+            .get(lead)
+            .and_then(|tree| tree.peer(aidaemon_coding_agents::peer::ROOT_PEER_ID))
+            .filter(|root| root.agent == lead.agent)
+        {
+            return root.run_id;
+        }
+        kept.iter()
+            .filter(|(other, _)| other.session_id == lead.session_id)
+            .find_map(|(_, tree)| tree.earlier_lead_run(&lead.agent))
+    }
+
+    /// The team agent `from` led in conversation `session_id` before the
+    /// owner switched it to `to`: still kept as `from`'s, or already
+    /// `to`'s ([`Self::move_team_to`]). `None` when `from` led no team there.
+    pub(super) async fn switched_team(
+        &self,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Option<Arc<PeerTree>> {
+        for agent in [from, to] {
+            let lead = ConversationLead {
+                session_id: session_id.to_string(),
+                agent: agent.to_string(),
+            };
+            self.load_conversation_tree(&lead).await;
+            let tree = self
+                .conversation_trees
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&lead)
+                .cloned();
+            let Some(tree) = tree else { continue };
+            let led = match tree.peer(aidaemon_coding_agents::peer::ROOT_PEER_ID) {
+                Some(root) if root.agent == from => true,
+                _ => tree.earlier_leads().iter().any(|lead| lead.agent == from),
+            };
+            if led && super::team::is_team(&tree.roster_snapshot()) {
+                return Some(tree);
+            }
+        }
+        None
     }
 
     /// The member of one of `session_id`'s kept teams (read back from its
@@ -789,6 +908,9 @@ impl ActivePeerBinding {
         if !self.is_root || self.tree.acted() {
             return Adoption::Stayed;
         }
+        // The agent the owner switched from has ended by now: its team is
+        // this lead's from here.
+        plan.coord.move_team_to(&plan.continuity);
         let kept = plan
             .coord
             .conversation_trees
@@ -817,7 +939,9 @@ impl ActivePeerBinding {
         let same_folder = kept
             .peer("peer-root")
             .is_some_and(|root| root.working_dir == plan.root_ctx.working_dir);
-        if !same_folder || !kept.continue_root(plan.continuity.run_id.clone()) {
+        if !same_folder
+            || !kept.continue_root_as(&plan.continuity.lead.agent, plan.continuity.run_id.clone())
+        {
             // It stays on its own tree; once the conversation's lead has
             // ended, that tree is the one the next exchange continues.
             let kept_lead_ended = kept
@@ -955,10 +1079,15 @@ impl ActivePeerBinding {
         self.save_conversation_tree().await;
     }
 
-    /// A lead run ended: keep its conversation's tree across a restart.
+    /// A lead run ended: keep its conversation's tree across a restart,
+    /// and wake the conversation with the messages from other
+    /// conversations its lead was not shown.
     pub(super) async fn save_conversation_tree(&self) {
         if let Some((coord, lead)) = &self.conversation {
             coord.save_conversation_tree(lead, &self.tree).await;
+            if self.is_root {
+                coord.wake_with_unshown(lead, self.tree.take_conversation_messages());
+            }
         }
     }
 
@@ -1895,6 +2024,111 @@ impl PeerLauncher for RuntimePeerLauncher {
             "sent {} ({} bytes) to the owner's conversation",
             ready.filename, ready.size_bytes
         ))
+    }
+
+    async fn message_conversation(
+        &self,
+        _caller_peer_id: &str,
+        send: aidaemon_coding_agents::conversations::ConversationSend,
+    ) -> Result<aidaemon_coding_agents::conversations::ConversationSent, String> {
+        use aidaemon_coding_agents::conversations::{ConversationMessage, ConversationsQuery};
+        // The owner's own private conversations only, as for reading them.
+        if !self.root.may_send_files {
+            return Err(
+                "only the owner's own private conversations message each other, and this \
+                 run's conversation is not one"
+                    .to_string(),
+            );
+        }
+        let to = send.conversation_id.trim().to_string();
+        if to == self.root.session_id {
+            return Err("that is this conversation".to_string());
+        }
+        let tool = self.upgrade_tool()?;
+        let coord = tool
+            .peer_coord
+            .get()
+            .cloned()
+            .ok_or("this daemon does not coordinate conversations")?;
+        let port = coord
+            .conversations
+            .get()
+            .cloned()
+            .ok_or("this daemon does not track other conversations")?;
+        // Another conversation of this one's project, as list_conversations
+        // shows it (the host decides which those are).
+        let only = |id: &str| ConversationsQuery {
+            conversation_id: Some(id.to_string()),
+            ..ConversationsQuery::default()
+        };
+        let reachable = port
+            .other_work(&self.root.session_id, &only(&to))
+            .await?
+            .conversations
+            .into_iter()
+            .any(|other| other.conversation_id == to);
+        if !reachable {
+            return Err(format!(
+                "`{to}` is not another conversation of this project you can reach (list_conversations names them)"
+            ));
+        }
+        // Its coding agent takes it; the host's own assistant cannot answer
+        // another conversation yet.
+        let Some(agent) = crate::session_model::get(tool.state.as_ref(), &to)
+            .await
+            .agent
+        else {
+            return Err(
+                "that conversation is answered by the daemon's own assistant, which cannot take \
+                 messages from other conversations yet: tell the owner instead"
+                    .to_string(),
+            );
+        };
+        // This conversation's name, as the other one sees it.
+        let from_label = port
+            .other_work(&to, &only(&self.root.session_id))
+            .await
+            .ok()
+            .and_then(|work| {
+                work.conversations
+                    .into_iter()
+                    .find(|other| other.conversation_id == self.root.session_id)
+            })
+            .map(|me| me.label)
+            .unwrap_or_default();
+        let message = ConversationMessage {
+            id: format!("cmsg-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+            from: self.root.session_id.clone(),
+            from_label,
+            in_reply_to: send.in_reply_to.filter(|id| !id.trim().is_empty()),
+            body: send.message,
+            at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+        };
+        coord
+            .deliver_conversation_message(&tool, &to, &agent, message)
+            .await
+    }
+
+    async fn await_conversation_answer(
+        &self,
+        _caller_peer_id: &str,
+        message_id: &str,
+    ) -> Result<aidaemon_coding_agents::conversations::ConversationMessage, String> {
+        let tool = self.upgrade_tool()?;
+        let coord = tool
+            .peer_coord
+            .get()
+            .cloned()
+            .ok_or("this daemon does not coordinate conversations")?;
+        // The message's own record: which conversation it went to.
+        let asked = coord
+            .messages
+            .asked_by(&self.root.session_id, message_id)
+            .ok_or("no message with that id was sent from this conversation")?;
+        coord
+            .messages
+            .answer_to(&self.root.session_id, &asked, message_id)
+            .await
     }
 
     async fn before_blocking_wait(

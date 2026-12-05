@@ -808,6 +808,16 @@ impl CliAgentTool {
             // An owner's conversation with its agent keeps one tree from
             // exchange to exchange: a follow-up reads the board and resumes
             // the peers of the runs before it.
+            // The owner switched the conversation to this agent: the team
+            // of the agent it was switched from becomes this lead's.
+            let took_over_from = if direct_agent && !fresh_session {
+                crate::session_model::get(self.state.as_ref(), session_id)
+                    .await
+                    .took_over_from
+                    .filter(|from| from != tool_name)
+            } else {
+                None
+            };
             let continuity =
                 (direct_agent || spec.owner_follow_up).then(|| peers::TreeContinuity {
                     lead: peers::ConversationLead {
@@ -816,8 +826,17 @@ impl CliAgentTool {
                     },
                     fresh: fresh_session,
                     run_id: cli_run_id(&task_id),
+                    took_over_from: took_over_from.clone(),
                 });
             if let Some(continuity) = &continuity {
+                if let Some(from) = &took_over_from {
+                    coord
+                        .load_conversation_tree(&peers::ConversationLead {
+                            session_id: session_id.to_string(),
+                            agent: from.clone(),
+                        })
+                        .await;
+                }
                 coord.load_conversation_tree(&continuity.lead).await;
             }
             let root_session = coord.start_root_tree(
