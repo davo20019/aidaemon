@@ -1261,13 +1261,33 @@ fn subview_head(store: Store, reordering: Signal<bool>) -> View {
                         .and_then(|p| p.path)
                         .filter(|f| !f.trim().is_empty())?;
                     Some(untracked(move || {
-                        ui::with_hint(
-                            path.clone(),
-                            text(short_path(&path))
+                        // The folder's own name always shows: what leads to
+                        // it gives way first, cut from its start where the
+                        // platform can (the web build cuts its end).
+                        let shown = home_path(&path);
+                        let (lead, name) = match shown.trim_end_matches('/').rfind('/') {
+                            Some(at) => (shown[..at].to_owned(), shown[at..].to_owned()),
+                            None => (String::new(), shown.clone()),
+                        };
+                        let part = |words: String| {
+                            text(words)
+                                .min_w(px(0.0))
                                 .number_of_lines(1)
                                 .font_family(ui::theme::MONO)
                                 .text_size(px(ui::fit::small()))
-                                .text_color(colors::MUTED),
+                                .text_color(colors::MUTED)
+                        };
+                        ui::with_hint(
+                            path.clone(),
+                            view()
+                                .flex_row()
+                                .min_w(px(0.0))
+                                .child(
+                                    part(lead)
+                                        .flex_shrink(1000.0)
+                                        .text_overflow(nsh_core::EllipsizeMode::Head),
+                                )
+                                .child(part(name).flex_shrink(1.0)),
                         )
                     }))
                 });
@@ -1779,12 +1799,17 @@ pub fn project_choices(
     out
 }
 
-pub fn short_path(path: &str) -> String {
+/// `path` with the home folder as `~`.
+pub fn home_path(path: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
-    let shown = match path.strip_prefix(&home) {
+    match path.strip_prefix(&home) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),
         _ => path.to_owned(),
-    };
+    }
+}
+
+pub fn short_path(path: &str) -> String {
+    let shown = home_path(path);
     let parts: Vec<&str> = shown.split('/').filter(|p| !p.is_empty()).collect();
     if parts.len() > 3 {
         format!("…/{}", parts[parts.len() - 2..].join("/"))
