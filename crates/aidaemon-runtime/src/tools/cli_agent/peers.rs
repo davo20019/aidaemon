@@ -1763,6 +1763,12 @@ impl PeerLauncher for RuntimePeerLauncher {
                 }
             }
             for sibling in &mut work.conversations {
+                // Which coding agent takes its messages now (the owner can
+                // switch it), from the conversation's own setting.
+                sibling.agent =
+                    crate::session_model::get(tool.state.as_ref(), &sibling.conversation_id)
+                        .await
+                        .agent;
                 if sibling.status == aidaemon_coding_agents::conversations::ConversationStatus::Idle
                     && waiting.contains(&sibling.conversation_id)
                 {

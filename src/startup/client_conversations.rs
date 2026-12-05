@@ -290,6 +290,8 @@ async fn other_work(
                 } else {
                     ConversationStatus::Idle
                 },
+                // The runtime fills it from the conversation's setting.
+                agent: None,
                 workspace: work.workspace,
                 changed_total: work.changed.len(),
                 changed: work
@@ -663,6 +665,7 @@ mod tests {
             conversation_id: "app:x".into(),
             label: "x".into(),
             status,
+            agent: None,
             workspace: Workspace::SharedFolder {
                 folder: "/w/p".into(),
             },

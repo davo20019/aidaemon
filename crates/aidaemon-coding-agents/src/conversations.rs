@@ -171,6 +171,10 @@ pub struct SiblingWork {
     pub label: String,
     /// Whether it is working now.
     pub status: ConversationStatus,
+    /// The coding agent that takes its messages now (a registry name such as
+    /// `claude` or `codex`); `None`: the host's own assistant, or not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// Where it works.
     pub workspace: Workspace,
     /// What it changed that is not yet integrated (at most a bounded list).
