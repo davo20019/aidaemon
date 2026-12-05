@@ -227,6 +227,7 @@ mod tests {
                 started_at: chrono::Utc::now(),
                 ended_at: None,
                 activity: None,
+                activity_kind: None,
                 agent: None,
                 agent_mark: None,
                 group: None,

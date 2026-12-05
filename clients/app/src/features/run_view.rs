@@ -2432,6 +2432,7 @@ mod tests {
             phase: RunPhase::Succeeded,
             background: true,
             step: String::new(),
+            step_kind: Default::default(),
             started_at_ms: 1000,
             ended_at_ms: Some(2000),
             took: None,

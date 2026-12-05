@@ -278,6 +278,9 @@ pub struct ConversationSent {
     /// Its id: an answer to it names it.
     pub id: String,
     pub delivered: ConversationDelivery,
+    /// The conversation's name, as `list_conversations` shows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
 }
 
 /// The host side of `list_conversations`: what the other conversations of

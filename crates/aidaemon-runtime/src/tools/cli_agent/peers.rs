@@ -2074,17 +2074,17 @@ impl PeerLauncher for RuntimePeerLauncher {
             conversation_id: Some(id.to_string()),
             ..ConversationsQuery::default()
         };
-        let reachable = port
+        let reached = port
             .other_work(&self.root.session_id, &only(&to))
             .await?
             .conversations
             .into_iter()
-            .any(|other| other.conversation_id == to);
-        if !reachable {
+            .find(|other| other.conversation_id == to);
+        let Some(reached) = reached else {
             return Err(format!(
                 "`{to}` is not another conversation of this project you can reach (list_conversations names them)"
             ));
-        }
+        };
         // Its coding agent takes it; the host's own assistant cannot answer
         // another conversation yet.
         let Some(agent) = crate::session_model::get(tool.state.as_ref(), &to)
@@ -2117,9 +2117,11 @@ impl PeerLauncher for RuntimePeerLauncher {
             body: send.message,
             at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
         };
-        coord
+        let mut sent = coord
             .deliver_conversation_message(&tool, &to, &agent, message)
-            .await
+            .await?;
+        sent.label = reached.label;
+        Ok(sent)
     }
 
     async fn await_conversation_answer(

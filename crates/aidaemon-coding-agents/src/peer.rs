@@ -234,6 +234,14 @@ pub enum PeerWait {
     Member { peer: String },
     /// New posts on the board.
     Board,
+    /// Another conversation's lead to answer a message sent to it
+    /// (`message_peer` with `conversation_id` and `wait`).
+    Conversation {
+        conversation: String,
+        /// Its name, as `list_conversations` shows it.
+        #[serde(default)]
+        label: String,
+    },
 }
 
 /// Two or more members of one exchange wrote the same files, as the daemon
@@ -2935,6 +2943,7 @@ mod mcp_bridge {
             if send.message.trim().is_empty() {
                 return ServerToolResult::error("message must not be empty");
             }
+            let conversation_id = send.conversation_id.clone();
             let sent = match self
                 .launcher
                 .message_conversation(&self.caller_peer_id, send)
@@ -2953,10 +2962,18 @@ mod mcp_bridge {
                 .launcher
                 .before_blocking_wait(&self.caller_peer_id)
                 .await;
+            let waiting = self.tree.mark_waiting(
+                &self.caller_peer_id,
+                PeerWait::Conversation {
+                    conversation: conversation_id,
+                    label: sent.label.clone(),
+                },
+            );
             let answer = self
                 .launcher
                 .await_conversation_answer(&self.caller_peer_id, &sent.id)
                 .await;
+            drop(waiting);
             drop(guard);
             match answer {
                 Ok(answer) => ServerToolResult::json(&json!({
@@ -3488,6 +3505,7 @@ mod tests {
             let mut sent = self.sent.lock().unwrap();
             sent.push(send);
             Ok(crate::conversations::ConversationSent {
+                label: String::new(),
                 id: format!("msg-{}", sent.len()),
                 delivered: crate::conversations::ConversationDelivery::Working,
             })

@@ -98,7 +98,11 @@ impl CliAgentTool {
                 _ => WAITING_FOR_SLOT.to_string(),
             }
         };
-        handles.runs.activity(&run_id, initial_activity.clone());
+        handles.runs.activity(
+            &run_id,
+            aidaemon_core::card::AgentStepKind::Wait,
+            initial_activity.clone(),
+        );
         if let Some(ref tx) = call.status_tx {
             let _ = tx.try_send(StatusUpdate::ToolCancellable {
                 name: call.tool_name.clone(),
@@ -303,9 +307,11 @@ impl CliAgentTool {
                             let name = display(&holder.tool);
                             let activity = waiting_for_folder(&name, holder.elsewhere.as_deref());
                             if shown.as_deref() != Some(activity.as_str()) {
-                                handles
-                                    .runs
-                                    .activity(&cli_run_id(&call.task_id), activity.clone());
+                                handles.runs.activity(
+                                    &cli_run_id(&call.task_id),
+                                    aidaemon_core::card::AgentStepKind::Wait,
+                                    activity.clone(),
+                                );
                                 *lock_folder_wait(&shared.folder_wait) = Some(name);
                                 shown = Some(activity);
                             }
@@ -331,9 +337,11 @@ impl CliAgentTool {
                 std::task::Poll::Ready(permit) => Some(permit),
                 std::task::Poll::Pending => {
                     if waited_for_folder {
-                        handles
-                            .runs
-                            .activity(&cli_run_id(&call.task_id), WAITING_FOR_SLOT.to_string());
+                        handles.runs.activity(
+                            &cli_run_id(&call.task_id),
+                            aidaemon_core::card::AgentStepKind::Wait,
+                            WAITING_FOR_SLOT.to_string(),
+                        );
                     }
                     tokio::select! {
                         biased;

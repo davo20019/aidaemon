@@ -18,7 +18,7 @@ pub use pull::{refreshable, refreshable_at_end};
 pub use qr::qr_code;
 pub use rich::*;
 pub use roles::{
-    Room, WorkState, action, caption, card_title, copy, destructive, empty_line, failed, go,
-    loading, meta, note, row_action, submit, submit_when, web_link,
+    Activity, Room, WorkState, action, caption, card_title, copy, destructive, empty_line, failed,
+    go, loading, meta, note, row_action, submit, submit_when, web_link,
 };
 pub use theme::{Tone, colors, fit, radius, size, text as type_scale, touch};

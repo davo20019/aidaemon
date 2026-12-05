@@ -375,6 +375,15 @@ pub fn outcome(run: &RunSummary) -> String {
 }
 
 /// A path's file name.
+/// Another conversation as a waiting lane names it: "KESTREL-41's
+/// answer", or "another conversation's answer" when it has no name.
+fn conversation_name(label: &str) -> String {
+    match label.trim() {
+        "" => "another conversation's answer".to_string(),
+        label => format!("{label}'s answer"),
+    }
+}
+
 pub fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
@@ -616,6 +625,9 @@ pub fn team_view(
                 .and_then(|on| match on {
                     aidaemon_client_protocol::TeamWait::Board => Some("new posts".to_string()),
                     aidaemon_client_protocol::TeamWait::Member { peer } => Some(name_of(&peer)),
+                    aidaemon_client_protocol::TeamWait::Conversation { label } => {
+                        Some(conversation_name(&label))
+                    }
                     aidaemon_client_protocol::TeamWait::Unknown => None,
                 });
     }

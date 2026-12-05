@@ -130,6 +130,11 @@ fn member(peer: &PeerRecord) -> TeamMember {
             aidaemon_coding_agents::peer::PeerWait::Board => {
                 aidaemon_client_protocol::TeamWait::Board
             }
+            aidaemon_coding_agents::peer::PeerWait::Conversation { label, .. } => {
+                aidaemon_client_protocol::TeamWait::Conversation {
+                    label: label.clone(),
+                }
+            }
         }),
     }
 }

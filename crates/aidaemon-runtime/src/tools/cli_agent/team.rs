@@ -58,6 +58,8 @@ pub(super) struct TeamWatch {
     session_id: String,
     lead_agent: String,
     writes: mpsc::UnboundedSender<TeamWrite>,
+    /// The tool whose runs its members' waits are shown on.
+    tool: Weak<CliAgentTool>,
     /// The roster as last reported: an unchanged one is not reported again.
     reported: std::sync::Mutex<Option<TeamChange>>,
 }
@@ -74,14 +76,69 @@ impl PeerTreeObserver for TeamObserver {
             .send(TeamWrite::Post(self.0.clone(), message.clone(), lead_run));
     }
 
-    fn member_changed(&self, _tree: &PeerTree, _peer: &PeerRecord) {
+    fn member_changed(&self, tree: &PeerTree, peer: &PeerRecord) {
+        // What a member waits on reads on its run's row, from the typed wait.
+        if let Some(run) = peer.run_id.as_deref()
+            && let Some(tool) = self.0.tool.upgrade()
+            && let Some(runs) = tool.runs.get()
+        {
+            let words = peer
+                .waiting_on
+                .as_ref()
+                .map(|on| wait_words(tree, runs, on));
+            runs.waiting(run, words);
+        }
         let _ = self.0.writes.send(TeamWrite::Roster(self.0.clone()));
     }
+}
+
+/// What a run blocked on `on` reads as on its row: who or what it waits
+/// for, named as the owner reads them.
+fn wait_words(
+    tree: &PeerTree,
+    runs: &crate::run_state::RunStates,
+    on: &aidaemon_coding_agents::peer::PeerWait,
+) -> String {
+    use aidaemon_coding_agents::peer::PeerWait;
+    match on {
+        PeerWait::Member { peer } => {
+            let member = tree.peer(peer);
+            let name = member
+                .as_ref()
+                .and_then(|member| member.run_id.as_deref())
+                .and_then(|run| runs.get(run))
+                .and_then(|run| run.agent)
+                .or_else(|| member.map(|member| member.agent))
+                .unwrap_or_else(|| peer.clone());
+            format!("Waiting for {name}")
+        }
+        PeerWait::Board => "Waiting for new posts on the board".to_string(),
+        PeerWait::Conversation { label, .. } => match short_label(label) {
+            Some(label) => format!("Waiting for {label} to answer"),
+            None => "Waiting for another conversation to answer".to_string(),
+        },
+    }
+}
+
+/// A conversation's name short enough for a row: its first few words.
+fn short_label(label: &str) -> Option<String> {
+    const MAX: usize = 32;
+    let label = label.trim();
+    if label.is_empty() {
+        return None;
+    }
+    if label.chars().count() <= MAX {
+        return Some(label.to_string());
+    }
+    let cut: String = label.chars().take(MAX).collect();
+    Some(format!("{}…", cut.trim_end()))
 }
 
 /// The daemon's team writer: owns the ordered queue of every tree's changes.
 pub(super) struct TeamWriter {
     writes: mpsc::UnboundedSender<TeamWrite>,
+    /// The tool whose runs its trees' members' waits are shown on.
+    tool: Weak<CliAgentTool>,
     /// Every tree it watches, by id, while it lives: what a note the owner
     /// sends one member is kept on.
     trees: std::sync::Mutex<std::collections::HashMap<String, Weak<PeerTree>>>,
@@ -91,7 +148,9 @@ impl TeamWriter {
     /// Start the writer task for `tool`'s trees.
     pub(super) fn start(tool: Weak<CliAgentTool>) -> Self {
         let (writes, mut queue) = mpsc::unbounded_channel::<TeamWrite>();
+        let writer_tool = tool.clone();
         tokio::spawn(async move {
+            let tool = writer_tool;
             while let Some(write) = queue.recv().await {
                 let Some(tool) = tool.upgrade() else {
                     break;
@@ -110,6 +169,7 @@ impl TeamWriter {
         });
         Self {
             writes,
+            tool,
             trees: Default::default(),
         }
     }
@@ -129,6 +189,7 @@ impl TeamWriter {
             session_id: session_id.to_string(),
             lead_agent: lead_agent.to_string(),
             writes: self.writes.clone(),
+            tool: self.tool.clone(),
             reported: std::sync::Mutex::new(None),
         });
         tree.set_observer(Arc::new(TeamObserver(watch)));
@@ -151,6 +212,7 @@ impl TeamWriter {
             session_id: session_id.to_string(),
             lead_agent: lead_agent.to_string(),
             writes: self.writes.clone(),
+            tool: self.tool.clone(),
             reported: std::sync::Mutex::new(None),
         });
         let _ = self.writes.send(TeamWrite::Roster(watch));
@@ -173,6 +235,7 @@ impl TeamWriter {
             session_id: session_id.to_string(),
             lead_agent: lead_agent.to_string(),
             writes: self.writes.clone(),
+            tool: self.tool.clone(),
             reported: std::sync::Mutex::new(None),
         });
         for message in tree.snapshot().board {
@@ -452,6 +515,9 @@ fn team_member(peer: &PeerRecord) -> TeamMember {
             }
             aidaemon_coding_agents::peer::PeerWait::Board => {
                 aidaemon_channels::turns::TeamWait::Board
+            }
+            aidaemon_coding_agents::peer::PeerWait::Conversation { label, .. } => {
+                aidaemon_channels::turns::TeamWait::Conversation(label.clone())
             }
         }),
     }

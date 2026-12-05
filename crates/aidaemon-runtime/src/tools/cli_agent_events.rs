@@ -173,7 +173,8 @@ impl AgentEventRecorder {
                     return None;
                 }
                 let words = step.tool.words();
-                self.runs.activity(&self.run_id, words.clone());
+                self.runs
+                    .activity(&self.run_id, step.tool.kind(), words.clone());
                 step_words = Some(words);
                 match &step.tool {
                     aidaemon_coding_agents::StepTool::Edit { path: Some(path) } => {

@@ -507,6 +507,12 @@ pub struct RunState {
     /// words from the agent's typed events ("Editing state.rs"); `None` for
     /// any other run.
     pub activity: Option<String>,
+    /// What kind of step [`Self::activity`] is, from the same typed event.
+    pub activity_kind: Option<aidaemon_core::card::AgentStepKind>,
+    /// What it is blocked waiting on right now, in plain words from the
+    /// typed wait ([`RunStates::waiting`]): shown over its activity while
+    /// it lasts.
+    pub waiting: Option<String>,
     /// The coding agent it is ("Claude Code"), for a run that launched one.
     pub agent: Option<String>,
     /// That agent's mark (its maker's provider id, or its own), when it
@@ -582,6 +588,18 @@ impl Default for RunCard {
 }
 
 impl RunState {
+    /// What its row shows it doing: what it waits on while it waits, else
+    /// its coding agent's last step, with the kind a client marks it by.
+    pub fn shown_activity(&self) -> (Option<String>, Option<aidaemon_core::card::AgentStepKind>) {
+        match &self.waiting {
+            Some(words) => (
+                Some(words.clone()),
+                Some(aidaemon_core::card::AgentStepKind::Wait),
+            ),
+            None => (self.activity.clone(), self.activity_kind),
+        }
+    }
+
     /// When its work began: its first step, else its start.
     pub fn began(&self) -> DateTime<Utc> {
         self.work_began.unwrap_or(self.started_at)
@@ -872,6 +890,8 @@ impl RunStates {
             waited: Duration::ZERO,
             step: None,
             activity: None,
+            activity_kind: None,
+            waiting: None,
             agent: None,
             agent_mark: None,
             edited: Vec::new(),
@@ -973,7 +993,7 @@ impl RunStates {
             if state.phase.is_terminal() {
                 stepped.remove(id);
             } else if step_only {
-                let words = state.activity.clone().unwrap_or_else(|| {
+                let words = state.shown_activity().0.unwrap_or_else(|| {
                     view.step
                         .as_ref()
                         .filter(|step| step.is_shown())
@@ -995,7 +1015,8 @@ impl RunStates {
             session_id: state.chat.clone(),
             id: state.id.clone(),
             view,
-            activity: state.activity.clone(),
+            activity: state.shown_activity().0,
+            activity_kind: state.shown_activity().1,
             agent: state.agent.clone(),
             agent_mark: state.agent_mark.clone(),
             group: state.request.clone(),
@@ -1248,12 +1269,18 @@ impl RunStates {
 
     /// What the coding agent run `id` launched is doing now, in plain words
     /// from its typed events. Ignored once it ended.
-    pub fn activity(&self, id: &str, words: String) -> bool {
+    pub fn activity(
+        &self,
+        id: &str,
+        kind: aidaemon_core::card::AgentStepKind,
+        words: String,
+    ) -> bool {
         let set = {
             let mut runs = self.lock();
             match runs.get_mut(id) {
                 Some(entry) if entry.state.phase == RunPhase::Running => {
                     entry.state.activity = Some(words);
+                    entry.state.activity_kind = Some(kind);
                     true
                 }
                 _ => false,
@@ -1270,10 +1297,33 @@ impl RunStates {
     /// after the last step report is never dropped.
     pub fn clear_activity(&self, id: &str) {
         let cleared = match self.lock().get_mut(id) {
-            Some(entry) => entry.state.activity.take().is_some(),
+            Some(entry) => {
+                entry.state.activity_kind = None;
+                entry.state.activity.take().is_some()
+            }
             None => false,
         };
         if cleared {
+            self.report(id, false);
+        }
+    }
+
+    /// Run `id` is blocked waiting on what `words` say (another agent's
+    /// answer, another conversation's), from the typed wait; `None` once
+    /// it goes on. Shown over its activity while it lasts, and always
+    /// reported, so the row never reads the step that started the wait.
+    pub fn waiting(&self, id: &str, words: Option<String>) {
+        let changed = match self.lock().get_mut(id) {
+            Some(entry)
+                if entry.state.waiting != words
+                    && (words.is_none() || entry.state.phase == RunPhase::Running) =>
+            {
+                entry.state.waiting = words;
+                true
+            }
+            _ => false,
+        };
+        if changed {
             self.report(id, false);
         }
     }
@@ -1736,6 +1786,42 @@ pub struct RunMeasure {
 mod tests {
     use super::*;
 
+    /// A run's row shows its agent's last step and that step's kind; a
+    /// typed wait shows over it while it lasts, as a wait, and the step
+    /// comes back once it ends.
+    #[test]
+    fn a_wait_shows_over_the_step_and_ends_with_it() {
+        use aidaemon_core::card::AgentStepKind;
+        let runs = RunStates::default();
+        runs.begin("cli-agent-w", "app:synthetic-wait", "OWL run", None);
+        runs.activity(
+            "cli-agent-w",
+            AgentStepKind::Coordinate,
+            "Messaging another agent".into(),
+        );
+        let shown = |runs: &RunStates| runs.get("cli-agent-w").unwrap().shown_activity();
+        assert_eq!(
+            shown(&runs),
+            (
+                Some("Messaging another agent".into()),
+                Some(AgentStepKind::Coordinate)
+            )
+        );
+        runs.waiting(
+            "cli-agent-w",
+            Some("Waiting for KESTREL-41 to answer".into()),
+        );
+        assert_eq!(
+            shown(&runs),
+            (
+                Some("Waiting for KESTREL-41 to answer".into()),
+                Some(AgentStepKind::Wait)
+            )
+        );
+        runs.waiting("cli-agent-w", None);
+        assert_eq!(shown(&runs).1, Some(AgentStepKind::Coordinate));
+    }
+
     /// An erased conversation's run records go, another's stay, and a late
     /// update to an erased run brings nothing back.
     #[test]
@@ -2094,6 +2180,8 @@ mod tests {
             waited: Duration::ZERO,
             step: None,
             activity: None,
+            activity_kind: None,
+            waiting: None,
             agent: None,
             agent_mark: None,
             edited: Vec::new(),

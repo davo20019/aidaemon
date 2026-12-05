@@ -713,11 +713,18 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
     let line = computed(move || run.with(|r| r.as_ref().map(run_line).unwrap_or_default()));
     // How it ended by its mark as well as its colour: a check, a warning,
     // or the work mark while it runs.
+    // A working run's mark says what it is doing (its step's typed kind);
+    // any other state shows the state's own mark.
     let mark = computed(move || {
         run.with(|r| {
-            r.as_ref()
-                .map_or(ui::WorkState::Working, |r| ui::WorkState::of_run(r, false))
-                .mark()
+            let state = r
+                .as_ref()
+                .map_or(ui::WorkState::Working, |r| ui::WorkState::of_run(r, false));
+            match (state, r) {
+                (ui::WorkState::Working, Some(r)) => Err(ui::Activity::of(r.step_kind)),
+                (ui::WorkState::Working, None) => Err(ui::Activity::Busy),
+                (state, _) => Ok(state.mark()),
+            }
         })
     });
     let open = id.clone();
@@ -745,8 +752,11 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
                         .items_center()
                         .gap_2()
                         .child(dynamic(move || {
-                            let (glyph, color) = mark.get();
-                            Some(untracked(move || ui::icon(glyph).text_color(color)))
+                            let mark = mark.get();
+                            Some(untracked(move || match mark {
+                                Ok((glyph, color)) => ui::icon(glyph).text_color(color),
+                                Err(activity) => activity.icon(),
+                            }))
                         }))
                         .child(
                             text(move || line.get())

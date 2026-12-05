@@ -85,6 +85,8 @@ pub(super) fn ended_run(
         waited: Duration::from_secs(waited),
         step: None,
         activity: None,
+        activity_kind: None,
+        waiting: None,
         agent: None,
         agent_mark: None,
         edited: Vec::new(),

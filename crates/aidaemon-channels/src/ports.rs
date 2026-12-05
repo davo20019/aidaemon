@@ -149,6 +149,9 @@ pub struct ChatRun {
     /// What a coding agent it launched last said it was doing, in plain
     /// words; `None` for any other run.
     pub activity: Option<String>,
+    /// What kind of step [`Self::activity`] is (a wait while it waits):
+    /// what a client draws the run's mark by.
+    pub activity_kind: Option<aidaemon_core::card::AgentStepKind>,
     /// The coding agent it is ("Claude Code"), when it launched one.
     pub agent: Option<String>,
     /// That agent's mark (its maker's provider id, or its own), when it
