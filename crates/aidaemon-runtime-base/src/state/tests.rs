@@ -5834,3 +5834,34 @@ async fn a_team_is_kept_as_it_changes_and_erased_with_its_conversation() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+/// Run steps a conversation's erase left behind (their invocation gone) are
+/// erased at the next start; a kept run's steps stay.
+#[tokio::test]
+async fn orphaned_run_steps_are_erased_at_start() {
+    let (store, _db) = setup_test_store().await;
+    let kept = sqlx::query(
+        "INSERT INTO cli_agent_invocations (session_id, agent_name, prompt_summary)
+         VALUES ('app:synthetic-kept', 'claude', 'kept run')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+    for invocation in [kept, kept + 1000] {
+        sqlx::query(
+            "INSERT INTO cli_agent_events (invocation_id, seq, kind, data)
+             VALUES (?, 1, 'step_started', '{}')",
+        )
+        .bind(invocation)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+    super::migrations::migrate_state(&store.pool).await.unwrap();
+    let left: Vec<i64> = sqlx::query_scalar("SELECT invocation_id FROM cli_agent_events")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, vec![kept]);
+}
