@@ -2328,6 +2328,40 @@ fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed
     app.wait_for("Write the newsletter")?;
     // An archived conversation is not in the list: the filter by Recent
     // offers the archived, which open as their own page.
+#[test]
+fn a_phone_project_page_starts_one_from_its_conversations_header() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start_at(390.0, 844.0);
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"projects","projects":[{"id":"project-acme","name":"Acme site","path":"/home/synthetic/acme-site"},{"id":"project-notes","name":"Design notes","path":"/home/synthetic/notes"}]}}"#,
+        ),
+        frame(
+            r#"{"type":"ack","request_id":"r1","result":{"type":"sessions","sessions":[{"id":"app:synthetic-p2","channel":"app","title":"Contact form copy","writable":true,"project_id":"project-acme"}]}}"#,
+        ),
+    ]);
+    app.press("label:Conversations")?;
+    app.press("Project Acme site, 1 conversations")?;
+    app.wait_for("Contact form copy")?;
+    // No standing row: the Conversations header's plus starts one here.
+    if app.shows("text:New conversation") {
+        return Err("the project page still has a New conversation row".into());
+    }
+    app.press("label:New conversation in this project")?;
+    app.wait_for("Which project is this for?")?;
+    app.wait_for("/home/synthetic/acme-site")?;
+    // A project with none yet shows the way as a labelled row.
+    app.press("label:Conversations")?;
+    app.press("Back to all conversations")?;
+    app.press("Project Design notes, 0 conversations")?;
+    app.wait_for("New conversation")?;
+    app.press("label:New conversation in this project")?;
+    app.wait_for("/home/synthetic/notes")?;
+    Ok(())
+}
+
     app.wait_for_gone("Old receipts", std::time::Duration::from_secs(2))?;
     app.press("Show conversations from: All")?;
     app.press("Archived")?;

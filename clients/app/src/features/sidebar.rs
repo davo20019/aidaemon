@@ -1426,7 +1426,10 @@ fn all_projects(store: Store, _ids: Memo<Vec<String>>, reordering: Signal<bool>)
 }
 
 /// One project's conversations (its header, pinned above, carries its
-/// folder; New conversation, under the header, starts one here).
+/// folder). A window's top row already starts one here; on a phone the
+/// Conversations header's plus does, as the Projects and Terminals
+/// headers' do, and with none yet a labelled row stands in for the list so
+/// a new project shows the way plainly.
 fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
     let mine = {
         let id = id.clone();
@@ -1439,7 +1442,9 @@ fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
             })
         })
     };
-    let empty = id;
+    // At once, as `new_here`: the keyboard comes up inside the tap.
+    let start = move || store.new_in_project(Some(id.clone()));
+    let plus = start.clone();
     view()
         .pt_1()
         .gap(px(1.0))
@@ -1447,25 +1452,25 @@ fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
             move || store.project_form_open(),
             move || project_form(store),
         ))
-        // On a phone, starting one here is in view, not only behind the
-        // pencil (a window's top row already names the project): it opens
-        // a new Code conversation in this project's folder.
-        .child(when(ui::touch(), move || {
-            let start = empty.clone();
-            // At once, as `new_here`: the keyboard comes up inside the tap.
-            sidebar_row(|| false, move || store.new_in_project(Some(start.clone())))
-                .min_h(px(ui::fit::compact_row()))
-                .accessibility_label("New conversation in this project")
-                .child(icon(Glyph::Compose).text_color(colors::MUTED))
-                .child(
-                    text("New conversation")
-                        .flex_1()
-                        .number_of_lines(1)
-                        .text_size(px(ui::fit::body())),
-                )
-        }))
         .child(when(
-            move || mine.with(Vec::is_empty),
+            move || !mine.with(Vec::is_empty),
+            move || {
+                let plus = plus.clone();
+                sidebar_section_header(
+                    "Conversations",
+                    ui::touch().then(|| {
+                        ui::icon_btn(
+                            Glyph::Plus,
+                            "New conversation in this project",
+                            ui::Size::Sm,
+                            plus,
+                        )
+                    }),
+                )
+            },
+        ))
+        .child(when(
+            move || !ui::touch() && mine.with(Vec::is_empty),
             move || {
                 ui::empty_line("No conversations yet")
                     .px(px(ui::fit::sidebar_row_inset()))
@@ -1473,8 +1478,20 @@ fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
             },
         ))
         .child(when(
-            move || !mine.with(Vec::is_empty),
-            || sidebar_section_header("Conversations", None),
+            move || ui::touch() && mine.with(Vec::is_empty),
+            move || {
+                let start = start.clone();
+                sidebar_row(|| false, start)
+                    .min_h(px(ui::fit::compact_row()))
+                    .accessibility_label("New conversation in this project")
+                    .child(icon(Glyph::Compose).text_color(colors::MUTED))
+                    .child(
+                        text("New conversation")
+                            .flex_1()
+                            .number_of_lines(1)
+                            .text_size(px(ui::fit::body())),
+                    )
+            },
         ))
         .child(listed(store, mine))
 }
