@@ -1,7 +1,8 @@
 //! AIDaemon's permission level and each coding agent's: the owner's choices,
 //! kept in `config.toml` as `[authority] owner_default` and
 //! `[cli_agents.permissions]`. The model the owner chose for a coding agent
-//! (`[cli_agents.models]`) is kept and refreshed the same way.
+//! (`[cli_agents.models]`) and the thinking level (`[cli_agents.efforts]`)
+//! are kept and refreshed the same way.
 //!
 //! The file is their only store. A [`Permissions`] handle is their live
 //! value: read from the file at start and refreshed from it whenever the
@@ -70,6 +71,9 @@ struct State {
     agents: HashMap<String, AgentChoice>,
     /// The model chosen per agent, by name (absent: its own default).
     models: HashMap<String, String>,
+    /// The thinking level chosen per agent, by name (absent: its model's
+    /// own default).
+    efforts: HashMap<String, String>,
     /// How each agent signs in, by name (absent: its own sign-in).
     sign_ins: HashMap<String, SignInMethod>,
 }
@@ -85,6 +89,7 @@ impl std::fmt::Debug for Permissions {
             .field("level", &state.level)
             .field("agents", &state.agents)
             .field("models", &state.models)
+            .field("efforts", &state.efforts)
             .field("sign_ins", &state.sign_ins)
             .finish()
     }
@@ -148,17 +153,8 @@ impl Permissions {
                 }
             }
         }
-        let models = config
-            .get("cli_agents")
-            .and_then(|table| table.get("models"))
-            .and_then(toml::Value::as_table)
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, value)| {
-                let model = value.as_str()?.trim();
-                (!model.is_empty()).then(|| (name.clone(), model.to_string()))
-            })
-            .collect();
+        let models = agent_strings(config, "models");
+        let efforts = agent_strings(config, "efforts");
         let sign_ins = config
             .get("cli_agents")
             .and_then(|table| table.get("sign_in"))
@@ -181,6 +177,7 @@ impl Permissions {
             level,
             agents,
             models,
+            efforts,
             sign_ins,
         };
     }
@@ -244,6 +241,13 @@ impl Permissions {
     /// agent's own default).
     pub fn model_of(&self, name: &str) -> Option<String> {
         self.read().models.get(name).cloned()
+    }
+
+    /// The thinking level the owner chose for the agent named `name`
+    /// (`None`: its model's own default). Whether the model it runs takes
+    /// that level is the caller's to check.
+    pub fn effort_of(&self, name: &str) -> Option<String> {
+        self.read().efforts.get(name).cloned()
     }
 
     /// AIDaemon's level.
@@ -434,6 +438,44 @@ pub async fn save_agent_model(
     .await
 }
 
+/// Save the thinking level chosen for the agent named `name` (`None`: back
+/// to its model's own default) and take it.
+pub async fn save_agent_effort(
+    config: &ConfigFile,
+    permissions: &Permissions,
+    name: &str,
+    effort: Option<&str>,
+) -> anyhow::Result<()> {
+    edit_config(config, permissions, |doc| {
+        let table = table_at(doc, &["cli_agents", "efforts"])?;
+        match effort {
+            Some(effort) => {
+                table.insert(name, toml_edit::value(effort));
+            }
+            None => {
+                table.remove(name);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The non-empty string per agent name in `[cli_agents.<table>]`.
+fn agent_strings(config: &toml::Table, table: &str) -> HashMap<String, String> {
+    config
+        .get("cli_agents")
+        .and_then(|agents| agents.get(table))
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| {
+            let text = value.as_str()?.trim();
+            (!text.is_empty()).then(|| (name.clone(), text.to_string()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,6 +631,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(permissions.model_of("agy"), None);
+
+        // A thinking level chosen for an agent, then its default again.
+        save_agent_effort(&file, &permissions, "codex", Some("xhigh"))
+            .await
+            .unwrap();
+        assert_eq!(permissions.effort_of("codex").as_deref(), Some("xhigh"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[cli_agents.efforts]"), "{text}");
+        let again = Permissions::from_config(&file.load_table().await.unwrap());
+        assert_eq!(again.effort_of("codex").as_deref(), Some("xhigh"));
+        save_agent_effort(&file, &permissions, "codex", None)
+            .await
+            .unwrap();
+        assert_eq!(permissions.effort_of("codex"), None);
     }
 
     #[test]

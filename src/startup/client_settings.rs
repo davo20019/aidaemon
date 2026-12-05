@@ -870,6 +870,11 @@ impl SettingsHost {
                 agent_model_choice(agent, model.as_deref())?;
                 SettingsGate::Free
             }
+            // Nor does how hard it thinks.
+            SettingsChange::SetAgentEffort { agent, effort } => {
+                agent_effort_choice(&self.permissions, agent, effort.as_deref())?;
+                SettingsGate::Free
+            }
             // How an agent signs in widens nothing it may do; storing a key
             // asks, as any stored secret does.
             SettingsChange::SetAgentSignIn {
@@ -1456,11 +1461,54 @@ impl SettingsHost {
                 )
                 .await
                 .map_err(|error| format!("The model could not be saved: {error}"))?;
+                // A thinking level the new model does not take is dropped:
+                // the agent thinks at that model's default.
+                if let Some(effort) = self.permissions.effort_of(&agent)
+                    && let Some(listed) = aidaemon_runtime::tools::agent_mode::models_of(&agent)
+                    && !aidaemon_runtime::tools::agent_mode::effort_listed(
+                        &listed,
+                        model.as_deref(),
+                        &effort,
+                    )
+                {
+                    aidaemon_runtime::permissions::save_agent_effort(
+                        &crate::config::config_file(&self.config_path),
+                        &self.permissions,
+                        &agent,
+                        None,
+                    )
+                    .await
+                    .map_err(|error| format!("The thinking level could not be reset: {error}"))?;
+                }
                 Ok(SettingsDone {
                     message: match model {
                         Some(model) => format!("{} now works with {model}.", coding_agent.name()),
                         None => format!(
                             "{} now works with its own default model.",
+                            coding_agent.name()
+                        ),
+                    },
+                    applies: Some(Applies::Now),
+                })
+            }
+            SettingsChange::SetAgentEffort { agent, effort } => {
+                let (coding_agent, effort) =
+                    agent_effort_choice(&self.permissions, &agent, effort.as_deref())?;
+                aidaemon_runtime::permissions::save_agent_effort(
+                    &crate::config::config_file(&self.config_path),
+                    &self.permissions,
+                    &agent,
+                    effort.as_deref(),
+                )
+                .await
+                .map_err(|error| format!("The thinking level could not be saved: {error}"))?;
+                Ok(SettingsDone {
+                    message: match effort {
+                        Some(effort) => {
+                            format!("{} now thinks at {effort}.", coding_agent.name())
+                        }
+                        None => format!(
+                            "{} now thinks at its model's own default.",
                             coding_agent.name()
                         ),
                     },
@@ -1723,6 +1771,51 @@ fn agent_model_choice(
     Ok((coding_agent, model))
 }
 
+/// The agent named `agent` and the thinking level chosen for it (trimmed;
+/// `None`: its model's own default), when the model it runs (the owner's
+/// choice, else its own default) listed that level when the agent was last
+/// asked. `Err`: why not, in plain words.
+fn agent_effort_choice(
+    permissions: &aidaemon_runtime::permissions::Permissions,
+    agent: &str,
+    effort: Option<&str>,
+) -> Result<
+    (
+        std::sync::Arc<dyn aidaemon_runtime::tools::agent_mode::CodingAgent>,
+        Option<String>,
+    ),
+    String,
+> {
+    use aidaemon_runtime::tools::agent_mode;
+    let coding_agent = agent_mode::agent_named(agent)
+        .ok_or_else(|| format!("There is no coding agent named `{agent}`"))?;
+    let effort = effort
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+        .map(str::to_string);
+    let Some(level) = effort.as_deref() else {
+        return Ok((coding_agent, None));
+    };
+    let model = permissions.model_of(agent);
+    let listed = agent_mode::models_of(agent);
+    let entry = listed
+        .as_ref()
+        .and_then(|listed| agent_mode::model_entry(listed, model.as_deref()));
+    match entry {
+        Some(entry) if entry.efforts.iter().any(|offered| offered.id == level) => {
+            Ok((coding_agent, effort))
+        }
+        Some(entry) if !entry.efforts.is_empty() => Err(format!(
+            "{} doesn't take thinking level `{level}`. Pick one of the levels it offers.",
+            entry.name
+        )),
+        _ => Err(format!(
+            "{}'s model doesn't list thinking levels to choose from: it thinks at its own default.",
+            coding_agent.name()
+        )),
+    }
+}
+
 /// The agent named `agent` and the sign-in method `sign_in` names, when
 /// it offers that method (its own sign-in it always does).
 fn agent_sign_in_choice(
@@ -1833,10 +1926,20 @@ async fn coding_agents(permissions: &Permissions) -> Vec<aidaemon_client_protoco
                         .map(|model| aidaemon_client_protocol::AgentModelOption {
                             id: model.id,
                             name: model.name,
+                            efforts: model
+                                .efforts
+                                .into_iter()
+                                .map(|effort| aidaemon_client_protocol::AgentEffortOption {
+                                    id: effort.id,
+                                    name: effort.name,
+                                })
+                                .collect(),
+                            default_effort: model.default_effort,
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
+            effort: permissions.effort_of(&info.name),
             sign_ins: agent.sign_ins().iter().copied().map(wire_sign_in).collect(),
             sign_in: wire_sign_in(permissions.sign_in_method_for(&info.name, &**agent)),
             sign_in_key_saved: !agent.sign_ins().is_empty()
