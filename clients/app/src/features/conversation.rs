@@ -334,21 +334,34 @@ pub(super) fn run_key(run: &RunSummary) -> String {
 /// order, the groups no reply follows yet (their request is still being
 /// answered, or its reply has not come).
 fn place_runs(rows: &mut Vec<Row>, runs: &[RunSummary]) -> Vec<String> {
-    let mut groups: Vec<(String, u64)> = Vec::new();
+    // Each group: its key, when its first run started, and when its last
+    // ended (`None` while one works).
+    let mut groups: Vec<(String, u64, Option<u64>)> = Vec::new();
     for run in runs {
         let key = run_key(run);
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, at)) => *at = (*at).min(run.started_at_ms),
-            None => groups.push((key, run.started_at_ms)),
+        let ended = if run.phase.is_running() {
+            None
+        } else {
+            Some(run.ended_at_ms.unwrap_or(run.started_at_ms))
+        };
+        match groups.iter_mut().find(|(k, _, _)| *k == key) {
+            Some((_, at, end)) => {
+                *at = (*at).min(run.started_at_ms);
+                *end = match (*end, ended) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    _ => None,
+                };
+            }
+            None => groups.push((key, run.started_at_ms, ended)),
         }
     }
-    groups.sort_by_key(|(_, at)| *at);
+    groups.sort_by_key(|(_, at, _)| *at);
     let mut tail = Vec::new();
     // From the last group back, so each insert leaves earlier places as
     // they were.
     // A request its agents answered has no reply of its own: its runs sit
     // before the owner's next message instead.
-    for (key, at) in groups.into_iter().rev() {
+    for (key, at, end) in groups.into_iter().rev() {
         let place = rows.iter().position(|row| match row {
             Row::Assistant(_, reply_at, ..) => *reply_at >= at,
             Row::User(_, asked_at, _) => *asked_at > at,
@@ -364,7 +377,30 @@ fn place_runs(rows: &mut Vec<Row>, runs: &[RunSummary]) -> Vec<String> {
                 }
                 rows.insert(index, Row::Runs { key, headed: true })
             }
-            Some(index) => rows.insert(index + 1, Row::Runs { key, headed: true }),
+            Some(index) => {
+                // Messages between conversations its runs sent or got while
+                // they worked come before their row (it ends with their
+                // answer); its launch line moves with it, so it still gives
+                // way to the row.
+                let mut at_row = index + 1;
+                let mut moved = false;
+                while rows.get(at_row).is_some_and(|row| match row {
+                    Row::FromConversation(_, said, _) | Row::ToConversation(_, said, _) => {
+                        *said >= at && end.is_none_or(|end| *said <= end)
+                    }
+                    _ => false,
+                }) {
+                    at_row += 1;
+                    moved = true;
+                }
+                if moved && matches!(rows[index], Row::Assistant(_, _, _, true, ..)) {
+                    let launch = rows.remove(index);
+                    at_row -= 1;
+                    rows.insert(at_row, launch);
+                    at_row += 1;
+                }
+                rows.insert(at_row, Row::Runs { key, headed: true })
+            }
             None => tail.insert(0, key),
         }
     }
@@ -4576,6 +4612,51 @@ mod tests {
             }
         );
         assert_eq!(rows[2], Row::User("second".into(), 300, Vec::new()));
+    }
+
+    /// Messages between conversations a run sent or got while it worked
+    /// sit before its row, which ends with its answer, and its launch line
+    /// still gives way to the row; one after the run ended stays after it.
+    #[test]
+    fn messages_between_conversations_sit_before_the_run_that_sent_them() {
+        let launch = Row::Assistant(
+            "Started in the background: x".into(),
+            110,
+            Vec::new(),
+            true,
+            false,
+            None,
+        );
+        let other = || aidaemon_client_protocol::ConversationFrom {
+            conversation: "app:synthetic-other".into(),
+            label: "Other".into(),
+            message: "cmsg-1".into(),
+            in_reply_to: None,
+        };
+        let mut ran = run("a", Some("task-1"), 105);
+        ran.ended_at_ms = Some(400);
+        let mut rows = vec![
+            Row::User("ask".into(), 100, Vec::new()),
+            launch,
+            Row::ToConversation("question".into(), 200, other()),
+            Row::FromConversation("answer".into(), 300, other()),
+            Row::FromConversation("later".into(), 500, other()),
+        ];
+        let tail = place_runs(&mut rows, &[ran]);
+        assert!(tail.is_empty());
+        let rows = without_launch_lines(rows);
+        let shown: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                Row::User(text, ..)
+                | Row::ToConversation(text, ..)
+                | Row::FromConversation(text, ..)
+                | Row::Assistant(text, ..) => text.clone(),
+                Row::Runs { key, .. } => format!("runs:{key}"),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(shown, ["ask", "question", "answer", "runs:task-1", "later"]);
     }
 
     #[test]
