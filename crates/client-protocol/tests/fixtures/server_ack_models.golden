@@ -7,6 +7,14 @@
           "id": "codex",
           "mark": "openai",
           "name": "Codex"
+        },
+        {
+          "id": "claude",
+          "mark": "anthropic",
+          "name": "Claude Code",
+          "out_of_usage": {
+            "resets_at_ms": 1800000000000
+          }
         }
       ],
       "providers": [

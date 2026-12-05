@@ -17,6 +17,8 @@ stability promise.
 - `aidaemon-client-protocol` 1.75: `SessionSummary::run_agents`, the coding agents whose sessions worked in a conversation, from the daemon's kept run records.
 - `aidaemon-client-protocol` 1.76: `RunOutcome::Interrupted`, a run cut off before it did anything outside (a daemon restart) that tries again by itself; not a failure and not news. Older clients read it as `Unknown`.
 - `aidaemon-client-protocol` 1.77: a coding agent's thinking level. `AgentModelOption::efforts` and `default_effort` (the levels each of its models takes, as the agent lists them), `CodingAgent::effort` (the owner's choice; `None`: the model's default) and `SettingsChange::SetAgentEffort`.
+- `aidaemon-client-protocol` 1.78: switching a conversation's coding agent. `send_message`'s `model` naming another agent than an existing conversation is set to hands the conversation over (the agent goes on in its own earlier session there, told what it missed, or starts one with the conversation and the earlier agent's last run), and `AgentOption::out_of_usage` marks an agent whose plan ran out, which a conversation cannot be switched to until it resets.
+- `aidaemon-client-core`: `ComposerTarget::SwitchAgent`, the composer handing a conversation to another coding agent; the conversation shows as that agent's at once and goes back to its earlier one when the daemon refuses.
 - `aidaemon-client-core`: `Client::workers`, who works in a Code conversation (the agent it is set to, else AIDaemon, then each other agent once).
 
 ### Changed

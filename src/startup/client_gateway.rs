@@ -753,10 +753,21 @@ impl ClientHost for DaemonClientHost {
     ) -> Result<aidaemon_client_protocol::SessionModel, String> {
         if let Some(aidaemon_client_protocol::ModelChoice::Agent { agent }) = &model {
             let agents = super::client_settings::direct_agents(&self.settings.permissions).await;
-            if !agents.iter().any(|option| option.id == *agent) {
+            let Some(option) = agents.iter().find(|option| option.id == *agent) else {
                 return Err(format!(
                     "{agent} is not a coding agent ready on this computer; check Settings, Coding agents"
                 ));
+            };
+            // A conversation is not handed to an agent that cannot take it
+            // now. One already set to it stays as it is: its sends say so
+            // themselves.
+            let current = aidaemon_runtime::session_model::get(self.state.as_ref(), session_id)
+                .await
+                .agent;
+            if let Some(refusal) =
+                super::client_settings::switch_refusal(option, current.as_deref())
+            {
+                return Err(refusal);
             }
             let project =
                 super::client_projects::session_folder(self.state.as_ref(), session_id).await;
