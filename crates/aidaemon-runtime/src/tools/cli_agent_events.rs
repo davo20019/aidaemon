@@ -78,6 +78,9 @@ pub(super) struct AgentEventRecorder {
     /// How many pieces of work it said it left running, as its latest
     /// [`AgentEvent::Background`] list gave them.
     background_open: usize,
+    /// The agent's id for the step its row shows ([`RunStates::activity`]):
+    /// that step's end puts it between steps.
+    shown_step: Option<String>,
 }
 
 impl AgentEventRecorder {
@@ -101,6 +104,7 @@ impl AgentEventRecorder {
             reported: None,
             on_write: None,
             background_open: 0,
+            shown_step: None,
         }
     }
 
@@ -125,6 +129,8 @@ impl AgentEventRecorder {
     /// Read one output line (as the run reads it, after its host), returning
     /// any human-readable step progress labels produced by typed events.
     pub(super) async fn read(&mut self, line: &str) -> Vec<String> {
+        // Any line, typed or not, says it is not quiet.
+        self.runs.heard(&self.run_id);
         let mut progress = Vec::new();
         for event in self.agent.read_events(line) {
             self.structured = true;
@@ -187,6 +193,7 @@ impl AgentEventRecorder {
                 let words = step.tool.words();
                 self.runs
                     .activity(&self.run_id, step.tool.kind(), words.clone());
+                self.shown_step = step.id.clone();
                 step_words = Some(words);
                 match &step.tool {
                     aidaemon_coding_agents::StepTool::Edit { path: Some(path) } => {
@@ -213,6 +220,10 @@ impl AgentEventRecorder {
                 }
             }
             AgentEvent::StepEnded { id, failed } => {
+                // The step its row shows ended: it is between steps.
+                if self.shown_step.as_deref() == Some(id.as_str()) {
+                    self.runs.step_ended(&self.run_id);
+                }
                 if let Some(run) = self
                     .ran
                     .iter_mut()
@@ -256,7 +267,21 @@ impl AgentEventRecorder {
             }
             AgentEvent::Background(open) => {
                 self.background_open = open.len();
+                self.runs.background(
+                    &self.run_id,
+                    open.iter()
+                        .map(|work| {
+                            aidaemon_channels::turns::RunBackground::new(
+                                work.what.clone(),
+                                work.since_ms
+                                    .and_then(|ms| i64::try_from(ms).ok())
+                                    .and_then(chrono::DateTime::from_timestamp_millis),
+                            )
+                        })
+                        .collect(),
+                );
             }
+            AgentEvent::Said { text } => self.runs.said(&self.run_id, text.clone()),
             AgentEvent::Session { id, resumable, .. } if self.invocation != 0 => {
                 if let Err(error) = self.store.set_cli_agent_session(self.invocation, id).await {
                     tracing::warn!(%error, "Could not keep a coding agent's session id");

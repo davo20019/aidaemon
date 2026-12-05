@@ -488,6 +488,7 @@ impl TurnObserver for GatewayObserver {
                 seen_checks: &change.seen_checks,
                 tokens: change.tokens,
                 wrote: &change.wrote,
+                pulse: &change.pulse,
             },
         );
         // Kept on every change, not only at its end: a run a restart cuts
@@ -645,6 +646,7 @@ pub(crate) struct RunRecord<'a> {
     pub seen_checks: &'a [aidaemon_channels::turns::SeenCheck],
     pub tokens: Option<u64>,
     pub wrote: &'a [String],
+    pub pulse: &'a aidaemon_channels::turns::RunPulse,
 }
 
 pub(crate) fn run_summary(
@@ -673,6 +675,7 @@ pub(crate) fn run_summary(
         seen_checks,
         tokens,
         wrote,
+        pulse,
     } = record;
     use aidaemon_core::card::RunPhase as Phase;
     let phase = match view.phase {
@@ -692,6 +695,16 @@ pub(crate) fn run_summary(
         background: view.background,
         step: step_words(view, activity),
         step_kind: step_kind(view, activity, activity_kind),
+        step_since_ms: pulse
+            .shown_since(activity_kind)
+            .filter(|_| !view.phase.is_terminal())
+            .map(ms),
+        between_steps: !view.phase.is_terminal() && pulse.between_steps(activity_kind),
+        said: pulse.said.clone().filter(|_| !view.phase.is_terminal()),
+        output_at_ms: pulse
+            .output_at
+            .filter(|_| !view.phase.is_terminal())
+            .map(ms),
         started_at_ms: ms(started_at),
         ended_at_ms: ended_at.map(ms),
         took: view.took.clone(),

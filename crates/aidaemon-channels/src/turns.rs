@@ -445,6 +445,80 @@ pub struct RunChange {
     /// The files it wrote: its own edits, and the changed files its
     /// repository tracks.
     pub wrote: Vec<String>,
+    /// How its coding agent's work stands beyond its latest step.
+    pub pulse: RunPulse,
+}
+
+/// How a running coding agent's work stands beyond its latest step, from
+/// its typed events and its output, the same for every agent: whether
+/// that step is still open and since when, what the agent last told the
+/// owner, the work it left running, and when it last printed anything.
+/// What an agent cannot report stays empty; a client still tells a quiet
+/// agent apart by [`Self::output_at`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunPulse {
+    /// When its latest step began.
+    pub step_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Its latest step is still running (no end seen yet).
+    pub step_open: bool,
+    /// What it last told the owner as it works (its progress line), as it
+    /// wrote it.
+    pub said: Option<String>,
+    /// The work it left running while it waits for it, as it last listed
+    /// it.
+    pub background: Vec<RunBackground>,
+    /// When it last printed anything (any output line, typed or not).
+    pub output_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl RunPulse {
+    /// It waits for the work it left running: its latest step ended and
+    /// some of that work is open.
+    pub fn waiting_on_background(&self) -> bool {
+        !self.step_open && !self.background.is_empty()
+    }
+
+    /// Since when the run's shown step (of kind `kind`) holds: its oldest
+    /// open background work's start while it waits for that work, else its
+    /// latest step's start; `None` for any other wait (the daemon's own,
+    /// which keeps its own clock).
+    pub fn shown_since(
+        &self,
+        kind: Option<aidaemon_core::card::AgentStepKind>,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        if self.waiting_on_background() {
+            return self.background.iter().filter_map(|work| work.since).min();
+        }
+        match kind {
+            None | Some(aidaemon_core::card::AgentStepKind::Wait) => None,
+            Some(_) => self.step_since,
+        }
+    }
+
+    /// Its latest step (of kind `kind`) ended and nothing else is open: it
+    /// is thinking, or quiet.
+    pub fn between_steps(&self, kind: Option<aidaemon_core::card::AgentStepKind>) -> bool {
+        !self.step_open
+            && self.background.is_empty()
+            && !matches!(kind, None | Some(aidaemon_core::card::AgentStepKind::Wait))
+    }
+}
+
+/// One piece of work a coding agent left running while it waits for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunBackground {
+    /// What it is, as the agent described it.
+    pub what: Option<String>,
+    /// When it started, when the agent says.
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl RunBackground {
+    pub fn new(what: Option<String>, since: Option<chrono::DateTime<chrono::Utc>>) -> Self {
+        Self { what, since }
+    }
 }
 
 /// A build or test a run ran (a command that runs the project's own code),
@@ -1947,6 +2021,7 @@ mod tests {
                         seen_checks: Vec::new(),
                         tokens: None,
                         wrote: Vec::new(),
+                        pulse: Default::default(),
                     })
                 })
                 .collect();

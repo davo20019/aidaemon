@@ -190,6 +190,8 @@ pub struct ChatRun {
     pub tokens: Option<u64>,
     /// The files it wrote.
     pub wrote: Vec<String>,
+    /// How its coding agent's work stands beyond its latest step.
+    pub pulse: crate::turns::RunPulse,
 }
 
 /// A chat's helper runs and its plan card, from the runtime's records.

@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 83;
+pub const PROTOCOL_MINOR: u16 = 84;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -3744,6 +3744,27 @@ pub struct RunSummary {
     /// nothing, or from an older daemon.
     #[serde(default, skip_serializing_if = "RunStepKind::is_unknown")]
     pub step_kind: RunStepKind,
+    /// Since when [`Self::step`] holds (protocol 1.84): the start of its
+    /// coding agent's latest step, or of the oldest work it left running
+    /// while it waits for that work. Absent when the daemon cannot say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_since_ms: Option<u64>,
+    /// Its coding agent's latest step ended and nothing else it runs is
+    /// open (protocol 1.84): it is thinking, or quiet. A client tells
+    /// which by [`Self::output_at_ms`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub between_steps: bool,
+    /// What its coding agent last told the owner as it works (protocol
+    /// 1.84): its progress line, as the agent wrote it (the agent's own
+    /// words, shown, never acted on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// When its program last printed anything (protocol 1.84), typed or
+    /// not: the same for every agent, so a client tells a working agent
+    /// from a quiet one even for an agent that reports nothing typed.
+    /// Updated at least every 20 s while output flows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_at_ms: Option<u64>,
     pub started_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,

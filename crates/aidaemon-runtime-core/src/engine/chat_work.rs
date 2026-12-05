@@ -123,6 +123,7 @@ pub trait ChatWorkControl: TurnHost {
                 seen_checks: run.seen_checks.clone(),
                 tokens: run.tokens,
                 wrote: run.wrote.clone(),
+                pulse: run.pulse.clone(),
             })
             .collect();
         let plan = match (self.plan_store().await, request.as_deref()) {

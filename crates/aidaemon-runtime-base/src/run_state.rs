@@ -513,6 +513,10 @@ pub struct RunState {
     /// typed wait ([`RunStates::waiting`]): shown over its activity while
     /// it lasts.
     pub waiting: Option<String>,
+    /// How its coding agent's work stands beyond its latest step
+    /// ([`RunStates::step_ended`], [`RunStates::said`],
+    /// [`RunStates::background`], [`RunStates::heard`]).
+    pub pulse: aidaemon_channels::turns::RunPulse,
     /// The coding agent it is ("Claude Code"), for a run that launched one.
     pub agent: Option<String>,
     /// That agent's mark (its maker's provider id, or its own), when it
@@ -595,11 +599,13 @@ impl RunState {
     /// What its row shows it doing: what it waits on while it waits, else
     /// its coding agent's last step, with the kind a client marks it by.
     pub fn shown_activity(&self) -> (Option<String>, Option<aidaemon_core::card::AgentStepKind>) {
+        let wait = Some(aidaemon_core::card::AgentStepKind::Wait);
         match &self.waiting {
-            Some(words) => (
-                Some(words.clone()),
-                Some(aidaemon_core::card::AgentStepKind::Wait),
-            ),
+            Some(words) => (Some(words.clone()), wait),
+            // Between steps with work left running, it waits for that work.
+            None if self.pulse.waiting_on_background() => {
+                (Some(background_words(&self.pulse.background)), wait)
+            }
             None => (self.activity.clone(), self.activity_kind),
         }
     }
@@ -733,6 +739,8 @@ pub struct RunStates {
     /// The step last reported per running run and when, so a run that
     /// prints a line at a time is reported at most every [`STEP_EVERY`].
     stepped: Mutex<HashMap<String, (std::time::Instant, String)>>,
+    /// When each running run's output was last reported ([`Self::heard`]).
+    heard: Mutex<HashMap<String, std::time::Instant>>,
     /// Runs the owner asked to stop: when one ends short of done, it ended
     /// because the owner stopped it ([`Self::owner_stopping`]).
     owner_stopping: Mutex<std::collections::HashSet<String>>,
@@ -744,6 +752,29 @@ pub struct RunStates {
 
 /// The least time between two step reports of one run.
 const STEP_EVERY: Duration = Duration::from_secs(2);
+
+/// The least time between two reports that a run printed something
+/// ([`RunStates::heard`]): often enough for a client to tell a working
+/// agent from a quiet one.
+const HEARD_EVERY: Duration = Duration::from_secs(20);
+
+/// What a row says while a coding agent waits for the work it left
+/// running: the first piece as the agent described it, and how many more.
+fn background_words(work: &[aidaemon_channels::turns::RunBackground]) -> String {
+    let first = work.iter().find_map(|work| {
+        work.what
+            .as_deref()
+            .map(str::trim)
+            .filter(|what| !what.is_empty())
+    });
+    let more = work.len().saturating_sub(1);
+    match (first, more) {
+        (Some(what), 0) => format!("Waiting · {what}"),
+        (Some(what), more) => format!("Waiting · {what} +{more} more"),
+        (None, 0) => "Waiting on its background work".to_string(),
+        (None, more) => format!("Waiting on {} pieces of background work", more + 1),
+    }
+}
 
 /// The runs one turn started, in the order they started, and the ends of
 /// those whose results are ready.
@@ -896,6 +927,7 @@ impl RunStates {
             activity: None,
             activity_kind: None,
             waiting: None,
+            pulse: Default::default(),
             agent: None,
             agent_mark: None,
             edited: Vec::new(),
@@ -997,6 +1029,10 @@ impl RunStates {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.phase.is_terminal() {
                 stepped.remove(id);
+                self.heard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(id);
             } else if step_only {
                 let words = state.shown_activity().0.unwrap_or_else(|| {
                     view.step
@@ -1040,6 +1076,7 @@ impl RunStates {
             seen_checks: state.seen_checks.clone(),
             tokens: state.tokens,
             wrote: state.wrote.clone(),
+            pulse: state.pulse.clone(),
         });
     }
 
@@ -1287,6 +1324,8 @@ impl RunStates {
                 Some(entry) if entry.state.phase == RunPhase::Running => {
                     entry.state.activity = Some(words);
                     entry.state.activity_kind = Some(kind);
+                    entry.state.pulse.step_since = Some(Utc::now());
+                    entry.state.pulse.step_open = true;
                     true
                 }
                 _ => false,
@@ -1310,6 +1349,90 @@ impl RunStates {
             None => false,
         };
         if cleared {
+            self.report(id, false);
+        }
+    }
+
+    /// The coding agent run `id` launched ended its latest step: it is
+    /// between steps until its next one. Always reported, so a row never
+    /// keeps showing a step that ended.
+    pub fn step_ended(&self, id: &str) {
+        let ended = match self.lock().get_mut(id) {
+            Some(entry)
+                if entry.state.phase == RunPhase::Running && entry.state.pulse.step_open =>
+            {
+                entry.state.pulse.step_open = false;
+                true
+            }
+            _ => false,
+        };
+        if ended {
+            self.report(id, false);
+        }
+    }
+
+    /// What the coding agent run `id` launched last told the owner as it
+    /// works (its progress line). Ignored once it ended.
+    pub fn said(&self, id: &str, text: String) {
+        let set = match self.lock().get_mut(id) {
+            Some(entry)
+                if entry.state.phase == RunPhase::Running
+                    && entry.state.pulse.said.as_deref() != Some(text.as_str()) =>
+            {
+                entry.state.pulse.said = Some(text);
+                true
+            }
+            _ => false,
+        };
+        if set {
+            self.report(id, false);
+        }
+    }
+
+    /// The work the coding agent run `id` launched left running, as it
+    /// listed it (empty: none). Ignored once it ended.
+    pub fn background(&self, id: &str, work: Vec<aidaemon_channels::turns::RunBackground>) {
+        let set = match self.lock().get_mut(id) {
+            Some(entry)
+                if entry.state.phase == RunPhase::Running
+                    && entry.state.pulse.background != work =>
+            {
+                entry.state.pulse.background = work;
+                true
+            }
+            _ => false,
+        };
+        if set {
+            self.report(id, false);
+        }
+    }
+
+    /// Run `id`'s program printed something: a client tells a working
+    /// agent from a quiet one by when. Reported at most every
+    /// [`HEARD_EVERY`] (any other report carries it too).
+    pub fn heard(&self, id: &str) {
+        let now = Utc::now();
+        match self.lock().get_mut(id) {
+            Some(entry) if entry.state.phase == RunPhase::Running => {
+                entry.state.pulse.output_at = Some(now);
+            }
+            _ => return,
+        }
+        let due = {
+            let mut heard = self
+                .heard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let at = std::time::Instant::now();
+            match heard.get(id) {
+                Some(last) if at.duration_since(*last) < HEARD_EVERY => false,
+                _ => {
+                    heard.insert(id.to_string(), at);
+                    true
+                }
+            }
+        };
+        if due {
             self.report(id, false);
         }
     }
@@ -2206,6 +2329,7 @@ mod tests {
             activity: None,
             activity_kind: None,
             waiting: None,
+            pulse: Default::default(),
             agent: None,
             agent_mark: None,
             edited: Vec::new(),

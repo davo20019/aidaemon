@@ -266,6 +266,7 @@ mod tests {
             seen_checks: Vec::new(),
             tokens: None,
             wrote: Vec::new(),
+            pulse: Default::default(),
         }
     }
 

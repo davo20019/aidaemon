@@ -7830,6 +7830,10 @@
           "description": "It goes on after the turn that started it ended.",
           "type": "boolean"
         },
+        "between_steps": {
+          "description": "Its coding agent's latest step ended and nothing else it runs is\nopen (protocol 1.84): it is thinking, or quiet. A client tells\nwhich by [`Self::output_at_ms`].",
+          "type": "boolean"
+        },
         "can_continue": {
           "description": "Its agent kept its session and it ended: a follow-up can go on from\nit (protocol 1.48; [`RunDetail::can_continue`] once its record says\nthe session id too).",
           "type": "boolean"
@@ -7889,6 +7893,15 @@
           ],
           "description": "It stopped because its coding agent's plan ran out of usage\n(protocol 1.58), as the agent itself said: not an error, and it can\ngo on once the usage resets."
         },
+        "output_at_ms": {
+          "description": "When its program last printed anything (protocol 1.84), typed or\nnot: the same for every agent, so a client tells a working agent\nfrom a quiet one even for an agent that reports nothing typed.\nUpdated at least every 20 s while output flows.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "phase": {
           "$ref": "#/$defs/RunPhase"
         },
@@ -7914,6 +7927,13 @@
           ],
           "description": "What its coding agent ended with (protocol 1.48): its reply, its\ntyped report and where the report disagrees with what it was seen\ndoing. Set once it ended."
         },
+        "said": {
+          "description": "What its coding agent last told the owner as it works (protocol\n1.84): its progress line, as the agent wrote it (the agent's own\nwords, shown, never acted on).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "seen_checks": {
           "description": "The builds and tests it ran, as the daemon saw them (protocol\n1.73): proof of what was checked, apart from what the agent says.",
           "items": {
@@ -7937,6 +7957,15 @@
         "step_kind": {
           "$ref": "#/$defs/RunStepKind",
           "description": "What kind of step [`Self::step`] is (protocol 1.80), from its typed\nevent, never its words: what a client draws the run's mark by while\nit runs. `Wait` while it is blocked on another agent, another\nconversation or a free slot. `Unknown` once it ended, when it says\nnothing, or from an older daemon."
+        },
+        "step_since_ms": {
+          "description": "Since when [`Self::step`] holds (protocol 1.84): the start of its\ncoding agent's latest step, or of the oldest work it left running\nwhile it waits for that work. Absent when the daemon cannot say.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "stopped_by_owner": {
           "description": "It ended because the owner stopped it.",

@@ -3473,6 +3473,7 @@ impl ClientGateway {
                     seen_checks: &run.seen_checks,
                     tokens: run.tokens,
                     wrote: &run.wrote,
+                    pulse: &run.pulse,
                 },
             ));
         }
@@ -3567,6 +3568,7 @@ impl ClientGateway {
                         seen_checks: &run.seen_checks,
                         tokens: run.tokens,
                         wrote: &run.wrote,
+                        pulse: &run.pulse,
                     },
                 ));
             }
