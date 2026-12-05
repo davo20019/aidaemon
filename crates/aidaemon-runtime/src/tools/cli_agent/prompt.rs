@@ -701,7 +701,7 @@ const HANDOVER_MEMBERS: usize = 12;
 /// How much of each inherited member's title a handover shows.
 const HANDOVER_MEMBER_TITLE_CHARS: usize = 120;
 
-/// The team `from` led, which the conversation's new lead takes over
+/// The group `from` led, which goes on under the conversation's new lead
 /// ([`super::peers::PeerCoordinator::switched_team`]): how to reach it, and
 /// its members (their titles are the earlier lead's words: data).
 pub(super) fn team_handover(from: &str, tree: &aidaemon_coding_agents::peer::PeerTree) -> String {
@@ -747,10 +747,10 @@ pub(super) fn team_handover(from: &str, tree: &aidaemon_coding_agents::peer::Pee
         String::new()
     };
     format!(
-        "{from}'s team comes with the conversation and is yours to lead: its members keep \
-         their sessions (reach them with `message_peer`, `resume=true` to go on with one, \
-         `check_peer`), and its board is yours (`read_board` with `since_seq` 0 shows what was \
-         posted before you).{open} Its members:\n{}",
+        "The rest of the group {from} led stays too, now led by you: its members keep their \
+         sessions (reach them with `message_peer`, `resume=true` to go on with one, \
+         `check_peer`), and its board stays (`read_board` with `since_seq` 0 shows what was \
+         posted before you).{open} Those members:\n{}",
         aidaemon_tools::sanitize::wrap_untrusted_output("cli_agent", list.trim_end())
     )
 }

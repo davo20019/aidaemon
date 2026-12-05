@@ -749,7 +749,10 @@ mod agent_runs_in_the_transcript {
         let prompt = tool
             .prepend_direct_conversation_context("app:synthetic-chat", "echo", "carry on")
             .await;
-        assert!(prompt.starts_with("[Taking over from codex]"), "{prompt}");
+        assert!(
+            prompt.starts_with("[New lead; before you: codex]"),
+            "{prompt}"
+        );
         assert!(
             prompt.contains("(run cli-agent-synthetic-before) failed before it finished."),
             "{prompt}"
@@ -764,7 +767,7 @@ mod agent_runs_in_the_transcript {
         );
         assert!(prompt.contains("/synthetic/src/parser.rs"), "{prompt}");
         // Then the conversation, then the owner's message, last.
-        let handover = prompt.find("[Taking over").unwrap();
+        let handover = prompt.find("[New lead; before you:").unwrap();
         let conversation = prompt.find("## Prior conversation").unwrap();
         assert!(handover < conversation, "{prompt}");
         assert!(prompt.ends_with("## Current request\ncarry on"), "{prompt}");
@@ -788,7 +791,7 @@ mod agent_runs_in_the_transcript {
         let again = tool
             .prepend_direct_conversation_context("app:synthetic-chat", "echo", "carry on")
             .await;
-        assert!(!again.contains("[Taking over"), "{again}");
+        assert!(!again.contains("[New lead; before you:"), "{again}");
     }
 
     /// A conversation that was not switched from one agent to another takes
@@ -813,7 +816,7 @@ mod agent_runs_in_the_transcript {
             let prompt = tool
                 .prepend_direct_conversation_context("app:synthetic-chat", agent, "carry on")
                 .await;
-            assert!(!prompt.contains("[Taking over"), "{prompt}");
+            assert!(!prompt.contains("[New lead; before you:"), "{prompt}");
             assert!(prompt.contains("## Prior conversation"), "{prompt}");
         }
     }
@@ -851,7 +854,10 @@ mod agent_runs_in_the_transcript {
         let prompt = tool
             .catch_up_direct_session("app:synthetic-chat", "echo", &continues, "carry on")
             .await;
-        assert!(prompt.starts_with("[Taking over from codex]"), "{prompt}");
+        assert!(
+            prompt.starts_with("[New lead; before you: codex]"),
+            "{prompt}"
+        );
         assert!(
             prompt.contains("## What happened in this conversation since your last turn in it"),
             "{prompt}"

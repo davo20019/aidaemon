@@ -3011,10 +3011,11 @@ fn composer_addresses_specific_agent_sessions_and_card_reply_sets_target() -> Re
     Ok(())
 }
 
-/// A conversation set to one coding agent is handed to another from the
-/// composer's picker, without leaving it: the other ready agents are offered
-/// as "Switch to" (one out of usage says so), the conversation's own as a
-/// new session, and the composer then says who takes over.
+/// Another coding agent is made a conversation's lead from the composer's
+/// picker, without leaving it: the other ready agents are offered as "Make
+/// … the lead" (the one leading now stays; one out of usage says so), the
+/// conversation's own as a new session, and the composer then says who
+/// leads.
 #[test]
 fn a_code_conversation_switches_to_another_coding_agent() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -3041,12 +3042,12 @@ fn a_code_conversation_switches_to_another_coding_agent() -> Result<(), String> 
     settle(&mut app)?;
     app.wait_for("text:To: Antigravity CLI · idle")?;
     app.press("Send to: Antigravity CLI · idle")?;
-    app.wait_for("text:Switch to Claude Code")?;
-    app.wait_for("text:Takes over this conversation")?;
-    app.wait_for("text:Switch to Codex")?;
+    app.wait_for("text:Make Claude Code the lead")?;
+    app.wait_for("text:Antigravity CLI stays in the conversation")?;
+    app.wait_for("text:Make Codex the lead")?;
     app.wait_for("text:Out of usage")?;
     // One out of usage cannot be picked: its row is disabled.
-    match app.press("Switch to Codex") {
+    match app.press("Make Codex the lead") {
         Err(why) if why.contains("is disabled") => {}
         other => return Err(format!("an agent out of usage could be picked: {other:?}")),
     }
@@ -3056,7 +3057,7 @@ fn a_code_conversation_switches_to_another_coding_agent() -> Result<(), String> 
     if app.shows("text:New Claude Code") {
         return Err("another agent is still offered only as a new session".into());
     }
-    app.press("Switch to Claude Code")?;
+    app.press("Make Claude Code the lead")?;
     app.wait_for("text:To: Claude Code")?;
     app.type_text("label:Message", "Go on from there")?;
     let before_send = sent("send_message");

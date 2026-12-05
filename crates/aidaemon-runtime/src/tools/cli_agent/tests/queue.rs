@@ -941,7 +941,11 @@ async fn a_run_that_waited_behind_the_agent_it_takes_over_from_is_told_how_it_en
             prompt.contains("- It ended with this report:\nREPORT-PLOVER all fixed"),
             "{prompt}"
         );
-        assert_eq!(prompt.matches("[Taking over from").count(), 1, "{prompt}");
+        assert_eq!(
+            prompt.matches("[New lead; before you:").count(),
+            1,
+            "{prompt}"
+        );
     }
     assert!(prep.final_prompt.ends_with("carry on\n\nsynthetic rules"));
     assert!(prep.prompt.ends_with("## Current request\ncarry on"));

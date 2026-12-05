@@ -14,7 +14,7 @@ stability promise.
 
 ### Added
 
-- `aidaemon-coding-agents`: messages between conversations. `conversations::{ConversationMessage, ConversationSend, ConversationSent, ConversationDelivery}`; `PeerLauncher::message_conversation` and `await_conversation_answer` (default: refused); `message_peer` takes `conversation_id` and `in_reply_to` (`to_peer` is no longer required) and with `wait` waits for the answer; `PeerTree::post_conversation_message` / `take_conversation_messages`, shown to the lead once as `conversation_messages` (`CONVERSATION_MESSAGES_NOTE`). A tree can change lead agent: `PeerTree::continue_root_as`, `can_continue`, `earlier_lead_run`, `earlier_leads`, `EarlierLead`, `PeerTreeSnapshot::earlier_leads`.
+- `aidaemon-coding-agents`: messages between conversations. `conversations::{ConversationMessage, ConversationSend, ConversationSent, ConversationDelivery}`; `PeerLauncher::message_conversation` and `await_conversation_answer` (default: refused); `message_peer` takes `conversation_id` and `in_reply_to` (`to_peer` is no longer required) and with `wait` waits for the answer; `PeerTree::post_conversation_message` / `take_conversation_messages`, shown to the lead once as `conversation_messages` (`CONVERSATION_MESSAGES_NOTE`). A tree can change lead agent, the lead before staying in it as a member: `PeerTree::continue_root_as`, `join_earlier_lead`, `can_continue`, `earlier_lead_run`, `earlier_leads`, `EarlierLead`, `EARLIER_LEAD_TITLE`, `PeerTreeSnapshot::earlier_leads`.
 
 ## [0.29.0] - 2026-12-05
 

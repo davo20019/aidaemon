@@ -3784,17 +3784,17 @@ impl Client {
                     self.model_of(Some(session_id)).0,
                     ModelChoice::Agent { agent: now } if now == *agent
                 );
-                // Agents still working here hold the folder: the one taking
-                // over starts once they end.
+                // Agents still working here hold the folder: the new lead
+                // starts once they end.
                 let working: Vec<&crate::participants::Participant> =
                     participants.iter().filter(|p| p.working()).collect();
                 let hint = match working.as_slice() {
                     _ if sent => None,
-                    [] => Some(format!("{name} takes over this conversation")),
-                    [one] => Some(format!("{name} takes over when {} finishes", one.name)),
-                    _ => Some(format!(
-                        "{name} takes over when the agents working here finish"
+                    [] => Some(format!(
+                        "{name} leads this conversation from your next message"
                     )),
+                    [one] => Some(format!("{name} leads once {} finishes", one.name)),
+                    _ => Some(format!("{name} leads once the agents working here finish")),
                 };
                 return ComposerTargetView {
                     target: target.clone(),
@@ -8264,7 +8264,7 @@ mod tests {
         assert_eq!(view.chip, "To: Claude Code");
         assert_eq!(
             view.hint.as_deref(),
-            Some("Claude Code takes over this conversation")
+            Some("Claude Code leads this conversation from your next message")
         );
         assert!(view.shows_recipient && !view.working);
 
@@ -8324,7 +8324,7 @@ mod tests {
         );
     }
 
-    /// While the conversation's agent still works, the one taking over
+    /// While the conversation's agent still works, the new lead
     /// starts after it: the composer says so.
     #[test]
     fn switching_agent_mid_run_says_it_takes_over_after() {
@@ -8340,7 +8340,7 @@ mod tests {
                 .composer_target_view(Some("app:code1"), true)
                 .hint
                 .as_deref(),
-            Some("Claude Code takes over when Antigravity CLI finishes")
+            Some("Claude Code leads once Antigravity CLI finishes")
         );
     }
 
