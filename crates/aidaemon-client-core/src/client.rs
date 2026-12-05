@@ -3778,22 +3778,28 @@ impl Client {
             }
             ComposerTarget::SwitchAgent { agent } => {
                 let name = self.agent_display_name(agent);
-                // An agent still working here holds the folder: the one
-                // taking over starts once it ends.
-                let hint = match participants
-                    .iter()
-                    .filter(|p| p.working())
-                    .max_by_key(|p| p.last_activity_ms)
-                {
-                    Some(working) => {
-                        format!("{name} takes over when {} finishes", working.name)
-                    }
-                    None => format!("{name} takes over this conversation"),
+                // Sent already: the conversation is that agent's, and the
+                // composer waits for its run to show.
+                let sent = matches!(
+                    self.model_of(Some(session_id)).0,
+                    ModelChoice::Agent { agent: now } if now == *agent
+                );
+                // Agents still working here hold the folder: the one taking
+                // over starts once they end.
+                let working: Vec<&crate::participants::Participant> =
+                    participants.iter().filter(|p| p.working()).collect();
+                let hint = match working.as_slice() {
+                    _ if sent => None,
+                    [] => Some(format!("{name} takes over this conversation")),
+                    [one] => Some(format!("{name} takes over when {} finishes", one.name)),
+                    _ => Some(format!(
+                        "{name} takes over when the agents working here finish"
+                    )),
                 };
                 return ComposerTargetView {
                     target: target.clone(),
                     chip: format!("To: {name}"),
-                    hint: Some(hint),
+                    hint,
                     working: false,
                     accepts_mid_run: false,
                     shows_recipient: true,
@@ -8283,6 +8289,10 @@ mod tests {
                 agent: "claude".into()
             }
         );
+        // Sent: nothing more is promised while its run is on its way.
+        let view = client.composer_target_view(Some("app:code1"), true);
+        assert_eq!(view.chip, "To: Claude Code");
+        assert_eq!(view.hint, None);
         // The earlier agent's run published again is not the new agent's.
         client.update(
             frame(
