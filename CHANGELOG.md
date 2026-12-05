@@ -7,11 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-05
+
 ### Added
 
 - **Choose how hard a coding agent thinks.** Settings → Models: under each coding agent's Model, a **Thinking** picker lists the levels its model offers (Claude Code's effort, Codex's reasoning effort, Antigravity's thinking level), with "Its default" first. The choice follows the model: a model that lists no levels shows no picker, and switching to a model that does not take the saved level drops it, so the agent runs at its own default. Kept in `config.toml` as `[cli_agents.efforts]`. Client protocol 1.77.
 
 - **Switch the coding agent in a conversation.** In a conversation set to a coding agent, the composer's "To:" picker offers **Switch to** each other ready agent (Claude Code, Codex, Antigravity CLI, OpenCode and the rest). The conversation, its project and where it works (its own worktree or the project's folder) stay; your next message goes to the agent you picked, which is told whose work it takes over: how the earlier agent's last run ended, its plan and the files it changed, then the conversation so far. Switching back to an agent goes on in its own earlier session, told what happened meanwhile. While the earlier agent still works, the new one starts when it ends. An agent whose plan is out of usage says so in the picker and can't be picked there until it resets; starting a new conversation with one is refused the same way, with nothing sent.
+
+- **Coding agents see what your other conversations in a project are doing.** A coding agent can ask (`list_conversations`) which of your conversations in the same project are working, waiting on you or idle, which agent each is set to, what each changed that is not merged yet (its own worktree's branch, or its share of the shared folder's changes) and where that meets its own work, so it checks before it merges, pushes, deploys or restarts a shared service. Only your own private app conversations are listed. `db_probe --coordination` counts how often agents check before such actions.
+- **Tidy your memory from the app.** Settings → Memory marks memories that look like duplicates ("Similar to …") with **Merge** and **Keep both**, and a memory the assistant inferred has **Confirm**. A background hygiene job finds those overlaps, folds duplicates, flags numbers that disagree, and archives facts that are never used. Client protocol 1.74.
+- **Phone pairing from a link asks first:** opening a pairing link in a phone's browser offers **Open the app** (the AIDaemon app on Android or iOS, back to the browser if it is missing) or **Continue in browser**, and nothing is paired until you choose.
+- **Search finds a conversation by its project's name and by who works there,** and a Code conversation's row names the coding agents that worked in it by their marks (OpenCode has its own). Client protocol 1.75.
+- **Approvals say what they cover:** a card offers its exact call, or a typed scope (acting on one site at one level, one tool of one MCP server, one app) for once or the rest of the chat, and shows bounded details. A local dev site the work started keeps that provenance. Browser form fills know each field's type, and GET forms submit within their scope.
+
+### Changed
+
+- **App text is set in Atkinson Hyperlegible Next** on the web, desktop and Android (letters that are easily confused are drawn apart), about a point larger; iOS keeps San Francisco.
+- **The app is faster and quieter when idle:** desktop builds are fully link-time optimized, timers sleep while nothing happens, a streamed word or a tool's output redraws only its own part of the conversation, the web build's code is optimized further, and the web live view's frames no longer pass through base64.
+- **A project's sidebar** leads with Back and its name, its folder's path under the name and a folder button (its files, or Add a folder) beside Archived and ⋮ (with Copy folder path); on a phone a + on its Conversations header starts a new one.
+- **The details pane is reachable at every window width:** a medium window opens it as a drawer from the header's button or Mod+I.
+- **A coding agent's run result stays in its chat's history** across restarts, and a message you send straight to a coding agent in its thread gets no extra chat reply from the assistant (the run's row and thread show the exchange). Messages to a coding agent's thread work with no model connected.
+- **Memory learns only from what you said yourself,** quoted and asserted, not from what the assistant or a tool wrote.
+- **A coding agent cut off by restarts you asked for** (a deploy, a service restart) resumes from its session up to three boots in a row; after a crash it still resumes once.
+- **OpenCode** lists the models its config offers, says when its stream stalls, can read a file shared with it from outside its folder, and a refusal by AIDaemon's own check is said as AIDaemon's.
 
 ### Fixed
 
@@ -19,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A scheduled run a restart cut off is run again** when it had changed nothing yet. Saves to memory now count as changes for that check.
 - **Stopping the daemon lets automations stop cleanly:** a running automation is marked as stopped on request, not failed, and nobody is notified. At the next start it resumes once, told what it already changed, when every change it made has finished; otherwise it waits for you as before.
 - **A quiet background job a working run still uses (a test server) is no longer stopped** while the run works; one a cancelled run left behind is.
+- **A phone paired over remote access can sign in afterwards;** it used to be refused at every later connection ("can't reach the daemon").
+- **Erasing a conversation** (Delete, `/wipe`) also erases its coding-agent runs' records and steps; ones an earlier erase left behind are removed at start.
+- **Stopping a run stops the coding agent it was waiting on,** instead of leaving its process running untracked.
+- **A watching automation's review cut off by a restart** closes as interrupted, not failed, runs again within minutes and says so plainly ("was interrupted before it decided anything"), instead of "didn't finish (decision missing)" a whole interval later.
+- **Work continued in the background keeps who asked for it:** an owner's private request is never continued as an internal channel, nor a guest's as the owner's; owner-only automation controls work from every channel.
+- **Every tool call that may change something is recorded before it runs.**
 
 ## [0.28.0] - 2026-12-03
 

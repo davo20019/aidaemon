@@ -12,8 +12,12 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-05
+
 ### Added
 
+- `aidaemon-client-protocol` 1.74: memory triage. `ClientCommand::MergeMemory`, `DismissMemoryOverlap` and `ConfirmMemory`, answered by `MemoryMerged`, `MemoryOverlapDismissed` and `MemoryConfirmed`.
+- `aidaemon-policies`: typed grant offers (`GrantOffer`, `GrantScope`, `GrantLifetime`) and `ScopedGrants`.
 - `aidaemon-client-protocol` 1.75: `SessionSummary::run_agents`, the coding agents whose sessions worked in a conversation, from the daemon's kept run records.
 - `aidaemon-client-protocol` 1.76: `RunOutcome::Interrupted`, a run cut off before it did anything outside (a daemon restart) that tries again by itself; not a failure and not news. Older clients read it as `Unknown`.
 - `aidaemon-client-protocol` 1.77: a coding agent's thinking level. `AgentModelOption::efforts` and `default_effort` (the levels each of its models takes, as the agent lists them), `CodingAgent::effort` (the owner's choice; `None`: the model's default) and `SettingsChange::SetAgentEffort`.
@@ -23,6 +27,7 @@ stability promise.
 
 ### Changed
 
+- **Breaking (`aidaemon-channels`, public-contract tier):** `ChatRun` and `RunChange` gain `agent_mark` (the coding agent's mark, from typed fields), so struct literals of them need it (hence 0.29.0).
 - `aidaemon-client-core`: `Client::is_coding` is typed, a conversation in a project with a folder; a chat that wrote files stays a chat, and `Effect::NowCoding` is gone.
 
 ## [0.28.0] - 2026-12-03
