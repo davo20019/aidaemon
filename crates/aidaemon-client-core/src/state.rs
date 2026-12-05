@@ -736,6 +736,16 @@ impl State {
                     }
                     return;
                 };
+                // A history read can land between the daemon storing this
+                // turn's reply and this event: the reply is shown already
+                // (with its tool line), so it is not added again (live
+                // 2026-12-05: a launch line stood under the agent's answer).
+                let began = view.live.as_ref().map_or(0, |live| live.started_ms);
+                if reply_shown(&view.lines, &text, began) {
+                    view.live = None;
+                    view.background = state == TurnState::HandedOff && !ended_already;
+                    return;
+                }
                 if let Some(live) = view.live.take()
                     && !live.tools.is_empty()
                 {
@@ -1022,6 +1032,23 @@ fn said_at(line: &Line) -> u64 {
         Line::User { at_ms, .. } | Line::Assistant { at_ms, .. } => *at_ms,
         _ => 0,
     }
+}
+
+/// Whether the reply `text` of a turn that began at `began` is shown
+/// already: a reply with its words, stored since then, after the owner's
+/// last message. History has no event ids to match on (see [`said`]); the
+/// time keeps an earlier turn's same words from counting.
+fn reply_shown(lines: &[Line], text: &str, began: u64) -> bool {
+    !text.is_empty()
+        && began > 0
+        && lines
+            .iter()
+            .rev()
+            .take_while(|line| !matches!(line, Line::User { .. }))
+            .any(|line| {
+                matches!(line, Line::Assistant { text: shown, at_ms, .. }
+                    if shown == text && *at_ms >= began)
+            })
 }
 
 /// The transcript after a history read (`history`, the latest page, oldest
@@ -1578,6 +1605,75 @@ mod tests {
         // leaves, the run still reads as it last stood.
         state.runs.clear();
         assert_eq!(state.runs_for("app:s1")[0].phase, RunPhase::Failed);
+    }
+
+    /// A history read that lands after the daemon stored a turn's reply but
+    /// before the turn's end arrives shows the reply once, not twice (live
+    /// 2026-12-05: the launch line stood again under the agent's answer).
+    #[test]
+    fn a_reply_history_already_brought_is_not_added_again() {
+        let mut state = State::default();
+        let at = |at_ms: u64, event: Event| ServerFrame::Event {
+            seq: None,
+            at_ms,
+            session_id: Some("app:s1".into()),
+            event,
+        };
+        state.apply(at(
+            1_000,
+            Event::TurnStarted {
+                turn_id: "t1".into(),
+                session_id: "app:s1".into(),
+                origin: "app".into(),
+            },
+        ));
+        let launch = "Started in the background: synthetic agent.";
+        let message = |id: &str, role: &str, text: &str, at_ms: u64| {
+            serde_json::from_value::<aidaemon_client_protocol::HistoryMessage>(serde_json::json!({
+                "id": id, "role": role, "text": text, "at_ms": at_ms,
+                "tools": if role == "assistant" { vec!["cli_agent"] } else { vec![] },
+                "handed_off": role == "assistant",
+            }))
+            .unwrap()
+        };
+        state.apply(ServerFrame::Ack {
+            request_id: "h".into(),
+            result: CommandResult::History {
+                session_id: "app:s1".into(),
+                messages: vec![
+                    message("m1", "user", "HERON-90 do the thing", 900),
+                    message("m2", "assistant", launch, 9_000),
+                ],
+                more: false,
+                runs: Vec::new(),
+                agent_names: Default::default(),
+            },
+        });
+        state.apply(at(
+            9_050,
+            Event::TurnCompleted {
+                turn_id: "t1".into(),
+                text: launch.into(),
+                attachments: Vec::new(),
+                state: TurnState::HandedOff,
+                error: None,
+                served_by: None,
+            },
+        ));
+        let view = &state.sessions["app:s1"];
+        let replies = view
+            .lines
+            .iter()
+            .filter(|line| matches!(line, Line::Assistant { text, .. } if text == launch))
+            .count();
+        let tool_lines = view
+            .lines
+            .iter()
+            .filter(|line| matches!(line, Line::Activity { .. }))
+            .count();
+        assert_eq!((replies, tool_lines), (1, 1), "{:?}", view.lines);
+        assert!(view.live.is_none());
+        assert!(view.background);
     }
 
     /// A handed-off turn whose runs all ended before it reported (a coding
