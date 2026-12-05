@@ -7,15 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- **Leads of a project's conversations message each other.** A conversation's lead can write to the lead of another conversation of the same project (one `list_conversations` names): to ask it to wait, to take its changes into a release, or to agree who does a shared step. A lead that is working gets the message with its next coordination step; when none is working there, the daemon starts that conversation's lead with it; the sender can wait for the answer, and an answer that comes after it stopped waiting starts the sender's lead again. The message is shown as the other agent's words, never as yours, and changes nothing about what the woken agent may do; a lead started six times in a row by other conversations without a message from you is not started that way again until you write to its conversation. Only your own private conversations take part, and only ones a coding agent answers.
-- **A conversation's group stays when its lead changes.** The agents the lead delegated to (with their sessions), the group's board and its open questions stay with the conversation when you make another agent its lead, and the new lead is told who they are.
-
 ## [0.29.0] - 2026-12-05
 
 ### Added
 
+- **Leads of a project's conversations message each other.** A conversation's lead can write to the lead of another conversation of the same project (one `list_conversations` names): to ask it to wait, to take its changes into a release, or to agree who does a shared step. A lead that is working gets the message with its next coordination step; when none is working there, the daemon starts that conversation's lead with it; the sender can wait for the answer, and an answer that comes after it stopped waiting starts the sender's lead again. The message is shown as the other agent's words, never as yours, and changes nothing about what the woken agent may do; a lead started six times in a row by other conversations without a message from you is not started that way again until you write to its conversation. Only your own private conversations take part, and only ones a coding agent answers.
+- **A conversation's group stays when its lead changes.** The agents the lead delegated to (with their sessions), the group's board and its open questions stay with the conversation when you make another agent its lead, and the new lead is told who they are.
 - **Choose how hard a coding agent thinks.** Settings → Models: under each coding agent's Model, a **Thinking** picker lists the levels its model offers (Claude Code's effort, Codex's reasoning effort, Antigravity's thinking level), with "Its default" first. The choice follows the model: a model that lists no levels shows no picker, and switching to a model that does not take the saved level drops it, so the agent runs at its own default. Kept in `config.toml` as `[cli_agents.efforts]`. Client protocol 1.77.
 
 - **Change which coding agent leads a conversation.** In a conversation set to a coding agent, the composer's "To:" picker offers **Make <Agent> the lead** for each other ready agent (Claude Code, Codex, Antigravity CLI, OpenCode and the rest). The conversation, its project and where it works (its own worktree or the project's folder) stay; your next message goes to the new lead. The agent that led before stays in the conversation's group as a member: the new lead is told how its last run ended, its plan and the files it changed, and can message it or have it go on in its own session. Making an earlier agent the lead again goes on in its own session, told what happened meanwhile. While the agent leading now still works, the new lead starts when it ends. An agent whose plan is out of usage says so in the picker and can't be picked there until it resets; starting a new conversation with one is refused the same way, with nothing sent.
@@ -28,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A message to Antigravity or OpenCode reaches it while it works**, in every mode, as Claude Code does: it joins the running work at its next step instead of waiting for the run to end. Any other agent over the Agent Client Protocol that offers `_session/steering` takes it the same way. A message the agent turns down mid-run goes to it as soon as its turn ends, before the run closes. Gemini CLI, which cancels its running work for a new message, still gets it when the run ends.
 - **App text is set in Atkinson Hyperlegible Next** on the web, desktop and Android (letters that are easily confused are drawn apart), about a point larger; iOS keeps San Francisco.
 - **The app is faster and quieter when idle:** desktop builds are fully link-time optimized, timers sleep while nothing happens, a streamed word or a tool's output redraws only its own part of the conversation, the web build's code is optimized further, and the web live view's frames no longer pass through base64.
 - **A project's sidebar** leads with Back and its name, its folder's path under the name and a folder button (its files, or Add a folder) beside Archived and ⋮ (with Copy folder path); on a phone a + on its Conversations header starts a new one.
@@ -50,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A watching automation's review cut off by a restart** closes as interrupted, not failed, runs again within minutes and says so plainly ("was interrupted before it decided anything"), instead of "didn't finish (decision missing)" a whole interval later.
 - **Work continued in the background keeps who asked for it:** an owner's private request is never continued as an internal channel, nor a guest's as the owner's; owner-only automation controls work from every channel.
 - **Every tool call that may change something is recorded before it runs.**
-- **A message to a coding agent in full access reaches it while it works.** It used to wait until the run ended ("Send when Claude Code finishes"); Claude Code and Codex now take it into the running work, as they do in the checked modes, and Stop interrupts their turn rather than ending the process. A full-access Codex run still uses your own Codex settings. Agents whose protocol has no way to add to a running turn (OpenCode, Antigravity, Gemini) still get the message when their turn ends.
+- **A message to a coding agent in full access reaches it while it works.** It used to wait until the run ended ("Send when Claude Code finishes"); Claude Code and Codex now take it into the running work, as they do in the checked modes, and Stop interrupts their turn rather than ending the process. A full-access Codex run still uses your own Codex settings. Agents over the Agent Client Protocol (OpenCode, Antigravity, Gemini) still get the message when their turn ends.
 
 ## [0.28.0] - 2026-12-03
 

@@ -68,6 +68,12 @@ pub struct AcpAgent {
     /// unanswered. When set, `prepare()` adds `--print-logs --log-level ERROR`
     /// and the host observes those structured stderr logfmt lines.
     reads_opencode_error_logs: bool,
+    /// A second `session/prompt` sent while its turn runs joins that turn
+    /// (taken at its next step), so the owner's message reaches it mid-run
+    /// where it offers no `_session/steering` (see [`host`]). Only for an
+    /// agent seen doing so: another may cancel its turn for the new prompt
+    /// (Gemini CLI) or refuse it.
+    joins_prompts: bool,
     /// How its own sign-in's usage windows are read, when they can be.
     usage_readout: Option<crate::UsageReadout>,
 }
@@ -100,6 +106,7 @@ impl AcpAgent {
             own_delegation: crate::Delegation::Allowed,
             per_provider_sign_ins: false,
             reads_opencode_error_logs: false,
+            joins_prompts: false,
             usage_readout: None,
         }
     }
@@ -129,6 +136,11 @@ impl AcpAgent {
             // as a tool or subagent from another harness, on its own sign-in.
             own_delegation: crate::Delegation::Allowed,
             usage_readout: Some(crate::UsageReadout::Antigravity),
+            // A second prompt joins its running turn: the first prompt's
+            // reply comes at once and the work goes on (live, agy 1.5.25,
+            // 2026-12-05: a message sent after its first of six commands
+            // stopped it after the second).
+            joins_prompts: true,
             ..Self::custom("Antigravity CLI", "agy", &["acp"])
         }
     }
@@ -178,6 +190,10 @@ impl AcpAgent {
             own_delegation: crate::Delegation::Warned(OPENCODE_OWN_SIGN_INS),
             per_provider_sign_ins: true,
             reads_opencode_error_logs: true,
+            // 1.x takes a second prompt into its running turn (live, 1.19.6,
+            // 2026-12-05); 2.x refuses one but offers `_session/steering`,
+            // which goes first, and a refused note is sent after the turn.
+            joins_prompts: true,
             ..Self::custom("OpenCode", "opencode", &["acp"])
         }
     }
@@ -389,11 +405,11 @@ impl CodingAgent for AcpAgent {
             resume: request.resume.map(str::to_string),
             mcp_servers: request.mcp_servers.to_vec(),
         };
-        let host: Box<dyn crate::HostStarter> = if self.reads_opencode_error_logs {
-            Box::new(host::OpenCodeHostStarter(starter))
-        } else {
-            Box::new(starter)
-        };
+        let host: Box<dyn crate::HostStarter> = Box::new(host::TunedHostStarter {
+            starter,
+            reads_opencode_error_logs: self.reads_opencode_error_logs,
+            joins_prompts: self.joins_prompts,
+        });
         Ok(Plan {
             prompt: PromptPlacement::Host,
             host: Some(host),

@@ -29,6 +29,24 @@
 //!
 //! The host advertises no file system or terminal of its own: the agent
 //! acts with its own tools, after asking.
+//!
+//! The owner's message sent while the agent works ([`AgentHost::send_note`])
+//! reaches its running turn. Stable ACP (v1) defines no way to add to a
+//! running turn, so it goes by what the agent offers:
+//! - `_session/steering` where its `initialize` reply says
+//!   `_meta.steering.supported` (a pre-standard extension: OpenCode 2.x,
+//!   codex-acp, claude-agent-acp), asking `promptRequired` when no turn
+//!   runs, so the note is never started as a turn of the agent's own;
+//! - else, for an agent seen to take one into its running turn (agy,
+//!   OpenCode 1.x: `joins_prompts`), a second `session/prompt`. The reply
+//!   to the first may come at once while the work goes on: the run ends
+//!   with the reply to the last prompt outstanding.
+//!
+//! A note sent before the task goes with the task; one the agent turns
+//! down (a refused prompt, `promptRequired`) is sent as the next prompt
+//! once its turn ends, before the run closes. An agent with neither
+//! (Gemini CLI cancels its running turn for a new prompt) takes no note
+//! mid-run: it waits for the run to end, as before.
 
 use crate::jsonrpc::{error_line, reply_line, request_line};
 use std::sync::{Arc, Mutex};
@@ -46,6 +64,9 @@ const PROMPT_ID: u64 = 3;
 const SET_MODEL_ID: u64 = 4;
 const SESSION_LOAD_ID: u64 = 5;
 const SET_EFFORT_ID: u64 = 6;
+/// The first id of the owner's notes (`session/prompt` or
+/// `_session/steering`); each takes the next.
+const NOTE_ID_BASE: u64 = 100;
 
 /// The paths a tool call names (`locations[].path`).
 fn locations(update: &Value) -> Vec<Value> {
@@ -421,6 +442,44 @@ struct HostState {
     /// it, by `toolCallId`: what a permission request naming that id but
     /// no kind of its own asks to let happen.
     live_calls: std::collections::HashMap<String, Value>,
+    /// The task's `session/prompt` went out.
+    prompt_sent: bool,
+    /// Its `initialize` reply offered `_session/steering`.
+    steers: bool,
+    /// Requests whose reply decides when its turn is over, by id: the
+    /// task's prompt, each note sent as a prompt, each steer in flight.
+    pending: std::collections::HashMap<u64, Pending>,
+    /// Notes the agent has not taken yet: sent with the task, or as the
+    /// next prompt once its turn ends.
+    held: Vec<String>,
+    /// How the latest prompt that replied stopped (its `stopReason`).
+    last_stop: Option<String>,
+    next_note: u64,
+}
+
+/// A request in flight that its turn's end waits on.
+#[derive(Debug, Clone, PartialEq)]
+enum Pending {
+    /// The task's `session/prompt`.
+    Task,
+    /// A note sent as a `session/prompt` that joins its running turn.
+    Joined(String),
+    /// A `_session/steering` note.
+    Steer(String),
+    /// Held notes sent as the next prompt once its turn ended: one the
+    /// agent refuses ends the run, so a note is never retried for ever.
+    Replay,
+}
+
+/// What a prompt's reply leaves the run to do.
+enum AfterReply {
+    /// A prompt or steer is still outstanding.
+    Wait,
+    /// Its turn ended before it took these notes: the next prompt.
+    Replay(u64, String, Vec<String>),
+    /// The run is over (decided under the same lock that accepts notes,
+    /// so no note is acknowledged after it), with its last `stopReason`.
+    End(String),
 }
 
 /// ACP's tool kinds [`actions`] has a rule for (a protocol enum).
@@ -513,27 +572,35 @@ pub struct AcpHostStarter {
     pub mcp_servers: Vec<crate::McpEndpoint>,
 }
 
-/// Starts an [`AcpHost`] for OpenCode, enabling structured stderr stream-error
-/// observation without changing [`AcpHostStarter`]'s public fields.
-pub(crate) struct OpenCodeHostStarter(pub AcpHostStarter);
+/// Starts an [`AcpHost`] with what the known agent needs of it, without
+/// changing [`AcpHostStarter`]'s public fields: OpenCode's structured
+/// stderr stream errors, and whether a second prompt joins its turn.
+pub(crate) struct TunedHostStarter {
+    pub starter: AcpHostStarter,
+    pub reads_opencode_error_logs: bool,
+    pub joins_prompts: bool,
+}
 
 #[async_trait]
-impl HostStarter for OpenCodeHostStarter {
+impl HostStarter for TunedHostStarter {
     async fn start(
         self: Box<Self>,
         stdin: ChildStdin,
         judge: Arc<dyn ActionJudge>,
         prompt: &str,
     ) -> Arc<dyn AgentHost> {
-        let starter = self.0;
+        let starter = self.starter;
         let mut host = AcpHost::new(stdin, judge, starter.working_dir, prompt);
         host.agent = Arc::from(starter.agent);
         host.model = starter.model.map(Arc::from);
         host.effort = starter.effort.map(Arc::from);
         host.resume = starter.resume.map(Arc::from);
         host.mcp_servers = Arc::from(starter.mcp_servers);
-        host.reads_opencode_error_logs = true;
-        host.asks_again = &super::opencode::ASKED_KINDS;
+        host.joins_prompts = self.joins_prompts;
+        if self.reads_opencode_error_logs {
+            host.reads_opencode_error_logs = true;
+            host.asks_again = &super::opencode::ASKED_KINDS;
+        }
         host.stdin.write(&initialize_line()).await;
         Arc::new(host)
     }
@@ -671,6 +738,9 @@ pub struct AcpHost {
     /// Whether stderr lines should be checked for OpenCode's logfmt
     /// `stream error` records.
     reads_opencode_error_logs: bool,
+    /// A second `session/prompt` joins its running turn (see the module
+    /// docs): a note goes as one where it offers no steering.
+    joins_prompts: bool,
     /// The tool kinds the agent always asks about itself before it acts
     /// (OpenCode: its `edit`, `bash` and `webfetch` permissions, set to
     /// ask at launch): a kind-less precondition for one is allowed once,
@@ -700,6 +770,7 @@ impl AcpHost {
             resume: None,
             mcp_servers: Arc::from(Vec::<crate::McpEndpoint>::new()),
             reads_opencode_error_logs: false,
+            joins_prompts: false,
             asks_again: &[],
             stream_error_grace: STREAM_ERROR_GRACE,
             state: Arc::default(),
@@ -712,14 +783,192 @@ impl AcpHost {
         self
     }
 
+    /// The task, with any note sent before it.
     async fn send_prompt(&self, session: &str) {
-        let params = json!({
-            "sessionId": session,
-            "prompt": [{"type": "text", "text": &*self.prompt}],
-        });
+        let held = match self.state.lock() {
+            Ok(mut state) => {
+                state.prompt_sent = true;
+                state.pending.insert(PROMPT_ID, Pending::Task);
+                std::mem::take(&mut state.held)
+            }
+            Err(_) => Vec::new(),
+        };
+        let mut prompt = vec![json!({"type": "text", "text": &*self.prompt})];
+        prompt.extend(
+            held.iter()
+                .map(|note| json!({"type": "text", "text": note})),
+        );
+        let params = json!({"sessionId": session, "prompt": prompt});
         self.stdin
             .write(&request_line(PROMPT_ID, "session/prompt", params))
             .await;
+    }
+
+    /// Notes as a `session/prompt` of their own, `id` already pending.
+    async fn send_note_prompt(&self, id: u64, session: &str, notes: &[String]) -> bool {
+        let prompt: Vec<Value> = notes
+            .iter()
+            .map(|note| json!({"type": "text", "text": note}))
+            .collect();
+        let params = json!({"sessionId": session, "prompt": prompt});
+        self.send_or_forget(id, "session/prompt", params).await
+    }
+
+    /// Send a note's request; one that cannot go out is not waited on.
+    async fn send_or_forget(&self, id: u64, method: &str, params: Value) -> bool {
+        let sent = self
+            .stdin
+            .try_write(&request_line(id, method, params))
+            .await;
+        if !sent && let Ok(mut state) = self.state.lock() {
+            state.pending.remove(&id);
+        }
+        sent
+    }
+
+    /// A note went out while the owner stopped the run: the stop that may
+    /// have reached the agent before it is sent again, so the note starts
+    /// no turn of its own. `true` when it was stopped.
+    async fn stopped_since(&self) -> bool {
+        let session = match self.state.lock() {
+            Ok(state) if state.interrupted => state.session_id.clone(),
+            _ => return false,
+        };
+        if let Some(session) = session {
+            self.send_cancel(&session).await;
+        }
+        true
+    }
+
+    async fn send_cancel(&self, session: &str) {
+        let mut line = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session},
+        })
+        .to_string();
+        line.push('\n');
+        self.stdin.write(&line).await;
+    }
+
+    /// The run is over: no prompt or steer outstanding and no note held
+    /// (or the owner stopped it). Marked under the lock that accepts notes.
+    fn mark_over(state: &mut HostState) -> String {
+        let stop = state
+            .last_stop
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+        state.completed = Some(stop == "end_turn" && !state.interrupted);
+        state.pending_stream_error = None;
+        stop
+    }
+
+    /// A prompt replied (`stop`) or a note was turned down (`refused`: it
+    /// is held): the run ends once nothing is outstanding, unless a held
+    /// note goes on as the next prompt.
+    async fn prompt_replied(
+        &self,
+        id: u64,
+        stop: Option<&str>,
+        refused: Option<String>,
+    ) -> Vec<String> {
+        let next = {
+            let Ok(mut state) = self.state.lock() else {
+                return Vec::new();
+            };
+            state.pending.remove(&id);
+            if let Some(note) = refused {
+                state.held.push(note);
+            }
+            if let Some(stop) = stop {
+                state.last_stop = Some(stop.to_string());
+            }
+            if state.completed.is_some() || !state.pending.is_empty() {
+                // Over already, or another prompt carries its turn on (agy
+                // replies to the first prompt at once when a second joins
+                // it), or a steer is not yet answered.
+                AfterReply::Wait
+            } else if state.held.is_empty() || state.interrupted {
+                AfterReply::End(Self::mark_over(&mut state))
+            } else {
+                // Its turn ended before it took these: they are the next
+                // turn, whose message is the run's final one.
+                let id = NOTE_ID_BASE + state.next_note;
+                state.next_note += 1;
+                state.pending.insert(id, Pending::Replay);
+                state.message.clear();
+                AfterReply::Replay(
+                    id,
+                    state.session_id.clone().unwrap_or_default(),
+                    std::mem::take(&mut state.held),
+                )
+            }
+        };
+        match next {
+            AfterReply::Wait => Vec::new(),
+            AfterReply::End(stop) => self.turn_over(&stop).await,
+            AfterReply::Replay(id, session, notes) => {
+                if self.send_note_prompt(id, &session, &notes).await {
+                    self.stopped_since().await;
+                    return Vec::new();
+                }
+                if self
+                    .state
+                    .lock()
+                    .is_ok_and(|state| state.completed.is_some())
+                {
+                    return Vec::new();
+                }
+                // The message the owner sent while it worked never reached it.
+                self.fail(format!(
+                    "{} did not take the message sent while it worked: its input closed",
+                    self.agent
+                ))
+                .await
+            }
+        }
+    }
+
+    /// Its last turn is over (`stop`, already marked): the run's result,
+    /// and stdin closes.
+    async fn turn_over(&self, stop: &str) -> Vec<String> {
+        let (completed, interrupted, message) = match self.state.lock() {
+            Ok(state) => (
+                state.completed == Some(true),
+                state.interrupted,
+                state.message.trim().to_string(),
+            ),
+            Err(_) => (false, false, String::new()),
+        };
+        let stop_label = if interrupted && stop == "end_turn" {
+            "cancelled"
+        } else {
+            stop
+        };
+        // Its turn is over: closing stdin lets it exit.
+        self.stdin.close().await;
+        if completed {
+            vec![
+                json!({
+                    "type": "result",
+                    "subtype": "success",
+                    "result": message,
+                    "final_message": message,
+                })
+                .to_string(),
+            ]
+        } else {
+            vec![
+                json!({
+                    "type": "result",
+                    "subtype": "error",
+                    "is_error": true,
+                    "result": format!("The agent stopped ({stop_label}). {message}").trim().to_string(),
+                    "final_message": message,
+                })
+                .to_string(),
+            ]
+        }
     }
 
     /// The run ends on a protocol error, in `text`: stdin closes, so the
@@ -817,6 +1066,56 @@ impl AcpHost {
     }
 
     async fn on_response(&self, id: &Value, message: &Value) -> Vec<String> {
+        // A note's reply never fails the run: a refused note is held and
+        // goes on as the next prompt.
+        if let Some(note_id) = id.as_u64().filter(|id| *id >= NOTE_ID_BASE) {
+            let pending = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| state.pending.get(&note_id).cloned());
+            let result = message.get("result");
+            let stop = result
+                .filter(|_| message.get("error").is_none())
+                .map(|result| {
+                    result
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                });
+            return match pending {
+                Some(Pending::Joined(note)) => match stop {
+                    Some(stop) => self.prompt_replied(note_id, Some(stop), None).await,
+                    None => self.prompt_replied(note_id, None, Some(note)).await,
+                },
+                Some(Pending::Replay) => match stop {
+                    Some(stop) => self.prompt_replied(note_id, Some(stop), None).await,
+                    None => {
+                        let why = message
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("it refused the prompt");
+                        self.fail(format!(
+                            "{} did not take the message sent while it worked: {why}",
+                            self.agent
+                        ))
+                        .await
+                    }
+                },
+                Some(Pending::Steer(note)) => {
+                    // `injected`: it joined the running turn. Anything else
+                    // (`promptRequired`, `failed`, an error) leaves it ours.
+                    let injected = message.get("error").is_none()
+                        && result
+                            .and_then(|result| result.get("outcome"))
+                            .and_then(Value::as_str)
+                            == Some("injected");
+                    self.prompt_replied(note_id, None, (!injected).then_some(note))
+                        .await
+                }
+                Some(Pending::Task) | None => Vec::new(),
+            };
+        }
         if let Some(error) = message.get("error") {
             let mut text = error
                 .get("message")
@@ -854,6 +1153,13 @@ impl AcpHost {
                     .pointer("/agentCapabilities/loadSession")
                     .and_then(Value::as_bool)
                     == Some(true);
+                let steers = result
+                    .pointer("/_meta/steering/supported")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if let Ok(mut state) = self.state.lock() {
+                    state.steers = steers;
+                }
                 let mut params = json!({"mcpServers": acp_mcp_servers_json(&self.mcp_servers)});
                 if let Some(dir) = self.working_dir.as_deref() {
                     params["cwd"] = json!(dir);
@@ -923,38 +1229,7 @@ impl AcpHost {
                     .get("stopReason")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
-                let interrupted = self.state.lock().is_ok_and(|state| state.interrupted);
-                let completed = stop == "end_turn" && !interrupted;
-                let stop_label = if interrupted && stop == "end_turn" {
-                    "cancelled"
-                } else {
-                    stop
-                };
-                let message = self.end(completed);
-                // Its turn is over: closing stdin lets it exit.
-                self.stdin.close().await;
-                if completed {
-                    vec![
-                        json!({
-                            "type": "result",
-                            "subtype": "success",
-                            "result": message,
-                            "final_message": message,
-                        })
-                        .to_string(),
-                    ]
-                } else {
-                    vec![
-                        json!({
-                            "type": "result",
-                            "subtype": "error",
-                            "is_error": true,
-                            "result": format!("The agent stopped ({stop_label}). {message}").trim().to_string(),
-                            "final_message": message,
-                        })
-                        .to_string(),
-                    ]
-                }
+                self.prompt_replied(PROMPT_ID, Some(stop), None).await
             }
             _ => Vec::new(),
         }
@@ -1244,20 +1519,75 @@ impl AgentHost for AcpHost {
             .is_ok_and(|state| state.completed == Some(true))
     }
 
+    fn accepts_mid_run(&self) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state.completed.is_none()
+                && state.protocol_error.is_none()
+                && !state.interrupted
+                && (state.steers || self.joins_prompts)
+        })
+    }
+
+    async fn send_note(&self, note: &str) -> Result<(), String> {
+        // Accepted and made pending under the lock that decides the run's
+        // end, so a note is never acknowledged after it.
+        let (id, session, steer) = {
+            let Ok(mut state) = self.state.lock() else {
+                return Err(format!("{} can't take a note now", self.agent));
+            };
+            if state.completed.is_some() || state.protocol_error.is_some() || state.interrupted {
+                return Err(format!("{}'s turn has already ended", self.agent));
+            }
+            if !(state.steers || self.joins_prompts) {
+                return Err(format!("{} takes no note while it works", self.agent));
+            }
+            if !state.prompt_sent {
+                // Its task has not gone out: the note goes with it.
+                state.held.push(note.to_string());
+                return Ok(());
+            }
+            let Some(session) = state.session_id.clone() else {
+                return Err(format!("{} has no session open", self.agent));
+            };
+            let id = NOTE_ID_BASE + state.next_note;
+            state.next_note += 1;
+            let steer = state.steers;
+            let pending = if steer {
+                Pending::Steer(note.to_string())
+            } else {
+                Pending::Joined(note.to_string())
+            };
+            state.pending.insert(id, pending);
+            (id, session, steer)
+        };
+        let sent = if steer {
+            let params = json!({
+                "sessionId": session,
+                "prompt": [{"type": "text", "text": note}],
+                "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+            });
+            self.send_or_forget(id, "_session/steering", params).await
+        } else {
+            self.send_note_prompt(id, &session, &[note.to_string()])
+                .await
+        };
+        if !sent {
+            return Err(format!("{}'s input stream is closed", self.agent));
+        }
+        // The owner stopped it while the note went out: it starts nothing.
+        if self.stopped_since().await {
+            return Err(format!("{} was stopped", self.agent));
+        }
+        Ok(())
+    }
+
     async fn interrupt(&self) {
         let session = self.state.lock().ok().and_then(|mut state| {
             state.interrupted = true;
             state.session_id.clone()
         });
         if let Some(session_id) = session {
-            let mut line = json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": {"sessionId": session_id},
-            })
-            .to_string();
-            line.push('\n');
-            self.stdin.write(&line).await;
+            self.send_cancel(&session_id).await;
         }
     }
 
@@ -2336,5 +2666,261 @@ mod tests {
         );
         host.close().await;
         let _ = child.wait().await;
+    }
+
+    const STEERS: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"_meta":{"steering":{"supported":true}}}}"#;
+
+    /// The session open and the task sent: returns the task's prompt line.
+    #[cfg(unix)]
+    async fn opened_with(
+        host: &AcpHost,
+        sent: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+        initialize: &str,
+    ) -> Value {
+        host.on_line(initialize).await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/new
+        host.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"synthetic-acp-note"}}"#)
+            .await;
+        serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn chunk(text: &str) -> String {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "synthetic-acp-note",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+        }})
+        .to_string()
+    }
+
+    /// An agent with neither steering nor a joined prompt (Gemini CLI
+    /// cancels its turn for a new prompt) takes no note while it works.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_with_no_way_to_join_its_turn_takes_no_note() {
+        let (_child, host, mut sent) = hosted(None);
+        let _ = opened_with(&host, &mut sent, LOADS).await;
+        assert!(!host.accepts_mid_run());
+        assert!(host.send_note("also add a test").await.is_err());
+    }
+
+    /// agy: a second prompt joins its running turn, and the reply to the
+    /// first comes at once: the run ends with the reply to the note.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_note_joins_the_running_turn_as_a_second_prompt() {
+        let (_child, mut host, mut sent) = hosted(None);
+        host.joins_prompts = true;
+        assert!(host.accepts_mid_run());
+        let _ = opened_with(&host, &mut sent, LOADS).await;
+        host.send_note("also add a test").await.unwrap();
+        let note: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(note["method"], "session/prompt");
+        assert_eq!(note["id"], NOTE_ID_BASE);
+        assert_eq!(note["params"]["sessionId"], "synthetic-acp-note");
+        assert_eq!(note["params"]["prompt"][0]["text"], "also add a test");
+
+        // The first prompt's reply, while the work goes on: not the end.
+        let early = host
+            .on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        assert!(early.is_empty());
+        assert!(host.unfinished());
+        assert!(host.accepts_mid_run());
+        host.on_line(&chunk("Added the test.")).await;
+        let end = host
+            .on_line(r#"{"jsonrpc":"2.0","id":100,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        let end: Value = serde_json::from_str(&end[0]).unwrap();
+        assert_eq!(end["subtype"], "success");
+        assert_eq!(end["final_message"], "Added the test.");
+        assert!(host.completed());
+        assert!(!host.accepts_mid_run());
+        assert!(host.send_note("too late").await.is_err());
+        // The run's end closed stdin.
+        assert!(sent.next_line().await.unwrap().is_none());
+    }
+
+    /// OpenCode 1.x answers both prompts once its turn ends, the note's
+    /// first: the run ends with the last one outstanding.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_run_ends_with_the_last_prompt_outstanding_in_either_order() {
+        let (_child, mut host, mut sent) = hosted(None);
+        host.joins_prompts = true;
+        let _ = opened_with(&host, &mut sent, LOADS).await;
+        host.send_note("also add a test").await.unwrap();
+        let _ = sent.next_line().await.unwrap().unwrap();
+        assert!(
+            host.on_line(r#"{"jsonrpc":"2.0","id":100,"result":{"stopReason":"end_turn"}}"#)
+                .await
+                .is_empty()
+        );
+        let end = host
+            .on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        let end: Value = serde_json::from_str(&end[0]).unwrap();
+        assert_eq!(end["subtype"], "success");
+    }
+
+    /// A note the agent refuses as a prompt (OpenCode 2.x: "Session already
+    /// has an active ACP prompt") is never the run's failure: it goes on
+    /// as the next prompt once its turn ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_note_prompt_goes_on_after_the_turn() {
+        let (_child, mut host, mut sent) = hosted(None);
+        host.joins_prompts = true;
+        let _ = opened_with(&host, &mut sent, LOADS).await;
+        host.send_note("also add a test").await.unwrap();
+        let _ = sent.next_line().await.unwrap().unwrap();
+        let refused = host
+            .on_line(r#"{"jsonrpc":"2.0","id":100,"error":{"code":-32603,"message":"Session already has an active ACP prompt"}}"#)
+            .await;
+        assert!(refused.is_empty());
+        assert!(host.protocol_error().is_none());
+        host.on_line(&chunk("Wrote the parser.")).await;
+        assert!(
+            host.on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+                .await
+                .is_empty()
+        );
+        let next: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(next["method"], "session/prompt");
+        assert_eq!(next["id"], NOTE_ID_BASE + 1);
+        assert_eq!(next["params"]["prompt"][0]["text"], "also add a test");
+        host.on_line(&chunk("Added the test.")).await;
+        let end = host
+            .on_line(r#"{"jsonrpc":"2.0","id":101,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        let end: Value = serde_json::from_str(&end[0]).unwrap();
+        assert_eq!(end["subtype"], "success");
+        assert_eq!(end["final_message"], "Added the test.");
+    }
+
+    /// An agent that offers `_session/steering` takes the note through it,
+    /// asking `promptRequired` when idle, whether or not it joins prompts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_that_steers_takes_the_note_into_its_turn() {
+        let (_child, host, mut sent) = hosted(None);
+        assert!(!host.accepts_mid_run());
+        let _ = opened_with(&host, &mut sent, STEERS).await;
+        assert!(host.accepts_mid_run());
+        host.send_note("also add a test").await.unwrap();
+        let steer: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(steer["method"], "_session/steering");
+        assert_eq!(steer["params"]["prompt"][0]["text"], "also add a test");
+        assert_eq!(
+            steer["params"]["_meta"]["steering"]["idleBehavior"],
+            "promptRequired"
+        );
+        assert!(
+            host.on_line(r#"{"jsonrpc":"2.0","id":100,"result":{"outcome":"injected"}}"#)
+                .await
+                .is_empty()
+        );
+        host.on_line(&chunk("Added the test.")).await;
+        let end = host
+            .on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        let end: Value = serde_json::from_str(&end[0]).unwrap();
+        assert_eq!(end["subtype"], "success");
+        assert_eq!(end["final_message"], "Added the test.");
+    }
+
+    /// A steer its turn ended before taking (`promptRequired`, answered
+    /// after the turn's own reply) goes on as the next prompt.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_steer_that_finds_no_turn_goes_on_as_the_next_prompt() {
+        let (_child, host, mut sent) = hosted(None);
+        let _ = opened_with(&host, &mut sent, STEERS).await;
+        host.send_note("also add a test").await.unwrap();
+        let _ = sent.next_line().await.unwrap().unwrap(); // _session/steering
+        // Its turn ends with the steer unanswered: the run waits for it.
+        assert!(
+            host.on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+                .await
+                .is_empty()
+        );
+        assert!(host.unfinished());
+        assert!(host
+            .on_line(r#"{"jsonrpc":"2.0","id":100,"result":{"outcome":"promptRequired","reason":"noRunningTurn"}}"#)
+            .await
+            .is_empty());
+        let next: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(next["method"], "session/prompt");
+        assert_eq!(next["params"]["prompt"][0]["text"], "also add a test");
+        let end = host
+            .on_line(r#"{"jsonrpc":"2.0","id":101,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        let end: Value = serde_json::from_str(&end[0]).unwrap();
+        assert_eq!(end["subtype"], "success");
+    }
+
+    /// A note sent before the task went out goes with the task.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_note_before_the_task_goes_with_it() {
+        let (_child, mut host, mut sent) = hosted(None);
+        host.joins_prompts = true;
+        host.send_note("use the new parser").await.unwrap();
+        let prompt = opened_with(&host, &mut sent, LOADS).await;
+        assert_eq!(prompt["id"], PROMPT_ID);
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "go on with the note");
+        assert_eq!(prompt["params"]["prompt"][1]["text"], "use the new parser");
+    }
+
+    /// Stopped by the owner: a held note does not start another turn.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_interrupted_turn_sends_no_held_note() {
+        let (_child, mut host, mut sent) = hosted(None);
+        host.joins_prompts = true;
+        let _ = opened_with(&host, &mut sent, LOADS).await;
+        host.send_note("also add a test").await.unwrap();
+        let _ = sent.next_line().await.unwrap().unwrap();
+        host.on_line(r#"{"jsonrpc":"2.0","id":100,"error":{"code":-32603,"message":"busy"}}"#)
+            .await;
+        host.interrupt().await;
+        let _ = sent.next_line().await.unwrap().unwrap(); // session/cancel
+        assert!(!host.accepts_mid_run());
+        let end = host
+            .on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#)
+            .await;
+        let end: Value = serde_json::from_str(&end[0]).unwrap();
+        assert_eq!(end["is_error"], true);
+        assert!(sent.next_line().await.unwrap().is_none());
+    }
+
+    /// A note refused again when sent after its turn ends the run with
+    /// that said: it is never retried for ever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_note_refused_after_the_turn_ends_the_run() {
+        let (_child, mut host, mut sent) = hosted(None);
+        host.joins_prompts = true;
+        let _ = opened_with(&host, &mut sent, LOADS).await;
+        host.send_note("also add a test").await.unwrap();
+        let _ = sent.next_line().await.unwrap().unwrap();
+        host.on_line(r#"{"jsonrpc":"2.0","id":100,"error":{"code":-32603,"message":"busy"}}"#)
+            .await;
+        host.on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+            .await;
+        let replay: Value =
+            serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(replay["id"], NOTE_ID_BASE + 1);
+        let end = host
+            .on_line(r#"{"jsonrpc":"2.0","id":101,"error":{"code":-32602,"message":"bad prompt"}}"#)
+            .await;
+        let end: Value = serde_json::from_str(&end[0]).unwrap();
+        assert_eq!(end["type"], "error");
+        assert!(end["message"].as_str().unwrap().contains("bad prompt"));
+        assert!(host.protocol_error().is_some());
+        assert!(!host.completed());
+        assert!(host.send_note("again").await.is_err());
+        // Nothing more was sent: stdin closed.
+        assert!(sent.next_line().await.unwrap().is_none());
     }
 }
