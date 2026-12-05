@@ -2336,5 +2336,14 @@ mod tests {
         let mut visible = crate::traits::Message::new_runtime("m3", "app:s1", "assistant");
         visible.content = Some("Finished reviewing the synthetic module.".to_string());
         assert!(!is_hidden_history_message(&visible));
+        // A run's result: its row and thread show it, not the chat.
+        let mut run_result = crate::traits::Message::new_runtime("m4", "app:s1", "assistant");
+        run_result.content = Some("Synthetic Coder's result (run cli-agent-1, completed):".into());
+        run_result.annotations = vec![crate::traits::MessageAnnotation::AgentRunResult {
+            run: "cli-agent-1".into(),
+            agent: Some("Synthetic Coder".into()),
+            outcome: aidaemon_events::conversation::AgentRunOutcome::Succeeded,
+        }];
+        assert!(is_hidden_history_message(&run_result));
     }
 }

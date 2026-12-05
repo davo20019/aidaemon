@@ -1597,3 +1597,127 @@ async fn stalled_host_stderr_error_stops_run_with_errored_instead_of_no_progress
     );
     assert!(terminal.view.out_of_usage.is_none());
 }
+
+/// A continuation runtime that keeps every run result entered in a chat's
+/// history.
+#[derive(Default)]
+struct RecordingRuntime(std::sync::Mutex<Vec<(String, crate::spawn::RunResultRecord)>>);
+
+#[async_trait::async_trait]
+impl ConversationRuntime for RecordingRuntime {
+    async fn continue_conversation(
+        &self,
+        _request: ConversationRequest,
+    ) -> anyhow::Result<aidaemon_channels::ports::AgentResponseEnvelope> {
+        anyhow::bail!("not answered in this test")
+    }
+
+    async fn record_continuation_delivery(
+        &self,
+        _session_id: &str,
+        _delivery: aidaemon_events::ResponseDeliveryData,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn record_run_result(
+        &self,
+        session_id: &str,
+        result: &crate::spawn::RunResultRecord,
+    ) -> anyhow::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((session_id.to_string(), result.clone()));
+        Ok(())
+    }
+}
+
+async fn recorded_result(
+    recording: &RecordingRuntime,
+) -> Option<(String, crate::spawn::RunResultRecord)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if let Some(found) = recording.0.lock().unwrap().first().cloned() {
+            return Some(found);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+/// Live 2026-12-04: a thread run's answer was kept only in the in-memory
+/// window, so a restart lost it and a later agent read the owner's thread
+/// question as unanswered. Every run's end enters its chat's history
+/// through the runtime, under the run's id, typed by how it ended.
+#[tokio::test]
+async fn a_background_runs_result_enters_its_chats_history_under_its_run() {
+    let (tool, _db) = setup_bash_tool().await;
+    let runs = Arc::new(crate::run_state::RunStates::default());
+    tool.set_runs(runs.clone());
+    let recording = Arc::new(RecordingRuntime::default());
+    let runtime: Arc<dyn ConversationRuntime> = recording.clone();
+    tool.set_agent(Arc::downgrade(&runtime));
+    let facts = aidaemon_tools::testing::call_facts("app:synthetic-result");
+    tool.outcome_with_facts(
+        r#"{"action":"run","tool":"bash-agent","prompt":"echo synthetic-answer","async_mode":true}"#,
+        None,
+        false,
+        &facts,
+    )
+    .await
+    .unwrap();
+    let run_id = runs
+        .for_chat("app:synthetic-result")
+        .into_iter()
+        .next()
+        .expect("its run")
+        .id;
+    let (chat, result) = recorded_result(&recording).await.expect("its result");
+    assert_eq!(chat, "app:synthetic-result");
+    assert_eq!(result.run, run_id);
+    assert_eq!(
+        result.outcome,
+        aidaemon_events::conversation::AgentRunOutcome::Succeeded
+    );
+    assert!(result.report.contains("synthetic-answer"), "{result:?}");
+    // Exactly one record per run.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(recording.0.lock().unwrap().len(), 1);
+}
+
+/// A run the owner stopped wakes nothing, but its end is still on record,
+/// as stopped, so a receipt naming it finds how it ended.
+#[tokio::test]
+async fn a_run_the_owner_stops_is_on_record_as_stopped() {
+    let (tool, _db) = setup_bash_tool().await;
+    let runs = Arc::new(crate::run_state::RunStates::default());
+    tool.set_runs(runs.clone());
+    let recording = Arc::new(RecordingRuntime::default());
+    let runtime: Arc<dyn ConversationRuntime> = recording.clone();
+    tool.set_agent(Arc::downgrade(&runtime));
+    let facts = aidaemon_tools::testing::call_facts("app:synthetic-stopped");
+    tool.outcome_with_facts(
+        r#"{"action":"run","tool":"bash-agent","prompt":"sleep 30","async_mode":true}"#,
+        None,
+        false,
+        &facts,
+    )
+    .await
+    .unwrap();
+    let jobs = tool.background_jobs("app:synthetic-stopped").await;
+    let run_id = runs
+        .for_chat("app:synthetic-stopped")
+        .into_iter()
+        .next()
+        .expect("its run")
+        .id;
+    runs.owner_stopping(&run_id);
+    assert!(tool.stop_background_job(&jobs[0].key).await);
+    let (_, result) = recorded_result(&recording).await.expect("its result");
+    assert_eq!(result.run, run_id);
+    assert_eq!(
+        result.outcome,
+        aidaemon_events::conversation::AgentRunOutcome::Stopped
+    );
+}

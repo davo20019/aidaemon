@@ -397,3 +397,56 @@ async fn a_coding_agent_result_delivered_as_it_is_stays_in_history() {
         .unwrap();
     assert!(tainted.iter().any(|turn| Some(turn) == note.turn_id.as_ref()));
 }
+
+/// Live 2026-12-04: a thread run's answer lived only in the in-memory
+/// window, so a restart lost it and a later agent read the owner's thread
+/// question as unanswered. A run's result is a stored assistant message,
+/// typed with its run, in a turn of its own recorded tainted.
+#[tokio::test]
+async fn a_coding_agent_runs_result_is_stored_typed_and_tainted() {
+    use aidaemon_runtime::spawn::ConversationRuntime;
+    let provider = MockProvider::with_responses(vec![]);
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(provider, Vec::new(), None)
+        .await
+        .unwrap();
+    let result = aidaemon_runtime::spawn::RunResultRecord {
+        run: "cli-agent-synthetic1".to_string(),
+        agent: Some("Synthetic Coder".to_string()),
+        outcome: aidaemon_events::conversation::AgentRunOutcome::Succeeded,
+        report: "Yes: the setting is on by default.".to_string(),
+    };
+    harness
+        .agent
+        .record_run_result("app:thread-answer", &result)
+        .await
+        .unwrap();
+
+    // Read from the stored events, not the in-memory window: a restart
+    // reads the same.
+    let stored = harness
+        .state
+        .get_stored_history("app:thread-answer", 20)
+        .await
+        .unwrap();
+    let note = stored
+        .iter()
+        .find(|message| message.role == "assistant")
+        .expect("the result is stored");
+    assert!(note.annotations.contains(
+        &aidaemon_events::conversation::MessageAnnotation::AgentRunResult {
+            run: "cli-agent-synthetic1".to_string(),
+            agent: Some("Synthetic Coder".to_string()),
+            outcome: aidaemon_events::conversation::AgentRunOutcome::Succeeded,
+        }
+    ));
+    let content = note.content.as_deref().unwrap_or_default();
+    assert!(
+        content.starts_with("Synthetic Coder's result (run cli-agent-synthetic1, completed):"),
+        "{content}"
+    );
+    assert!(content.contains("on by default"), "{content}");
+    let tainted = crate::agent::untrusted::tainted_turns(harness.state.as_ref(), "app:thread-answer")
+        .await
+        .unwrap();
+    assert!(tainted.iter().any(|turn| Some(turn) == note.turn_id.as_ref()));
+}

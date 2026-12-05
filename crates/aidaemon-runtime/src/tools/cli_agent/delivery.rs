@@ -153,15 +153,20 @@ pub(super) async fn deliver_end(
             .and_then(|(state, _)| state.as_ref())
             .and_then(|state| state.agent.clone())
             .or_else(|| Some(call.tool_name.clone())),
-        outcome: match end.phase {
-            crate::run_state::RunEnd::Succeeded => {
-                aidaemon_events::conversation::AgentRunOutcome::Succeeded
-            }
-            crate::run_state::RunEnd::Stopped(_) => {
-                aidaemon_events::conversation::AgentRunOutcome::Stopped
-            }
-            crate::run_state::RunEnd::Failed(_) => {
-                aidaemon_events::conversation::AgentRunOutcome::Failed
+        // As its settled state says (an owner's stop reads stopped even
+        // when its program's exit read failed), else as its end says.
+        outcome: {
+            use crate::run_state::RunPhase;
+            use aidaemon_events::conversation::AgentRunOutcome;
+            let settled = ended
+                .as_ref()
+                .and_then(|(state, _)| state.as_ref())
+                .map(|state| state.phase)
+                .filter(|phase| phase.is_terminal());
+            match settled.unwrap_or_else(|| end.phase.phase()) {
+                RunPhase::Succeeded => AgentRunOutcome::Succeeded,
+                RunPhase::Stopped => AgentRunOutcome::Stopped,
+                RunPhase::Failed | RunPhase::Running => AgentRunOutcome::Failed,
             }
         },
         report: persisted_output.to_string(),

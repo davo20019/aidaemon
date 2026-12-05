@@ -493,6 +493,47 @@ pub fn truncate_with_anchor(messages: Vec<Message>, limit: usize) -> Vec<Message
 mod tests {
     use super::*;
 
+    /// A receipt stored before receipts named their run still reads, as
+    /// one naming none; a run result round-trips with its typed fields.
+    #[test]
+    fn agent_receipts_and_run_results_round_trip() {
+        let legacy: MessageAnnotation =
+            serde_json::from_str(r#"{"type":"agent_receipt"}"#).unwrap();
+        assert_eq!(
+            legacy,
+            MessageAnnotation::AgentReceipt {
+                run: None,
+                note: false
+            }
+        );
+        assert_eq!(legacy.receipt_run(), Some(None));
+        let linked = MessageAnnotation::AgentReceipt {
+            run: Some("cli-agent-synthetic1".into()),
+            note: true,
+        };
+        let json = serde_json::to_string(&linked).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"agent_receipt","run":"cli-agent-synthetic1","note":true}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<MessageAnnotation>(&json).unwrap(),
+            linked
+        );
+        let result = MessageAnnotation::AgentRunResult {
+            run: "cli-agent-synthetic1".into(),
+            agent: Some("Synthetic Coder".into()),
+            outcome: AgentRunOutcome::Stopped,
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        assert_eq!(
+            serde_json::from_str::<MessageAnnotation>(&json).unwrap(),
+            result
+        );
+        assert_eq!(result.result_run(), Some("cli-agent-synthetic1"));
+        assert_eq!(result.receipt_run(), None);
+    }
+
     #[test]
     fn infer_system_only_annotation_for_internal_notice() {
         let annotations = infer_message_annotations(
