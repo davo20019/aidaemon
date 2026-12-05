@@ -425,6 +425,7 @@ pub trait PeerLauncher: Send + Sync {
 
 /// How long a model provider keeps a session's prompt cached (Anthropic's
 /// default: five minutes). A peer idle longer resumes uncached.
+#[cfg(feature = "mcp")]
 const PROMPT_CACHE_WINDOW_SECS: u64 = 300;
 
 struct TreeInner {
@@ -494,6 +495,7 @@ const NEWS_MAX_POSTS: usize = 8;
 const BRIEF_BOARD_CHARS: usize = 4_000;
 /// How much of a member's last output `list_peers` shows (`check_peer`
 /// gives all of it).
+#[cfg(feature = "mcp")]
 const ROSTER_OUTPUT_CHARS: usize = 600;
 
 /// A tree's state as kept across a host restart, for a later run of its
