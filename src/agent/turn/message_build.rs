@@ -1938,6 +1938,60 @@ mod tests {
         );
     }
 
+    /// Live 2026-12-04 follow-on: each coding agent's result is a turn of
+    /// its own. A burst of them never pushes the owner's last exchanges out
+    /// of a new request's window, and no result older than the earliest
+    /// exchange kept stays.
+    #[test]
+    fn agent_results_never_crowd_the_owners_dialogue_out_of_the_window() {
+        let now = chrono::Utc::now();
+        let message = |seq: i64, role: &str, content: String| Message {
+            id: format!("m-{seq}-{role}"),
+            session_id: "window".to_string(),
+            role: role.to_string(),
+            content: Some(content),
+            created_at: now,
+            turn_id: Some(format!("t-{seq}")),
+            ..Message::runtime_defaults()
+        };
+        let exchange = |seq: i64| crate::events::FetchedTurn {
+            turn_id: Some(format!("t-{seq}")),
+            turn_seq: seq,
+            messages: vec![
+                message(seq, "user", format!("question {seq}")),
+                message(seq, "assistant", format!("answer {seq}")),
+            ],
+            terminal_status: None,
+        };
+        let result = |seq: i64| crate::events::FetchedTurn {
+            turn_id: Some(format!("t-{seq}")),
+            turn_seq: seq,
+            messages: vec![Message {
+                annotations: vec![crate::traits::MessageAnnotation::AgentRunResult {
+                    run: format!("cli-agent-{seq}"),
+                    agent: Some("Synthetic Coder".to_string()),
+                    outcome: aidaemon_events::conversation::AgentRunOutcome::Succeeded,
+                }],
+                ..message(seq, "assistant", format!("result {seq}"))
+            }],
+            terminal_status: None,
+        };
+        // An old result, then seven exchanges, then more results than the
+        // window holds.
+        let mut turns = vec![result(1)];
+        turns.extend((2..=8).map(exchange));
+        turns.extend((9..=16).map(result));
+
+        retain_recent_dialogue_for_new_request(&mut turns, now);
+
+        let kept: Vec<i64> = turns.iter().map(|turn| turn.turn_seq).collect();
+        assert_eq!(
+            kept,
+            vec![3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16],
+            "six exchanges and the six newest results"
+        );
+    }
+
     #[tokio::test]
     async fn delegated_worker_new_task_keeps_strict_floor_and_followup_cannot_resurrect_older_task()
     {

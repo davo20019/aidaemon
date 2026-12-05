@@ -1025,12 +1025,11 @@ async fn rebuild_dialogue_state_from_events(
                 if let Ok(data) = event.parse_data::<AssistantResponseData>() {
                     // A coding agent's result is the agent's report, not a
                     // reply of this conversation's: dialogue state stays.
-                    if data.annotations.iter().any(|annotation| {
-                        matches!(
-                            annotation,
-                            aidaemon_events::traits::MessageAnnotation::AgentRunResult { .. }
-                        )
-                    }) {
+                    if data
+                        .annotations
+                        .iter()
+                        .any(|annotation| annotation.result_run().is_some())
+                    {
                         continue;
                     }
                     let raw = data.content.unwrap_or_default();
@@ -1154,7 +1153,14 @@ pub async fn record_dialogue_assistant_message(
     session_id: &str,
     message: &Message,
 ) -> anyhow::Result<()> {
-    if message.tool_calls_json.is_some() {
+    // A coding agent's result is the agent's report, not a reply of this
+    // conversation's: dialogue state stays, as replay leaves it.
+    if message.tool_calls_json.is_some()
+        || message
+            .annotations
+            .iter()
+            .any(|annotation| annotation.result_run().is_some())
+    {
         return Ok(());
     }
     let Some(content) = message.content.as_deref() else {

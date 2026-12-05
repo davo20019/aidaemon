@@ -226,8 +226,36 @@ pub fn retain_recent_dialogue_for_new_request(
             .max()
             .is_some_and(|last_activity| last_activity >= cutoff)
     });
-    let excess = turns.len().saturating_sub(NEW_REQUEST_DIALOGUE_TURNS);
-    turns.drain(..excess);
+    // A turn holding only coding agents' results (each written in a turn
+    // of its own when its run ended) is not dialogue: results never crowd
+    // the owner's last exchanges out. Up to as many recent results stay,
+    // none older than the earliest dialogue turn kept.
+    let only_results = |turn: &aidaemon_events::FetchedTurn| {
+        !turn.messages.is_empty()
+            && turn.messages.iter().all(|message| {
+                message
+                    .annotations
+                    .iter()
+                    .any(|annotation| annotation.result_run().is_some())
+            })
+    };
+    let mut keep = vec![false; turns.len()];
+    let (mut dialogue, mut results) = (0, 0);
+    for (index, turn) in turns.iter().enumerate().rev() {
+        if only_results(turn) {
+            if results < NEW_REQUEST_DIALOGUE_TURNS {
+                results += 1;
+                keep[index] = true;
+            }
+        } else if dialogue < NEW_REQUEST_DIALOGUE_TURNS {
+            dialogue += 1;
+            keep[index] = true;
+        } else {
+            break;
+        }
+    }
+    let mut kept = keep.into_iter();
+    turns.retain(|_| kept.next().unwrap_or(false));
     redact_archived_shared_turns(turns);
     before.saturating_sub(turns.len())
 }
