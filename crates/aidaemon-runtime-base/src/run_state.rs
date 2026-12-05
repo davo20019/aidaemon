@@ -1409,7 +1409,7 @@ impl RunStates {
 
     /// Run `id`'s program printed something: a client tells a working
     /// agent from a quiet one by when. Reported at most every
-    /// [`HEARD_EVERY`] (any other report carries it too).
+    /// `HEARD_EVERY` (any other report carries it too).
     pub fn heard(&self, id: &str) {
         let now = Utc::now();
         match self.lock().get_mut(id) {
