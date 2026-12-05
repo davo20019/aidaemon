@@ -912,11 +912,19 @@ impl AcpHost {
                     self.stopped_since().await;
                     return Vec::new();
                 }
-                let stop = match self.state.lock() {
-                    Ok(mut state) if state.completed.is_none() => Self::mark_over(&mut state),
-                    _ => return Vec::new(),
-                };
-                self.turn_over(&stop).await
+                if self
+                    .state
+                    .lock()
+                    .is_ok_and(|state| state.completed.is_some())
+                {
+                    return Vec::new();
+                }
+                // The message the owner sent while it worked never reached it.
+                self.fail(format!(
+                    "{} did not take the message sent while it worked: its input closed",
+                    self.agent
+                ))
+                .await
             }
         }
     }
