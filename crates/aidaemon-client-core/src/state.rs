@@ -741,13 +741,10 @@ impl State {
                 // (with its tool line), so it is not added again (live
                 // 2026-12-05: a launch line stood under the agent's answer).
                 let began = view.live.as_ref().map_or(0, |live| live.started_ms);
-                if reply_shown(&view.lines, &text, began) {
-                    view.live = None;
-                    view.background = state == TurnState::HandedOff && !ended_already;
-                    return;
-                }
+                let shown = reply_shown(&view.lines, &text, began);
                 if let Some(live) = view.live.take()
                     && !live.tools.is_empty()
+                    && !shown
                 {
                     let secs = if live.started_ms > 0 && at_ms > live.started_ms {
                         (at_ms - live.started_ms) / 1000
@@ -760,7 +757,7 @@ impl State {
                         secs,
                     });
                 }
-                if !text.is_empty() || !attachments.is_empty() {
+                if (!text.is_empty() || !attachments.is_empty()) && !shown {
                     view.lines.push(Line::Assistant {
                         text,
                         at_ms,
