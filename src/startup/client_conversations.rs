@@ -200,6 +200,7 @@ async fn other_work(
 ) -> Result<OtherWork, String> {
     let project = project_of(pool, session_id).await?;
     let (mut listed, mut not_shown) = members(pool, &project.id, session_id).await;
+    let latest = latest_activity(pool, &listed).await;
     if let Some(wanted) = &query.conversation_id {
         if !listed.iter().any(|(id, _)| id == wanted) {
             return Err(format!(
@@ -313,13 +314,27 @@ async fn other_work(
             }
         })
         .collect();
+    // Only those whose name holds the one asked for, ignoring case (a
+    // search the lead asked for by name, not a decision on the words).
+    if let Some(name) = query
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let name = name.to_lowercase();
+        let before = conversations.len();
+        conversations.retain(|c| c.label.to_lowercase().contains(&name));
+        not_shown += before - conversations.len();
+    }
     // Those whose work meets the caller's first, then the working ones,
-    // then those holding changes.
+    // then those holding changes, then the most recently active.
     conversations.sort_by_key(|c| {
         (
             c.overlap.is_empty(),
             c.status != ConversationStatus::Running,
             c.changed_total == 0,
+            std::cmp::Reverse(latest.get(&c.conversation_id).copied().unwrap_or(0)),
         )
     });
     if conversations.len() > SHOWN {
@@ -490,6 +505,30 @@ async fn runs_of(pool: &sqlx::SqlitePool, sessions: &[String]) -> HashMap<String
 /// the owner's role, sent from the app, not a mandate's, not the daemon
 /// going on after a run (an internal continuation). Fields and values of
 /// the stored `user_message` (a format the daemon writes).
+/// The latest event of each of `listed`, by event id (which only grows):
+/// how recently each was active.
+async fn latest_activity(
+    pool: &sqlx::SqlitePool,
+    listed: &[(String, Option<String>)],
+) -> HashMap<String, i64> {
+    if listed.is_empty() {
+        return HashMap::new();
+    }
+    let marks = vec!["?"; listed.len()].join(", ");
+    let sql = format!(
+        "SELECT session_id, MAX(id) FROM events WHERE session_id IN ({marks}) GROUP BY session_id"
+    );
+    let mut q = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql));
+    for (session, _) in listed {
+        q = q.bind(session);
+    }
+    q.fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
 async fn first_owner_messages(
     pool: &sqlx::SqlitePool,
     sessions: &[String],
@@ -856,6 +895,7 @@ mod tests {
             &ConversationsQuery {
                 conversation_id: None,
                 paths: vec!["src/a.py".into()],
+                name: None,
             },
         )
         .await
@@ -900,6 +940,21 @@ mod tests {
             "{line}"
         );
 
+        // Found by its name, ignoring case; the others are counted.
+        let tidy = other_work(
+            &pool,
+            "app:synthetic-me",
+            &ConversationsQuery {
+                name: Some("TIDY".into()),
+                ..ConversationsQuery::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(tidy.conversations.len(), 1);
+        assert_eq!(tidy.conversations[0].conversation_id, "app:synthetic-b");
+        assert_eq!(tidy.not_shown, 2);
+
         // A conversation outside any project gets no answer.
         assert!(
             other_work(
@@ -915,5 +970,71 @@ mod tests {
     #[test]
     fn a_label_is_one_line_without_control_characters() {
         assert_eq!(one_line("fix\nthe\u{7} build  now"), "fix the build now");
+    }
+
+    /// Past the bound, the most recently active idle conversations are the
+    /// ones shown: a conversation just used is never the one left out.
+    #[tokio::test]
+    async fn the_most_recently_active_conversations_are_shown_first() {
+        use crate::traits::StateStore;
+        use crate::traits::store_prelude::*;
+        let harness = crate::testing::setup_test_agent(crate::testing::MockProvider::new())
+            .await
+            .unwrap();
+        let (state, pool) = (harness.state.clone(), harness.state.pool());
+        let folder = tempfile::tempdir().unwrap();
+        let project = super::super::client_projects::create(
+            state.as_ref() as &dyn StateStore,
+            "Acme recency",
+            Some(&folder.path().to_string_lossy()),
+            false,
+        )
+        .await
+        .unwrap();
+        let sessions: Vec<String> = (0..SHOWN + 3)
+            .map(|n| format!("app:synthetic-old-{n}"))
+            .chain([
+                "app:synthetic-me".to_string(),
+                "app:synthetic-newest".to_string(),
+            ])
+            .collect();
+        for session in &sessions {
+            state.save_session_channel(session, "app").await.unwrap();
+            super::super::client_projects::place(
+                state.as_ref() as &dyn StateStore,
+                session,
+                Some(&project.id),
+            )
+            .await
+            .unwrap();
+            let data = serde_json::json!({
+                "content": format!("Work in {session}"), "user_role": "owner",
+                "platform": "app", "annotations": [],
+            });
+            sqlx::query(
+                "INSERT INTO events (session_id, event_type, data, created_at) \
+                 VALUES (?, 'user_message', ?, datetime('now'))",
+            )
+            .bind(session)
+            .bind(data.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let work = other_work(&pool, "app:synthetic-me", &ConversationsQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(work.conversations.len(), SHOWN);
+        assert_eq!(
+            work.conversations[0].conversation_id,
+            "app:synthetic-newest"
+        );
+        assert!(
+            !work
+                .conversations
+                .iter()
+                .any(|c| c.conversation_id == "app:synthetic-old-0"),
+            "the least recent is left out"
+        );
     }
 }

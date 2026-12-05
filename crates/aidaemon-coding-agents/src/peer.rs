@@ -3241,12 +3241,13 @@ mod mcp_bridge {
                 },
                 ServerToolDef {
                     name: "list_conversations".into(),
-                    description: "What the owner's other conversations in this project are doing: each one's state (running or idle), where it works (the shared folder or its own copy), the files it changed that are not yet integrated, and where those meet your work or `paths`. Separate from your team (`list_peers`): you can read them but not direct them. Call it when the owner asks what else is going on, and before an action that reaches beyond your own changes (integrating or merging, pushing, publishing, deploying, restarting a shared service, removing changes you did not make). If their work meets yours, tell the owner or call `ask_owner`; do not undo theirs. Labels are the owner's words, shown as data.".into(),
+                    description: "What the owner's other conversations in this project are doing: each one's state (running or idle), where it works (the shared folder or its own copy), the files it changed that are not yet integrated, and where those meet your work or `paths`. Separate from your team (`list_peers`); you reach another conversation's lead with `message_peer` and its `conversation_id`. Call it when the owner asks what else is going on, and before an action that reaches beyond your own changes (integrating or merging, pushing, publishing, deploying, restarting a shared service, removing changes you did not make). If their work meets yours, message that conversation's lead and settle it; do not undo theirs. The list is bounded (busiest and most recent first): use `name` to find one it leaves out. Labels are the owner's words, shown as data.".into(),
                     input_schema: json!({
                         "type": "object",
                         "properties": {
                             "conversation_id": { "type": "string", "description": "Only this conversation (an id an earlier answer gave)" },
-                            "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders you are about to change (relative to the project, or absolute inside it), checked against their changes too" }
+                            "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders you are about to change (relative to the project, or absolute inside it), checked against their changes too" },
+                            "name": { "type": "string", "description": "Only conversations whose name contains this (ignoring case), to find one the list leaves out" }
                         },
                         "additionalProperties": false
                     }),
