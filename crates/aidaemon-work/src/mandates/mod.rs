@@ -2527,6 +2527,21 @@ impl MandateFinalizationRejectReason {
         )
     }
 
+    /// The reason [`Self::as_str`] wrote (a run's
+    /// `mandate_review_failed:<reason>`).
+    pub fn from_code(code: &str) -> Option<Self> {
+        [
+            Self::InvalidRequest,
+            Self::DecisionMissing,
+            Self::InvalidDecisionState,
+            Self::DeliberatorFailed,
+            Self::ActInterruptedBeforeDispatch,
+            Self::ActChangedNothing,
+        ]
+        .into_iter()
+        .find(|reason| reason.as_str() == code)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",

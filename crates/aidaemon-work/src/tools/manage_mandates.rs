@@ -2653,10 +2653,15 @@ fn friendly_review_effort(value: &str) -> &str {
 }
 
 fn operation_target_label(scope: &MandateOperationScope) -> String {
-    let url = scope
-        .target_prefixes
-        .iter()
-        .find_map(|target| reqwest::Url::parse(target).ok());
+    // A destination is a web address with a host. Scope targets also hold
+    // `account:<id>` and `auth_profile:<name>`, which parse as URLs with no
+    // host (live 2026-12-05: "create content at the approved
+    // service2018…" for an X account id).
+    let url = scope.target_prefixes.iter().find_map(|target| {
+        reqwest::Url::parse(target)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+    });
     let Some(url) = url else {
         return match scope.kind {
             crate::traits::MandateOperationKind::Observation => "approved information".to_string(),
@@ -2840,6 +2845,39 @@ fn display_policy(values: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scope_names_its_web_destination_whatever_order_its_targets_are_in() {
+        let scope: MandateOperationScope = serde_json::from_value(json!({
+            "tool": "http_request",
+            "operation": "POST",
+            "kind": "mutation",
+            "target_prefixes": [
+                "auth_profile:twitter",
+                "account:12345",
+                "https://api.x.com/2/tweets"
+            ],
+            "mutation_effects": ["remote_mutation", "external_delivery"]
+        }))
+        .unwrap();
+        assert_eq!(
+            operation_target_label(&scope),
+            "publish public posts and replies on X"
+        );
+
+        let no_web_target: MandateOperationScope = serde_json::from_value(json!({
+            "tool": "http_request",
+            "operation": "POST",
+            "kind": "mutation",
+            "target_prefixes": ["auth_profile:twitter", "account:12345"],
+            "mutation_effects": ["remote_mutation"]
+        }))
+        .unwrap();
+        assert_eq!(
+            operation_target_label(&no_web_target),
+            "the approved destination"
+        );
+    }
 
     #[test]
     fn confirmation_access_summary_translates_scopes_without_leaking_adapter_json() {

@@ -405,6 +405,15 @@ async fn orphaned_review_without_decision_retries_without_reconciliation_pause()
     let recovered_mandate = store.get_mandate(&mandate.id).await.unwrap().unwrap();
     assert_eq!(recovered_mandate.status, MandateStatus::Active);
     assert!(recovered_mandate.next_review_at > chrono::Utc::now().to_rfc3339());
+    // Nothing was dispatched, so the review is due again in minutes, not a
+    // whole review interval later (a restart must not cost a cycle).
+    let retry_at = chrono::DateTime::parse_from_rfc3339(&recovered_mandate.next_review_at)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(
+        retry_at <= chrono::Utc::now() + chrono::Duration::seconds(301),
+        "{retry_at}"
+    );
     assert_eq!(
         store.get_goal(&goal.id).await.unwrap().unwrap().status,
         "active"

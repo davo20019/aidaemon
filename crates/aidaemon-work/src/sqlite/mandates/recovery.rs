@@ -63,6 +63,32 @@ pub(super) async fn mandate_run_proof_counts_on_connection(
     })
 }
 
+/// The first retry of an orphaned review that dispatched nothing.
+const ORPHANED_REVIEW_RETRY_BASE_SECS: i64 = 300;
+
+/// When an orphaned review that dispatched nothing runs again. Such a
+/// review was cut off (most often by a daemon restart) and changed nothing
+/// outside, so it is due again soon rather than a whole review interval
+/// later (live 2026-12-05: a restart two minutes into an 8-hour mandate's
+/// review cost the cycle). Consecutive orphans back off from the short
+/// base, and the delay never passes the mandate's own interval, so a
+/// review that keeps dying still slows down. Every dispatch gate
+/// (spacing, per-cycle and rolling caps) runs again when it acts.
+fn orphaned_review_retry_secs(
+    consecutive_failures: i32,
+    min_review_secs: i64,
+    max_review_secs: i64,
+) -> i64 {
+    let backoff_shift = u32::try_from(consecutive_failures.saturating_sub(1))
+        .unwrap_or(0)
+        .min(10);
+    ORPHANED_REVIEW_RETRY_BASE_SECS
+        .saturating_mul(1_i64 << backoff_shift)
+        .min(min_review_secs)
+        .min(max_review_secs)
+        .max(1)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn retry_orphaned_mandate_review_without_dispatch(
     connection: &mut sqlx::SqliteConnection,
@@ -129,12 +155,8 @@ pub(super) async fn retry_orphaned_mandate_review_without_dispatch(
         .map_err(|error| anyhow::anyhow!("invalid orphaned review timestamp: {error}"))?
         .with_timezone(&chrono::Utc);
     let next_review_failures = review_failures.saturating_add(1);
-    let backoff_shift = u32::try_from(next_review_failures.saturating_sub(1))
-        .unwrap_or(0)
-        .min(6);
-    let retry_delay_secs = min_review_secs
-        .saturating_mul(1_i64 << backoff_shift)
-        .min(max_review_secs);
+    let retry_delay_secs =
+        orphaned_review_retry_secs(next_review_failures, min_review_secs, max_review_secs);
     let retry_at = (finalized_at + chrono::Duration::seconds(retry_delay_secs)).to_rfc3339();
     let mandate_updated = sqlx::query(
         "UPDATE mandates
@@ -599,4 +621,31 @@ pub(super) async fn resume_unanswered_agent_questions(
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_delay_tests {
+    use super::orphaned_review_retry_secs;
+
+    #[test]
+    fn an_orphaned_review_retries_soon_and_backs_off_within_its_interval() {
+        let eight_hours = 8 * 3600;
+        assert_eq!(orphaned_review_retry_secs(1, eight_hours, eight_hours), 300);
+        assert_eq!(orphaned_review_retry_secs(2, eight_hours, eight_hours), 600);
+        assert_eq!(
+            orphaned_review_retry_secs(3, eight_hours, eight_hours),
+            1200
+        );
+        // A review that keeps dying slows to the mandate's own interval.
+        assert_eq!(
+            orphaned_review_retry_secs(9, eight_hours, eight_hours),
+            eight_hours
+        );
+        assert_eq!(
+            orphaned_review_retry_secs(i32::MAX, eight_hours, eight_hours),
+            eight_hours
+        );
+        // A mandate reviewed more often than the base keeps its interval.
+        assert_eq!(orphaned_review_retry_secs(1, 120, 3600), 120);
+    }
 }

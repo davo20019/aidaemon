@@ -350,6 +350,18 @@ pub fn run_summary_words(summary: &str) -> String {
     if !is_code {
         return summary.to_string();
     }
+    // A review that failed says why in the reason's own words, and whether
+    // it tries again by itself.
+    if let Some((head, code)) = summary.split_once(':')
+        && head == "mandate_review_failed"
+        && let Some(reason) = crate::mandates::MandateFinalizationRejectReason::from_code(code)
+    {
+        let mut text = format!("The review {}.", reason.owner_sentence());
+        if reason.retries_automatically() {
+            text.push_str(" It will try again on its own.");
+        }
+        return text;
+    }
     let words = |code: &str| code.replace(['_', '-'], " ");
     let (head, detail) = match summary.split_once(':') {
         Some((head, detail)) => (head, Some(words(detail))),
@@ -391,6 +403,15 @@ mod run_summary_tests {
         assert_eq!(
             run_summary_words("mandate_reconciliation_required:act_missing_work_task"),
             "Its last action needs checking (act missing work task)."
+        );
+        assert_eq!(
+            run_summary_words("mandate_review_failed:decision_missing"),
+            "The review was interrupted before it decided anything. Nothing was done. \
+             It will try again on its own."
+        );
+        assert_eq!(
+            run_summary_words("mandate_review_failed:not_a_known_reason"),
+            "The review didn't finish (not a known reason)."
         );
         assert_eq!(run_summary_words("budget_exhausted"), "Budget exhausted.");
         assert_eq!(
