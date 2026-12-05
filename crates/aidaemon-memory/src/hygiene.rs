@@ -84,6 +84,10 @@ pub struct HygieneReport {
     pub skipped: usize,
     /// True if at least one model call or response parse failed during the pass.
     pub model_failed: bool,
+    /// True if more eligible overlap clusters remain beyond `max_clusters`,
+    /// signaling the scheduler to use catch-up pacing instead of waiting a
+    /// full steady-state interval.
+    pub has_more_clusters: bool,
 }
 
 /// Bounded background hygiene pass over active fact overlaps.
@@ -114,6 +118,13 @@ impl MemoryHygiene {
     where
         S: FactStore + ?Sized,
     {
+        // Fold deterministic restatements first (zero LLM cost, idempotent) so
+        // first-boot races against `memory_decay` never spend hygiene tokens or
+        // cluster slots on exact duplicates.
+        if let Err(error) = store.fold_restated_facts().await {
+            warn!(%error, "Deterministic restatement fold failed before memory hygiene");
+        }
+
         let overlaps = store.detect_fact_overlaps().await?;
         let mut report = HygieneReport::default();
         if overlaps.is_empty() {
@@ -191,6 +202,7 @@ impl MemoryHygiene {
                 .cmp(&a.overlaps.len())
                 .then(a.representative.id.cmp(&b.representative.id))
         });
+        report.has_more_clusters = clusters.len() > self.max_clusters;
         clusters.truncate(self.max_clusters);
         report.clusters_inspected = clusters.len();
 
@@ -1111,5 +1123,101 @@ mod tests {
         assert_eq!(report.skipped, 1);
         let survivor = store.get_fact_by_id(rep_id).await.unwrap().unwrap();
         assert_eq!(survivor.value, "Prefers clean, polished website layouts.");
+    }
+
+    #[tokio::test]
+    async fn hygiene_folds_exact_restatements_before_calling_the_model() {
+        let store = open_memory().await;
+        // Two identical values under reworded keys across app conversations:
+        // deterministic `fold_restated_facts` handles them with zero LLM cost.
+        store
+            .upsert_fact(
+                "project",
+                "local_sites_directory",
+                "~/projects/acme-web",
+                "consolidation",
+                Some("app:conv-1"),
+                FactPrivacy::Private,
+            )
+            .await
+            .unwrap();
+        // Bypass write-time dedup with a direct row insert having the same
+        // normalized value and matching vector.
+        sqlx::query(
+            "INSERT INTO facts (category, key, value, source, privacy, channel_id, created_at, updated_at, embedding)
+             SELECT category, 'projects_directory', value, source, privacy, 'app:conv-2', created_at, updated_at, embedding
+             FROM facts WHERE key = 'local_sites_directory'",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(store.get_facts(Some("project")).await.unwrap().len(), 2);
+
+        let provider = Arc::new(ScriptedProvider::new(vec![]));
+        let report = MemoryHygiene::new(provider.clone(), "cheap-model")
+            .review_overlaps(&store)
+            .await
+            .unwrap();
+        assert_eq!(report, HygieneReport::default());
+        assert!(provider.requests().is_empty());
+        assert_eq!(store.get_facts(Some("project")).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn has_more_clusters_is_true_when_backlog_exceeds_cap() {
+        let store = open_memory().await;
+        store
+            .upsert_fact(
+                "preference",
+                "website_design_preference",
+                "Prefers polished, visually appealing website designs.",
+                "consolidation",
+                Some("app:conv-1"),
+                FactPrivacy::Private,
+            )
+            .await
+            .unwrap();
+        store
+            .upsert_fact(
+                "preference",
+                "website_design_quality",
+                "Prefers websites to look nice and polished",
+                "consolidation",
+                Some("app:conv-2"),
+                FactPrivacy::Private,
+            )
+            .await
+            .unwrap();
+        store
+            .upsert_fact(
+                "preference",
+                "task_status_reporting",
+                "Wants elapsed time for long-running tasks and a homepage screenshot",
+                "consolidation",
+                Some("app:conv-1"),
+                FactPrivacy::Private,
+            )
+            .await
+            .unwrap();
+        store
+            .upsert_fact(
+                "preference",
+                "task_deliverables",
+                "Wants elapsed time reported for installation tasks and homepage screenshots as proof",
+                "consolidation",
+                Some("app:conv-2"),
+                FactPrivacy::Private,
+            )
+            .await
+            .unwrap();
+
+        let provider = Arc::new(ScriptedProvider::new(vec![text("[]"), text("[]")]));
+        let hygiene = MemoryHygiene::new(provider, "cheap-model").with_max_clusters(1);
+        let first = hygiene.review_overlaps(&store).await.unwrap();
+        assert_eq!(first.clusters_inspected, 1);
+        assert!(first.has_more_clusters);
+        let second = hygiene.review_overlaps(&store).await.unwrap();
+        assert_eq!(second.clusters_inspected, 1);
+        assert!(!second.has_more_clusters);
     }
 }

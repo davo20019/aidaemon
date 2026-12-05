@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 73;
+pub const PROTOCOL_MINOR: u16 = 74;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -391,6 +391,12 @@ pub enum Command {
     ArchiveMemory { memory_id: String },
     /// Restore an archived memory back to active recall (protocol 1.61).
     RestoreMemory { memory_id: String },
+    /// Fold duplicate memory `fold_id` into surviving memory `keep_id` (protocol 1.74).
+    MergeMemory { fold_id: String, keep_id: String },
+    /// Mark two overlapping memories as distinct so `Duplicate?` clears until either changes (protocol 1.74).
+    DismissMemoryOverlap { memory_id: String, other_id: String },
+    /// Confirm an inferred/derived memory as owner-verified without editing its text (protocol 1.74).
+    ConfirmMemory { memory_id: String },
     /// The daemon's settings: every value its config file holds (secrets
     /// only as set or not), the settings it knows that are unset, its bots
     /// and MCP servers, and what waits for a reload or restart
@@ -1223,6 +1229,20 @@ pub enum CommandResult {
     },
     /// `restore_memory`: the memory returned to active recall (protocol 1.61).
     MemoryRestored {
+        memory: MemoryItem,
+    },
+    /// `merge_memory`: `fold_id` was folded into `keep_id` (protocol 1.74).
+    MemoryMerged {
+        fold_id: String,
+        keep_id: String,
+    },
+    /// `dismiss_memory_overlap`: the pair was marked distinct (protocol 1.74).
+    MemoryOverlapDismissed {
+        memory_id: String,
+        other_id: String,
+    },
+    /// `confirm_memory`: the memory was confirmed as owner-verified (protocol 1.74).
+    MemoryConfirmed {
         memory: MemoryItem,
     },
     /// `upload_file`: the file is kept; send it with `send_message`.

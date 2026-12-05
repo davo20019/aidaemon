@@ -204,6 +204,22 @@ pub trait ClientHost: Send + Sync {
     async fn restore_memory(&self, _id: &str) -> anyhow::Result<Option<MemoryItem>> {
         Ok(None)
     }
+    /// Fold duplicate memory `fold_id` into surviving memory `keep_id` (protocol 1.74).
+    async fn merge_memory(&self, _fold_id: &str, _keep_id: &str) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    /// Mark two overlapping memories as distinct (protocol 1.74).
+    async fn dismiss_memory_overlap(
+        &self,
+        _memory_id: &str,
+        _other_id: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    /// Confirm an inferred/derived memory as owner-verified (protocol 1.74).
+    async fn confirm_memory(&self, _id: &str) -> anyhow::Result<Option<MemoryItem>> {
+        Ok(None)
+    }
 
     /// The uncommitted changes in the git repositories session
     /// `session_id` worked in; empty when it worked in none.
@@ -657,6 +673,9 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::EditMemory { .. }
         | Command::ArchiveMemory { .. }
         | Command::RestoreMemory { .. }
+        | Command::MergeMemory { .. }
+        | Command::DismissMemoryOverlap { .. }
+        | Command::ConfirmMemory { .. }
         | Command::UploadFile { .. }
         | Command::ChangeSettings { .. }
         | Command::Setup { .. }
@@ -1742,6 +1761,76 @@ impl ClientGateway {
                         Err(ProtocolError::new(
                             ErrorCode::Internal,
                             "Could not restore memory",
+                        ))
+                    }
+                }
+            }
+            Command::MergeMemory { fold_id, keep_id } => {
+                if fold_id == keep_id {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Invalid,
+                        "Cannot merge a memory into itself",
+                    ));
+                }
+                match self.host.merge_memory(&fold_id, &keep_id).await {
+                    Ok(true) => Ok(CommandResult::MemoryMerged { fold_id, keep_id }),
+                    Ok(false) => Err(ProtocolError::new(
+                        ErrorCode::NotFound,
+                        "Those memories cannot be merged",
+                    )),
+                    Err(e) => {
+                        warn!(error = %e, "Merging memories failed");
+                        Err(ProtocolError::new(
+                            ErrorCode::Internal,
+                            "Could not merge memories",
+                        ))
+                    }
+                }
+            }
+            Command::DismissMemoryOverlap {
+                memory_id,
+                other_id,
+            } => {
+                if memory_id == other_id {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Invalid,
+                        "Overlap requires two different memories",
+                    ));
+                }
+                match self
+                    .host
+                    .dismiss_memory_overlap(&memory_id, &other_id)
+                    .await
+                {
+                    Ok(true) => Ok(CommandResult::MemoryOverlapDismissed {
+                        memory_id,
+                        other_id,
+                    }),
+                    Ok(false) => Err(ProtocolError::new(
+                        ErrorCode::NotFound,
+                        "No active memory pair with those ids",
+                    )),
+                    Err(e) => {
+                        warn!(error = %e, "Dismissing memory overlap failed");
+                        Err(ProtocolError::new(
+                            ErrorCode::Internal,
+                            "Could not dismiss overlap",
+                        ))
+                    }
+                }
+            }
+            Command::ConfirmMemory { memory_id } => {
+                match self.host.confirm_memory(&memory_id).await {
+                    Ok(Some(memory)) => Ok(CommandResult::MemoryConfirmed { memory }),
+                    Ok(None) => Err(ProtocolError::new(
+                        ErrorCode::NotFound,
+                        "No confirmable memory with that id",
+                    )),
+                    Err(e) => {
+                        warn!(error = %e, "Confirming memory failed");
+                        Err(ProtocolError::new(
+                            ErrorCode::Internal,
+                            "Could not confirm memory",
                         ))
                     }
                 }

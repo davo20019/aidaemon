@@ -173,6 +173,21 @@ pub trait FactStore: Send + Sync {
         Ok(false)
     }
 
+    /// Fold one active flat fact into another active flat fact on an explicit
+    /// owner action (e.g. tapping Merge in the Memory UI). Allows merging any
+    /// two active positive flat facts the owner selected, while preserving
+    /// recall counts, fold tombstones, overlap cleanup, and live projections.
+    async fn owner_fold_fact_into(&self, _folded_id: i64, _kept_id: i64) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    /// Promote an active flat fact to owner-confirmed (`user_stated`) without
+    /// changing its value, so inferred/derived memories leave "Needs review"
+    /// in one tap. Returns the updated fact if found.
+    async fn confirm_fact(&self, _fact_id: i64) -> anyhow::Result<Option<Fact>> {
+        Ok(None)
+    }
+
     /// Bring a folded fact back as active, when no active fact holds its key.
     async fn unfold_fact(&self, _folded_id: i64) -> anyhow::Result<Option<Fact>> {
         Ok(None)

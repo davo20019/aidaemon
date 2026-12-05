@@ -142,6 +142,8 @@ const DELETE_SESSION_MINOR: u16 = 59;
 const OWN_SIGN_IN_ANSWER_MINOR: u16 = 60;
 /// The protocol minor that adds inline memory editing, archiving, and restore.
 const MEMORY_LIFECYCLE_MINOR: u16 = 61;
+/// Memory triage (merge duplicates, dismiss overlap, confirm inferred) arrived in protocol 1.74.
+const MEMORY_TRIAGE_MINOR: u16 = 74;
 /// The protocol minor that adds teams of coding agents and `get_board`.
 const TEAMS_MINOR: u16 = 73;
 
@@ -1675,6 +1677,77 @@ impl Client {
             }
             ServerFrame::Ack {
                 request_id,
+                result: CommandResult::MemoryMerged { fold_id, keep_id },
+            } => {
+                self.memory_mutations.remove(request_id);
+                if let Read::Ready(state) = &mut self.memories {
+                    let before = state.items.len();
+                    state.items.retain(|m| m.id != *fold_id);
+                    if state.items.len() < before
+                        && let Some(total) = &mut state.total
+                    {
+                        *total = total.saturating_sub(1);
+                    }
+                    for other in &mut state.items {
+                        if other.overlaps_with.as_deref() == Some(fold_id.as_str()) {
+                            other.overlaps_with = (other.id != *keep_id).then(|| keep_id.clone());
+                        }
+                    }
+                }
+                if self.memories_request.is_some() {
+                    self.memories_again = true;
+                }
+                out.push(Effect::Say("Merged".into()));
+                return true;
+            }
+            ServerFrame::Ack {
+                request_id,
+                result:
+                    CommandResult::MemoryOverlapDismissed {
+                        memory_id,
+                        other_id,
+                    },
+            } => {
+                self.memory_mutations.remove(request_id);
+                if let Read::Ready(state) = &mut self.memories {
+                    for item in &mut state.items {
+                        if (item.id == *memory_id
+                            && item.overlaps_with.as_deref() == Some(other_id.as_str()))
+                            || (item.id == *other_id
+                                && item.overlaps_with.as_deref() == Some(memory_id.as_str()))
+                        {
+                            item.overlaps_with = None;
+                        }
+                    }
+                }
+                if self.memories_request.is_some() {
+                    self.memories_again = true;
+                }
+                out.push(Effect::Say("Kept both".into()));
+                return true;
+            }
+            ServerFrame::Ack {
+                request_id,
+                result: CommandResult::MemoryConfirmed { memory },
+            } => {
+                self.memory_mutations.remove(request_id);
+                if let Read::Ready(state) = &mut self.memories
+                    && let Some(slot) = state.items.iter_mut().find(|m| m.id == memory.id)
+                {
+                    let preserved_overlap = slot.overlaps_with.clone();
+                    *slot = memory.clone();
+                    if slot.overlaps_with.is_none() {
+                        slot.overlaps_with = preserved_overlap;
+                    }
+                }
+                if self.memories_request.is_some() {
+                    self.memories_again = true;
+                }
+                out.push(Effect::Say("Confirmed".into()));
+                return true;
+            }
+            ServerFrame::Ack {
+                request_id,
                 result: CommandResult::Settings { settings },
             } if mine(&self.settings_request, request_id) => {
                 self.settings_request = None;
@@ -2131,6 +2204,13 @@ impl Client {
             .is_some_and(|v| v.major == 1 && v.minor >= MEMORY_LIFECYCLE_MINOR)
     }
 
+    /// Whether the connected daemon supports memory review triage: merging
+    /// duplicates, dismissing overlaps, and confirming inferred facts (protocol 1.74).
+    pub fn can_triage_memories(&self) -> bool {
+        self.daemon_version
+            .is_some_and(|v| v.major == 1 && v.minor >= MEMORY_TRIAGE_MINOR)
+    }
+
     pub fn refresh_memories(&mut self) {
         if self.memories_request.is_some() {
             self.memories_again = true;
@@ -2175,6 +2255,38 @@ impl Client {
             return;
         }
         let req = self.send(Command::RestoreMemory {
+            memory_id: id.to_owned(),
+        });
+        self.memory_mutations.insert(req);
+    }
+
+    pub fn merge_memory(&mut self, fold_id: &str, keep_id: &str) {
+        if !self.can_triage_memories() || fold_id == keep_id {
+            return;
+        }
+        let req = self.send(Command::MergeMemory {
+            fold_id: fold_id.to_owned(),
+            keep_id: keep_id.to_owned(),
+        });
+        self.memory_mutations.insert(req);
+    }
+
+    pub fn dismiss_memory_overlap(&mut self, memory_id: &str, other_id: &str) {
+        if !self.can_triage_memories() || memory_id == other_id {
+            return;
+        }
+        let req = self.send(Command::DismissMemoryOverlap {
+            memory_id: memory_id.to_owned(),
+            other_id: other_id.to_owned(),
+        });
+        self.memory_mutations.insert(req);
+    }
+
+    pub fn confirm_memory(&mut self, id: &str) {
+        if !self.can_triage_memories() {
+            return;
+        }
+        let req = self.send(Command::ConfirmMemory {
             memory_id: id.to_owned(),
         });
         self.memory_mutations.insert(req);
@@ -7830,5 +7942,99 @@ mod tests {
                 .any(|(_, cmd)| matches!(cmd, Command::ListMemories)),
             "expected reconnect to re-send ListMemories"
         );
+    }
+
+    #[test]
+    fn memories_triage_merge_dismiss_and_confirm_update_state_without_full_refresh() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.update(
+            frame(
+                r#"{"type":"welcome","version":{"major":1,"minor":74},"owner":{},"latest_seq":0}"#,
+            ),
+            &cx(None),
+        );
+        client.take_outgoing();
+        assert!(client.can_triage_memories());
+
+        client.refresh_memories();
+        let req_id = client.take_outgoing()[0].0.clone();
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{req_id}","result":{{"type":"memories","total":3,"memories":[{{"id":"10","category":"preference","key":"website_design_preference","value":"Prefers polished designs","source":"consolidation","updated_ms":300,"editable":true}},{{"id":"11","category":"preference","key":"website_design_quality","value":"Prefers nice polished websites","source":"consolidation","updated_ms":200,"editable":true,"overlaps_with":"10"}},{{"id":"12","category":"preference","key":"editor","value":"Uses Helix","source":"inferred","updated_ms":100,"editable":true,"overlaps_with":"10"}}],"archived":[]}}}}"#
+            )),
+            &cx(None),
+        );
+
+        // 1. Merge 11 into 10 -> removes 11, decrements total, does not force ListMemories.
+        client.merge_memory("11", "10");
+        let (merge_req, merge_cmd) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(
+            merge_cmd,
+            Command::MergeMemory { ref fold_id, ref keep_id } if fold_id == "11" && keep_id == "10"
+        ));
+        let out = client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{merge_req}","result":{{"type":"memory_merged","fold_id":"11","keep_id":"10"}}}}"#
+            )),
+            &cx(None),
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::Say(s) if s == "Merged"))
+        );
+        assert!(client.take_outgoing().is_empty());
+        let Read::Ready(state) = &client.memories else {
+            panic!();
+        };
+        assert_eq!(state.total, Some(2));
+        assert_eq!(state.items.len(), 2);
+        assert!(!state.items.iter().any(|m| m.id == "11"));
+
+        // 2. Dismiss overlap on 12 vs 10 -> clears overlaps_with locally.
+        client.dismiss_memory_overlap("12", "10");
+        let (dismiss_req, dismiss_cmd) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(
+            dismiss_cmd,
+            Command::DismissMemoryOverlap { ref memory_id, ref other_id } if memory_id == "12" && other_id == "10"
+        ));
+        let out = client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{dismiss_req}","result":{{"type":"memory_overlap_dismissed","memory_id":"12","other_id":"10"}}}}"#
+            )),
+            &cx(None),
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::Say(s) if s == "Kept both"))
+        );
+        assert!(client.take_outgoing().is_empty());
+        let Read::Ready(state) = &client.memories else {
+            panic!();
+        };
+        assert_eq!(state.items[1].overlaps_with, None);
+
+        // 3. Confirm inferred memory 12 -> updates source to user_stated in place.
+        client.confirm_memory("12");
+        let (confirm_req, confirm_cmd) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(
+            confirm_cmd,
+            Command::ConfirmMemory { ref memory_id } if memory_id == "12"
+        ));
+        let out = client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{confirm_req}","result":{{"type":"memory_confirmed","memory":{{"id":"12","category":"preference","key":"editor","value":"Uses Helix","source":"user_stated","updated_ms":400,"editable":true}}}}}}"#
+            )),
+            &cx(None),
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::Say(s) if s == "Confirmed"))
+        );
+        assert!(client.take_outgoing().is_empty());
+        let Read::Ready(state) = &client.memories else {
+            panic!();
+        };
+        assert_eq!(state.items[1].source, "user_stated");
     }
 }

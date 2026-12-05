@@ -1,0 +1,9 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "memory_id": "42",
+    "other_id": "41",
+    "type": "memory_overlap_dismissed"
+  },
+  "type": "ack"
+}

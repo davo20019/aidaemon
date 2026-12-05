@@ -375,7 +375,21 @@ impl MemoryJobs {
         }
         let report = self.hygiene().await?;
         if !report.model_failed {
-            self.store.record_job_run_at("memory_hygiene", now).await?;
+            // Catch-up pacing: when more eligible clusters remain beyond one
+            // pass's cap, back-date the watermark so the next hourly poll keeps
+            // draining the backlog; once caught up, record `now` so steady
+            // state returns to the full `schedule.hygiene` cadence.
+            let catchup_step = Duration::from_secs(3600);
+            let watermark_at = if report.has_more_clusters && self.schedule.hygiene > catchup_step {
+                let backdate = chrono::Duration::from_std(self.schedule.hygiene - catchup_step)
+                    .unwrap_or_default();
+                now - backdate
+            } else {
+                now
+            };
+            self.store
+                .record_job_run_at("memory_hygiene", watermark_at)
+                .await?;
         }
         Ok(!report.model_failed)
     }
@@ -800,6 +814,219 @@ mod tests {
         assert!(
             restarted
                 .hygiene_if_due(t0 + chrono::Duration::hours(12))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn hygiene_uses_hourly_catchup_when_more_clusters_remain() {
+        use crate::stores::FactStore;
+        use aidaemon_core::testing::{ScriptedProvider, text};
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        struct EmptyLog;
+        #[async_trait]
+        impl crate::history::ConsolidationCursors for EmptyLog {
+            async fn cursor(&self, _session_id: &str) -> i64 {
+                0
+            }
+            async fn set_cursor(&self, _session_id: &str, _turn_id: i64) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        #[async_trait]
+        impl crate::history::ConversationSource for EmptyLog {
+            async fn sessions_with_turns_before(
+                &self,
+                _cutoff: DateTime<Utc>,
+            ) -> anyhow::Result<Vec<String>> {
+                Ok(Vec::new())
+            }
+            async fn owner_only_since(
+                &self,
+                _session_id: &str,
+                _after_id: i64,
+                _before: DateTime<Utc>,
+            ) -> anyhow::Result<bool> {
+                Ok(true)
+            }
+            async fn last_turn_id(
+                &self,
+                _session_id: &str,
+                _after_id: i64,
+                _before: DateTime<Utc>,
+            ) -> anyhow::Result<Option<i64>> {
+                Ok(None)
+            }
+            async fn turns(
+                &self,
+                _session_id: &str,
+                _after_id: i64,
+                _before: DateTime<Utc>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<crate::history::HistoryTurn>> {
+                Ok(Vec::new())
+            }
+            async fn is_memory_isolated(&self, _session_id: &str) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+            async fn visibility(
+                &self,
+                _session_id: &str,
+            ) -> Option<aidaemon_core::ChannelVisibility> {
+                None
+            }
+            fn channel_id(&self, _session_id: &str) -> Option<String> {
+                None
+            }
+        }
+        #[async_trait]
+        impl ActivityLog for EmptyLog {
+            async fn uncaptured_sessions(
+                &self,
+                _episode_ends: &[(String, String)],
+                _which: UncapturedSessions,
+            ) -> anyhow::Result<Vec<String>> {
+                Ok(Vec::new())
+            }
+            async fn owner_only_after(
+                &self,
+                _session_id: &str,
+                _bound: Option<&crate::records::EpisodeBound>,
+            ) -> anyhow::Result<bool> {
+                Ok(true)
+            }
+            async fn turns_after(
+                &self,
+                _session_id: &str,
+                _bound: Option<&crate::records::EpisodeBound>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<LoggedTurn>> {
+                Ok(Vec::new())
+            }
+            async fn recent_turns(
+                &self,
+                _since: DateTime<Utc>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<LoggedTurn>> {
+                Ok(Vec::new())
+            }
+            async fn recent_owner_messages(
+                &self,
+                _since: DateTime<Utc>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<LoggedTurn>> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct ClusterEmbedder;
+        #[async_trait]
+        impl Embedder for ClusterEmbedder {
+            fn model_id(&self) -> &str {
+                "test-clusters"
+            }
+            fn dimensions(&self) -> usize {
+                16
+            }
+            async fn embed(&self, texts: &[String]) -> crate::error::Result<Vec<Vec<f32>>> {
+                Ok(texts
+                    .iter()
+                    .map(|t| {
+                        let mut v = vec![0.0f32; 16];
+                        for idx in 0..14 {
+                            let tag = format!("topic{idx:02}");
+                            if t.contains(&tag) {
+                                if t.contains("variantb") {
+                                    v[idx] = 0.80;
+                                    v[15] = 0.60;
+                                } else {
+                                    v[idx] = 0.99;
+                                    v[15] = 0.14;
+                                }
+                                return v;
+                            }
+                        }
+                        v[15] = 1.0;
+                        v
+                    })
+                    .collect())
+            }
+        }
+
+        struct Host(Arc<dyn Provider>);
+        #[async_trait]
+        impl JobsHost for Host {
+            fn model(&self, _call: JobCall) -> (Arc<dyn Provider>, String) {
+                (self.0.clone(), "mock".to_string())
+            }
+        }
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::sqlite::migrate(&pool).await.unwrap();
+        let embedder: Arc<dyn Embedder> = Arc::new(ClusterEmbedder);
+        let mem = Arc::new(crate::sqlite::SqliteMemory::new(pool, embedder.clone()));
+        // 13 overlap clusters (> MAX_CLUSTERS_PER_PASS = 12) trigger catch-up pacing.
+        for idx in 0..13 {
+            mem.upsert_fact(
+                "preference",
+                &format!("topic{idx:02}_alpha_rule"),
+                &format!("Prefers topic{idx:02} alpha concise layout"),
+                "consolidation",
+                Some("app:conv-1"),
+                crate::records::FactPrivacy::Private,
+            )
+            .await
+            .unwrap();
+            mem.upsert_fact(
+                "preference",
+                &format!("topic{idx:02}_variantb_choice"),
+                &format!("Likes topic{idx:02} variantb polished visual design"),
+                "consolidation",
+                Some("app:conv-2"),
+                crate::records::FactPrivacy::Private,
+            )
+            .await
+            .unwrap();
+        }
+        let store: Arc<dyn MemoryStores> = mem;
+        let provider: Arc<dyn Provider> =
+            Arc::new(ScriptedProvider::new(vec![text("[]"), text("[]")]));
+        let jobs = MemoryJobs::new(
+            store,
+            Arc::new(EmptyLog),
+            Arc::new(Host(provider)),
+            embedder,
+        );
+
+        let t0 = Utc::now();
+        assert!(jobs.hygiene_if_due(t0).await.unwrap());
+        assert!(
+            !jobs
+                .hygiene_if_due(t0 + chrono::Duration::minutes(30))
+                .await
+                .unwrap()
+        );
+        // 1 hour later: drains the remaining 13th cluster.
+        assert!(
+            jobs.hygiene_if_due(t0 + chrono::Duration::hours(1))
+                .await
+                .unwrap()
+        );
+        // Caught up: waits the full 12-hour steady-state cadence.
+        assert!(
+            !jobs
+                .hygiene_if_due(t0 + chrono::Duration::hours(7))
+                .await
+                .unwrap()
+        );
+        assert!(
+            jobs.hygiene_if_due(t0 + chrono::Duration::hours(13))
                 .await
                 .unwrap()
         );

@@ -1,0 +1,9 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "fold_id": "42",
+    "keep_id": "41",
+    "type": "memory_merged"
+  },
+  "type": "ack"
+}

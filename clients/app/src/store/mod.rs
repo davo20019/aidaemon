@@ -330,6 +330,7 @@ struct Reads {
     automation_busy: Memo<Option<String>>,
     memories: Memo<MemoryRead>,
     can_manage_memories: Memo<bool>,
+    can_triage_memories: Memo<bool>,
     settings: Memo<SettingsRead>,
     settings_busy: Memo<bool>,
     settings_error: Memo<Option<String>>,
@@ -507,6 +508,7 @@ impl Reads {
             automation_busy: computed(move || client.with(|c| c.automation_busy.clone())),
             memories: computed(move || client.with(|c| c.memories.clone())),
             can_manage_memories: computed(move || client.with(Client::can_manage_memories)),
+            can_triage_memories: computed(move || client.with(Client::can_triage_memories)),
             settings: computed(move || client.with(|c| c.settings.clone())),
             settings_busy: computed(move || client.with(Client::settings_busy)),
             settings_error: computed(move || client.with(|c| c.settings_error.clone())),
@@ -2045,6 +2047,18 @@ impl Store {
 
     pub fn restore_memory(&self, id: &str) {
         self.act(|c| c.restore_memory(id));
+    }
+
+    pub fn merge_memory(&self, fold_id: &str, keep_id: &str) {
+        self.act(|c| c.merge_memory(fold_id, keep_id));
+    }
+
+    pub fn dismiss_memory_overlap(&self, memory_id: &str, other_id: &str) {
+        self.act(|c| c.dismiss_memory_overlap(memory_id, other_id));
+    }
+
+    pub fn confirm_memory(&self, id: &str) {
+        self.act(|c| c.confirm_memory(id));
     }
 
     pub fn open_settings(&self) {
@@ -4258,6 +4272,11 @@ impl Store {
     /// Whether the daemon supports inline memory editing and archiving (protocol 1.61).
     pub fn can_manage_memories(&self) -> bool {
         self.reads.can_manage_memories.get()
+    }
+
+    /// Whether the daemon supports memory review triage (merge, keep both, confirm; protocol 1.74).
+    pub fn can_triage_memories(&self) -> bool {
+        self.reads.can_triage_memories.get()
     }
 
     pub fn can_send_queued_now(&self) -> bool {

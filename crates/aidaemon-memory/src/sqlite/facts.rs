@@ -2839,87 +2839,42 @@ impl FactStore for SqliteMemory {
     }
 
     async fn fold_fact_into(&self, folded_id: i64, kept_id: i64) -> anyhow::Result<bool> {
-        if folded_id <= 0 || kept_id <= 0 || folded_id == kept_id {
-            return Ok(false);
+        self.fold_fact_pair(folded_id, kept_id, true).await
+    }
+
+    async fn owner_fold_fact_into(&self, folded_id: i64, kept_id: i64) -> anyhow::Result<bool> {
+        self.fold_fact_pair(folded_id, kept_id, false).await
+    }
+
+    async fn confirm_fact(&self, fact_id: i64) -> anyhow::Result<Option<Fact>> {
+        if fact_id <= 0 {
+            return Ok(None);
         }
         let _upsert_guard = self.fact_upsert_lock.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let rows: Vec<(i64, String, String, String, String, String, Option<String>)> =
-            sqlx::query_as(
-                "SELECT id, category, key, value, source, COALESCE(privacy, 'global'), channel_id
-                 FROM facts
-                 WHERE id IN (?, ?) AND superseded_at IS NULL AND archived_at IS NULL",
-            )
-            .bind(folded_id)
-            .bind(kept_id)
-            .fetch_all(&mut *tx)
-            .await?;
-        let (Some(folded), Some(kept)) = (
-            rows.iter().find(|row| row.0 == folded_id),
-            rows.iter().find(|row| row.0 == kept_id),
-        ) else {
-            return Ok(false);
-        };
-        let (folded_rank, kept_rank) = (fact_source_rank(&folded.4), fact_source_rank(&kept.4));
-        // The owner's own words are never folded away, nor into a copy
-        // from a farther source.
-        if folded_rank >= 2 || folded_rank > kept_rank {
-            return Ok(false);
-        }
-        // Folding must not hide the knowledge from anyone who could see it.
-        let folded_scope = super::fact_folds::fold_scope_key(&folded.5, folded.6.as_deref());
-        let kept_scope = super::fact_folds::fold_scope_key(&kept.5, kept.6.as_deref());
-        if !kept_scope.can_keep(&folded_scope) {
-            return Ok(false);
-        }
-        // Nor unpin it: an identity fact pinned in owner DMs is not kept
-        // by a copy in an unpinned category.
-        let pinned = |category: &str| {
-            crate::full::recall::IDENTITY_CATEGORIES
-                .contains(&category.trim().to_ascii_lowercase().as_str())
-        };
-        if pinned(&folded.1) && !pinned(&kept.1) {
-            return Ok(false);
-        }
-        let now = Utc::now().to_rfc3339();
-        sqlx::query(
-            "UPDATE facts SET superseded_at = ?, superseded_reason = ?, folded_into = ?
-             WHERE id = ? AND superseded_at IS NULL",
+        let exists: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM facts
+             WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL",
         )
-        .bind(&now)
-        .bind(SupersededReason::Folded.as_str())
-        .bind(kept_id)
-        .bind(folded_id)
+        .bind(fact_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        sqlx::query(
+            "UPDATE facts SET source = 'user_stated', updated_at = ?
+             WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(fact_id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE facts SET recall_count = MAX(COALESCE(recall_count, 0),
-                 (SELECT COALESCE(recall_count, 0) FROM facts WHERE id = ?))
-             WHERE id = ?",
-        )
-        .bind(folded_id)
-        .bind(kept_id)
-        .execute(&mut *tx)
-        .await?;
-        insert_tombstone(
-            &mut *tx,
-            &folded.1,
-            &folded.2,
-            &folded.3,
-            SupersededReason::Folded,
-            &now,
-        )
-        .await?;
-        sqlx::query("DELETE FROM memory_overlap_reviews WHERE fact_a_id = ? OR fact_b_id = ?")
-            .bind(folded_id)
-            .bind(folded_id)
-            .execute(&mut *tx)
-            .await?;
         tx.commit().await?;
-        if let Err(error) = self.project_fact_memory(folded_id).await {
-            tracing::warn!(%error, fact_id = folded_id, "Deferred folded-fact projection");
+        if let Err(error) = self.project_fact_memory(fact_id).await {
+            tracing::warn!(%error, fact_id, "Deferred confirmed-fact projection");
         }
-        Ok(true)
+        self.get_fact_by_id(fact_id).await
     }
 
     async fn unfold_fact(&self, folded_id: i64) -> anyhow::Result<Option<Fact>> {
@@ -3239,6 +3194,116 @@ pub(crate) fn overlap_content_hash(category: &str, key: &str, value: &str) -> St
 }
 
 impl SqliteMemory {
+    /// Fold `folded_id` into `kept_id` inside `BEGIN IMMEDIATE`. When
+    /// `enforce_automated_guards` is true, also enforces the background hygiene
+    /// safety rails (never fold owner-stated facts, never fold higher rank into
+    /// lower rank, never hide from an audience, never unpin identity facts).
+    async fn fold_fact_pair(
+        &self,
+        folded_id: i64,
+        kept_id: i64,
+        enforce_rank_guards: bool,
+    ) -> anyhow::Result<bool> {
+        type FoldPairRow = (i64, String, String, String, String, String, Option<String>);
+        if folded_id <= 0 || kept_id <= 0 || folded_id == kept_id {
+            return Ok(false);
+        }
+        let _upsert_guard = self.fact_upsert_lock.lock().await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let rows: Vec<FoldPairRow> = sqlx::query_as(
+            "SELECT id, category, key, value, source, COALESCE(privacy, 'global'), channel_id
+             FROM facts
+             WHERE id IN (?, ?) AND superseded_at IS NULL AND archived_at IS NULL",
+        )
+        .bind(folded_id)
+        .bind(kept_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let (Some(folded), Some(kept)) = (
+            rows.iter().find(|row| row.0 == folded_id),
+            rows.iter().find(|row| row.0 == kept_id),
+        ) else {
+            return Ok(false);
+        };
+        let (folded_rank, kept_rank) = (fact_source_rank(&folded.4), fact_source_rank(&kept.4));
+        if enforce_rank_guards && (folded_rank >= 2 || folded_rank > kept_rank) {
+            return Ok(false);
+        }
+        // Scope and identity-pin guards apply to both automated and owner
+        // merges so folding never silently hides a group-channel fact or
+        // unpins an identity fact.
+        let folded_scope = super::fact_folds::fold_scope_key(&folded.5, folded.6.as_deref());
+        let kept_scope = super::fact_folds::fold_scope_key(&kept.5, kept.6.as_deref());
+        if !kept_scope.can_keep(&folded_scope) {
+            return Ok(false);
+        }
+        let pinned = |category: &str| {
+            crate::full::recall::IDENTITY_CATEGORIES
+                .contains(&category.trim().to_ascii_lowercase().as_str())
+        };
+        if pinned(&folded.1) && !pinned(&kept.1) {
+            return Ok(false);
+        }
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE facts SET superseded_at = ?, superseded_reason = ?, folded_into = ?
+             WHERE id = ? AND superseded_at IS NULL",
+        )
+        .bind(&now)
+        .bind(SupersededReason::Folded.as_str())
+        .bind(kept_id)
+        .bind(folded_id)
+        .execute(&mut *tx)
+        .await?;
+        // An explicit owner merge confirms the surviving row as owner-verified
+        // when it was automated, so owner-reviewed knowledge isn't archived
+        // later by the unused-automated rule.
+        if !enforce_rank_guards && kept_rank < 2 {
+            sqlx::query(
+                "UPDATE facts
+                 SET recall_count = MAX(COALESCE(recall_count, 0),
+                         (SELECT COALESCE(recall_count, 0) FROM facts WHERE id = ?)),
+                     source = 'user_stated',
+                     updated_at = ?
+                 WHERE id = ?",
+            )
+            .bind(folded_id)
+            .bind(&now)
+            .bind(kept_id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE facts SET recall_count = MAX(COALESCE(recall_count, 0),
+                     (SELECT COALESCE(recall_count, 0) FROM facts WHERE id = ?))
+                 WHERE id = ?",
+            )
+            .bind(folded_id)
+            .bind(kept_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        insert_tombstone(
+            &mut *tx,
+            &folded.1,
+            &folded.2,
+            &folded.3,
+            SupersededReason::Folded,
+            &now,
+        )
+        .await?;
+        sqlx::query("DELETE FROM memory_overlap_reviews WHERE fact_a_id = ? OR fact_b_id = ?")
+            .bind(folded_id)
+            .bind(folded_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        if let Err(error) = self.project_fact_memory(folded_id).await {
+            tracing::warn!(%error, fact_id = folded_id, "Deferred folded-fact projection");
+        }
+        Ok(true)
+    }
+
     /// Stored full-fact vectors of `ids`, read in chunks.
     async fn fact_vectors(&self, ids: &[i64]) -> std::collections::HashMap<i64, Vec<f32>> {
         let mut vectors = std::collections::HashMap::new();
@@ -4185,5 +4250,78 @@ mod hygiene_tests {
             .map(|f| f.id)
             .collect();
         assert_eq!(ids.len(), 2, "{ids:?}");
+    }
+
+    #[tokio::test]
+    async fn owner_fold_and_confirm_fact_work_for_explicit_triage() {
+        let (memory, _file) = open().await;
+        let kept = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                recall: 2,
+                ..Row::new(
+                    "preference",
+                    "design_pref",
+                    "Polished sites",
+                    tilted(0, 1.0),
+                )
+            },
+        )
+        .await;
+        let owner_dup = insert(
+            &memory,
+            Row {
+                source: "user_stated",
+                recall: 5,
+                ..Row::new(
+                    "preference",
+                    "design_quality",
+                    "Nice polished sites",
+                    tilted(0, 0.88),
+                )
+            },
+        )
+        .await;
+        // Automated fold refuses rank-2 owner facts, while explicit owner fold succeeds.
+        assert!(!memory.fold_fact_into(owner_dup, kept).await.unwrap());
+        assert!(memory.owner_fold_fact_into(owner_dup, kept).await.unwrap());
+        assert_eq!(
+            status(&memory, owner_dup).await,
+            (Some("folded".into()), Some(kept))
+        );
+        // Owner fold still refuses narrowing a group-channel fact into private.
+        let group_dup = insert(
+            &memory,
+            Row {
+                privacy: "channel",
+                channel: Some("slack:synthetic-team"),
+                ..Row::new(
+                    "preference",
+                    "design_team",
+                    "Team polished sites",
+                    tilted(0, 0.88),
+                )
+            },
+        )
+        .await;
+        assert!(!memory.owner_fold_fact_into(group_dup, kept).await.unwrap());
+
+        let inferred = insert(
+            &memory,
+            Row {
+                source: "inferred",
+                ..Row::new("preference", "editor", "Uses Helix", tilted(4, 1.0))
+            },
+        )
+        .await;
+        let confirmed = memory
+            .confirm_fact(inferred)
+            .await
+            .unwrap()
+            .expect("confirmed fact");
+        assert_eq!(confirmed.source, "user_stated");
+        assert_eq!(confirmed.value, "Uses Helix");
+        assert!(memory.confirm_fact(-10).await.unwrap().is_none());
     }
 }

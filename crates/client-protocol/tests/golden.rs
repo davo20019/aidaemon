@@ -332,6 +332,9 @@ fn command_name(command: &Command) -> &'static str {
         Command::EditMemory { .. } => "edit_memory",
         Command::ArchiveMemory { .. } => "archive_memory",
         Command::RestoreMemory { .. } => "restore_memory",
+        Command::MergeMemory { .. } => "merge_memory",
+        Command::DismissMemoryOverlap { .. } => "dismiss_memory_overlap",
+        Command::ConfirmMemory { .. } => "confirm_memory",
         Command::UploadFile { .. } => "upload_file",
         Command::GetSettings => "get_settings",
         Command::ChangeSettings { .. } => "change_settings",
@@ -419,6 +422,9 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::MemoryUpdated { .. } => "memory_updated",
         CommandResult::MemoryArchived { .. } => "memory_archived",
         CommandResult::MemoryRestored { .. } => "memory_restored",
+        CommandResult::MemoryMerged { .. } => "memory_merged",
+        CommandResult::MemoryOverlapDismissed { .. } => "memory_overlap_dismissed",
+        CommandResult::MemoryConfirmed { .. } => "memory_confirmed",
         CommandResult::Uploaded { .. } => "uploaded",
         CommandResult::Settings { .. } => "settings",
         CommandResult::SettingsChanged { .. } => "settings_changed",
@@ -583,6 +589,26 @@ fn client_samples() -> Vec<ClientFrame> {
             "5d0c2b1e-0010c",
             Command::RestoreMemory {
                 memory_id: "41".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-0010d",
+            Command::MergeMemory {
+                fold_id: "42".into(),
+                keep_id: "41".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-0010e",
+            Command::DismissMemoryOverlap {
+                memory_id: "42".into(),
+                other_id: "41".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-0010f",
+            Command::ConfirmMemory {
+                memory_id: "42".into(),
             },
         ),
         command(
@@ -1438,6 +1464,29 @@ fn server_samples() -> Vec<ServerFrame> {
                 value: "Alice Rivera takes her coffee black with oat milk".into(),
                 source: "user_stated".into(),
                 updated_ms: 1_767_225_200_000,
+                excerpt: None,
+                archived: false,
+                editable: true,
+                kind: None,
+                overlaps_with: None,
+            },
+        }),
+        ack(CommandResult::MemoryMerged {
+            fold_id: "42".into(),
+            keep_id: "41".into(),
+        }),
+        ack(CommandResult::MemoryOverlapDismissed {
+            memory_id: "42".into(),
+            other_id: "41".into(),
+        }),
+        ack(CommandResult::MemoryConfirmed {
+            memory: MemoryItem {
+                id: "42".into(),
+                category: "preference".into(),
+                key: "coffee_style".into(),
+                value: "Alice Rivera prefers oat milk in coffee".into(),
+                source: "user_stated".into(),
+                updated_ms: 1_767_225_300_000,
                 excerpt: None,
                 archived: false,
                 editable: true,

@@ -1959,6 +1959,65 @@
           "type": "object"
         },
         {
+          "description": "Fold duplicate memory `fold_id` into surviving memory `keep_id` (protocol 1.74).",
+          "properties": {
+            "fold_id": {
+              "type": "string"
+            },
+            "keep_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "merge_memory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "fold_id",
+            "keep_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Mark two overlapping memories as distinct so `Duplicate?` clears until either changes (protocol 1.74).",
+          "properties": {
+            "memory_id": {
+              "type": "string"
+            },
+            "other_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "dismiss_memory_overlap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "memory_id",
+            "other_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Confirm an inferred/derived memory as owner-verified without editing its text (protocol 1.74).",
+          "properties": {
+            "memory_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "confirm_memory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "memory_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The daemon's settings: every value its config file holds (secrets\nonly as set or not), the settings it knows that are unset, its bots\nand MCP servers, and what waits for a reload or restart\n(protocol 1.4).",
           "properties": {
             "type": {
@@ -3442,6 +3501,65 @@
             },
             "type": {
               "const": "memory_restored",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "memory"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`merge_memory`: `fold_id` was folded into `keep_id` (protocol 1.74).",
+          "properties": {
+            "fold_id": {
+              "type": "string"
+            },
+            "keep_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "memory_merged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "fold_id",
+            "keep_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`dismiss_memory_overlap`: the pair was marked distinct (protocol 1.74).",
+          "properties": {
+            "memory_id": {
+              "type": "string"
+            },
+            "other_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "memory_overlap_dismissed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "memory_id",
+            "other_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`confirm_memory`: the memory was confirmed as owner-verified (protocol 1.74).",
+          "properties": {
+            "memory": {
+              "$ref": "#/$defs/MemoryItem"
+            },
+            "type": {
+              "const": "memory_confirmed",
               "type": "string"
             }
           },

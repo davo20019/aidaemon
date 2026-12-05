@@ -3026,6 +3026,56 @@ fn open_paired_devices(app: &mut Headless) -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn the_memory_page_merges_dismisses_overlaps_and_confirms_inferred() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before_list = sent("list_memories");
+    feed([
+        Update::Connected,
+        frame(r#"{"type":"welcome","version":{"major":1,"minor":74},"owner":{},"latest_seq":0}"#),
+    ]);
+    app.press("Settings: change how the daemon runs")?;
+    app.wait_for("Memory: what the daemon remembers")?;
+    app.press("Memory: what the daemon remembers")?;
+    let list_id = wait_sent_new("list_memories", before_list)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{list_id}","result":{{"type":"memories","total":3,"memories":[{{"id":"10","category":"preference","key":"website_design_preference","value":"Prefers polished website designs","source":"consolidation","updated_ms":1700000000000,"editable":true}},{{"id":"11","category":"preference","key":"website_design_quality","value":"Prefers websites to look nice and polished","source":"consolidation","updated_ms":1699999000000,"editable":true,"overlaps_with":"10"}},{{"id":"12","category":"preference","key":"editor_choice","value":"Uses Helix for Rust","source":"inferred","updated_ms":1699998000000,"editable":true,"overlaps_with":"10"}}],"archived":[]}}}}"#
+    ))]);
+
+    app.wait_for("3 memories · 2 to review")?;
+    app.wait_for("Duplicate?")?;
+
+    // Merge duplicate 11 into 10.
+    let before_merge = sent("merge_memory");
+    app.press("label:Merge duplicate: Prefers websites to look nice and polished")?;
+    let merge_id = wait_sent_new("merge_memory", before_merge)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{merge_id}","result":{{"type":"memory_merged","fold_id":"11","keep_id":"10"}}}}"#
+    ))]);
+    app.wait_for("2 memories · 1 to review")?;
+
+    // Keep both on 12 vs 10 -> Duplicate? badge clears, Confirm action appears for inferred 12.
+    let before_dismiss = sent("dismiss_memory_overlap");
+    app.press("label:Keep both memories: Uses Helix for Rust")?;
+    let dismiss_id = wait_sent_new("dismiss_memory_overlap", before_dismiss)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{dismiss_id}","result":{{"type":"memory_overlap_dismissed","memory_id":"12","other_id":"10"}}}}"#
+    ))]);
+    app.wait_for("label:Confirm memory: Uses Helix for Rust")?;
+
+    // Confirm inferred memory 12 -> leaves Needs review completely!
+    let before_confirm = sent("confirm_memory");
+    app.press("label:Confirm memory: Uses Helix for Rust")?;
+    let confirm_id = wait_sent_new("confirm_memory", before_confirm)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{confirm_id}","result":{{"type":"memory_confirmed","memory":{{"id":"12","category":"preference","key":"editor_choice","value":"Uses Helix for Rust","source":"user_stated","updated_ms":1700001000000,"editable":true}}}}}}"#
+    ))]);
+    app.wait_for("2 memories")?;
+    Ok(())
+}
+
 /// The owner types the code the Kindle shows (any case, dashes): the app
 /// sends it as the daemon reads it and shows the name it paired under.
 #[test]

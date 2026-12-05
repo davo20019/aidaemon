@@ -1,0 +1,9 @@
+{
+  "command": {
+    "memory_id": "42",
+    "other_id": "41",
+    "type": "dismiss_memory_overlap"
+  },
+  "request_id": "5d0c2b1e-0010e",
+  "type": "command"
+}

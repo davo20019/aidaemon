@@ -1363,6 +1363,52 @@ impl ClientHost for DaemonClientHost {
         Ok(Some(fact_to_memory_item(restored, false, None)))
     }
 
+    async fn merge_memory(&self, fold_id: &str, keep_id: &str) -> anyhow::Result<bool> {
+        let (Ok(fold_id), Ok(keep_id)) = (fold_id.parse::<i64>(), keep_id.parse::<i64>()) else {
+            return Ok(false);
+        };
+        self.system
+            .memory
+            .owner_fold_fact_into(fold_id, keep_id)
+            .await
+    }
+
+    async fn dismiss_memory_overlap(
+        &self,
+        memory_id: &str,
+        other_id: &str,
+    ) -> anyhow::Result<bool> {
+        let (Ok(a), Ok(b)) = (memory_id.parse::<i64>(), other_id.parse::<i64>()) else {
+            return Ok(false);
+        };
+        if a == b {
+            return Ok(false);
+        }
+        let memory = &self.system.memory;
+        if !memory.fact_exists(a).await? || !memory.fact_exists(b).await? {
+            return Ok(false);
+        }
+        memory
+            .record_overlap_review(
+                a,
+                b,
+                aidaemon_memory::OverlapReviewVerdict::Distinct,
+                "owner",
+            )
+            .await?;
+        Ok(true)
+    }
+
+    async fn confirm_memory(&self, id: &str) -> anyhow::Result<Option<MemoryItem>> {
+        let Ok(id) = id.parse::<i64>() else {
+            return Ok(None);
+        };
+        let Some(confirmed) = self.system.memory.confirm_fact(id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(fact_to_memory_item(confirmed, false, None)))
+    }
+
     fn owner_only_command(&self, command: &str) -> bool {
         DeviceCommands::changes_devices(&format!("/{command}"))
     }

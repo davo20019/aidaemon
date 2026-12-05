@@ -69,6 +69,7 @@ pub fn page(store: Store) -> View {
                         .child(dynamic(move || {
                             let read = store.memories();
                             let can_manage = store.can_manage_memories();
+                            let can_triage = store.can_triage_memories();
                             let query = filter.get().trim().to_lowercase();
                             let current_tab = tab.get();
                             let editing = editing_id.get();
@@ -77,6 +78,7 @@ pub fn page(store: Store) -> View {
                                     store,
                                     read,
                                     can_manage,
+                                    can_triage,
                                     &query,
                                     current_tab,
                                     editing.as_deref(),
@@ -96,15 +98,17 @@ fn header(store: Store) -> View {
     crate::features::config_nav::header(store)
 }
 
-fn is_review_candidate(item: &MemoryItem) -> bool {
-    if item.overlaps_with.is_some() {
-        return true;
-    }
-    let base = item
-        .source
-        .strip_prefix("canonical:")
-        .unwrap_or(&item.source);
+fn is_inferred_source(source: &str) -> bool {
+    let base = source.strip_prefix("canonical:").unwrap_or(source);
     matches!(base, "inferred" | "derived")
+}
+
+fn is_positive_flat_id(id: &str) -> bool {
+    id.parse::<i64>().is_ok_and(|n| n > 0)
+}
+
+fn is_review_candidate(item: &MemoryItem) -> bool {
+    item.overlaps_with.is_some() || is_inferred_source(&item.source)
 }
 
 fn matches_query(m: &MemoryItem, query: &str) -> bool {
@@ -122,6 +126,7 @@ fn body(
     store: Store,
     read: MemoryRead,
     can_manage: bool,
+    can_triage: bool,
     query: &str,
     tab: MemoryTab,
     editing: Option<&str>,
@@ -135,7 +140,7 @@ fn body(
             Some(Box::new(move || store.refresh_memories())),
         )),
         MemoryRead::Ready(state) => render_ready(
-            store, state, can_manage, query, tab, editing, editing_id, edit_draft,
+            store, state, can_manage, can_triage, query, tab, editing, editing_id, edit_draft,
         ),
     }
 }
@@ -145,6 +150,7 @@ fn render_ready(
     store: Store,
     state: MemoriesState,
     can_manage: bool,
+    can_triage: bool,
     query: &str,
     tab: MemoryTab,
     editing: Option<&str>,
@@ -259,19 +265,19 @@ fn render_ready(
             if i > 0 {
                 card = card.child(ui::separator());
             }
-            let overlap_hint = item
-                .overlaps_with
-                .as_ref()
-                .and_then(|other_id| by_id.get(other_id))
-                .map(|(other_key, other_val)| {
-                    format!("Similar to {}: {}", other_key, preview_text(other_val, 80))
+            let overlap = item.overlaps_with.as_ref().map(|other_id| {
+                let hint = by_id.get(other_id).map(|(other_key, other_val)| {
+                    format!("Similar to {}: {}", other_key, preview_text(other_val, 220))
                 });
+                (other_id.clone(), hint)
+            });
             let is_editing = can_manage && editing == Some(item.id.as_str());
             card = card.child(memory_row(
                 store,
                 item.clone(),
                 can_manage,
-                overlap_hint,
+                can_triage,
+                overlap,
                 is_editing,
                 editing_id,
                 edit_draft,
@@ -325,11 +331,14 @@ fn memory_row(
     store: Store,
     item: MemoryItem,
     can_manage: bool,
-    overlap_hint: Option<String>,
+    can_triage: bool,
+    overlap: Option<(String, Option<String>)>,
     is_editing: bool,
     editing_id: Signal<Option<String>>,
     edit_draft: Signal<String>,
 ) -> View {
+    let overlap_other_id = overlap.as_ref().map(|(other_id, _)| other_id.clone());
+    let overlap_hint = overlap.and_then(|(_, hint)| hint);
     let id = item.id.clone();
     let forgotten = format!("Your agent stops remembering: {}", item.value);
     let label = readable_key(&item.key);
@@ -368,7 +377,7 @@ fn memory_row(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(colors::MUTED),
         );
-    if overlap_hint.is_some() {
+    if overlap_other_id.is_some() {
         title_row = title_row.child(ui::badge("Duplicate?", Tone::Warning));
     }
 
@@ -382,6 +391,32 @@ fn memory_row(
             );
         }
     } else {
+        if can_triage && !is_editing {
+            if let Some(other_id) = overlap_other_id.as_ref() {
+                if is_positive_flat_id(&id) && is_positive_flat_id(other_id) {
+                    let fold_id = id.clone();
+                    let keep_id = other_id.clone();
+                    actions = actions.child(
+                        ui::row_action("Merge", move || store.merge_memory(&fold_id, &keep_id))
+                            .accessibility_label(format!("Merge duplicate: {}", item.value)),
+                    );
+                }
+                let a_id = id.clone();
+                let b_id = other_id.clone();
+                actions = actions.child(
+                    ui::row_action("Keep both", move || {
+                        store.dismiss_memory_overlap(&a_id, &b_id)
+                    })
+                    .accessibility_label(format!("Keep both memories: {}", item.value)),
+                );
+            } else if is_inferred_source(&item.source) && is_positive_flat_id(&id) {
+                let confirm_id = id.clone();
+                actions = actions.child(
+                    ui::row_action("Confirm", move || store.confirm_memory(&confirm_id))
+                        .accessibility_label(format!("Confirm memory: {}", item.value)),
+                );
+            }
+        }
         if can_manage && item.editable && !is_editing {
             let start_id = id.clone();
             let current_value = item.value.clone();
@@ -479,7 +514,7 @@ fn memory_row(
     }
 
     if let Some(hint) = overlap_hint {
-        body_col = body_col.child(ui::meta(hint).number_of_lines(2).text_color(colors::MUTED));
+        body_col = body_col.child(ui::meta(hint).number_of_lines(4).text_color(colors::MUTED));
     }
 
     if let Some(excerpt) = item.excerpt.as_deref()
