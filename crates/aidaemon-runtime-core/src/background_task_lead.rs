@@ -215,6 +215,63 @@ pub async fn promote_dispatch_trigger_attempt(
     unreachable!("bounded task-lead trigger retry loop must return")
 }
 
+/// What a failed run already changed, from its typed receipts (its own and,
+/// through the `spawned_by` link, its sub-agents'): each change that
+/// succeeded or was still running when the run ended, named by its declared
+/// effect and target, never by the run's reply. The recovery that follows
+/// reads it so it verifies or finishes that work instead of redoing it
+/// (live 2026-12-05: a scheduled blog run wrote a post and backgrounded its
+/// deploy; its recovery, shown only the reply "Started in the background",
+/// wrote and deployed a second post).
+pub fn render_prior_run_changes(aggregate: &aidaemon_events::RunAggregate) -> String {
+    use aidaemon_tools::semantics::ToolOutcomeStatus;
+    let mut operations: Vec<_> = aggregate
+        .operations
+        .values()
+        .filter(|op| op.dispatched && (op.mutating || !op.mutation_effects.is_empty()))
+        .filter_map(|op| {
+            let state = match op.outcome? {
+                ToolOutcomeStatus::Succeeded => "done",
+                ToolOutcomeStatus::Backgrounded => "still running when the run ended",
+                _ => return None,
+            };
+            Some((op, state))
+        })
+        .collect();
+    operations.sort_by_key(|(op, _)| op.receipt_sequence);
+    let mut lines: Vec<String> = Vec::new();
+    for (op, state) in operations {
+        let step = aidaemon_runtime_base::run_state::UnconfirmedStep {
+            effect: op.mutation_effects,
+            target: op.targets.first().map(|target| target.value.clone()),
+        };
+        let line = format!("- {} ({}): {}", step.what(), op.tool_name, state);
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines.truncate(24);
+    lines.join("\n")
+}
+
+/// The changes the task lead's run made before it failed
+/// ([`render_prior_run_changes`]), read from its own session's runs.
+async fn prior_run_changes(events: &aidaemon_events::EventStore, session: &str) -> String {
+    let Ok(task_ids) = events.task_ids_started_in_session(session).await else {
+        return String::new();
+    };
+    let mut sections = Vec::new();
+    for task_id in task_ids {
+        if let Ok(aggregate) = events.task_run_aggregate(session, &task_id).await {
+            let rendered = render_prior_run_changes(&aggregate);
+            if !rendered.is_empty() {
+                sections.push(rendered);
+            }
+        }
+    }
+    sections.join("\n")
+}
+
 pub fn render_recovery_task_ledger(tasks: &[aidaemon_work::traits::Task]) -> String {
     tasks
         .iter()
@@ -1687,6 +1744,7 @@ pub fn spawn_background_task_lead(
             let task_lead_found_nothing_new = task_lead_run.as_ref().ok().is_some_and(|run| {
                 run.claim == Some(aidaemon_events::ExecutorClaimedOutcome::NothingNew)
             });
+            let task_lead_session = task_lead_run.as_ref().ok().map(|run| run.session.clone());
             let result = task_lead_run.map(|run| run.response);
 
             // Keep the task-lead textual response, but defer relay until we know
@@ -2846,8 +2904,19 @@ pub fn spawn_background_task_lead(
                     .as_deref()
                     .map(|report| report.chars().take(3000).collect::<String>())
                     .unwrap_or_else(|| "No usable prior summary was returned.".to_string());
+                // What the failed run already changed, from its receipts:
+                // the reply alone named a launch, not the post it wrote.
+                let prior_changes = match task_lead_session.as_deref() {
+                    Some(session) => prior_run_changes(agent.events(), session).await,
+                    None => String::new(),
+                };
+                let prior_changes = if prior_changes.is_empty() {
+                    "No change was recorded.".to_string()
+                } else {
+                    prior_changes
+                };
                 let recovery_prompt = format!(
-                    "{user_text}\n\nRecover the whole mission autonomously, using the durable task ledger below as authoritative evidence. Preserve successful work and never repeat a completed external side effect. Inspect the exact failure, make only the smallest in-scope correction needed, then rerun the documented validation and continue from the first unmet obligation. Scope is causal, not chronological: when the required build, test, validation, or deployment workflow identifies a pre-existing file inside the authorized project as its concrete blocker, that file is a task dependency. Inspect it and make the smallest reversible repair that restores the existing mechanical invariant while preserving body content and unrelated behavior. Dirty or untracked status alone does not make that dependency unrelated. Do not change files with no observed causal connection, broaden external authority, make destructive changes, or ask the owner about routine tactics. If the requested artifact, deployment, and verification are already proven by the ledger, report the mission complete without demanding a second verification surface. Only execute work that is genuinely unmet.\n\nExisting task ledger:\n{recovery_ledger}\n\nPrevious task-lead report:\n{prior_report}"
+                    "{user_text}\n\nRecover the whole mission autonomously, using the durable task ledger below as authoritative evidence. Preserve successful work and never repeat a completed external side effect. Inspect the exact failure, make only the smallest in-scope correction needed, then rerun the documented validation and continue from the first unmet obligation. Scope is causal, not chronological: when the required build, test, validation, or deployment workflow identifies a pre-existing file inside the authorized project as its concrete blocker, that file is a task dependency. Inspect it and make the smallest reversible repair that restores the existing mechanical invariant while preserving body content and unrelated behavior. Dirty or untracked status alone does not make that dependency unrelated. Do not change files with no observed causal connection, broaden external authority, make destructive changes, or ask the owner about routine tactics. If the requested artifact, deployment, and verification are already proven by the ledger, report the mission complete without demanding a second verification surface. Only execute work that is genuinely unmet.\n\nExisting task ledger:\n{recovery_ledger}\n\nChanges the previous run already made, from its tool receipts (verify and build on them; never make a second change of the same kind):\n{prior_changes}\n\nPrevious task-lead report:\n{prior_report}"
                 );
                 let fallback_result = match recovery_created {
                     Ok(()) => {
@@ -3295,6 +3364,81 @@ pub fn spawn_background_task_lead(
 mod tests {
     use super::*;
     use aidaemon_work::traits::Goal;
+
+    /// The recovery is told what the failed run already changed, by typed
+    /// effect and target: a written post and a deploy still running read as
+    /// such; a read and a failed write are left out.
+    #[test]
+    fn a_failed_runs_changes_reach_its_recovery_from_receipts() {
+        use aidaemon_tools::semantics::{
+            ToolMutationEffects as E, ToolOutcomeStatus, ToolTargetHint, ToolTargetHintKind,
+        };
+        let op = |id: &str,
+                  tool: &str,
+                  effect: E,
+                  outcome: ToolOutcomeStatus,
+                  target: Option<&str>,
+                  sequence: u64| {
+            let mut op: aidaemon_events::run_aggregate::RunOperation =
+                serde_json::from_value(serde_json::json!({
+                    "operation_id": id,
+                    "tool_name": tool,
+                }))
+                .unwrap();
+            op.dispatched = true;
+            op.mutating = !effect.is_empty();
+            op.mutation_effects = effect;
+            op.outcome = Some(outcome);
+            op.targets = target
+                .and_then(|path| ToolTargetHint::new(ToolTargetHintKind::Path, path))
+                .into_iter()
+                .collect();
+            op.receipt_sequence = Some(sequence);
+            op
+        };
+        let mut aggregate = aidaemon_events::RunAggregate::new("synthetic-lead-task");
+        for op in [
+            op(
+                "deploy",
+                "terminal",
+                E::REMOTE_DEPLOY,
+                ToolOutcomeStatus::Backgrounded,
+                None,
+                3,
+            ),
+            op(
+                "post",
+                "write_file",
+                E::LOCAL_WORKSPACE_WRITE,
+                ToolOutcomeStatus::Succeeded,
+                Some("~/projects/synthetic-blog/posts/today.md"),
+                2,
+            ),
+            op(
+                "read",
+                "read_file",
+                E::default(),
+                ToolOutcomeStatus::Succeeded,
+                None,
+                1,
+            ),
+            op(
+                "failed",
+                "write_file",
+                E::LOCAL_WORKSPACE_WRITE,
+                ToolOutcomeStatus::FailedPermanent,
+                Some("~/projects/synthetic-blog/other.md"),
+                4,
+            ),
+        ] {
+            aggregate.operations.insert(op.operation_id.clone(), op);
+        }
+        assert_eq!(
+            render_prior_run_changes(&aggregate),
+            "- the files it wrote in ~/projects/synthetic-blog/posts/today.md (write_file): done\n\
+             - the deploy (terminal): still running when the run ended"
+        );
+    }
 
     fn resolve_dispatch_project_scope(mission: &str, alias_roots: &[String]) -> Option<String> {
         super::resolve_dispatch_project_scope(

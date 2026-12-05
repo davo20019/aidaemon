@@ -1673,6 +1673,29 @@ impl EventStore {
         self.rows_to_events(rows)
     }
 
+    /// The tasks a session started, oldest first: a child agent's session
+    /// is its own, so these are its runs.
+    pub async fn task_ids_started_in_session(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<Vec<String>> {
+        let ids = sqlx::query_scalar::<_, String>(
+            "SELECT task_id FROM events \
+             WHERE session_id = ? AND event_type = 'task_start' AND task_id IS NOT NULL \
+             ORDER BY id ASC",
+        )
+        .bind(session_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut unique = Vec::new();
+        for id in ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        Ok(unique)
+    }
+
     /// The tasks started by the given turns of a session, latest first.
     pub async fn task_ids_for_turns(
         &self,
