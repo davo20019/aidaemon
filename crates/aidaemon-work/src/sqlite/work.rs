@@ -1476,6 +1476,62 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
         Ok(live > 0)
     }
 
+    async fn expire_attempts_of_previous_instance(
+        &self,
+        started_before: &str,
+    ) -> anyhow::Result<u64> {
+        let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
+        let rows = sqlx::query(
+            "SELECT a.id AS attempt_id, a.task_id, a.goal_run_id,
+                    t.goal_id, g.project_id
+             FROM task_attempts a
+             LEFT JOIN tasks t ON t.id = a.task_id
+             LEFT JOIN goals g ON g.id = t.goal_id
+             WHERE a.status IN ('claimed', 'running')
+               AND julianday(a.started_at) < julianday(?)
+               AND datetime(a.lease_expires_at) > datetime('now')",
+        )
+        .bind(started_before)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut expired = 0;
+        for row in rows {
+            let attempt_id: String = row.get("attempt_id");
+            let updated = sqlx::query(
+                "UPDATE task_attempts SET lease_expires_at = datetime('now')
+                 WHERE id = ? AND status IN ('claimed', 'running')",
+            )
+            .bind(&attempt_id)
+            .execute(&mut *tx)
+            .await?;
+            if updated.rows_affected() == 0 {
+                continue;
+            }
+            expired += 1;
+            let (Some(goal_id), Some(project_id)) = (
+                row.get::<Option<String>, _>("goal_id"),
+                row.get::<Option<String>, _>("project_id"),
+            ) else {
+                continue;
+            };
+            let task_id: String = row.get("task_id");
+            let goal_run_id: String = row.get("goal_run_id");
+            let journal = TaskJournalEntry::new(
+                &project_id,
+                &goal_id,
+                &goal_run_id,
+                crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED,
+                "system",
+                "startup-recovery",
+                "The daemon process running this attempt stopped; its lease was released at startup.",
+            )
+            .with_task(Some(&task_id), Some(&attempt_id));
+            insert_journal(self, &mut tx, &journal).await?;
+        }
+        tx.commit().await?;
+        Ok(expired)
+    }
+
     async fn recover_expired_task_attempts(&self) -> anyhow::Result<Vec<String>> {
         let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
         let rows = sqlx::query(
@@ -2913,6 +2969,114 @@ mod tests {
                 .heartbeat_task_attempt(&safe_attempt.id, &safe_attempt.lease_token, 180,)
                 .await
                 .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn boot_sweep_releases_only_the_previous_process_leases() {
+        let (store, _database) = test_store().await;
+        let goal = Goal::new_finite("restart recovery", "session-a");
+        store.create_goal(&goal).await.unwrap();
+        let safe = task(&goal.id, "safe read", None);
+        let mut ambiguous = task(&goal.id, "external write", None);
+        ambiguous.idempotent = false;
+        ambiguous.max_retries = 0;
+        let ours = task(&goal.id, "claimed after boot", None);
+        for task in [&safe, &ambiguous, &ours] {
+            store.create_task(task).await.unwrap();
+        }
+        let safe_attempt = store
+            .claim_task_with_lease(&safe.id, "old-process", None, 180)
+            .await
+            .unwrap()
+            .unwrap();
+        let ambiguous_attempt = store
+            .claim_task_with_lease(&ambiguous.id, "old-process", None, 180)
+            .await
+            .unwrap()
+            .unwrap();
+        // The previous process claimed both well before this one booted;
+        // their leases are still live.
+        sqlx::query("UPDATE task_attempts SET started_at = ? WHERE id IN (?, ?)")
+            .bind((chrono::Utc::now() - chrono::Duration::minutes(10)).to_rfc3339())
+            .bind(&safe_attempt.id)
+            .bind(&ambiguous_attempt.id)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let booted_at = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+        let our_attempt = store
+            .claim_task_with_lease(&ours.id, "this-process", None, 180)
+            .await
+            .unwrap()
+            .unwrap();
+        // A live lease alone is not recovered.
+        assert!(
+            store
+                .recover_expired_task_attempts()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        assert_eq!(
+            store
+                .expire_attempts_of_previous_instance(&booted_at)
+                .await
+                .unwrap(),
+            2
+        );
+        let mut affected = store.recover_expired_task_attempts().await.unwrap();
+        affected.sort();
+        let mut expected = vec![safe.id.clone(), ambiguous.id.clone()];
+        expected.sort();
+        assert_eq!(affected, expected);
+
+        let safe_after = store.get_task(&safe.id).await.unwrap().unwrap();
+        assert_eq!(safe_after.status, "pending");
+        assert_eq!(safe_after.retry_count, 1);
+        // Unchanged safety: work that may have had side effects waits for
+        // verification.
+        let ambiguous_after = store.get_task(&ambiguous.id).await.unwrap().unwrap();
+        assert_eq!(ambiguous_after.status, "blocked");
+        let ambiguous_status: String =
+            sqlx::query_scalar("SELECT status FROM task_attempts WHERE id = ?")
+                .bind(&ambiguous_attempt.id)
+                .fetch_one(&store.pool)
+                .await
+                .unwrap();
+        assert_eq!(ambiguous_status, "needs_verification");
+
+        // This process's own attempt keeps its lease.
+        let ours_after = store.get_task(&ours.id).await.unwrap().unwrap();
+        assert_eq!(ours_after.status, "claimed");
+        assert!(
+            store
+                .heartbeat_task_attempt(&our_attempt.id, &our_attempt.lease_token, 180)
+                .await
+                .unwrap()
+        );
+
+        let journal = store.get_task_journal(&safe.id, 10).await.unwrap();
+        assert!(journal.iter().any(|entry| {
+            entry.entry_type == crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED
+                && entry.attempt_id.as_deref() == Some(safe_attempt.id.as_str())
+        }));
+        assert!(
+            store
+                .get_task_journal(&ours.id, 10)
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.entry_type != crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
+        );
+        // A second sweep finds nothing left to release.
+        assert_eq!(
+            store
+                .expire_attempts_of_previous_instance(&booted_at)
+                .await
+                .unwrap(),
+            0
         );
     }
 

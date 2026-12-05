@@ -856,6 +856,22 @@ pub trait WorkCoordinationStore: Send + Sync {
         Ok(false)
     }
 
+    /// Release the execution leases a previous daemon process left on
+    /// claimed or running attempts: those started before `started_before`
+    /// (RFC 3339), this process's boot instant, still holding a live lease.
+    /// Each lease ends now and its attempt is journaled
+    /// ([`JOURNAL_PREVIOUS_INSTANCE_STOPPED`](crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED));
+    /// [`recover_expired_task_attempts`](Self::recover_expired_task_attempts)
+    /// then recovers them as it does any expired lease. Only sound at boot,
+    /// under the single-instance lock, so no other live process owns one.
+    /// Returns how many leases were released.
+    async fn expire_attempts_of_previous_instance(
+        &self,
+        _started_before: &str,
+    ) -> anyhow::Result<u64> {
+        Ok(0)
+    }
+
     /// Expire elapsed leases and return the affected task IDs. Idempotent tasks
     /// with retry budget are re-queued; ambiguous writes require verification.
     async fn recover_expired_task_attempts(&self) -> anyhow::Result<Vec<String>> {

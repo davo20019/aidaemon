@@ -31,6 +31,10 @@ pub async fn run(
         tracing::error!("{e}");
         return Err(e);
     }
+    // This process's boot instant, taken under the lock and before anything
+    // here can claim a task attempt: attempts started before it were left by
+    // a stopped process, and startup recovery releases their leases at once.
+    let booted_at = chrono::Utc::now().to_rfc3339();
 
     crate::startup::db_security::enforce_database_encryption(&mut config, &config_path).await?;
     // Upkeep the owner scheduled from an app (move the file, rotate its
@@ -404,6 +408,7 @@ pub async fn run(
             goal_token_registry: goal_token_registry.clone(),
             execution_backend: execution_backend.clone(),
             terminal_tool: terminal_tool.clone(),
+            booted_at,
         },
     )
     .await;

@@ -489,6 +489,89 @@ async fn repeated_orphaned_reviews_tell_the_owner_in_plain_words() {
 }
 
 #[tokio::test]
+async fn review_cut_off_by_a_restart_retries_right_after_the_boot_sweep() {
+    let (store, _database) = test_store().await;
+    let (goal, mandate) = controller("owner-session", 1);
+    let run = claim_and_start_run(&store, &goal, &mandate).await;
+    let root_attempt = store
+        .claim_task_with_lease(
+            run.root_task_id.as_deref().unwrap(),
+            "stopped-reviewer",
+            Some("profile-task-lead"),
+            180,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // The previous process claimed the review before this one booted and
+    // stopped with the lease still live.
+    sqlx::query("UPDATE task_attempts SET started_at = ? WHERE id = ?")
+        .bind((chrono::Utc::now() - chrono::Duration::minutes(10)).to_rfc3339())
+        .bind(&root_attempt.id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let booted_at = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+
+    // Without the sweep the live lease holds the run open.
+    assert!(
+        store
+            .claim_due_mandates(1, "orphan-recovery", 300)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let held = store
+        .get_goal_runs(&goal.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.id == run.id)
+        .unwrap();
+    assert!(matches!(held.status.as_str(), "pending" | "running"));
+
+    // Startup recovery's order: release the stopped process's leases, then
+    // recover expired attempts, then the mandate pass.
+    assert_eq!(
+        store
+            .expire_attempts_of_previous_instance(&booted_at)
+            .await
+            .unwrap(),
+        1
+    );
+    store.recover_expired_task_attempts().await.unwrap();
+    assert!(
+        store
+            .claim_due_mandates(1, "orphan-recovery", 300)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let recovered_mandate = store.get_mandate(&mandate.id).await.unwrap().unwrap();
+    assert_eq!(recovered_mandate.status, MandateStatus::Active);
+    let retry_at = chrono::DateTime::parse_from_rfc3339(&recovered_mandate.next_review_at)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(
+        retry_at <= chrono::Utc::now() + chrono::Duration::seconds(301),
+        "{retry_at}"
+    );
+    let recovered_run = store
+        .get_goal_runs(&goal.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.id == run.id)
+        .unwrap();
+    assert!(
+        !matches!(recovered_run.status.as_str(), "pending" | "running"),
+        "{}",
+        recovered_run.status
+    );
+}
+
+#[tokio::test]
 async fn stale_controller_repair_cannot_revive_an_owner_cancellation() {
     let (store, _database) = test_store().await;
     let (goal, mandate) = controller("owner-session", 1);

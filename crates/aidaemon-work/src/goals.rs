@@ -608,6 +608,10 @@ pub struct TaskHandoff {
     pub created_at: String,
 }
 
+/// Journal kind for an attempt whose daemon process stopped (crash or
+/// restart) while it held the lease; startup recovery released the lease.
+pub const JOURNAL_PREVIOUS_INSTANCE_STOPPED: &str = "previous_instance_stopped";
+
 /// Append-only collaboration and audit record. Tool/LLM telemetry remains in
 /// `TaskActivity`; this journal is for durable decisions and human interaction.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -619,7 +623,8 @@ pub struct TaskJournalEntry {
     pub task_id: Option<String>,
     pub attempt_id: Option<String>,
     /// "comment", "blocked", "unblocked", "assigned", "handoff",
-    /// "lease_lost", "workspace", or "transition"
+    /// "lease_lost", [`JOURNAL_PREVIOUS_INSTANCE_STOPPED`], "workspace", or
+    /// "transition"
     pub entry_type: String,
     /// "human", "agent", or "system"
     pub actor_type: String,

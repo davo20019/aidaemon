@@ -511,6 +511,11 @@ pub struct GoalCycle {
     /// Goals told they need a model, so each is told once (across
     /// restarts); cleared when a model is connected.
     no_model_noticed: Arc<needs_model::NeedsModelNotices>,
+    /// This process's boot instant (RFC 3339), taken before anything in it
+    /// could claim a task attempt. Attempts started before it belong to a
+    /// stopped process; startup recovery releases their leases at once.
+    /// Unset, startup recovery waits for those leases to run out.
+    booted_at: Option<String>,
 }
 
 /// The notice an automation that came due with no model gets, once.
@@ -543,7 +548,16 @@ impl GoalCycle {
             last_stale_goal_cleanup: None,
             task_inactivity_timeout_secs: 300,
             no_model_noticed: Arc::new(needs_model::NeedsModelNotices::new(needs_model::GOALS_KEY)),
+            booted_at: None,
         }
+    }
+
+    /// This process's boot instant (RFC 3339). Take it before anything in
+    /// the process can claim a task attempt, and only while the process
+    /// holds the database's single-instance lock: startup recovery treats
+    /// every attempt started before it as left by a stopped process.
+    pub fn set_booted_at(&mut self, booted_at: String) {
+        self.booted_at = Some(booted_at);
     }
 
     /// Whether the runtime has no model connected now (an absent runtime is
@@ -607,6 +621,24 @@ impl GoalCycle {
     /// One-time recovery after startup: mark interrupted tasks, rebuild token registry.
     pub async fn startup_recovery(&self) {
         info!("Running startup recovery");
+
+        if let Some(booted_at) = self.booted_at.as_deref() {
+            match self
+                .state
+                .expire_attempts_of_previous_instance(booted_at)
+                .await
+            {
+                Ok(count) => {
+                    info!(
+                        count,
+                        "Startup recovery released execution leases of the previous process"
+                    );
+                }
+                Err(error) => {
+                    error!(%error, "Failed to release the previous process's execution leases");
+                }
+            }
+        }
 
         match self.state.recover_expired_task_attempts().await {
             Ok(tasks) if !tasks.is_empty() => {

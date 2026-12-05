@@ -84,6 +84,9 @@ pub(crate) struct HeartbeatDependencies {
     pub(crate) goal_token_registry: crate::goal_tokens::GoalTokenRegistry,
     pub(crate) terminal_tool: Option<Arc<crate::tools::TerminalTool>>,
     pub(crate) execution_backend: crate::execution::SharedExecutionBackend,
+    /// This process's boot instant (RFC 3339), taken under the database's
+    /// single-instance lock before anything could claim a task attempt.
+    pub(crate) booted_at: String,
 }
 
 /// Goal review, which is work and always runs, then, when the daemon's own
@@ -135,6 +138,7 @@ pub(crate) async fn init_heartbeat_coordinator(
         goal_token_registry,
         terminal_tool,
         execution_backend,
+        booted_at,
     } = dependencies;
     let mut heartbeat_opt: Option<crate::heartbeat::HeartbeatCoordinator> = None;
     let mut heartbeat_telemetry: Option<Arc<crate::heartbeat::HeartbeatTelemetry>> = None;
@@ -152,6 +156,7 @@ pub(crate) async fn init_heartbeat_coordinator(
             Some(telemetry.clone()),
         );
         heartbeat.set_task_inactivity_timeout(config.daemon.watchdog.task_inactivity_timeout_secs);
+        heartbeat.set_booted_at(booted_at);
 
         register_memory_jobs(&mut heartbeat, pool.clone(), &memory_jobs, own_memory);
         for service in memory_services {
