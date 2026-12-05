@@ -131,7 +131,16 @@ fn short_label(label: &str) -> Option<String> {
         return Some(label.to_string());
     }
     let cut: String = label.chars().take(MAX).collect();
-    Some(format!("{}…", cut.trim_end()))
+    // At the last word that fits, so no word is cut in two (unless the
+    // first word alone is longer than the row).
+    let cut = match cut.rfind(char::is_whitespace) {
+        Some(at) if at > 0 => &cut[..at],
+        _ => cut.as_str(),
+    };
+    Some(format!(
+        "{}…",
+        cut.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == '.')
+    ))
 }
 
 /// The daemon's team writer: owns the ordered queue of every tree's changes.
@@ -552,4 +561,20 @@ pub(super) fn snapshot_from_record(
         questions: bookkeeping.questions,
         earlier_leads: bookkeeping.earlier_leads,
     })
+}
+
+#[cfg(test)]
+mod wait_words_tests {
+    #[test]
+    fn a_long_conversation_name_is_cut_at_a_word() {
+        assert_eq!(
+            super::short_label("KESTREL-77 conversation. Your codeword is MAPLE-61.").as_deref(),
+            Some("KESTREL-77 conversation. Your…")
+        );
+        assert_eq!(
+            super::short_label("Release prep").as_deref(),
+            Some("Release prep")
+        );
+        assert_eq!(super::short_label("  ").as_deref(), None);
+    }
 }
