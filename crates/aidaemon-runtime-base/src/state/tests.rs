@@ -1266,7 +1266,16 @@ async fn test_get_relevant_facts_freshness_boost_affects_sorting() {
     let new_ts = now.to_rfc3339();
 
     let emb_old = encode_embedding(&mk(0.80));
-    let emb_new = encode_embedding(&mk(0.75));
+    // On the other side of the query from the old fact: as close to the
+    // query (cos 0.75), but ~78° from the old fact, so recall's diversity
+    // pass does not drop it as a paraphrase of the old one.
+    let emb_new = encode_embedding(
+        &mk(0.75)
+            .iter()
+            .zip(uq.iter())
+            .map(|(v, a)| 2.0 * 0.75 * a - v)
+            .collect::<Vec<f32>>(),
+    );
 
     sqlx::query("UPDATE facts SET embedding = ?, updated_at = ? WHERE category = ? AND key = ?")
         .bind(&emb_old)
