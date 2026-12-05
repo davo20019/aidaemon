@@ -100,10 +100,9 @@ pub enum SystemDirective {
     /// The agent should continue working on the remaining steps.
     BackgroundProcessContinue,
     /// The run tried to finish while a command it started was still running
-    /// with nothing to report its result; the run waited for it. `ended`:
-    /// the command has ended, and the run now reads its result before
-    /// answering; otherwise it still runs after the longest wait, and the run
-    /// stops it and says it did not finish.
+    /// with nothing to report its result; the run waited until it ended (it
+    /// exited, or the progress watchdog stopped it after it made no
+    /// progress), and now reads its result before answering.
     BackgroundJobHeld,
     /// One-shot recovery pass BEFORE the honest failure report: the model
     /// tried to make an external change, it failed, and the model moved to

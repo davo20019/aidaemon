@@ -78,6 +78,18 @@ pub fn printed_lines(stdout: &[u8], stderr: &[u8]) -> u64 {
 /// and is never reaped on the stall path.
 pub const BACKGROUND_IDLE_REAP_SECS: u64 = 300;
 
+/// How much longer a held job on a remote backend (ssh, docker) may go
+/// without output before it counts as stalled: the local transport's CPU and
+/// I/O say nothing about the remote command, so its output is the only
+/// progress signal, and remote work is often quieter.
+pub(super) const REMOTE_HELD_STALL_MULTIPLIER: u32 = 4;
+
+/// CPU time a process tree must add between two sweeps to count as working.
+/// An idle server or watcher still spends a few milliseconds on timers and
+/// garbage collection each minute; without a floor it would never read as
+/// stalled, and a run holding its answer for it would wait without end.
+pub(super) const CPU_PROGRESS_FLOOR_MS: u64 = 250;
+
 /// A total-runtime cap the reaper's tests exercise. The daemon sets none by
 /// default (`background_max_runtime_secs = 0`): work is bounded by
 /// inactivity, never by how long it takes; an owner who wants a cap sets
@@ -196,7 +208,7 @@ pub(super) fn process_made_progress(
     output_len_now: usize,
     sample_now: ProcessResourceSample,
 ) -> bool {
-    sample_now.cpu_ms > previous.cpu_ms
+    sample_now.cpu_ms > previous.cpu_ms.saturating_add(CPU_PROGRESS_FLOOR_MS)
         || sample_now.io_bytes > previous.io_bytes
         || output_len_now > output_len_prev
         || (previous.tree_fingerprint != 0

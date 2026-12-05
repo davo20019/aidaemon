@@ -365,7 +365,17 @@ fn test_process_made_progress_any_signal_grows() {
         0,
         0,
         ProcessResourceSample {
-            cpu_ms: 150,
+            cpu_ms: 100 + CPU_PROGRESS_FLOOR_MS + 1,
+            ..flat
+        }
+    ));
+    // An idle server's timer and GC ticks are below the floor → no progress.
+    assert!(!process_made_progress(
+        previous(100, 2_000, 7),
+        25,
+        25,
+        ProcessResourceSample {
+            cpu_ms: 100 + CPU_PROGRESS_FLOOR_MS,
             ..flat
         }
     ));
@@ -622,6 +632,62 @@ async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
         pending.is_empty(),
         "a held job's stop is the run's to read, not a chat's: {pending:?}"
     );
+}
+
+/// A held job whose command exited while something it left still holds its
+/// output open (a child the launch checks cannot see, backgrounded inside a
+/// script) is never sampled again: its root is gone from the process table,
+/// so only its output can show progress, and once that is silent the job is
+/// stopped and the run's wait ends.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_held_job_whose_command_exited_but_left_its_output_open_is_stopped() {
+    let db_file = tempfile::NamedTempFile::new().unwrap();
+    let db_path = db_file.path().display().to_string();
+    let state = Arc::new(work_store(&db_path).await);
+    let tool = TerminalTool::new(
+        aidaemon_tools::testing::active_execution_backend(),
+        vec!["*".to_string()],
+        1,
+        4000,
+        PermissionMode::Yolo,
+        state.pool(),
+    )
+    .await
+    .with_stores(state.clone(), state.clone());
+    let scripts = tempfile::tempdir().unwrap();
+    let script = scripts.path().join("leaves-a-child.sh");
+    std::fs::write(&script, "sleep 120 &\nexit 0\n").unwrap();
+
+    let child = ToolCallContext {
+        grant_session: "telegram:synthetic-chat".to_string(),
+        task_id: Some("orphan-task".to_string()),
+        ..aidaemon_tools::testing::call_facts("specialist:executor:synthetic-orphan")
+    };
+    let call = serde_json::json!({
+        "action": "run",
+        "command": format!("sleep 1; sh {}", script.display()),
+        "background": true,
+    })
+    .to_string();
+    let outcome = tool
+        .call_with_execution_context(&call, None, child)
+        .await
+        .unwrap();
+    assert!(outcome.metadata.background_started, "{}", outcome.output);
+    assert_eq!(tool.jobs_ended_by_task_end("orphan-task").await, 1);
+    let mut reaped = 0;
+    for _ in 0..40 {
+        reaped = tool
+            .reap_stale_background_processes(Duration::from_millis(1))
+            .await;
+        if reaped > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(reaped, 1, "expected the orphan-held job to be stopped");
+    assert_eq!(tool.jobs_ended_by_task_end("orphan-task").await, 0);
 }
 
 /// A background command that keeps streaming output is NOT reaped: each new

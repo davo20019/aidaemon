@@ -388,11 +388,16 @@ impl TerminalTool {
     /// per 60s, so a single full-process refresh (cpu + disk only) per sweep is
     /// an acceptable, bounded cost. The parent→children index and subtree
     /// traversal are O(total processes), trivial at typical process counts.
-    pub(super) fn sample_process_resources(pids: &[u32]) -> HashMap<u32, ProcessResourceSample> {
+    /// Also whether the process table was read at all: a root missing from
+    /// a table that was read has exited, which an unreadable table cannot
+    /// tell.
+    pub(super) fn sample_process_resources(
+        pids: &[u32],
+    ) -> (HashMap<u32, ProcessResourceSample>, bool) {
         use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
         if pids.is_empty() {
-            return HashMap::new();
+            return (HashMap::new(), false);
         }
 
         // Refresh ALL processes (not just the tracked roots) so descendant
@@ -428,7 +433,11 @@ impl TerminalTool {
             }
         }
 
-        sum_subtree_resources(pids, &children_of, &per_pid)
+        let table_read = !per_pid.is_empty();
+        (
+            sum_subtree_resources(pids, &children_of, &per_pid),
+            table_read,
+        )
     }
 
     /// Stall + max-runtime variant. `stall_threshold` is the configurable base;
@@ -456,6 +465,7 @@ impl TerminalTool {
             started_at: Instant,
             session_id: String,
             owner_task_id: Option<String>,
+            held_by_run: bool,
         }
         let candidates: Vec<Candidate> = {
             let running = self.running.lock().await;
@@ -480,6 +490,7 @@ impl TerminalTool {
                     started_at: p.started_at,
                     session_id: p.notify_session_id.clone(),
                     owner_task_id: p.owner_task_id.clone(),
+                    held_by_run: !p.notifier_active,
                 })
                 .collect()
         };
@@ -493,7 +504,7 @@ impl TerminalTool {
         // are confirmed on another conclusive sweep before termination. Generic
         // commands additionally retain the absolute max-runtime leak backstop.
         let pids: Vec<u32> = candidates.iter().map(|c| c.pid).collect();
-        let samples = Self::sample_process_resources(&pids);
+        let (samples, table_read) = Self::sample_process_resources(&pids);
 
         // Bookkeeping updates carry the latest conclusive sample even when it
         // was flat. This makes process-tree transitions comparable on the next
@@ -517,25 +528,29 @@ impl TerminalTool {
             });
 
             // A local ssh/docker client is only a transport process; its host
-            // CPU/IO says nothing about remote work. Treat a live remote
-            // transport as progress for the stall policy while retaining the
-            // absolute max-runtime backstop.
-            let made_progress = self.backend.kind() != BackendKind::Local
+            // CPU/IO says nothing about remote work. A live remote transport
+            // counts as progress for a notifying job (its run has ended, and
+            // the max-runtime backstop remains). A job a run holds its answer
+            // for has nothing else to end a hung remote command, so for it
+            // only the command's output is progress, over a longer window.
+            let remote = self.backend.kind() != BackendKind::Local;
+            let made_progress = (remote && !c.held_by_run)
                 || len > c.last_progress_len
-                || sampled.is_some_and(|sample| {
-                    process_made_progress(
-                        ProcessResourceSample {
-                            cpu_ms: c.last_cpu_ms,
-                            io_bytes: c.last_io_bytes,
-                            tree_fingerprint: c.last_tree_fingerprint,
-                            process_count: 0,
-                            runnable_count: 0,
-                        },
-                        c.last_progress_len,
-                        len,
-                        sample,
-                    )
-                });
+                || (!remote
+                    && sampled.is_some_and(|sample| {
+                        process_made_progress(
+                            ProcessResourceSample {
+                                cpu_ms: c.last_cpu_ms,
+                                io_bytes: c.last_io_bytes,
+                                tree_fingerprint: c.last_tree_fingerprint,
+                                process_count: 0,
+                                runnable_count: 0,
+                            },
+                            c.last_progress_len,
+                            len,
+                            sample,
+                        )
+                    }));
 
             let total_runtime = c.started_at.elapsed();
             let no_progress_elapsed = if made_progress {
@@ -546,6 +561,16 @@ impl TerminalTool {
             let effective_stall = c
                 .progress_contract
                 .effective_stall_threshold(stall_threshold);
+            let effective_stall = if remote {
+                effective_stall.saturating_mul(REMOTE_HELD_STALL_MULTIPLIER)
+            } else {
+                effective_stall
+            };
+            // The root gone from a process table that was read: the command
+            // exited, but something it left (an orphan holding its output)
+            // keeps the job open. Only its output can show progress, and its
+            // silence is conclusive.
+            let root_gone = !remote && table_read && sampled.is_none();
 
             if should_idle_reap(
                 true,
@@ -568,7 +593,10 @@ impl TerminalTool {
                 // A stall requires a real OS sample plus another independent
                 // threshold-crossing sweep. Max-runtime remains an immediate
                 // leak backstop only for the generic contract.
-                let conclusive_stall = reason != ReapReason::Stalled || sampled.is_some();
+                let conclusive_stall = reason != ReapReason::Stalled
+                    || sampled.is_some()
+                    || root_gone
+                    || (remote && c.held_by_run);
                 let confirmations = if reason == ReapReason::Stalled && conclusive_stall {
                     c.idle_confirmations.saturating_add(1)
                 } else {
@@ -677,51 +705,28 @@ impl TerminalTool {
         // `terminate_running_process`, so the reaper owns delivery), then terminate.
         let mut reaped = 0usize;
         for (pid, reason) in to_reap {
-            let proc = {
-                let mut running = self.running.lock().await;
-                running.remove(&pid)
-            };
-            let Some(proc) = proc else { continue };
-            self.remove_indexes_for_process(pid, &proc).await;
-            self.completed.lock().await.remove(&pid);
-
-            let session_id = proc.notify_session_id.clone();
-            let goal_id = proc.notify_goal_id.clone();
             // A job a run holds its answer for reports to that run, not to a
             // chat: its end, with why it was stopped, is the run's to read.
-            let held_by_run = !proc.notifier_active;
-            let command_summary = truncate_str(&proc.command, 160);
-            // Captured here because `proc` is moved into
-            // `terminate_running_process` below.
-            let declared_write_paths = proc.declared_write_paths.clone();
-            // For the stall path, idle_secs = time since last progress. For the
-            // max-runtime path, the meaningful number is total runtime.
-            let idle_secs = proc.last_progress_at.elapsed().as_secs();
-            let runtime_secs = proc.started_at.elapsed().as_secs();
-
-            warn!(
-                pid,
-                command = %proc.command,
-                idle_secs,
-                runtime_secs,
-                reason = reason.as_str(),
-                "Idle-reaping background process (no CPU/disk/output progress, or max runtime reached)"
-            );
-
-            let held_output = held_by_run.then(|| {
-                (
-                    proc.stdout_buf.clone(),
-                    proc.stderr_buf.clone(),
-                    proc.semantics.clone(),
-                )
-            });
-            if let Err(e) = self
-                .terminate_running_process(pid, proc, reason.terminate_reason())
-                .await
+            // That record is written before the job leaves `running`, so the
+            // held stop (which ends once the job is no longer tracked) never
+            // finds it gone with nothing to read.
+            let held = {
+                let running = self.running.lock().await;
+                running.get(&pid).filter(|p| !p.notifier_active).map(|p| {
+                    (
+                        p.stdout_buf.clone(),
+                        p.stderr_buf.clone(),
+                        p.semantics.clone(),
+                        p.notify_session_id.clone(),
+                        p.last_progress_at.elapsed().as_secs(),
+                        p.started_at.elapsed().as_secs(),
+                    )
+                })
+            };
+            let held_by_run = held.is_some();
+            if let Some((stdout_buf, stderr_buf, semantics, session, idle_secs, runtime_secs)) =
+                held
             {
-                warn!(pid, error = %e, "Failed to terminate idle background process");
-            }
-            if let Some((stdout_buf, stderr_buf, semantics)) = held_output {
                 let stdout = String::from_utf8_lossy(&stdout_buf.lock().await).to_string();
                 let stderr = String::from_utf8_lossy(&stderr_buf.lock().await).to_string();
                 let mut output = match reason {
@@ -740,7 +745,7 @@ impl TerminalTool {
                     &stdout,
                     &stderr,
                     self.max_output_chars,
-                    self.spill_session(&session_id),
+                    self.spill_session(&session),
                 );
                 output.push_str(&formatted);
                 let mut metadata = background_completion_metadata(None);
@@ -756,6 +761,45 @@ impl TerminalTool {
                     },
                 );
                 Self::prune_completed_map(&mut completed);
+            }
+
+            let proc = {
+                let mut running = self.running.lock().await;
+                running.remove(&pid)
+            };
+            let Some(proc) = proc else { continue };
+            self.remove_indexes_for_process(pid, &proc).await;
+            if !held_by_run {
+                self.completed.lock().await.remove(&pid);
+            }
+
+            let session_id = proc.notify_session_id.clone();
+            let goal_id = proc.notify_goal_id.clone();
+            let command_summary = truncate_str(&proc.command, 160);
+            // Captured here because `proc` is moved into
+            // `terminate_running_process` below.
+            let declared_write_paths = proc.declared_write_paths.clone();
+            // For the stall path, idle_secs = time since last progress. For the
+            // max-runtime path, the meaningful number is total runtime.
+            let idle_secs = proc.last_progress_at.elapsed().as_secs();
+            let runtime_secs = proc.started_at.elapsed().as_secs();
+
+            warn!(
+                pid,
+                command = %proc.command,
+                idle_secs,
+                runtime_secs,
+                reason = reason.as_str(),
+                "Idle-reaping background process (no CPU/disk/output progress, or max runtime reached)"
+            );
+
+            if let Err(e) = self
+                .terminate_running_process(pid, proc, reason.terminate_reason())
+                .await
+            {
+                warn!(pid, error = %e, "Failed to terminate idle background process");
+            }
+            if held_by_run {
                 reaped += 1;
                 continue;
             }

@@ -1463,15 +1463,17 @@ pub struct WatchdogConfig {
     /// drives channel stale-watchdog behavior. Default: 300 = 5 min.
     #[serde(default = "default_task_inactivity_timeout_secs")]
     pub task_inactivity_timeout_secs: u64,
-    /// Base seconds a notifier-active background terminal command may make no
-    /// objective progress before the heartbeat marks it as a stall candidate.
-    /// Progress includes CPU time, disk I/O, output growth, and process-tree
-    /// change. A deterministic launch-time workload contract may extend this
+    /// Base seconds a background terminal command may make no objective
+    /// progress before the heartbeat marks it as a stall candidate: a
+    /// notifying one, or one a run holds its answer for (whose run waits until
+    /// it ends, so this is what bounds that wait). Progress includes CPU time
+    /// above a small floor, disk I/O, output growth, and process-tree change
+    /// (only output on a remote backend for a held job, over a longer window). A deterministic launch-time workload contract may extend this
     /// window, and the reaper normally requires a second conclusive sample.
     #[serde(default = "default_background_stall_secs")]
     pub background_stall_secs: u64,
-    /// Optional hard maximum total runtime for generic notifier-active
-    /// commands; 0 (the default) sets none. Work is bounded by inactivity
+    /// Optional hard maximum total runtime for generic background commands
+    /// (notifying or held by a run); 0 (the default) sets none. Work is bounded by inactivity
     /// (`background_stall_secs`), never by how long it takes: a job still
     /// making progress may run for hours, and the owner sees it running and
     /// can stop it. Known long-silent workloads (filesystem traversal,
