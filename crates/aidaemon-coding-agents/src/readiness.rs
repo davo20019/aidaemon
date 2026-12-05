@@ -29,9 +29,20 @@ impl Readiness {
     }
 }
 
+/// A reasoning effort offered by an agent for a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEffort {
+    pub id: String,
+    pub name: String,
+}
+
 /// One model an agent offers: its id (what selects it) and its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentModel {
+    /// Supported levels in the agent's order, lightest first.
+    pub efforts: Vec<AgentEffort>,
+    /// The default reported by the agent, when known.
+    pub default_effort: Option<String>,
     pub id: String,
     pub name: String,
 }
@@ -296,10 +307,14 @@ mod tests {
                     current: Some("synthetic-large".into()),
                     available: vec![
                         AgentModel {
+                            efforts: Vec::new(),
+                            default_effort: None,
                             id: "synthetic-large".into(),
                             name: "Synthetic Large".into(),
                         },
                         AgentModel {
+                            efforts: Vec::new(),
+                            default_effort: None,
                             id: "synthetic-small".into(),
                             name: "Synthetic Small".into(),
                         },
@@ -320,10 +335,14 @@ mod tests {
                     current: Some("opencode/synthetic-free".into()),
                     available: vec![
                         AgentModel {
+                            efforts: Vec::new(),
+                            default_effort: None,
                             id: "openrouter/synthetic-a".into(),
                             name: "OpenRouter/Synthetic A".into(),
                         },
                         AgentModel {
+                            efforts: Vec::new(),
+                            default_effort: None,
                             id: "opencode/synthetic-free".into(),
                             name: "Synthetic Free".into(),
                         },

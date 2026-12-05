@@ -92,7 +92,12 @@ const STEER_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// last run (live probe, 0.170.0: a thread last run with full access came
 /// back with full access under a read-only launch, and with its old model
 /// and approval policy).
-const THREAD_SETTINGS: [&str; 3] = ["model", "sandbox_mode", "default_permissions"];
+const THREAD_SETTINGS: [&str; 4] = [
+    "model",
+    "model_reasoning_effort",
+    "sandbox_mode",
+    "default_permissions",
+];
 
 /// What the agent is told about its approvals. Codex's own model decides
 /// when to ask to leave its sandbox, and without this it reads a sandbox

@@ -132,8 +132,28 @@ async fn ask(
     None
 }
 
+fn effort(id: &str) -> crate::AgentEffort {
+    // Protocol effort identifiers, not model prose.
+    let name = match id {
+        "xhigh" => "Extra high".into(),
+        _ => {
+            let mut chars = id.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default()
+        }
+    };
+    crate::AgentEffort {
+        id: id.into(),
+        name,
+    }
+}
+
 fn named(id: &str, name: Option<&str>) -> AgentModel {
     AgentModel {
+        efforts: Vec::new(),
+        default_effort: None,
         id: id.to_string(),
         name: name
             .filter(|name| !name.trim().is_empty())
@@ -165,10 +185,16 @@ fn claude_models(answer: &Value) -> Option<AgentModels> {
             default_resolves_to = field(entry, "resolvedModel");
             continue;
         }
-        available.push((
-            named(&value, field(entry, "displayName").as_deref()),
-            field(entry, "resolvedModel"),
-        ));
+        let mut model = named(&value, field(entry, "displayName").as_deref());
+        model.efforts = entry
+            .get("supportedEffortLevels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(effort)
+            .collect();
+        available.push((model, field(entry, "resolvedModel")));
     }
     let current = default_resolves_to.map(|resolved| {
         available
@@ -202,7 +228,20 @@ fn codex_models(listed: &Value, configured: &Value) -> Option<AgentModels> {
         if entry.get("isDefault").and_then(Value::as_bool) == Some(true) {
             listed_default = Some(id.to_string());
         }
-        available.push(named(id, entry.get("displayName").and_then(Value::as_str)));
+        let mut model = named(id, entry.get("displayName").and_then(Value::as_str));
+        model.efforts = entry
+            .get("supportedReasoningEfforts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.get("reasoningEffort").and_then(Value::as_str))
+            .map(effort)
+            .collect();
+        model.default_effort = entry
+            .get("defaultReasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        available.push(model);
     }
     let current = configured
         .pointer("/config/model")
@@ -211,12 +250,58 @@ fn codex_models(listed: &Value, configured: &Value) -> Option<AgentModels> {
         .filter(|model| !model.is_empty())
         .map(str::to_string)
         .or(listed_default);
+    if let Some(configured_effort) = configured
+        .pointer("/config/model_reasoning_effort")
+        .and_then(Value::as_str)
+        && let Some(model) = available
+            .iter_mut()
+            .find(|model| Some(&model.id) == current.as_ref())
+    {
+        model.default_effort = Some(configured_effort.to_string());
+    }
     (current.is_some() || !available.is_empty()).then_some(AgentModels { current, available })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_lists_efforts_and_old_models_keep_their_default() {
+        let models = claude_models(&serde_json::json!({"models": [
+            {"value":"default", "resolvedModel":"synthetic-large", "supportedEffortLevels":["low","high"]},
+            {"value":"synthetic-large", "resolvedModel":"synthetic-large", "supportsEffort":true,
+             "supportedEffortLevels":["low","medium","high","xhigh","max","custom"]},
+            {"value":"synthetic-old"}
+        ]})).unwrap();
+        assert_eq!(
+            models.available[0]
+                .efforts
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Low", "Medium", "High", "Extra high", "Max", "Custom"]
+        );
+        assert_eq!(models.available[0].default_effort, None);
+        assert!(models.available[1].efforts.is_empty());
+    }
+
+    #[test]
+    fn codex_configured_effort_applies_only_to_its_current_model() {
+        let listed = serde_json::json!({"data": [
+            {"id":"synthetic-small","isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Long sentence"}]},
+            {"id":"synthetic-large","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"medium","description":"Long sentence"},{"reasoningEffort":"high"}]}
+        ]});
+        let models = codex_models(&listed, &serde_json::json!({"config":{"model":"synthetic-large","model_reasoning_effort":"medium"}})).unwrap();
+        assert_eq!(models.available[0].default_effort.as_deref(), Some("low"));
+        assert_eq!(
+            models.available[1].default_effort.as_deref(),
+            Some("medium")
+        );
+        assert_eq!(models.available[1].efforts[0].name, "Medium");
+        let models = codex_models(&listed, &serde_json::json!({"config":{}})).unwrap();
+        assert_eq!(models.available[1].default_effort.as_deref(), Some("high"));
+    }
 
     #[test]
     fn claude_codes_default_is_the_alias_it_resolves_to() {
@@ -231,10 +316,14 @@ mod tests {
                 current: Some("large".into()),
                 available: vec![
                     AgentModel {
+                        efforts: Vec::new(),
+                        default_effort: None,
                         id: "large".into(),
                         name: "Large 5".into()
                     },
                     AgentModel {
+                        efforts: Vec::new(),
+                        default_effort: None,
                         id: "small".into(),
                         name: "Small 5".into()
                     },

@@ -251,6 +251,9 @@ fn attach_mcp_config(
 
 /// `launch` in `request`'s mode, and how the run goes.
 fn shape(request: &RunRequest<'_>, launch: &mut Launch) -> Result<Plan, String> {
+    if let Some(effort) = request.effort {
+        crate::agent::set_option(&mut launch.args, launch.start, "--effort", &[], effort);
+    }
     if let Some(model) = request.model {
         crate::agent::set_option(&mut launch.args, launch.start, "--model", &[], model);
     }
@@ -354,6 +357,7 @@ impl CodingAgent for ClaudeCode {
         Some(LaunchArguments {
             flags: &["-p", "--print", "--verbose", "--include-partial-messages"],
             valued: &[
+                "--effort",
                 "--output-format",
                 "--model",
                 "--fallback-model",
@@ -482,12 +486,37 @@ impl CodingAgent for ClaudeCode {
 mod tests {
     use super::*;
 
+    #[test]
+    fn selected_effort_replaces_a_stored_launch_effort() {
+        let mut asked = request(PermissionMode::FullAccess, false, false);
+        asked.effort = Some("high");
+        let mut launch = Launch {
+            args: strings(&["-p", "--effort", "low"]),
+            start: 0,
+        };
+        ClaudeCode.prepare(&asked, &mut launch).unwrap();
+        let at = launch
+            .args
+            .iter()
+            .position(|arg| arg == "--effort")
+            .unwrap();
+        assert_eq!(launch.args[at + 1], "high");
+        assert!(
+            ClaudeCode
+                .launch_arguments()
+                .unwrap()
+                .valued
+                .contains(&"--effort")
+        );
+    }
+
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
     }
 
     fn request(mode: PermissionMode, read_only: bool, can_host: bool) -> RunRequest<'static> {
         RunRequest {
+            effort: None,
             mode,
             enforce: true,
             read_only,
