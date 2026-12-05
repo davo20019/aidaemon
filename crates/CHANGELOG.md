@@ -12,16 +12,13 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-05
+
 ### Added
 
 - `aidaemon-coding-agents`: `AgentEvent::Said` (a progress line: Claude Code's own text, Codex's `commentary` messages, an ACP agent's message before a tool call) and `AgentEvent::Background` with `BackgroundWork` (Claude Code's open background work). Breaking: new variants of a public enum.
 - `aidaemon-channels`: `turns::RunPulse` and `RunBackground` (`#[non_exhaustive]`), on `RunChange::pulse` and `ports::ChatRun::pulse`. Breaking: new public fields.
 - `aidaemon-client-protocol` 1.84: `RunSummary::step_since_ms`, `between_steps`, `said` and `output_at_ms`; `RunSummary::status_line` and `QUIET_AFTER_MS`, the one wording of a running run's status.
-
-## [0.29.0] - 2026-12-05
-
-### Added
-
 - `aidaemon-events`: `MessageAnnotation::ConversationMessage` (a message another conversation's lead sent, recorded in its own tainted turn) and `MessageAnnotation::LeadChange`. `aidaemon-runtime-base`: `ConversationRuntime::record_conversation_message` (default no-op) and `spawn::ConversationMessageRecord`. `aidaemon-client-protocol` 1.82: `HistoryMessage::from_conversation` (`ConversationFrom`), `HistoryMessage::lead_change` (`LeadChange`) and the `history_marked` event; 1.83: `HistoryMessage::to_conversation`. `aidaemon-events`: `MessageAnnotation::ConversationMessageSent`. `aidaemon-channels`: `TurnObserver::history_marked`, `HistoryMark`, `HistoryMarkKind`. `aidaemon-runtime-base`: `ConversationRuntime::record_sent_conversation_message`. `aidaemon-client-core`: `Line::FromConversation`, `Line::LeadChange`, `Client::continue_with`.
 - `aidaemon-coding-agents`: messages between conversations. `conversations::{ConversationMessage, ConversationSend, ConversationSent, ConversationDelivery}`; `PeerLauncher::message_conversation` and `await_conversation_answer` (default: refused); `message_peer` takes `conversation_id` and `in_reply_to` (`to_peer` is no longer required) and with `wait` waits for the answer; `PeerTree::post_conversation_message` / `take_conversation_messages`, shown to the lead once as `conversation_messages` (`CONVERSATION_MESSAGES_NOTE`). A tree can change lead agent, the lead before staying in it as a member: `PeerTree::continue_root_as`, `join_earlier_lead`, `can_continue`, `earlier_lead_run`, `earlier_leads`, `EarlierLead`, `EARLIER_LEAD_TITLE`, `PeerTreeSnapshot::earlier_leads`.
 - `aidaemon-client-protocol` 1.74: memory triage. `ClientCommand::MergeMemory`, `DismissMemoryOverlap` and `ConfirmMemory`, answered by `MemoryMerged`, `MemoryOverlapDismissed` and `MemoryConfirmed`.

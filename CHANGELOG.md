@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- **A coding agent's row says whether it works, waits or is quiet, for every agent.** It shows its open step and for how long ("Running cargo · 4m"), the work it left running while it waits for it ("Waiting · Wait for CI · 7m"), what it last said while it thinks between steps, and "No output for 4m" in the warning colour once it printed nothing that long with nothing open. Before, a Claude Code run waiting 10 minutes on CI read "Running grep".
-- **Claude Code takes your messages while it waits on its background work.** A turn it ends with a background command or monitor still running no longer closes its input, so a question sent then is answered in seconds, not after the wait.
-
 ## [0.29.0] - 2026-12-05
 
 ### Added
@@ -32,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A coding agent's row says whether it works, waits or is quiet, for every agent.** It shows its open step and for how long ("Running cargo · 4m"), the work it left running while it waits for it ("Waiting · Wait for CI · 7m"), what it last said while it thinks between steps, and "No output for 4m" in the warning colour once it printed nothing that long with nothing open. Before, a Claude Code run waiting 10 minutes on CI read "Running grep".
+- **Claude Code takes your messages while it waits on its background work.** A turn it ends with a background command or monitor still running no longer closes its input, so a question sent then is answered in seconds, not after the wait.
 - **A message to Antigravity or OpenCode reaches it while it works**, in every mode, as Claude Code does: it joins the running work at its next step instead of waiting for the run to end. Any other agent over the Agent Client Protocol that offers `_session/steering` takes it the same way. A message the agent turns down mid-run goes to it as soon as its turn ends, before the run closes. Gemini CLI, which cancels its running work for a new message, still gets it when the run ends.
 - **App text is set in Atkinson Hyperlegible Next** on the web, desktop and Android (letters that are easily confused are drawn apart), about a point larger; iOS keeps San Francisco.
 - **The app is faster and quieter when idle:** desktop builds are fully link-time optimized, timers sleep while nothing happens, a streamed word or a tool's output redraws only its own part of the conversation, the web build's code is optimized further, and the web live view's frames no longer pass through base64.
