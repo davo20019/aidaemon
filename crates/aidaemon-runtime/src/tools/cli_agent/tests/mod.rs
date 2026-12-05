@@ -17,6 +17,7 @@ mod background;
 mod basics;
 mod ceiling;
 mod claims;
+mod conversation_messages;
 mod launch;
 mod output;
 mod peers;

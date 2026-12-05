@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Conversations of a project message each other.** A conversation's coding agent can write to another conversation of the same project (one `list_conversations` names): to ask it to wait, to take its changes into a release, or to agree who does a shared step. A conversation whose agent is working gets the message with its next coordination step; an idle one is woken with a turn of its own; the sender can wait for the answer, and an answer that comes after it stopped waiting wakes it. The message is shown as the other agent's words, never as yours, and changes nothing about what the woken agent may do; a conversation woken six times in a row without a message from you is not woken again until you write to it. Only your own private conversations take part, and only ones a coding agent answers.
+- **A switched conversation keeps its team.** When you switch a conversation to another coding agent, the agents the earlier one delegated to (with their sessions), its team board and its open questions become the new agent's once the earlier one has finished, and the new agent is told who they are.
+
 ## [0.29.0] - 2026-12-05
 
 ### Added
