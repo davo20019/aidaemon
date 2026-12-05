@@ -61,14 +61,25 @@ impl GoalCycle {
     }
 
     pub async fn reconcile_open_scheduled_runs(&self) {
-        let goals = match self.state.get_scheduled_goals().await {
+        let mut goals = match self.state.get_scheduled_goals().await {
             Ok(goals) => goals,
             Err(error) => {
                 error!(%error, "Failed to enumerate scheduled goals for lifecycle reconciliation");
                 return;
             }
         };
+        // Consuming a one-shot removes its schedule, not its run lifecycle.
+        match self.state.get_goals_with_open_scheduled_runs().await {
+            Ok(open_run_goals) => goals.extend(open_run_goals),
+            Err(error) => {
+                error!(%error, "Failed to enumerate goals with open scheduled runs");
+            }
+        }
+        let mut seen = HashSet::new();
         for goal in goals {
+            if !seen.insert(goal.id.clone()) {
+                continue;
+            }
             if let Err(error) = self.reconcile_open_scheduled_runs_for_goal(&goal.id).await {
                 error!(goal_id = %goal.id, %error, "Failed to reconcile scheduled goal lifecycle");
             }
@@ -914,3 +925,7 @@ impl GoalCycle {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "schedules_tests.rs"]
+mod tests;

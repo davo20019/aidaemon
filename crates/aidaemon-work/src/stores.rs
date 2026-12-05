@@ -539,6 +539,14 @@ pub trait GoalScheduleStore: Send + Sync {
         Ok(vec![])
     }
 
+    /// Orchestration goals with pending/running scheduled, manual run-now, or
+    /// recovery runs, even after a one-shot schedule has been consumed.
+    /// Matches scheduled-run reconciliation; run-level blocked and mandate
+    /// runs have separate lifecycle handling.
+    async fn get_goals_with_open_scheduled_runs(&self) -> anyhow::Result<Vec<crate::traits::Goal>> {
+        Ok(vec![])
+    }
+
     /// Active continuous orchestration goals with no schedule and no mandate
     /// behind them: nothing will ever run them. Listed so they can be seen
     /// and cancelled.

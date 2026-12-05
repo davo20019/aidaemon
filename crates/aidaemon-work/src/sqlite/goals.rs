@@ -1063,6 +1063,23 @@ impl<S: WorkDatabase> crate::traits::GoalScheduleStore for S {
         Ok(rows.iter().map(goal_from_list_row).collect())
     }
 
+    async fn get_goals_with_open_scheduled_runs(&self) -> anyhow::Result<Vec<Goal>> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {GOAL_LIST_COLUMNS}
+             FROM goals
+             WHERE domain = 'orchestration'
+               AND EXISTS (
+                 SELECT 1 FROM goal_runs r WHERE r.goal_id = goals.id
+                   AND r.status IN ('pending', 'running')
+                   AND r.trigger_type IN ('scheduled', 'manual', 'recovery')
+               )
+             ORDER BY created_at DESC"
+        )))
+        .fetch_all(self.work_pool())
+        .await?;
+        Ok(rows.iter().map(goal_from_list_row).collect())
+    }
+
     async fn get_unscheduled_active_goals(&self) -> anyhow::Result<Vec<Goal>> {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {GOAL_LIST_COLUMNS}
