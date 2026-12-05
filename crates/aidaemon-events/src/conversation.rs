@@ -102,7 +102,10 @@ pub enum MessageAnnotation {
     },
     /// The owner made another coding agent this conversation's lead here,
     /// by name; the agent that led before stays in its group.
-    LeadChange { from: String, to: String },
+    LeadChange {
+        from: String,
+        to: String,
+    },
 }
 
 /// How a coding agent run ended ([`MessageAnnotation::AgentRunResult`]).
