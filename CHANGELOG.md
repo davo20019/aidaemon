@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A watching automation's review cut off by a restart** closes as interrupted, not failed, runs again within minutes and says so plainly ("was interrupted before it decided anything"), instead of "didn't finish (decision missing)" a whole interval later.
 - **Work continued in the background keeps who asked for it:** an owner's private request is never continued as an internal channel, nor a guest's as the owner's; owner-only automation controls work from every channel.
 - **Every tool call that may change something is recorded before it runs.**
-- **A message to Claude Code in full access reaches it while it works.** It used to wait until the run ended ("Send when Claude Code finishes"); it now joins the running work as it does in the checked modes, and Stop interrupts its turn rather than ending the process.
+- **A message to a coding agent in full access reaches it while it works.** It used to wait until the run ended ("Send when Claude Code finishes"); Claude Code and Codex now take it into the running work, as they do in the checked modes, and Stop interrupts their turn rather than ending the process. A full-access Codex run still uses your own Codex settings. Agents whose protocol has no way to add to a running turn (OpenCode, Antigravity, Gemini) still get the message when their turn ends.
 
 ## [0.28.0] - 2026-12-03
 

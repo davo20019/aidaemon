@@ -208,6 +208,87 @@ fn hosted(
     })
 }
 
+/// Environment variables, name and value.
+type EnvPairs = Vec<(String, String)>;
+
+/// Host-injected MCP servers as `-c` entries of the owner's own config (a
+/// run on the owner's `CODEX_HOME`), with the environment they read by
+/// name (`env_vars`), so no token is an argument.
+fn mcp_config_args(
+    servers: &[crate::McpEndpoint],
+) -> Result<(Vec<String>, EnvPairs), String> {
+    let mut args = Vec::new();
+    let mut env = Vec::new();
+    for server in servers {
+        // Codex splits a `-c` key on `.` and keeps quotes, so a quoted
+        // segment would name the server `"x"`: the key must be bare.
+        let qname = server.name.as_str();
+        if qname.is_empty()
+            || !qname
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(format!(
+                "MCP server name `{qname}` is not a bare config key"
+            ));
+        }
+        let qcmd = serde_json::to_string(&server.command).unwrap_or_else(|_| "\"\"".into());
+        let qargs = serde_json::to_string(&server.args).unwrap_or_else(|_| "[]".into());
+        args.extend([
+            "-c".to_string(),
+            format!("mcp_servers.{qname}.command={qcmd}"),
+            "-c".to_string(),
+            format!("mcp_servers.{qname}.args={qargs}"),
+        ]);
+        if !server.env.is_empty() {
+            let env_names: Vec<&str> = server.env.iter().map(|(k, _)| k.as_str()).collect();
+            let qvars = serde_json::to_string(&env_names).unwrap_or_else(|_| "[]".into());
+            args.extend([
+                "-c".to_string(),
+                format!("mcp_servers.{qname}.env_vars={qvars}"),
+            ]);
+            env.extend(server.env.iter().cloned());
+        }
+    }
+    Ok((args, env))
+}
+
+/// A full-access run hosted through its app-server on the owner's own
+/// `CODEX_HOME` (as `codex exec` with full access runs): no sandbox and
+/// nothing asked, hosted only so the owner's messages reach it mid-run
+/// (`turn/steer`) and Stop interrupts its turn. Verified against Codex
+/// 0.174 (2026-12-05): a steer sent during a command was acted on in the
+/// same turn, and no approval was asked.
+fn hosted_full_access(launch: &mut Launch, request: &RunRequest<'_>) -> Result<Plan, String> {
+    let mut args = launch.args.clone();
+    args.extend(["--sandbox".to_string(), "danger-full-access".to_string()]);
+    let mut args = host::app_server_args(&args, launch.start, host::Asks::Never)?;
+    let (mcp_args, env) = mcp_config_args(request.mcp_servers)?;
+    args.extend(mcp_args);
+    let thread = match request.resume {
+        Some(id) => host::ThreadRequest::Resume {
+            id: id.to_string(),
+            settings: host::thread_settings(&args[launch.start.min(args.len())..]),
+        },
+        None => host::ThreadRequest::Start {
+            ephemeral: ephemeral(launch),
+        },
+    };
+    launch.args = args;
+    tracing::info!("A full-access Codex run is hosted through its app-server");
+    Ok(Plan {
+        prompt: PromptPlacement::Host,
+        env,
+        host: Some(Box::new(host::CodexHostStarter {
+            working_dir: request.working_dir.map(str::to_string),
+            asks: host::Asks::Never,
+            thread,
+            output_schema: request.report.then(crate::report::schema),
+        })),
+        ..Plan::plain()
+    })
+}
+
 impl CodingAgent for Codex {
     fn reports_steps(&self) -> bool {
         true
@@ -355,39 +436,9 @@ fn prepare(
         return Ok(plan);
     }
     // `exec`: options first.
-    if !request.mcp_servers.is_empty() {
-        for server in request.mcp_servers {
-            // Codex splits a `-c` key on `.` and keeps quotes, so a quoted
-            // segment would name the server `"x"`: the key must be bare.
-            let qname = server.name.as_str();
-            if qname.is_empty()
-                || !qname
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
-                return Err(format!(
-                    "MCP server name `{qname}` is not a bare config key"
-                ));
-            }
-            let qcmd = serde_json::to_string(&server.command).unwrap_or_else(|_| "\"\"".into());
-            let qargs = serde_json::to_string(&server.args).unwrap_or_else(|_| "[]".into());
-            launch.args.extend([
-                "-c".to_string(),
-                format!("mcp_servers.{qname}.command={qcmd}"),
-                "-c".to_string(),
-                format!("mcp_servers.{qname}.args={qargs}"),
-            ]);
-            if !server.env.is_empty() {
-                let env_names: Vec<&str> = server.env.iter().map(|(k, _)| k.as_str()).collect();
-                let qvars = serde_json::to_string(&env_names).unwrap_or_else(|_| "[]".into());
-                launch.args.extend([
-                    "-c".to_string(),
-                    format!("mcp_servers.{qname}.env_vars={qvars}"),
-                ]);
-                plan.env.extend(server.env.iter().cloned());
-            }
-        }
-    }
+    let (mcp_args, mcp_env) = mcp_config_args(request.mcp_servers)?;
+    launch.args.extend(mcp_args);
+    plan.env.extend(mcp_env);
     if request.report && request.stdin_open {
         match SchemaFile::write() {
             Ok(file) => {
@@ -458,6 +509,13 @@ fn shape(
     match request.mode {
         PermissionMode::FullAccess => {
             drop_access_flags(&mut launch.args, launch.start);
+            if request.can_host && request.stdin_open {
+                // A launch the app-server cannot take stays on `exec`.
+                match hosted_full_access(launch, request) {
+                    Ok(plan) => return Ok(plan),
+                    Err(reason) => tracing::info!(%reason, "A full-access Codex run stays on exec"),
+                }
+            }
             launch
                 .args
                 .push("--dangerously-bypass-approvals-and-sandbox".to_string());
@@ -1001,6 +1059,80 @@ mod tests {
         host.close().await;
         let _ = child.wait().await;
         std::fs::remove_dir_all(&owner).unwrap();
+    }
+
+    #[test]
+    fn full_access_is_hosted_where_it_can_be_so_messages_reach_it_mid_run() {
+        let endpoints = vec![crate::McpEndpoint {
+            name: "aidaemon_peers".into(),
+            command: "/usr/local/bin/aidaemon".into(),
+            args: vec!["mcp-bridge".into()],
+            env: vec![("AIDAEMON_MCP_TOKEN".into(), "synthetic-token".into())],
+        }];
+        let no_home = || -> Result<host::CodexHome, String> { panic!("the owner's own home") };
+        let mut asked = request(PermissionMode::FullAccess, false, &[]);
+        asked.can_host = true;
+        asked.mcp_servers = &endpoints;
+        asked.model = Some("gpt-synthetic");
+        let mut launch = Launch {
+            args: strings(&["exec", "--json", "--sandbox", "read-only", "--ephemeral"]),
+            start: 0,
+        };
+        let plan = prepare(&asked, &mut launch, &no_home).unwrap();
+        let joined = launch.args.join(" ");
+        assert!(plan.host.is_some());
+        assert_eq!(plan.prompt, PromptPlacement::Host);
+        assert_eq!(launch.args[0], "app-server", "{joined}");
+        assert!(
+            joined.contains("sandbox_mode=\"danger-full-access\""),
+            "{joined}"
+        );
+        assert!(!joined.contains("read-only"), "{joined}");
+        assert!(joined.contains("approval_policy=\"never\""), "{joined}");
+        assert!(joined.contains("model=\"gpt-synthetic\""), "{joined}");
+        // Nothing to keep inside a sandbox, no approvals to route.
+        assert!(!joined.contains("features."), "{joined}");
+        assert!(!joined.contains("approvals_reviewer"), "{joined}");
+        assert!(!joined.contains("--dangerously"), "{joined}");
+        // The owner's own CODEX_HOME, as `exec` uses; the token by env.
+        assert!(!plan.env.iter().any(|(k, _)| k == "CODEX_HOME"));
+        assert!(
+            joined.contains("mcp_servers.aidaemon_peers.env_vars="),
+            "{joined}"
+        );
+        assert!(!joined.contains("synthetic-token"), "{joined}");
+        assert!(plan.env.iter().any(|(k, _)| k == "AIDAEMON_MCP_TOKEN"));
+
+        // No host here: `exec` with its own bypass flag, as before.
+        let mut unhosted = request(PermissionMode::FullAccess, false, &[]);
+        unhosted.can_host = false;
+        let mut launch = Launch {
+            args: strings(&["exec", "--json"]),
+            start: 0,
+        };
+        let plan = prepare(&unhosted, &mut launch, &no_home).unwrap();
+        assert_eq!(launch.args[0], "exec");
+        assert!(
+            launch
+                .args
+                .iter()
+                .any(|arg| arg == "--dangerously-bypass-approvals-and-sandbox")
+        );
+        assert!(plan.prompt != PromptPlacement::Host);
+
+        // A launch the app-server cannot take stays on `exec`.
+        let mut launch = Launch {
+            args: strings(&["exec", "--json", "--some-future-flag"]),
+            start: 0,
+        };
+        prepare(&asked, &mut launch, &no_home).unwrap();
+        assert_eq!(launch.args[0], "exec");
+        assert!(
+            launch
+                .args
+                .iter()
+                .any(|arg| arg == "--dangerously-bypass-approvals-and-sandbox")
+        );
     }
 
     #[test]
