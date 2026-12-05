@@ -223,6 +223,43 @@ pub struct ToolCallData {
     /// Turn ID (globally-unique UUID = this turn's opening user-message id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// What the call declared it may do, recorded before it was dispatched.
+    /// `None` (every row written before this field existed, and records
+    /// that are not a dispatch) means unknown: a reader must treat the call
+    /// as possibly having changed anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_effects: Option<ToolCallDeclaredEffects>,
+}
+
+/// The typed effects one tool call declared before dispatch: the kernel's
+/// per-call annotations and the call's mutation effects (the same set its
+/// receipt carries in `semantics.mutation_effects`). A call whose
+/// `read_only` is false is dispatched only after its `ToolCall` event is
+/// stored, so a missing record proves such a call never ran; a record with
+/// no result is a call cut off in flight, classified by these effects.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ToolCallDeclaredEffects {
+    /// The kernel's `ToolAnnotations::read_only` for this exact call: it
+    /// changes nothing (it may still read from outside the machine).
+    #[serde(default)]
+    pub read_only: bool,
+    /// The call sends data or acts outside the owner's machine and
+    /// workspace (`ToolAnnotations::egress`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub egress: bool,
+    /// `ToolAnnotations::destructive`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destructive: bool,
+    /// The call's declared mutation effects (empty for a read).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::traits::ToolMutationEffects::is_empty"
+    )]
+    pub mutation_effects: crate::traits::ToolMutationEffects,
+    /// The call starts child agents, whose own calls are recorded under
+    /// their own tasks (`ToolDispatchFacts::spawns_child_agents`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spawns_child_agents: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1810,7 +1847,14 @@ impl ToolCallData {
             max_operation_invocations: None,
             operation_lineage: None,
             turn_id: None,
+            declared_effects: None,
         }
+    }
+
+    /// Record the effects this call declared before it was dispatched.
+    pub fn with_declared_effects(mut self, effects: ToolCallDeclaredEffects) -> Self {
+        self.declared_effects = Some(effects);
+        self
     }
 
     pub fn with_policy_metadata(
@@ -2236,6 +2280,55 @@ mod tests {
     }
 
     #[test]
+    fn tool_call_declared_effects_are_optional_and_round_trip() {
+        // A row written before the field existed reads as unknown.
+        let old = serde_json::json!({
+            "tool_call_id": "call-1",
+            "name": "terminal",
+            "arguments": {"command": "ls"},
+            "summary": "ls",
+            "task_id": "task-1"
+        });
+        let parsed: ToolCallData = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.declared_effects, None);
+
+        let effects = ToolCallDeclaredEffects {
+            read_only: false,
+            egress: true,
+            destructive: false,
+            mutation_effects: crate::traits::ToolMutationEffects::EXTERNAL_DELIVERY,
+            spawns_child_agents: false,
+        };
+        let call = ToolCallData::from_tool_call(
+            "call-2",
+            "send_probe",
+            serde_json::json!({}),
+            Some("task-1".to_string()),
+        )
+        .with_declared_effects(effects);
+        let value = serde_json::to_value(&call).unwrap();
+        assert_eq!(
+            value["declared_effects"],
+            serde_json::json!({
+                "read_only": false,
+                "egress": true,
+                "mutation_effects":
+                    crate::traits::ToolMutationEffects::EXTERNAL_DELIVERY.bits(),
+            })
+        );
+        let back: ToolCallData = serde_json::from_value(value).unwrap();
+        assert_eq!(back.declared_effects, Some(effects));
+
+        // A read records `read_only` and nothing else.
+        let read = serde_json::to_value(ToolCallDeclaredEffects {
+            read_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(read, serde_json::json!({"read_only": true}));
+    }
+
+    #[test]
     fn conversation_payloads_turn_id_survives_roundtrip() {
         // UserMessageData
         let um = UserMessageData {
@@ -2288,6 +2381,7 @@ mod tests {
             max_operation_invocations: None,
             operation_lineage: None,
             turn_id: Some("t1".to_string()),
+            declared_effects: None,
         };
         let back: ToolCallData =
             serde_json::from_value(serde_json::to_value(&tc).unwrap()).unwrap();

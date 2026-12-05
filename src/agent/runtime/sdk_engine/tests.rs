@@ -5718,3 +5718,133 @@ async fn a_code_change_is_checked_once_before_the_run_reports() {
         assert_eq!(asks, usize::from(asked), "{file}, ran a check: {ran_check}");
     }
 }
+
+/// One `shell_probe` call on its own session, with the call record failing
+/// when `record_fails`. Returns the probe's run count, the reply, the
+/// task's events and the tool message the model read.
+async fn run_probe_with_call_record(
+    arguments: &str,
+    record_fails: bool,
+) -> (usize, String, Vec<crate::events::Event>, String) {
+    use crate::runtime_ports::AgentIngress;
+    use crate::testing::MockProvider;
+    use aidaemon_runtime::engine::turn_engine::tool_calls::call_record_seam;
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider = MockProvider::with_responses(vec![
+        MockProvider::tool_call_response("shell_probe", arguments),
+        MockProvider::text_response("Done."),
+    ]);
+    let harness = crate::testing::setup_test_agent_with_extra_tools_and_llm_timeout(
+        provider,
+        vec![Arc::new(ShellProbe(runs.clone()))],
+        None,
+    )
+    .await
+    .unwrap();
+    let session = format!("telegram:synthetic-record-{}", uuid::Uuid::new_v4());
+    if record_fails {
+        call_record_seam::fail_records(&session);
+    }
+    let mut request = owner_request("Update the synthetic folder listing.");
+    request.session_id = session.clone();
+    let reply = harness.agent.handle_inbound_message(request).await;
+    call_record_seam::clear(&session);
+    let reply = reply.unwrap();
+    let events = harness
+        .agent
+        .event_store()
+        .query_task_events_for_session(&session, &reply.task_id)
+        .await
+        .unwrap();
+    let calls = harness.provider.call_log.lock().await;
+    let tool_message = calls
+        .last()
+        .and_then(|call| {
+            call.messages
+                .iter()
+                .rev()
+                .find(|message| message["role"] == "tool")
+                .and_then(|message| message["content"].as_str().map(str::to_string))
+        })
+        .unwrap_or_default();
+    (
+        runs.load(Ordering::SeqCst),
+        reply.text,
+        events,
+        tool_message,
+    )
+}
+
+fn recorded_calls(events: &[crate::events::Event]) -> Vec<crate::events::ToolCallData> {
+    events
+        .iter()
+        .filter(|event| event.event_type == EventType::ToolCall)
+        .filter_map(|event| event.parse_data::<crate::events::ToolCallData>().ok())
+        .collect()
+}
+
+/// A dispatched call's record carries the effects it declared before it
+/// ran: the kernel's per-call annotations and its mutation effects.
+#[tokio::test]
+async fn tool_call_record_carries_declared_effects() {
+    let (runs, _, events, _) = run_probe_with_call_record(r#"{"write":true}"#, false).await;
+    assert_eq!(runs, 1);
+    let calls = recorded_calls(&events);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let effects = calls[0].declared_effects.expect("declared effects");
+    assert!(!effects.read_only);
+    assert_eq!(
+        effects.mutation_effects,
+        aidaemon_tools::semantics::ToolMutationEffects::UNSPECIFIED
+    );
+    assert!(!effects.spawns_child_agents);
+
+    let (runs, _, events, _) = run_probe_with_call_record(r#"{"write":false}"#, false).await;
+    assert_eq!(runs, 1);
+    let calls = recorded_calls(&events);
+    let effects = calls[0].declared_effects.expect("declared effects");
+    assert!(effects.read_only);
+    assert!(effects.mutation_effects.is_empty());
+}
+
+/// A call that may change something runs only once its record is stored:
+/// when the record cannot be written, the gate refuses it before dispatch
+/// and the model reads why.
+#[tokio::test]
+async fn unrecorded_mutating_call_is_not_dispatched() {
+    let (runs, _, events, tool_message) =
+        run_probe_with_call_record(r#"{"write":true}"#, true).await;
+    assert_eq!(runs, 0, "the probe must not run unrecorded");
+    assert!(
+        tool_message.contains("was not run") && tool_message.contains("recorded"),
+        "{tool_message}"
+    );
+    // The refusal itself is recorded as a call rejected before dispatch.
+    let result = events
+        .iter()
+        .filter(|event| event.event_type == EventType::ToolResult)
+        .filter_map(|event| event.parse_data::<crate::events::ToolResultData>().ok())
+        .next()
+        .expect("the refusal is recorded");
+    let receipt = result.receipt.expect("typed receipt");
+    assert_eq!(
+        receipt.invocation_stage,
+        aidaemon_tools::semantics::ToolInvocationStage::RejectedBeforeDispatch
+    );
+    assert!(
+        recorded_calls(&events)
+            .iter()
+            .all(|call| call.declared_effects.is_none()),
+        "no record claims the call was dispatched"
+    );
+}
+
+/// A read-only call still runs when its record cannot be written:
+/// repeating it changes nothing.
+#[tokio::test]
+async fn unrecorded_read_only_call_still_runs() {
+    let (runs, reply, events, _) = run_probe_with_call_record(r#"{"write":false}"#, true).await;
+    assert_eq!(runs, 1);
+    assert_eq!(reply, "Done.");
+    assert!(recorded_calls(&events).is_empty(), "{events:?}");
+}

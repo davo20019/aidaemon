@@ -486,19 +486,8 @@ impl TurnEngine<'_> {
             .then(|| crate::turn::loop_utils::extract_send_file_dedupe_key_from_args(arguments))
             .flatten();
         let idempotency_key = self.sdk_idempotency_key(scope, request, &call_semantics);
-        self.record_unrestricted_egress(scope, &request.name, arguments)
-            .await;
-        let mut call_data = aidaemon_events::payloads::ToolCallData::from_tool_call(
-            request.call_id.clone(),
-            request.name.clone(),
-            request.arguments.clone(),
-            Some(self.ledger_task_id(scope).to_string()),
-        )
-        .with_policy_metadata(idempotency_key.clone(), None, None);
-        call_data.turn_id = Some(scope.turn_id.to_string());
-        if let Err(error) = scope.emitter.emit(EventType::ToolCall, call_data).await {
-            warn!(task_id = scope.task_id, %error, "SDK engine: could not record a tool call");
-        }
+        // The call's `ToolCall` event was recorded when the gate cleared it
+        // (`record_cleared_call`).
 
         // User-facing activity labels for the channel's status line;
         // `track_requirements` shows its checklist instead.
@@ -1811,7 +1800,124 @@ impl TurnEngine<'_> {
         {
             return answer(output);
         }
+        if let Err(refusal) = self
+            .record_cleared_call(scope, request, arguments, idempotency_key)
+            .await
+        {
+            return GateOutcome::Refuse(refusal);
+        }
         GateOutcome::Clear(GateClearance { scope_check, grant })
+    }
+
+    /// The effects a call declares before it runs: the kernel's annotations
+    /// for this exact call and its mutation effects, the same typed facts
+    /// its receipt will carry. `None` for a tool this turn does not have.
+    pub fn declared_call_effects(
+        &self,
+        scope: &TurnScope<'_>,
+        name: &str,
+        arguments: &str,
+    ) -> Option<aidaemon_events::payloads::ToolCallDeclaredEffects> {
+        let tool = self.turn_tool(scope, name)?;
+        let owned = scope.spawn_family.owned_folders().list();
+        let annotations = tool.call_annotations_in(
+            arguments,
+            &aidaemon_tools::semantics::TrustRoots::new(&scope.trust_roots).with_owned(&owned),
+        );
+        Some(aidaemon_events::payloads::ToolCallDeclaredEffects {
+            read_only: annotations.read_only,
+            egress: annotations.egress,
+            destructive: annotations.destructive,
+            mutation_effects: tool.call_semantics(arguments).mutation_effects,
+            spawns_child_agents: tool.dispatch_facts().spawns_child_agents,
+        })
+    }
+
+    /// Record a cleared call's `ToolCall` event, with its declared effects,
+    /// before it is dispatched. The record is the proof of what may have
+    /// run: a call that can change anything (not read-only by its declared
+    /// effects, or with none declared) is not dispatched unless its record
+    /// is stored, so a run with no record of such a call never made it. The
+    /// refusal is what the model reads. A read-only call still runs
+    /// unrecorded: repeating it changes nothing.
+    ///
+    /// The store's write already waits out a busy database (`BEGIN
+    /// IMMEDIATE` on a pool with a busy timeout), so a failure here is not
+    /// routine lock contention and is not retried.
+    pub async fn record_cleared_call(
+        &self,
+        scope: &TurnScope<'_>,
+        request: &KernelCall,
+        arguments: &str,
+        idempotency_key: Option<String>,
+    ) -> Result<(), String> {
+        self.record_unrestricted_egress(scope, &request.name, arguments)
+            .await;
+        let declared = self.declared_call_effects(scope, &request.name, arguments);
+        let mut call_data = aidaemon_events::payloads::ToolCallData::from_tool_call(
+            request.call_id.clone(),
+            request.name.clone(),
+            request.arguments.clone(),
+            Some(self.ledger_task_id(scope).to_string()),
+        )
+        .with_policy_metadata(idempotency_key, None, None);
+        call_data.turn_id = Some(scope.turn_id.to_string());
+        call_data.declared_effects = declared;
+        #[cfg(any(test, feature = "testing"))]
+        let recorded = if call_record_seam::fails(scope.session_id) {
+            Err(anyhow::anyhow!("injected call record failure"))
+        } else {
+            scope.emitter.emit(EventType::ToolCall, call_data).await
+        };
+        #[cfg(not(any(test, feature = "testing")))]
+        let recorded = scope.emitter.emit(EventType::ToolCall, call_data).await;
+        let Err(error) = recorded else {
+            return Ok(());
+        };
+        if declared.is_some_and(|effects| effects.read_only) {
+            warn!(task_id = scope.task_id, %error, "SDK engine: could not record a read-only tool call; running it");
+            return Ok(());
+        }
+        warn!(
+            task_id = scope.task_id,
+            tool = %request.name,
+            %error,
+            "SDK engine: could not record a tool call that may change something; not running it"
+        );
+        let refusal = format!(
+            "Error: `{}` was not run: the call could not be recorded before running it \
+             ({error}), and a call that may change something runs only once it is \
+             recorded. Nothing was done.",
+            request.name
+        );
+        // Best effort: the store that just failed may take this.
+        let call = aidaemon_events::conversation::ToolCall {
+            id: request.call_id.clone(),
+            name: request.name.clone(),
+            arguments: arguments.to_string(),
+            extra_content: None,
+        };
+        if let Err(error) = self
+            .persist_pre_dispatch_outcome_with_kernel_claim(
+                scope.emitter,
+                scope.session_id,
+                self.ledger_task_id(scope),
+                &call,
+                arguments,
+                refusal.clone(),
+                aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable,
+                aidaemon_tools::semantics::ToolInvocationStage::RejectedBeforeDispatch,
+                false,
+                aidaemon_tools::semantics::ToolCallSemantics::default(),
+                None,
+                None,
+                None,
+            )
+            .await
+        {
+            warn!(task_id = scope.task_id, %error, "SDK engine: could not record an unrecorded call's refusal");
+        }
+        Err(refusal)
     }
 
     /// Record an assistant message that calls tools before the calls run, so
@@ -2204,4 +2310,36 @@ fn absolute_paths(paths: Vec<String>, cwd: &str) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Test seam: make recording a cleared call's `ToolCall` event fail for a
+/// session, as a broken event store would.
+#[cfg(any(test, feature = "testing"))]
+pub mod call_record_seam {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+
+    static FAILING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+    /// Fail every call record of `session_id` until [`clear`].
+    pub fn fail_records(session_id: &str) {
+        FAILING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_string());
+    }
+
+    pub fn clear(session_id: &str) {
+        FAILING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    pub fn fails(session_id: &str) -> bool {
+        FAILING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(session_id)
+    }
 }

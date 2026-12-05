@@ -246,6 +246,7 @@ fn call(id: &str, tool: &str) -> Event {
             max_operation_invocations: None,
             operation_lineage: None,
             turn_id: None,
+            declared_effects: None,
         },
     )
 }
