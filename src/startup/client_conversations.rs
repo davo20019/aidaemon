@@ -103,13 +103,15 @@ pub(crate) async fn shared_folder_owners(
         if files.is_empty() {
             continue;
         }
+        // Only "working now" is known here: whether an idle one waits on the
+        // owner's answer is the runtime's (its team trees), so nothing more
+        // is claimed.
         let state = match conversation.status {
-            ConversationStatus::Running => "working now",
-            ConversationStatus::WaitingOnOwner => "waiting on your answer",
-            ConversationStatus::Idle => "idle",
+            ConversationStatus::Running => ", working now",
+            ConversationStatus::WaitingOnOwner | ConversationStatus::Idle => "",
         };
         lines.push(format!(
-            "{} (conversation \"{}\", {state})",
+            "{} (conversation \"{}\"{state})",
             files.join(", "),
             conversation.label
         ));
