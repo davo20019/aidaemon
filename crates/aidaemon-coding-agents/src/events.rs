@@ -280,6 +280,7 @@ fn coordination_words(name: &str) -> Option<&'static str> {
         "read_board" => "Reading the agents' board",
         "send_file" => "Sending you a file",
         "ask_owner" => "Asking you a question",
+        "list_conversations" => "Looking at your other conversations",
         _ => return None,
     })
 }
@@ -600,6 +601,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn every_coordination_tool_reads_in_words() {
+        let server = crate::peer::COORD_MCP_SERVER_NAME;
+        for tool in crate::peer::COORD_TOOL_NAMES {
+            assert!(
+                coordination_words(&format!("mcp__{server}__{tool}")).is_some(),
+                "{tool} has no words for the run's steps"
+            );
+        }
+    }
 
     #[test]
     fn calls_to_the_coordination_tools_read_as_plain_words_for_every_agent() {

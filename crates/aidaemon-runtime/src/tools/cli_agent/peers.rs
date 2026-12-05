@@ -112,6 +112,10 @@ pub(super) struct PeerCoordinator {
     /// screenshot in a temp folder) is staged for delivery; unset, no peer
     /// can send files.
     pub(super) file_inbox: std::sync::OnceLock<PathBuf>,
+    /// What the other conversations of a run's project are doing
+    /// (`list_conversations`); unset, no run can ask.
+    pub(super) conversations:
+        std::sync::OnceLock<Arc<dyn aidaemon_coding_agents::conversations::ProjectConversations>>,
     /// Each conversation's coordination tree for its lead agent, which the
     /// conversation's next run of that lead continues: its board and finished
     /// peers carry over from one exchange to the next.
@@ -168,6 +172,7 @@ impl PeerCoordinator {
             mcp,
             limits,
             file_inbox: std::sync::OnceLock::new(),
+            conversations: std::sync::OnceLock::new(),
             conversation_trees: StdMutex::new(HashMap::new()),
             leads: StdMutex::new(HashMap::new()),
         }))
@@ -1682,6 +1687,29 @@ impl PeerLauncher for RuntimePeerLauncher {
             ));
         }
         self.share_into(caller_peer_id, paths, shared_with).await
+    }
+
+    async fn other_conversations(
+        &self,
+        _caller_peer_id: &str,
+        query: aidaemon_coding_agents::conversations::ConversationsQuery,
+    ) -> Result<aidaemon_coding_agents::conversations::OtherWork, String> {
+        // The owner's own private conversation only: what other
+        // conversations do is the owner's, not a shared chat's.
+        if !self.root.may_send_files {
+            return Err(
+                "other conversations are shown only to the owner's own private conversations, \
+                 and this run's conversation is not one"
+                    .to_string(),
+            );
+        }
+        let tool = self.upgrade_tool()?;
+        let port = tool
+            .peer_coord
+            .get()
+            .and_then(|coord| coord.conversations.get().cloned())
+            .ok_or("this daemon does not track other conversations")?;
+        port.other_work(&self.root.session_id, &query).await
     }
 
     async fn send_file(

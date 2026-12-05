@@ -1038,6 +1038,14 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
         .worktree
         .clone()
         .expect("a worktree while another conversation holds the folder");
+    // It did not choose one: its agent is told why it is there.
+    assert!(worktree.moved_off_busy_folder);
+    assert!(worktree.note().contains("`list_conversations`"));
+    // Later runs reopen it as the conversation's own.
+    let worktree = super::super::conversation_worktree::ConversationWorktree {
+        moved_off_busy_folder: false,
+        ..worktree
+    };
     assert_eq!(place.dir, worktree.path);
     assert_eq!(
         place.rebase(&format!("{root}/src")),

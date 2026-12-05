@@ -24,6 +24,9 @@ pub(super) struct ConversationWorktree {
     pub(super) port: u16,
     /// What failed of the project's setup command, run as it was made.
     pub(super) setup_failed: Option<String>,
+    /// Made because a run of another conversation was changing the folder
+    /// this conversation asked for, not because it chose a worktree.
+    pub(super) moved_off_busy_folder: bool,
 }
 
 /// What a fresh checkout of the repository at `git_root` lacks beyond its
@@ -52,7 +55,19 @@ impl ConversationWorktree {
              owner reviews and merges it into {root}. It is a fresh checkout: files git ignores \
              (installed dependencies, build output) are not there unless copied in, so install \
              or build what the task needs. If you start a server, use port {port} (set \
-             PORT={port}) so it does not collide with another conversation's.{needs}]",
+             PORT={port}) so it does not collide with another conversation's.{moved}{needs}]",
+            moved = if self.moved_off_busy_folder {
+                " It works here because another conversation's coding agent was changing \
+                 {root} when this run started: that conversation's changes, and any other \
+                 uncommitted changes in {root}, are not in this worktree. Call \
+                 `list_conversations` to see what the other conversations changed before you \
+                 say the folder is free, merge, or touch the same files."
+                    .replace("{root}", &self.git_root)
+            } else {
+                " Other conversations may have uncommitted changes in {root} that this \
+                 worktree does not show: `list_conversations` lists them."
+                    .replace("{root}", &self.git_root)
+            },
             root = self.git_root,
             path = self.path,
             branch = self.branch,
@@ -236,11 +251,13 @@ impl CliAgentTool {
             .await
             .worktree
             .unwrap_or(self.conversation_worktrees);
-        if !wants
-            && !self
+        // Not its choice: it gets one only while another conversation's run
+        // holds the folder, and is told so.
+        let moved_off_busy_folder = !wants
+            && self
                 .held_by_another_conversation(session_id, working_dir)
-                .await
-        {
+                .await;
+        if !wants && !moved_off_busy_folder {
             return None;
         }
         // A conversation started to build on another's work starts from
@@ -272,6 +289,7 @@ impl CliAgentTool {
                     git_root,
                     port,
                     setup_failed,
+                    moved_off_busy_folder,
                 })
             }
             Err(why) => {
@@ -333,6 +351,7 @@ impl CliAgentTool {
             git_root: git_root.to_string(),
             port,
             setup_failed,
+            moved_off_busy_folder: false,
         })
     }
 
@@ -773,8 +792,20 @@ mod tests {
             git_root: "/w/repo".into(),
             port: conversation_port("abc"),
             setup_failed: None,
+            moved_off_busy_folder: false,
         };
         assert!(worktree.note().contains("aidaemon/peer-conv-abc-123456"));
+        assert!(!worktree.note().contains("was changing"));
+        let moved = ConversationWorktree {
+            moved_off_busy_folder: true,
+            ..worktree.clone()
+        };
+        assert!(
+            moved
+                .note()
+                .contains("another conversation's coding agent was changing /w/repo")
+        );
+        assert!(moved.note().contains("`list_conversations`"));
         let port = conversation_port("abc");
         assert!((4100..5000).contains(&port));
         assert_eq!(
