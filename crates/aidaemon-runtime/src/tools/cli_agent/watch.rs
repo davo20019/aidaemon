@@ -209,6 +209,13 @@ pub(super) async fn watch_run(
                     // approval card.
                     last_output_at = now;
                 } else {
+                    // Waiting on work it said it left running (a CI watch,
+                    // a long build in the background) prints nothing: that
+                    // silence is not a stall. Its work still counts toward
+                    // any total cap.
+                    if agent_events.waiting_on_background() {
+                        last_output_at = now;
+                    }
                     active_elapsed = active_elapsed.saturating_add(tick_delta);
                     if let Some(error) = agent_host_for_task
                         .as_ref()

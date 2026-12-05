@@ -75,6 +75,9 @@ pub(super) struct AgentEventRecorder {
     /// Told of each file it writes with an edit step, as it writes it
     /// ([`Self::on_write`]).
     on_write: Option<OnWrite>,
+    /// How many pieces of work it said it left running, as its latest
+    /// [`AgentEvent::Background`] list gave them.
+    background_open: usize,
 }
 
 impl AgentEventRecorder {
@@ -97,6 +100,7 @@ impl AgentEventRecorder {
             ran: Vec::new(),
             reported: None,
             on_write: None,
+            background_open: 0,
         }
     }
 
@@ -156,6 +160,14 @@ impl AgentEventRecorder {
             None => text.trim().to_string(),
         };
         (!text.is_empty()).then_some(text)
+    }
+
+    /// Whether it is waiting on work it said it left running (a background
+    /// command or monitor still open by its latest
+    /// [`AgentEvent::Background`] list): it prints nothing while it waits,
+    /// and that silence is not a stall.
+    pub(super) fn waiting_on_background(&self) -> bool {
+        self.background_open > 0
     }
 
     /// Whether its output reads as typed events ([`Self::read`] found one).
@@ -241,6 +253,9 @@ impl AgentEventRecorder {
             }
             AgentEvent::Reported { text, report } => {
                 self.reported = Some((text.clone(), report.clone()));
+            }
+            AgentEvent::Background(open) => {
+                self.background_open = open.len();
             }
             AgentEvent::Session { id, resumable, .. } if self.invocation != 0 => {
                 if let Err(error) = self.store.set_cli_agent_session(self.invocation, id).await {

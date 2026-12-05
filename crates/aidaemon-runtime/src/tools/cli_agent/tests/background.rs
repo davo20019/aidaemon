@@ -1197,6 +1197,44 @@ async fn a_check_on_a_failed_background_run_reads_as_failed_with_why() {
     );
 }
 
+/// While a coding agent says it left work running (Claude Code waiting on a
+/// background CI watch), its silence is waiting, not a stall: the run's
+/// idle clock pauses until the list it reports is empty again.
+#[tokio::test]
+async fn a_coding_agent_waiting_on_its_background_work_is_not_idle() {
+    let db = tempfile::NamedTempFile::new().unwrap();
+    let store = Arc::new(TestStore::open(db.path().to_str().unwrap()).await);
+    let runs = Arc::new(crate::run_state::RunStates::default());
+    runs.begin(
+        "cli-agent-bg",
+        "app:synthetic-background",
+        "Claude Code",
+        None,
+    );
+    let agent = aidaemon_coding_agents::CodingAgents::builtin().for_program("claude");
+    let mut recorder = crate::tools::cli_agent_events::AgentEventRecorder::new(
+        agent,
+        store as Arc<dyn CliAgentStore>,
+        0,
+        runs,
+        "cli-agent-bg".to_string(),
+    );
+    assert!(!recorder.waiting_on_background());
+    recorder
+        .read(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Wait for CI on a synthetic commit","start_time":1700000000000}]}"#)
+        .await;
+    assert!(recorder.waiting_on_background());
+    // Its turn ending while the work runs does not end the wait.
+    recorder
+        .read(r#"{"type":"result","is_error":false,"usage":{"input_tokens":1,"output_tokens":2}}"#)
+        .await;
+    assert!(recorder.waiting_on_background());
+    recorder
+        .read(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#)
+        .await;
+    assert!(!recorder.waiting_on_background());
+}
+
 /// A silent background CLI agent that exceeds `idle_timeout` is stopped and
 /// settled with `RunFailure::NoProgress`.
 #[tokio::test]
