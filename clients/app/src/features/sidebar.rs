@@ -1971,16 +1971,38 @@ fn row_names(
     }));
     let (tag_id, mark_id, any_id) = (g, id.clone(), id);
     let tag_shown_id = tag_id.clone();
+    let folder_id = tag_id.clone();
     let agent_id = tag_id.clone();
     let agent_shown_id = tag_id.clone();
     let tag = move || row_tag(store, &tag_id);
     let has_tag = move || !row_tag(store, &tag_shown_id).is_empty();
+    // The project's name leads with the folder mark the projects list
+    // uses, so the line reads as two parallel items, where it works and who
+    // works there, even when both are named AIDaemon.
     let tag_text = move || {
         let tag = tag.clone();
-        text(tag)
-            .number_of_lines(1)
-            .text_size(px(ui::fit::meta()))
-            .text_color(colors::MUTED)
+        let folder_id = folder_id.clone();
+        view()
+            .flex_row()
+            .items_center()
+            .min_w(px(0.0))
+            .gap_1()
+            .child(when(
+                move || in_project(store, &folder_id),
+                || {
+                    ui::icon_inline(Glyph::Folder)
+                        .flex_shrink(0.0)
+                        .text_color(colors::FAINT)
+                },
+            ))
+            .child(
+                text(tag)
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .number_of_lines(1)
+                    .text_size(px(ui::fit::meta()))
+                    .text_color(colors::MUTED),
+            )
     };
     // Who does the work in a Code conversation: the coding agent it is set
     // to (messages there go straight to it), by its maker's mark, or
@@ -2073,11 +2095,13 @@ fn row_names(
             // The line shrinks with the row, and the project's name gives
             // way (one line, ending in "…") before the agent and source icons:
             // empty slots stay unmounted so they add no leading flex gap.
+            // Wider between items than inside one (mark to name), so
+            // where it works and who works there read apart.
             view()
                 .flex_row()
                 .items_center()
                 .min_w(px(0.0))
-                .gap_1p5()
+                .gap_3()
                 .child(when(has_tag, move || {
                     tag_text().min_w(px(0.0)).flex_shrink(1.0)
                 }))
@@ -2098,6 +2122,16 @@ fn row_tag(store: Store, id: &str) -> String {
         };
     }
     tag
+}
+
+/// The row's tag names its project (the conversation is in one, shown
+/// outside that project's page).
+fn in_project(store: Store, id: &str) -> bool {
+    store
+        .session_project(id)
+        .and_then(|p| store.project(&p))
+        .is_some()
+        && !row_place(store, id).is_empty()
 }
 
 fn row_place(store: Store, id: &str) -> String {
