@@ -220,9 +220,6 @@ pub enum StopDemand {
     /// A `partial` verdict with nothing typed in its way and declared items
     /// still open.
     PartialWithoutObstacle,
-    /// A job this run started still runs with nothing to report it: the
-    /// stop is held (a wait, not a model pass) until it ends.
-    UnreportedJobWait,
 }
 
 /// The exact call that satisfies `StopDemand::MandateDecisionCommit`.
@@ -231,7 +228,7 @@ pub const MANDATE_DECISION_CALL: &str = r#"{"action":"record_decision"}"#;
 
 impl StopDemand {
     /// Every stop-time ask, in the budget table's order.
-    pub const ALL: [StopDemand; 11] = [
+    pub const ALL: [StopDemand; 10] = [
         Self::MandateDecisionCommit,
         Self::GuiClickVerification,
         Self::ReplyRepair,
@@ -242,7 +239,6 @@ impl StopDemand {
         Self::FailureRecovery,
         Self::UnattemptedWork,
         Self::PartialWithoutObstacle,
-        Self::UnreportedJobWait,
     ];
 
     /// Its row in the budget table.
@@ -263,7 +259,6 @@ impl StopDemand {
             Self::FailureRecovery => "external_mutation_recovery_required",
             Self::UnattemptedWork => "declared_work_unattempted",
             Self::PartialWithoutObstacle => "partial_without_obstacle",
-            Self::UnreportedJobWait => "unreported_job_running_at_stop",
         }
     }
 
@@ -279,8 +274,7 @@ impl StopDemand {
             | Self::VerifyAfterMutation
             | Self::FailureRecovery
             | Self::UnattemptedWork
-            | Self::PartialWithoutObstacle
-            | Self::UnreportedJobWait => 1,
+            | Self::PartialWithoutObstacle => 1,
         }
     }
 }
@@ -332,9 +326,8 @@ pub fn stop_demand_verdict(
         StopDemand::ReplyRepair => true,
         StopDemand::CombinedVerification => !authority.forbids_tool_use,
         // Judged where they arise from the ledger and the run's typed
-        // state (each needs a change or an observation, so tools), or a
-        // wait that asks the model nothing.
-        StopDemand::LedgerExpectations | StopDemand::UnreportedJobWait => true,
+        // state (each needs a change or an observation, so tools).
+        StopDemand::LedgerExpectations => true,
         StopDemand::VerifyAfterMutation
         | StopDemand::FailureRecovery
         | StopDemand::UnattemptedWork

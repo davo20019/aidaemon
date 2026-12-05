@@ -555,6 +555,75 @@ async fn test_idle_reap_stops_hung_background_process() {
     );
 }
 
+/// A job a delegated run holds its answer for (no notifier, owned by the
+/// run's task) is watched for inactivity too: the held stop has no cap of
+/// its own, so a stalled job is stopped by the watchdog, which tells no
+/// chat and leaves why it stopped for the run's `check` to read; its task
+/// then holds no job.
+#[tokio::test]
+async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
+    let db_file = tempfile::NamedTempFile::new().unwrap();
+    let db_path = db_file.path().display().to_string();
+    let state = Arc::new(work_store(&db_path).await);
+    let tool = TerminalTool::new(
+        aidaemon_tools::testing::active_execution_backend(),
+        vec!["*".to_string()],
+        30,
+        4000,
+        PermissionMode::Yolo,
+        state.pool(),
+    )
+    .await
+    .with_stores(state.clone(), state.clone());
+
+    let child = ToolCallContext {
+        grant_session: "telegram:synthetic-chat".to_string(),
+        task_id: Some("held-task".to_string()),
+        ..aidaemon_tools::testing::call_facts("specialist:executor:synthetic-held")
+    };
+    let outcome = tool
+        .call_with_execution_context(
+            r#"{"action":"run","command":"sleep 120","background":true}"#,
+            None,
+            child,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.metadata.completion_notifications_enabled);
+    assert_eq!(tool.jobs_ended_by_task_end("held-task").await, 1);
+    let pid = extract_pid_from_background_message(&outcome.output);
+
+    let mut reaped = 0;
+    for _ in 0..40 {
+        reaped = tool
+            .reap_stale_background_processes(Duration::from_millis(1))
+            .await;
+        if reaped > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(reaped, 1, "expected the stalled held job to be stopped");
+    assert_eq!(tool.jobs_ended_by_task_end("held-task").await, 0);
+
+    let checked = tool
+        .call_with(
+            &format!(r#"{{"action":"check","pid":{pid}}}"#),
+            aidaemon_tools::testing::call_facts("specialist:executor:synthetic-held"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        checked.contains("was stopped: it made no progress"),
+        "check reads why the job stopped: {checked}"
+    );
+    let pending = state.get_pending_notifications(50).await.unwrap();
+    assert!(
+        pending.is_empty(),
+        "a held job's stop is the run's to read, not a chat's: {pending:?}"
+    );
+}
+
 /// A background command that keeps streaming output is NOT reaped: each new
 /// byte refreshes its idle clock, so a healthy long-running process survives.
 #[tokio::test]

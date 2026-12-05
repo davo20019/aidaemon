@@ -87,12 +87,10 @@ pub fn closeout_visible_tools<'a>(
 
 /// How often a held stop rereads whether the run's jobs have ended.
 const UNREPORTED_JOB_POLL: std::time::Duration = std::time::Duration::from_millis(500);
-/// The longest one held stop waits for the run's jobs. The stop hook's
-/// own timeout ([`super::super::hooks::LedgerStop`]) is this plus room for
-/// the rest of the judgment, so the wait ends first and the run ends held
-/// rather than with an unanswered check.
-pub(crate) const UNREPORTED_JOB_MAX_WAIT: std::time::Duration =
-    std::time::Duration::from_secs(30 * 60);
+/// The longest the stop judgment (the reply checks and their side calls)
+/// may take once the run's jobs have ended: a hang guard on the host's own
+/// checks, never a limit on the work, which the held wait leaves unbounded.
+pub(crate) const STOP_JUDGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 impl TurnEngine<'_> {
     /// Judge a stop. A stop sent back for more work holds the reply the
@@ -109,16 +107,34 @@ impl TurnEngine<'_> {
             final_text,
             reply,
         } = check;
-        self.judge_sdk_stop(
-            scope,
-            StopCheck {
-                completed_results,
-                failed_without_success,
-                final_text,
-                reply: inner,
-            },
+        // The wait for the run's jobs has no limit of its own: they end it.
+        // The judgment after it is the host's own checks, bounded so a hung
+        // one ends the stop unjudged (never a success nobody checked).
+        if scope.direct_agent.is_none() && self.sdk_wait_for_unreported_jobs(scope).await {
+            let _ = inner.send(sdk::StopDecision::Continue {
+                message: crate::turn::system_directives::SystemDirective::BackgroundJobHeld
+                    .render(),
+            });
+        } else if tokio::time::timeout(
+            STOP_JUDGE_LIMIT,
+            self.judge_sdk_stop(
+                scope,
+                StopCheck {
+                    completed_results,
+                    failed_without_success,
+                    final_text,
+                    reply: inner,
+                },
+            ),
         )
-        .await;
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                task_id = scope.task_id,
+                "Stop judgment did not finish within its limit; the stop goes unjudged"
+            );
+        }
         let Ok(decision) = verdict.await else {
             return;
         };
@@ -138,15 +154,6 @@ impl TurnEngine<'_> {
         // and nothing is asked of a reply no model wrote.
         if scope.direct_agent.is_some() {
             let _ = check.reply.send(sdk::StopDecision::Accept);
-            return;
-        }
-        if let Some(ended) = self.sdk_wait_for_unreported_jobs(scope).await {
-            let _ = check.reply.send(sdk::StopDecision::Continue {
-                message: crate::turn::system_directives::SystemDirective::BackgroundJobHeld {
-                    ended,
-                }
-                .render(),
-            });
             return;
         }
         let mut decision = self.sdk_mandate_commit_check(scope).await;
@@ -253,18 +260,15 @@ impl TurnEngine<'_> {
     /// a reply now would describe work as running that is about to be
     /// killed (live 2026-11-12: a counting sub-agent answered "at 15 of
     /// 300, still running", its end killed the count, and the chat was told
-    /// it finished). Waits, as progress, until those jobs end, at most
-    /// `UNREPORTED_JOB_MAX_WAIT` in one run: `None` when nothing was
-    /// running, else whether they ended, so the run reads their result (or
-    /// stops them and says so) before it answers. Read from the tools' typed
-    /// process state, never from the reply.
-    pub async fn sdk_wait_for_unreported_jobs(&self, scope: &TurnScope<'_>) -> Option<bool> {
-        use crate::turn::closeout::StopDemand;
-        if scope.stop_budgets.spent(StopDemand::UnreportedJobWait) {
-            return None;
-        }
+    /// it finished). Waits, as progress, until those jobs end: by exiting,
+    /// or by the terminal's progress watchdog stopping one that made no
+    /// progress (no CPU, disk, output or process change) for its stall
+    /// window. Never by how long a job has run: a deploy still working is
+    /// waited for (live 2026-12-05: a goal run's deploy). Whether it held,
+    /// so the run reads their result before it answers. Read from the
+    /// tools' typed process state, never from the reply.
+    pub async fn sdk_wait_for_unreported_jobs(&self, scope: &TurnScope<'_>) -> bool {
         let mut waited = false;
-        let started = std::time::Instant::now();
         let _running = self
             .child_progress()
             .map(aidaemon_channels::owner_wait::ProgressClock::begin);
@@ -274,11 +278,7 @@ impl TurnEngine<'_> {
                 open += tool.jobs_ended_by_task_end(scope.task_id).await;
             }
             if open == 0 {
-                return waited.then_some(true);
-            }
-            if waited && started.elapsed() >= UNREPORTED_JOB_MAX_WAIT {
-                scope.stop_budgets.spend(StopDemand::UnreportedJobWait);
-                return Some(false);
+                return waited;
             }
             if !waited {
                 waited = true;

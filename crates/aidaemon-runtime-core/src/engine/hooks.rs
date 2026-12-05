@@ -24,10 +24,6 @@ pub struct LedgerStop {
     pub calls: mpsc::Sender<HostCall>,
 }
 
-/// Room the stop judgment has after the longest job wait: the reply
-/// checks and their side calls.
-const STOP_JUDGE_ROOM: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-
 /// A stop the host never judged (its turn task ended): the run stops, but
 /// never as a success nobody checked.
 fn unjudged_stop() -> sdk::StopDecision {
@@ -39,10 +35,12 @@ fn unjudged_stop() -> sdk::StopDecision {
 #[async_trait]
 impl sdk::Hook for LedgerStop {
     fn timeout(&self) -> Option<std::time::Duration> {
-        // A held stop may wait the whole job window and then still judge
-        // the reply (side calls included): outlast both, so the kernel's
-        // timeout never ends a run the host was about to answer.
-        Some(super::turn_engine::stop::UNREPORTED_JOB_MAX_WAIT + STOP_JUDGE_ROOM)
+        // A held stop waits until the run's jobs end, which only they (by
+        // exiting) or the terminal's progress watchdog (by stopping one
+        // that made no progress) decide: never a wall clock here. The
+        // judgment itself is bounded where it runs
+        // (`turn_engine::stop::STOP_JUDGE_LIMIT`).
+        Some(std::time::Duration::MAX)
     }
 
     async fn on_stop(&self, ctx: &sdk::HookContext<'_>, final_text: &str) -> sdk::StopDecision {
@@ -465,18 +463,15 @@ pub fn thinking_cutoff_effort(cutoffs: u8) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The longest held stop ends before the kernel gives up on the hook:
-    /// a run waiting on its jobs ends held, not with an unanswered check.
+    /// The kernel never ends a held stop on a clock: the run's jobs end the
+    /// wait, and only the judgment after it is bounded, where it runs.
     #[test]
-    fn the_stop_hook_outlasts_the_longest_job_wait() {
+    fn the_stop_hook_never_cuts_a_held_wait_short() {
         use sdk::Hook;
         let (calls, _rx) = mpsc::channel(1);
-        let timeout = LedgerStop { calls }.timeout().expect("a bounded hook");
-        assert!(
-            timeout
-                >= super::super::turn_engine::stop::UNREPORTED_JOB_MAX_WAIT
-                    + std::time::Duration::from_secs(60),
-            "the wait ends first, with room left to judge the reply"
+        assert_eq!(
+            LedgerStop { calls }.timeout(),
+            Some(std::time::Duration::MAX)
         );
     }
 

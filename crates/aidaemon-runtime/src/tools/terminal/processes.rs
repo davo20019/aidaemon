@@ -461,7 +461,11 @@ impl TerminalTool {
             let running = self.running.lock().await;
             running
                 .iter()
-                .filter(|(_, p)| p.notifier_active && !p.detached)
+                // A notifying job, or one a run holds its answer for (no
+                // notifier, owned by a task whose end would stop it): the
+                // held stop waits until the job ends, and inactivity, not
+                // its runtime, is what ends a stalled one.
+                .filter(|(_, p)| !p.detached && (p.notifier_active || p.owner_task_id.is_some()))
                 .map(|(pid, p)| Candidate {
                     pid: *pid,
                     stdout_buf: p.stdout_buf.clone(),
@@ -683,6 +687,9 @@ impl TerminalTool {
 
             let session_id = proc.notify_session_id.clone();
             let goal_id = proc.notify_goal_id.clone();
+            // A job a run holds its answer for reports to that run, not to a
+            // chat: its end, with why it was stopped, is the run's to read.
+            let held_by_run = !proc.notifier_active;
             let command_summary = truncate_str(&proc.command, 160);
             // Captured here because `proc` is moved into
             // `terminate_running_process` below.
@@ -701,11 +708,56 @@ impl TerminalTool {
                 "Idle-reaping background process (no CPU/disk/output progress, or max runtime reached)"
             );
 
+            let held_output = held_by_run.then(|| {
+                (
+                    proc.stdout_buf.clone(),
+                    proc.stderr_buf.clone(),
+                    proc.semantics.clone(),
+                )
+            });
             if let Err(e) = self
                 .terminate_running_process(pid, proc, reason.terminate_reason())
                 .await
             {
                 warn!(pid, error = %e, "Failed to terminate idle background process");
+            }
+            if let Some((stdout_buf, stderr_buf, semantics)) = held_output {
+                let stdout = String::from_utf8_lossy(&stdout_buf.lock().await).to_string();
+                let stderr = String::from_utf8_lossy(&stderr_buf.lock().await).to_string();
+                let mut output = match reason {
+                    ReapReason::Stalled => format!(
+                        "[Process pid={pid} was stopped: it made no progress (no CPU, disk, \
+                         output or process change) for {}]\n",
+                        humanize_elapsed(idle_secs)
+                    ),
+                    ReapReason::MaxRuntime => format!(
+                        "[Process pid={pid} was stopped: it reached the configured maximum \
+                         runtime of {}]\n",
+                        humanize_elapsed(runtime_secs)
+                    ),
+                };
+                let (formatted, truncation) = format_output(
+                    &stdout,
+                    &stderr,
+                    self.max_output_chars,
+                    self.spill_session(&session_id),
+                );
+                output.push_str(&formatted);
+                let mut metadata = background_completion_metadata(None);
+                metadata.truncation = truncation;
+                metadata.semantics = semantics;
+                let mut completed = self.completed.lock().await;
+                completed.insert(
+                    pid,
+                    CompletedProcess {
+                        output,
+                        metadata,
+                        completed_at: Instant::now(),
+                    },
+                );
+                Self::prune_completed_map(&mut completed);
+                reaped += 1;
+                continue;
             }
 
             // Close the loop with the user: the screenshot's failure was the bot
