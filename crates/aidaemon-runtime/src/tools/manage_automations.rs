@@ -15,6 +15,7 @@
 //! Every change is judged by reading the stored state back, never by the
 //! wording of an answer.
 
+use aidaemon_work::tools::owner_control::VerifiedPrivateOwner;
 use std::sync::Arc;
 
 use aidaemon_core::mandate_card::MandateConfirmationCard;
@@ -278,6 +279,7 @@ pub(crate) async fn live_name_holder(
     state: &dyn AutomationStore,
     session_id: &str,
     name: &str,
+    verified_private_owner: bool,
 ) -> anyhow::Result<Option<&'static str>> {
     let scheduled = state.get_scheduled_goals().await?.into_iter().any(|goal| {
         matches!(
@@ -290,7 +292,14 @@ pub(crate) async fn live_name_holder(
         return Ok(Some("a scheduled one"));
     }
     let watching = state
-        .list_mandates(Some(session_id), false)
+        .list_mandates(
+            if verified_private_owner {
+                None
+            } else {
+                Some(session_id)
+            },
+            false,
+        )
         .await?
         .iter()
         .any(|mandate| mandate.has_name(name));
@@ -313,19 +322,9 @@ pub(crate) fn is_protected_system_maintenance_goal(goal: &crate::tools::traits::
         == Some(true)
 }
 
-/// Only the owner, in a private chat outside internal work, sees and changes
-/// automations (the same bar the watching ones always had).
-fn private_owner(facts: &ToolCallContext) -> bool {
-    let session = facts.session_id.as_str();
-    facts.user_role == Some(UserRole::Owner)
-        && facts.channel_visibility == Some(ChannelVisibility::Private)
-        && !session.starts_with("specialist:")
-        && !session.starts_with("sub-")
-}
-
 fn allowed(gate: Gate, facts: &ToolCallContext) -> bool {
     match gate {
-        Gate::PrivateOwner => private_owner(facts),
+        Gate::PrivateOwner => VerifiedPrivateOwner::verify(facts).is_ok(),
         Gate::Owner => facts.user_role == Some(UserRole::Owner),
         Gate::NotGuest => facts.user_role != Some(UserRole::Guest),
     }
@@ -823,7 +822,18 @@ impl ManageAutomationsTool {
                 format!("Automations cannot be changed with {action}."),
             ));
         }
-        let all = self.all("", None).await?;
+        let all = self
+            .all(
+                "",
+                None,
+                VerifiedPrivateOwner::verify_parts(
+                    "",
+                    Some(UserRole::Owner),
+                    Some(ChannelVisibility::Private),
+                )
+                .ok(),
+            )
+            .await?;
         let mut found = all.into_iter().find(|automation| automation.id == id);
         if found.is_none() {
             found = self
@@ -877,7 +887,16 @@ impl ManageAutomationsTool {
         notify: Option<automations::NotifyMode>,
     ) -> anyhow::Result<(bool, String)> {
         let Some(automation) = self
-            .all("", None)
+            .all(
+                "",
+                None,
+                VerifiedPrivateOwner::verify_parts(
+                    "",
+                    Some(UserRole::Owner),
+                    Some(ChannelVisibility::Private),
+                )
+                .ok(),
+            )
             .await?
             .into_iter()
             .find(|automation| automation.id == id)
@@ -971,6 +990,7 @@ impl ManageAutomationsTool {
         &self,
         session_id: &str,
         kind: Option<AutomationKind>,
+        owner_scope: Option<VerifiedPrivateOwner<'_>>,
     ) -> anyhow::Result<Vec<Automation>> {
         let mut all = Vec::new();
         let wants = |candidate: AutomationKind| kind.is_none_or(|kind| kind == candidate);
@@ -978,7 +998,14 @@ impl ManageAutomationsTool {
             all.extend(self.scheduled().await?);
         }
         if wants(AutomationKind::Watching) {
-            all.extend(self.watching(Some(session_id)).await?);
+            all.extend(
+                self.watching(if owner_scope.is_some() {
+                    None
+                } else {
+                    Some(session_id)
+                })
+                .await?,
+            );
         }
         if wants(AutomationKind::Probe) {
             all.extend(self.probes().await?);
@@ -1018,8 +1045,9 @@ impl ManageAutomationsTool {
         id: Option<&str>,
         session_id: &str,
         kind: Option<AutomationKind>,
+        owner_scope: Option<VerifiedPrivateOwner<'_>>,
     ) -> anyhow::Result<Result<Automation, String>> {
-        let all = self.all(session_id, kind).await?;
+        let all = self.all(session_id, kind, owner_scope).await?;
         let matches: Vec<&Automation> = match (id, name) {
             (Some(id), _) => all
                 .iter()
@@ -1209,7 +1237,11 @@ impl ManageAutomationsTool {
                 "resume" => {
                     let mut text = format!("Resumed {title} ({kind}).");
                     if let Some(refreshed) = self
-                        .all(&facts.session_id, Some(automation.kind))
+                        .all(
+                            &facts.session_id,
+                            Some(automation.kind),
+                            VerifiedPrivateOwner::verify(facts).ok(),
+                        )
                         .await?
                         .into_iter()
                         .find(|candidate| candidate.id == automation.id)
@@ -1256,7 +1288,13 @@ impl ManageAutomationsTool {
         if ids.is_empty() {
             return Ok(
                 match self
-                    .select(given(&args.name), given(&args.id), session_id, kind)
+                    .select(
+                        given(&args.name),
+                        given(&args.id),
+                        session_id,
+                        kind,
+                        VerifiedPrivateOwner::verify(facts).ok(),
+                    )
                     .await?
                 {
                     Ok(automation) => {
@@ -1270,7 +1308,16 @@ impl ManageAutomationsTool {
         let mut lines = Vec::new();
         let mut all_changed = true;
         for id in ids {
-            match self.select(None, Some(id), session_id, kind).await? {
+            match self
+                .select(
+                    None,
+                    Some(id),
+                    session_id,
+                    kind,
+                    VerifiedPrivateOwner::verify(facts).ok(),
+                )
+                .await?
+            {
                 Ok(automation) => {
                     let (text, status) = self.change(&automation, action, facts).await?;
                     all_changed &= status == ToolOutcomeStatus::Succeeded;
@@ -1434,6 +1481,7 @@ impl ManageAutomationsTool {
                     self.state.as_ref(),
                     &facts.session_id,
                     new_name,
+                    VerifiedPrivateOwner::verify(facts).is_ok(),
                 )
                 .await?
             {
@@ -1626,6 +1674,7 @@ impl ManageAutomationsTool {
                 None,
                 session_id,
                 Some(AutomationKind::Scheduled),
+                None,
             )
             .await?
             .map(|automation| automation.id))
@@ -1760,9 +1809,18 @@ impl ManageAutomationsTool {
         if !ACTIONS.contains(&action) {
             anyhow::bail!("unknown manage_automations action `{action}`");
         }
-        if !allowed(gate(action), facts) {
+        let owner_scope = VerifiedPrivateOwner::verify(facts);
+        if matches!(gate(action), Gate::PrivateOwner) {
+            if let Err(denial) = owner_scope {
+                return Ok(outcome(
+                    denial.automations_refusal().to_string(),
+                    ToolOutcomeStatus::Blocked,
+                ));
+            }
+        } else if !allowed(gate(action), facts) {
             return Ok(outcome(OWNER_ONLY.to_string(), ToolOutcomeStatus::Blocked));
         }
+        let owner_scope = owner_scope.ok();
         let kind = match given(&args.kind) {
             None => None,
             Some(raw) => match AutomationKind::parse(raw) {
@@ -1773,7 +1831,7 @@ impl ManageAutomationsTool {
         let session_id = facts.session_id.as_str();
         match action {
             "list" => {
-                let all = self.all(session_id, kind).await?;
+                let all = self.all(session_id, kind, owner_scope).await?;
                 let mut listed =
                     outcome(Self::render_list(&all, kind), ToolOutcomeStatus::Succeeded);
                 // The scheduled collection was read in full: record it as
@@ -1787,7 +1845,13 @@ impl ManageAutomationsTool {
             }
             "show" => Ok(
                 match self
-                    .select(given(&args.name), given(&args.id), session_id, kind)
+                    .select(
+                        given(&args.name),
+                        given(&args.id),
+                        session_id,
+                        kind,
+                        owner_scope,
+                    )
                     .await?
                 {
                     Ok(automation) => {
@@ -1798,7 +1862,13 @@ impl ManageAutomationsTool {
             ),
             "edit" => Ok(
                 match self
-                    .select(given(&args.name), given(&args.id), session_id, kind)
+                    .select(
+                        given(&args.name),
+                        given(&args.id),
+                        session_id,
+                        kind,
+                        owner_scope,
+                    )
                     .await?
                 {
                     Ok(automation) if !change_may_run(&args, &automation.id, facts) => outcome(
@@ -1812,7 +1882,13 @@ impl ManageAutomationsTool {
             "pause" | "resume" | "cancel" => self.change_named(&args, action, facts, kind).await,
             "history" => {
                 let automation = match self
-                    .select(given(&args.name), given(&args.id), session_id, kind)
+                    .select(
+                        given(&args.name),
+                        given(&args.id),
+                        session_id,
+                        kind,
+                        owner_scope,
+                    )
                     .await?
                 {
                     Ok(automation) => automation,
@@ -1923,7 +1999,13 @@ impl crate::tools::traits::ToolSemantics for ManageAutomationsTool {
         let session_id = facts.session_id.as_str();
         let goal_id = if action == "edit" {
             match self
-                .select(given(&args.name), given(&args.id), session_id, None)
+                .select(
+                    given(&args.name),
+                    given(&args.id),
+                    session_id,
+                    None,
+                    VerifiedPrivateOwner::verify(facts).ok(),
+                )
                 .await
             {
                 Ok(Ok(automation)) => automation.id,

@@ -7,6 +7,7 @@
 //! read, a name in use) is never read as a success from its wording.
 //! Changing or stopping scheduled work is `manage_automations`.
 
+use aidaemon_work::tools::owner_control::VerifiedPrivateOwner;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -191,6 +192,7 @@ pub(crate) async fn name_refusal(
     state: &dyn AutomationStore,
     session_id: &str,
     name: &str,
+    verified_private_owner: bool,
 ) -> anyhow::Result<Option<String>> {
     if name.chars().count() > MAX_AUTOMATION_NAME_CHARS || name.chars().any(char::is_control) {
         return Ok(Some(format!(
@@ -198,7 +200,7 @@ pub(crate) async fn name_refusal(
         )));
     }
     Ok(
-        crate::tools::manage_automations::live_name_holder(state, session_id, name)
+        crate::tools::manage_automations::live_name_holder(state, session_id, name, verified_private_owner)
             .await?
             .map(|taken| {
                 format!(
@@ -310,7 +312,13 @@ impl ScheduledWork {
             .filter(|name| !name.is_empty())
             .map(str::to_string);
         if let Some(name) = name.as_deref()
-            && let Some(refusal) = name_refusal(self.state.as_ref(), session_id, name).await?
+            && let Some(refusal) = name_refusal(
+                self.state.as_ref(),
+                session_id,
+                name,
+                VerifiedPrivateOwner::verify(facts).is_ok(),
+            )
+            .await?
         {
             return Ok(Err(refusal));
         }

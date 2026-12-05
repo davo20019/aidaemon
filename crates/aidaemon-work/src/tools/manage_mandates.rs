@@ -1,3 +1,4 @@
+use super::owner_control::VerifiedPrivateOwner;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -228,23 +229,6 @@ impl ManageMandatesTool {
     pub fn with_strategy_skills(mut self, skills: Option<Arc<dyn StrategySkills>>) -> Self {
         self.strategy_skills = skills;
         self
-    }
-
-    fn is_owner(args: &ManageMandatesArgs) -> bool {
-        args.call_role == Some(UserRole::Owner)
-    }
-
-    fn is_internal(args: &ManageMandatesArgs) -> bool {
-        args.call_visibility == Some(ChannelVisibility::Internal)
-            || args.call_session.as_deref().is_some_and(|session| {
-                session.starts_with("specialist:") || session.starts_with("sub-")
-            })
-    }
-
-    fn is_private_owner_control(args: &ManageMandatesArgs) -> bool {
-        Self::is_owner(args)
-            && !Self::is_internal(args)
-            && args.call_visibility == Some(ChannelVisibility::Private)
     }
 
     fn owner_session(args: &ManageMandatesArgs) -> anyhow::Result<&str> {
@@ -605,15 +589,17 @@ impl ManageMandatesTool {
     }
 
     async fn draft(&self, args: &ManageMandatesArgs) -> anyhow::Result<String> {
-        if !Self::is_private_owner_control(args) {
-            return Ok(
-                "Mandate drafts can only be prepared for the owner in a verified private channel."
-                    .to_string(),
-            );
+        if let Err(denial) = VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            return Ok(denial.mandates_refusal(&args.action));
         }
         let objective =
             required_bounded_trimmed(args.objective.as_deref(), "objective", MAX_OBJECTIVE_TEXT)?;
         let name = mandate_name(args)?;
+        self.ensure_name_available(name.as_deref()).await?;
         let autonomy_mode = Self::autonomy_mode_from_args(args, None)?;
         let authority = Self::authority_from_args(args)?;
         let min_review_secs = minutes_to_secs(
@@ -745,22 +731,16 @@ impl ManageMandatesTool {
     async fn resolve_owned_mandate(
         &self,
         raw_id: &str,
-        owner_session: &str,
+        _owner_scope: VerifiedPrivateOwner<'_>,
     ) -> anyhow::Result<Mandate> {
         let raw_id = raw_id.trim();
         anyhow::ensure!(!raw_id.is_empty(), "mandate_id must not be empty");
         if let Some(mandate) = self.state.get_mandate(raw_id).await? {
-            anyhow::ensure!(
-                self.state
-                    .is_mandate_session_authorized(&mandate.id, owner_session)
-                    .await?,
-                "mandate not found in this owner session"
-            );
             return Ok(mandate);
         }
         let matches = self
             .state
-            .list_mandates(Some(owner_session), true)
+            .list_mandates(None, true)
             .await?
             .into_iter()
             .filter(|mandate| mandate.id.starts_with(raw_id))
@@ -779,10 +759,10 @@ impl ManageMandatesTool {
     async fn resolve_selected_mandate(
         &self,
         args: &ManageMandatesArgs,
-        owner_session: &str,
+        owner_scope: VerifiedPrivateOwner<'_>,
     ) -> anyhow::Result<Mandate> {
         if let Some(id) = args.mandate_id.as_deref() {
-            return self.resolve_owned_mandate(id, owner_session).await;
+            return self.resolve_owned_mandate(id, owner_scope).await;
         }
         let Some(name) = args.name.as_deref() else {
             anyhow::bail!("mandate_id is required (or the mandate's name)");
@@ -790,7 +770,7 @@ impl ManageMandatesTool {
         for include_terminal in [false, true] {
             let named = self
                 .state
-                .list_mandates(Some(owner_session), include_terminal)
+                .list_mandates(None, include_terminal)
                 .await?
                 .into_iter()
                 .filter(|mandate| mandate.has_name(name))
@@ -808,31 +788,16 @@ impl ManageMandatesTool {
                 ),
             }
         }
-        anyhow::bail!("no mandate named \"{name}\" in this owner session")
+        anyhow::bail!("no mandate named \"{name}\"")
     }
 
-    /// Validate a `create` exactly as it commits, without storing anything.
-    /// `Ok(Err(answer))`: the call answers without creating a mandate.
-    async fn create_plan(
-        &self,
-        args: &ManageMandatesArgs,
-    ) -> anyhow::Result<Result<CreatePlan, String>> {
-        if !Self::is_private_owner_control(args) {
-            return Ok(Err(
-                "Mandates can only be created by the owner in a verified private channel."
-                    .to_string(),
-            ));
-        }
-        let session_id = Self::owner_session(args)?;
-        let objective =
-            required_bounded_trimmed(args.objective.as_deref(), "objective", MAX_OBJECTIVE_TEXT)?;
-        let name = mandate_name(args)?;
-        if let Some(name) = name.as_deref() {
+    async fn ensure_name_available(&self, name: Option<&str>) -> anyhow::Result<()> {
+        if let Some(name) = name {
             // A name selects a mandate later, so it must stay unambiguous
             // among the owner's live mandates.
             if let Some(taken) = self
                 .state
-                .list_mandates(Some(session_id), false)
+                .list_mandates(None, false)
                 .await?
                 .into_iter()
                 .find(|mandate| mandate.has_name(name))
@@ -843,6 +808,27 @@ impl ManageMandatesTool {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// Validate a `create` exactly as it commits, without storing anything.
+    /// `Ok(Err(answer))`: the call answers without creating a mandate.
+    async fn create_plan(
+        &self,
+        args: &ManageMandatesArgs,
+    ) -> anyhow::Result<Result<CreatePlan, String>> {
+        if let Err(denial) = VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            return Ok(Err(denial.mandates_refusal(&args.action)));
+        }
+        let session_id = Self::owner_session(args)?;
+        let objective =
+            required_bounded_trimmed(args.objective.as_deref(), "objective", MAX_OBJECTIVE_TEXT)?;
+        let name = mandate_name(args)?;
+        self.ensure_name_available(name.as_deref()).await?;
         let autonomy_mode = Self::autonomy_mode_from_args(args, None)?;
         let authority = Self::authority_from_args(args)?;
         anyhow::ensure!(
@@ -1068,26 +1054,25 @@ impl ManageMandatesTool {
         String,
         Option<crate::tools::objective_status::ObjectivePortfolio>,
     )> {
-        if !Self::is_private_owner_control(args) {
-            return Ok((
-                "Mandates can only be listed by the owner in a verified private channel."
-                    .to_string(),
-                None,
-            ));
+        if let Err(denial) = VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            return Ok((denial.mandates_refusal(&args.action), None));
         }
-        let session_id = Self::owner_session(args)?;
+        Self::owner_session(args)?;
         let mandates = self
             .state
-            .list_mandates(Some(session_id), args.include_terminal.unwrap_or(false))
+            .list_mandates(None, args.include_terminal.unwrap_or(false))
             .await?;
         // `list` is the owner audit surface, so enumerate both durable
         // objective collections. They are deliberately tracked as separate
         // collection memberships: a mandate controller with no cron schedule
         // cannot stand in for an unrelated scheduled-only goal.
         //
-        // Mandates are session-scoped by typed authority (`list_mandates`,
-        // `resolve_owned_mandate`). Scheduled goals have
-        // no such authority model: `goal.session_id` only records which owner
+        // Verified private owners see mandates across their channels. For
+        // scheduled goals, `goal.session_id` only records which owner
         // channel created the goal, and the owner reaches the daemon through
         // several sessions. Enumerating that collection through the shared
         // loader keeps its membership identical to `manage_automations list`, so a
@@ -1252,13 +1237,15 @@ impl ManageMandatesTool {
     }
 
     async fn get(&self, args: &ManageMandatesArgs) -> anyhow::Result<String> {
-        if !Self::is_private_owner_control(args) {
-            return Ok(
-                "Mandates can only be inspected by the owner in a verified private channel."
-                    .to_string(),
-            );
-        }
-        let owner = Self::owner_session(args)?;
+        let owner = match VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            Ok(owner) => owner,
+            Err(denial) => return Ok(denial.mandates_refusal(&args.action)),
+        };
+        Self::owner_session(args)?;
         let mandate = self.resolve_selected_mandate(args, owner).await?;
         let strategy = mandate.strategy.as_ref().map(|value| {
             json!({
@@ -1487,13 +1474,15 @@ impl ManageMandatesTool {
     }
 
     async fn steer(&self, args: &ManageMandatesArgs) -> anyhow::Result<String> {
-        if !Self::is_private_owner_control(args) {
-            return Ok(
-                "Mandates can only be changed by the owner in a verified private channel."
-                    .to_string(),
-            );
-        }
-        let owner = Self::owner_session(args)?;
+        let owner = match VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            Ok(owner) => owner,
+            Err(denial) => return Ok(denial.mandates_refusal(&args.action)),
+        };
+        Self::owner_session(args)?;
         let mandate = self.resolve_selected_mandate(args, owner).await?;
         anyhow::ensure!(
             mandate.status != MandateStatus::AwaitingInput,
@@ -1524,9 +1513,14 @@ impl ManageMandatesTool {
             .ok_or_else(|| anyhow::anyhow!("mandate controller goal is missing"))?;
         let context = append_owner_guidance(controller.context.as_deref(), guidance)?;
         anyhow::ensure!(
-            self.state.record_active_mandate_owner_guidance(
-                &mandate.id, mandate.version, owner, &context,
-            ).await?,
+            self.state
+                .record_active_mandate_owner_guidance(
+                    &mandate.id,
+                    mandate.version,
+                    &mandate.created_by_session,
+                    &context,
+                )
+                .await?,
             "mandate changed before the guidance could be recorded"
         );
         Ok(format!(
@@ -1536,13 +1530,15 @@ impl ManageMandatesTool {
     }
 
     async fn transition(&self, args: &ManageMandatesArgs, action: &str) -> anyhow::Result<String> {
-        if !Self::is_private_owner_control(args) {
-            return Ok(
-                "Mandates can only be changed by the owner in a verified private channel."
-                    .to_string(),
-            );
-        }
-        let owner = Self::owner_session(args)?;
+        let owner = match VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            Ok(owner) => owner,
+            Err(denial) => return Ok(denial.mandates_refusal(&args.action)),
+        };
+        Self::owner_session(args)?;
         let mandate = self.resolve_selected_mandate(args, owner).await?;
         anyhow::ensure!(
             !mandate.status.is_terminal(),
@@ -1617,7 +1613,7 @@ impl ManageMandatesTool {
                     .record_active_mandate_owner_guidance(
                         &mandate.id,
                         mandate.version,
-                        owner,
+                        &mandate.created_by_session,
                         context,
                     )
                     .await?,
@@ -1685,7 +1681,7 @@ impl ManageMandatesTool {
                         resumed_context.as_deref(),
                         resolution,
                         guidance,
-                        owner,
+                        &mandate.created_by_session,
                     )
                     .await?,
                 "mandate suspension changed before it could be resolved"
@@ -1748,13 +1744,15 @@ impl ManageMandatesTool {
         &self,
         args: &ManageMandatesArgs,
     ) -> anyhow::Result<Result<UpdatePlan, String>> {
-        if !Self::is_private_owner_control(args) {
-            return Ok(Err(
-                "Mandate authority can only be changed by the owner in a verified private channel."
-                    .to_string(),
-            ));
-        }
-        let owner = Self::owner_session(args)?;
+        let owner = match VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            Ok(owner) => owner,
+            Err(denial) => return Ok(Err(denial.mandates_refusal(&args.action))),
+        };
+        Self::owner_session(args)?;
         let mut mandate = self.resolve_selected_mandate(args, owner).await?;
         let previous_autonomy_mode = mandate.autonomy_mode;
         let has_change = args.objective.is_some()
@@ -2012,13 +2010,15 @@ impl ManageMandatesTool {
     }
 
     async fn list_intentions(&self, args: &ManageMandatesArgs) -> anyhow::Result<String> {
-        if !Self::is_private_owner_control(args) {
-            return Ok(
-                "Mandate intentions can only be inspected by the owner in a verified private channel."
-                    .to_string(),
-            );
-        }
-        let owner = Self::owner_session(args)?;
+        let owner = match VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        ) {
+            Ok(owner) => owner,
+            Err(denial) => return Ok(denial.mandates_refusal(&args.action)),
+        };
+        Self::owner_session(args)?;
         let mandate = self.resolve_selected_mandate(args, owner).await?;
         let intentions = self
             .state
@@ -2299,7 +2299,13 @@ impl Tool for ManageMandatesTool {
         // kernel, which never runs the call.
         let outcome_status = if crate::tools::mandate_review::moved_action(&args.action) {
             ToolOutcomeStatus::FailedPermanent
-        } else if !Self::is_private_owner_control(&args) {
+        } else if VerifiedPrivateOwner::verify_parts(
+            args.call_session.as_deref().unwrap_or(""),
+            args.call_role,
+            args.call_visibility,
+        )
+        .is_err()
+        {
             ToolOutcomeStatus::Blocked
         } else {
             ToolOutcomeStatus::Succeeded
