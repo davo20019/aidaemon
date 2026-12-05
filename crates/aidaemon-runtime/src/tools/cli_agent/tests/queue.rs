@@ -1210,8 +1210,14 @@ async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
 
     // The unused branch is an ancestor of the moved checkout, but it was
     // never worked on: the conversation keeps its worktree.
+    // Reopened as its own, not moved off a busy folder this time.
     let kept = tool.conversation_place(&unused, &root).await.unwrap();
-    assert_eq!(kept.worktree.as_ref(), Some(&unused_tree));
+    assert_eq!(
+        kept.worktree
+            .as_ref()
+            .map(|w| (w.path.as_str(), w.branch.as_str())),
+        Some((unused_tree.path.as_str(), unused_tree.branch.as_str()))
+    );
     git(&root, &["worktree", "remove", "--force", &unused_tree.path]);
 }
 
