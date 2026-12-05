@@ -1945,6 +1945,7 @@ fn server_samples() -> Vec<ServerFrame> {
                 }],
                 usage: Some(RunUsage {
                     input_tokens: 1200,
+                    cached_input_tokens: Some(1000),
                     output_tokens: 300,
                     cost_usd: Some(0.02),
                 }),

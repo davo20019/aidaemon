@@ -36,8 +36,13 @@ pub enum AgentEvent {
     /// Its plan, as it last wrote it.
     Plan(Vec<PlanItem>),
     /// Tokens and cost, as it counted them (the run's total so far).
+    /// `input_tokens` is every input token its model calls read, summed
+    /// over the calls (each call reads its whole context again);
+    /// `cached_input_tokens` is the part of that read back from the
+    /// provider's prompt cache, billed at a fraction of fresh input.
     Usage {
         input_tokens: u64,
+        cached_input_tokens: u64,
         output_tokens: u64,
         cost_usd: Option<f64>,
     },
@@ -184,11 +189,17 @@ impl AgentEvent {
             ),
             Self::Usage {
                 input_tokens,
+                cached_input_tokens,
                 output_tokens,
                 cost_usd,
             } => (
                 "usage",
-                json!({"input_tokens": input_tokens, "output_tokens": output_tokens, "cost_usd": cost_usd}),
+                json!({
+                    "input_tokens": input_tokens,
+                    "cached_input_tokens": cached_input_tokens,
+                    "output_tokens": output_tokens,
+                    "cost_usd": cost_usd,
+                }),
             ),
             Self::TurnEnded { failed } => ("turn_ended", json!({"failed": failed})),
             Self::Reported { text, report } => (

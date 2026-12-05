@@ -46,8 +46,11 @@ pub fn read_events(line: &str) -> Vec<AgentEvent> {
                     .and_then(Value::as_u64)
                     .unwrap_or(0)
             };
+            // Codex's `input_tokens` already counts the cached part,
+            // which it gives as `cached_input_tokens`.
             let mut events = vec![AgentEvent::Usage {
                 input_tokens: count("input_tokens"),
+                cached_input_tokens: count("cached_input_tokens"),
                 output_tokens: count("output_tokens"),
                 cost_usd: None,
             }];
@@ -183,6 +186,18 @@ mod tests {
                 r#"{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}"#
             )[1],
             AgentEvent::TurnEnded { failed: false }
+        );
+        // Its input count already holds the cached part.
+        assert_eq!(
+            read_events(
+                r#"{"type":"turn.completed","usage":{"input_tokens":70,"cached_input_tokens":60,"output_tokens":3}}"#
+            )[0],
+            AgentEvent::Usage {
+                input_tokens: 70,
+                cached_input_tokens: 60,
+                output_tokens: 3,
+                cost_usd: None
+            }
         );
         assert_eq!(
             read_events(r#"{"type":"turn.failed","error":{"message":"x"}}"#),

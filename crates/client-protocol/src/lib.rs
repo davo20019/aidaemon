@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 78;
+pub const PROTOCOL_MINOR: u16 = 79;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -4199,7 +4199,14 @@ pub enum RunPermissionOutcome {
 /// Tokens and cost, as the agent counted them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct RunUsage {
+    /// Every input token the run's model calls read, summed over the calls
+    /// (each call reads its whole context again).
     pub input_tokens: u64,
+    /// The part of `input_tokens` read back from the provider's prompt
+    /// cache (protocol 1.79); `None` from a daemon or agent that did not
+    /// say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,

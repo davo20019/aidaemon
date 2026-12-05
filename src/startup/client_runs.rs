@@ -165,6 +165,8 @@ fn detail(run_id: &str, run: CliAgentRun, events: &[CliAgentEvent], speaks: bool
                 let count = |key: &str| data.get(key).and_then(Value::as_u64).unwrap_or(0);
                 detail.usage = Some(RunUsage {
                     input_tokens: count("input_tokens"),
+                    // Absent from usage recorded before it was kept.
+                    cached_input_tokens: data.get("cached_input_tokens").and_then(Value::as_u64),
                     output_tokens: count("output_tokens"),
                     cost_usd: data.get("cost_usd").and_then(Value::as_f64),
                 });
@@ -533,7 +535,7 @@ mod tests {
             event(
                 7,
                 "usage",
-                r#"{"input_tokens":120,"output_tokens":30,"cost_usd":0.01}"#,
+                r#"{"input_tokens":120,"cached_input_tokens":100,"output_tokens":30,"cost_usd":0.01}"#,
             ),
             event(
                 8,
@@ -593,6 +595,10 @@ mod tests {
         assert_eq!(detail.plan[1].status, RunPlanStatus::InProgress);
         assert_eq!(detail.permissions[0].outcome, RunPermissionOutcome::Allowed);
         assert_eq!(detail.usage.as_ref().map(|u| u.output_tokens), Some(30));
+        assert_eq!(
+            detail.usage.as_ref().and_then(|u| u.cached_input_tokens),
+            Some(100)
+        );
     }
 
     /// Live 2026-11-23: a Codex run stopped by the owner showed its raw
