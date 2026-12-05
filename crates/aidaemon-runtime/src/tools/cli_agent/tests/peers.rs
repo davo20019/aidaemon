@@ -429,6 +429,7 @@ async fn enable_peer_coordination_and_run_child_peer_in_direct_agent_session() {
             agent: Some("bash-agent".into()),
             start_from: None,
             worktree: None,
+            took_over_from: None,
         },
     )
     .await
@@ -1185,6 +1186,7 @@ async fn peers_of_a_direct_agent_lead_writing_one_file_never_escalate() {
             agent: Some("bash-agent".into()),
             start_from: None,
             worktree: None,
+            took_over_from: None,
         },
     )
     .await

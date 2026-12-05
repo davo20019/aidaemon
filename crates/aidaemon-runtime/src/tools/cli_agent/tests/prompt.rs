@@ -690,6 +690,21 @@ mod agent_runs_in_the_transcript {
         id
     }
 
+    /// The synthetic chat set to `agent`, switched there from `before`.
+    async fn switched(store: &TestStore, agent: &str, before: &str) {
+        crate::session_model::set(
+            store,
+            "app:synthetic-chat",
+            &crate::session_model::SessionModelSetting {
+                agent: Some(agent.to_string()),
+                took_over_from: Some(before.to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
     /// The owner switched the conversation to another agent: its new
     /// session is told whose work it takes over and what the daemon
     /// recorded of that agent's last run, before the conversation so far.
@@ -727,10 +742,10 @@ mod agent_runs_in_the_transcript {
                 .await
                 .unwrap();
         }
-        store.seed_history(vec![
-            turn("user", "GANNET-3 fix the parser"),
-            receipt(Some("cli-agent-synthetic-before"), false),
-        ]);
+        // The first message to an agent leaves no receipt: only the
+        // conversation's setting says whose work is taken over.
+        store.seed_history(vec![turn("user", "GANNET-3 fix the parser")]);
+        switched(&store, "echo", "codex").await;
         let prompt = tool
             .prepend_direct_conversation_context("app:synthetic-chat", "echo", "carry on")
             .await;
@@ -754,12 +769,24 @@ mod agent_runs_in_the_transcript {
         assert!(handover < conversation, "{prompt}");
         assert!(prompt.ends_with("## Current request\ncarry on"), "{prompt}");
         assert!(closed_blocks(&prompt), "{prompt}");
+        // Told once: the agent's next new session takes over from no one.
+        assert_eq!(
+            crate::session_model::get(store.as_ref(), "app:synthetic-chat")
+                .await
+                .took_over_from,
+            None
+        );
+        let again = tool
+            .prepend_direct_conversation_context("app:synthetic-chat", "echo", "carry on")
+            .await;
+        assert!(!again.contains("[Taking over"), "{again}");
     }
 
-    /// A new session of the agent the conversation already worked with (the
-    /// owner's "New <Agent>") takes over from no one.
+    /// A conversation that was not switched from one agent to another takes
+    /// over from no one, whoever ran in it before (an agent AIDaemon handed
+    /// work to, or a new session of the conversation's own agent).
     #[tokio::test]
-    async fn the_same_agents_new_session_takes_over_from_no_one() {
+    async fn a_conversation_that_was_not_switched_takes_over_from_no_one() {
         let (tool, store, _db) = setup_echo_tool_with_store().await;
         kept_run(
             &store,
@@ -773,11 +800,13 @@ mod agent_runs_in_the_transcript {
             turn("user", "fix the parser"),
             receipt(Some("cli-agent-synthetic-before"), false),
         ]);
-        let prompt = tool
-            .prepend_direct_conversation_context("app:synthetic-chat", "codex", "carry on")
-            .await;
-        assert!(!prompt.contains("[Taking over"), "{prompt}");
-        assert!(prompt.contains("## Prior conversation"), "{prompt}");
+        for agent in ["codex", "echo"] {
+            let prompt = tool
+                .prepend_direct_conversation_context("app:synthetic-chat", agent, "carry on")
+                .await;
+            assert!(!prompt.contains("[Taking over"), "{prompt}");
+            assert!(prompt.contains("## Prior conversation"), "{prompt}");
+        }
     }
 
     /// The owner switched away from an agent and back: its own session goes
@@ -804,6 +833,7 @@ mod agent_runs_in_the_transcript {
             result("cli-agent-synthetic-theirs", "ANSWER-THEIRS"),
             turn("user", "carry on"),
         ]);
+        switched(&store, "echo", "codex").await;
         let continues = crate::helper_run::Continues {
             run: "cli-agent-synthetic-mine".to_string(),
             agent_session: "synthetic-session".to_string(),

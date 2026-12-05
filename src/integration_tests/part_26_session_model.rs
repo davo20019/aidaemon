@@ -26,6 +26,7 @@ async fn a_pinned_conversation_answers_with_its_model_and_effort() {
             agent: None,
             start_from: None,
             worktree: None,
+            took_over_from: None,
         },
     )
     .await
@@ -75,6 +76,7 @@ async fn a_pin_the_runtime_lost_answers_automatically() {
             agent: None,
             start_from: None,
             worktree: None,
+            took_over_from: None,
         },
     )
     .await
@@ -120,6 +122,7 @@ async fn a_pin_beats_a_daemon_wide_model() {
             agent: None,
             start_from: None,
             worktree: None,
+            took_over_from: None,
         },
     )
     .await

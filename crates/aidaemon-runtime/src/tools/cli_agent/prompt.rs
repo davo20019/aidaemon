@@ -78,40 +78,69 @@ impl CliAgentTool {
         let context = self
             .conversation_context(session_id, missed, Some(prompt), PRIOR_TURNS, false)
             .await;
-        if context.entries.is_empty() {
-            return prompt.to_string();
-        }
         let mut sections = Vec::new();
         if let Some(note) = self.handover(session_id, agent, &history).await {
             sections.push(note);
         }
-        sections.push(format!(
-            "## What happened in this conversation since your last turn in it\n{}",
-            context.entries.join("\n")
-        ));
+        if !context.entries.is_empty() {
+            sections.push(format!(
+                "## What happened in this conversation since your last turn in it\n{}",
+                context.entries.join("\n")
+            ));
+        }
+        if sections.is_empty() {
+            return prompt.to_string();
+        }
         format!("{}\n\n## Current request\n{prompt}", sections.join("\n\n"))
     }
 
     /// The note `agent` gets when it takes over conversation `session_id`
-    /// from another coding agent: the run the owner last sent a message to
-    /// there (typed: the newest receipt in `history`; the current message's
-    /// own is written only when its turn ends) was another agent's, so its
-    /// record (how it ended, its plan, the files it changed) goes to the new
-    /// one. `None`: the conversation's last agent run was this agent's own,
-    /// or it has none.
+    /// from another coding agent. Typed: the conversation's setting records
+    /// the agent it was switched from
+    /// ([`crate::session_model::SessionModelSetting::took_over_from`]); that
+    /// agent's last run there (its own lead run, else its latest on record)
+    /// goes to the new one as the daemon recorded it: how it ended, its
+    /// plan, the files it changed. Told once: the record is cleared as the
+    /// note is made. `None`: the conversation was not switched, or the
+    /// earlier agent never ran there.
     async fn handover(&self, session_id: &str, agent: &str, history: &[Message]) -> Option<String> {
-        let run = history
-            .iter()
-            .rev()
-            .find_map(|msg| receipt_run(msg).flatten())?
-            .to_string();
+        let mut setting = crate::session_model::get(self.state.as_ref(), session_id).await;
+        let before = setting.took_over_from.take()?;
+        if let Err(error) =
+            crate::session_model::set(self.state.as_ref(), session_id, &setting).await
+        {
+            warn!(%session_id, %error, "Could not clear a conversation's handover record");
+        }
+        if before == agent {
+            return None;
+        }
+        let lead_run = match self.peer_coord.get() {
+            Some(coord) => {
+                coord
+                    .lead_run(&super::peers::ConversationLead {
+                        session_id: session_id.to_string(),
+                        agent: before.clone(),
+                    })
+                    .await
+            }
+            None => None,
+        };
+        let run = match lead_run {
+            Some(run) => run,
+            None => self
+                .state
+                .latest_cli_agent_run_by(session_id, &before)
+                .await
+                .ok()
+                .flatten()?,
+        };
         let found = self
             .state
             .cli_agent_run(&run)
             .await
             .ok()
             .flatten()
-            .filter(|found| found.session_id == session_id && found.agent_name != agent)?;
+            .filter(|found| found.session_id == session_id)?;
         let from = self.agent_shown_name(&found.agent_name);
         let mut ended = match self.receipt_run_status(&run, history).await {
             ReceiptRunStatus::Working { queued: true, .. } => {

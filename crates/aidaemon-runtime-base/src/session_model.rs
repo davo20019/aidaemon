@@ -60,6 +60,11 @@ pub struct SessionModelSetting {
     /// when it started); `None`: the daemon's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
+    /// The coding agent the conversation was set to before `agent`, when
+    /// the owner switched from one to the other: kept until the new
+    /// agent's next run is told whose work it takes over, then cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_over_from: Option<String>,
 }
 
 impl SessionModelSetting {
@@ -69,6 +74,7 @@ impl SessionModelSetting {
             && self.agent.is_none()
             && self.start_from.is_none()
             && self.worktree.is_none()
+            && self.took_over_from.is_none()
     }
 }
 
@@ -237,6 +243,7 @@ mod tests {
             agent: None,
             start_from: None,
             worktree: None,
+            took_over_from: None,
         };
         set(&settings, "app:s1", &pinned).await.unwrap();
         assert_eq!(get(&settings, "app:s1").await, pinned);

@@ -371,16 +371,31 @@ pub(crate) async fn set(
         Some(ModelChoice::Auto) => {
             setting.pinned = None;
             setting.agent = None;
+            setting.took_over_from = None;
         }
         // The caller checked the agent is ready and the conversation has
         // a folder; it keeps its own model and effort.
         Some(ModelChoice::Agent { agent }) => {
+            // Another agent than the one it was set to takes its work
+            // over: that agent's next run is told whose
+            // (`took_over_from`).
+            let took_over_from = match (setting.agent.take(), setting.took_over_from.take()) {
+                // The same agent again: as it was.
+                (Some(before), pending) if before == agent => pending,
+                // The agent it was set to never took the work over (no
+                // run of it since): the work is still the earlier one's,
+                // unless that is this agent itself, back again.
+                (Some(_), Some(pending)) => Some(pending).filter(|pending| *pending != agent),
+                (Some(before), None) => Some(before),
+                (None, _) => None,
+            };
             // Where its worktree starts from stays: it was chosen with
             // the conversation's first message.
             setting = SessionModelSetting {
                 agent: Some(agent),
                 start_from: setting.start_from.take(),
                 worktree: setting.worktree.take(),
+                took_over_from,
                 ..SessionModelSetting::default()
             };
             session_model::set(settings, session_id, &setting)
@@ -390,6 +405,7 @@ pub(crate) async fn set(
         }
         Some(ModelChoice::Pinned { provider, model }) => {
             setting.agent = None;
+            setting.took_over_from = None;
             let pin = PinnedModel { provider, model };
             let Some(offered) = session_model::resolve(&snapshot, &pin) else {
                 return Err(format!(
@@ -622,6 +638,72 @@ mod tests {
             }),
             "No models are available."
         );
+    }
+
+    /// Switching a conversation from one coding agent to another records
+    /// whose work the new one takes over; setting it to the same agent
+    /// again keeps that, and AIDaemon's own model clears it.
+    #[tokio::test]
+    async fn switching_coding_agents_records_whose_work_is_taken_over() {
+        let harness = crate::testing::setup_test_agent(crate::testing::MockProvider::new())
+            .await
+            .unwrap();
+        let settings = harness.state.as_ref();
+        let llm = runtime();
+        let agent = |name: &str| {
+            Some(ModelChoice::Agent {
+                agent: name.to_string(),
+            })
+        };
+        set(settings, &llm, "app:s1", agent("synthetic-a"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1").await.took_over_from,
+            None
+        );
+        set(settings, &llm, "app:s1", agent("synthetic-b"), None)
+            .await
+            .unwrap();
+        let switched = session_model::get(settings, "app:s1").await;
+        assert_eq!(switched.agent.as_deref(), Some("synthetic-b"));
+        assert_eq!(switched.took_over_from.as_deref(), Some("synthetic-a"));
+        set(settings, &llm, "app:s1", agent("synthetic-b"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1")
+                .await
+                .took_over_from
+                .as_deref(),
+            Some("synthetic-a")
+        );
+        // Switched on before the second agent ran: the work is still the
+        // first one's; switched back to the first, it takes over from no one.
+        set(settings, &llm, "app:s1", agent("synthetic-c"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1")
+                .await
+                .took_over_from
+                .as_deref(),
+            Some("synthetic-a")
+        );
+        set(settings, &llm, "app:s1", agent("synthetic-a"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1").await.took_over_from,
+            None
+        );
+        set(settings, &llm, "app:s1", agent("synthetic-b"), None)
+            .await
+            .unwrap();
+        set(settings, &llm, "app:s1", Some(ModelChoice::Auto), None)
+            .await
+            .unwrap();
+        assert!(session_model::get(settings, "app:s1").await.is_auto());
     }
 
     #[tokio::test]
