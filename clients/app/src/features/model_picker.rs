@@ -1,6 +1,7 @@
 //! The composer's recipient, model and effort: who this message goes to
-//! (a specific coding-agent session with its live state, a fresh coding-agent
-//! session, or AIDaemon with its model and effort). Only the app's own
+//! (a specific coding-agent session with its live state, another coding
+//! agent that takes the conversation over, a fresh coding-agent session, or
+//! AIDaemon with its model and effort). Only the app's own
 //! conversations show it; a chat bot's conversations answer with that chat's
 //! model.
 
@@ -234,6 +235,20 @@ pub fn model_picker(store: Store, session: Option<String>) -> View {
                                         },
                                     );
                                 }
+                            } else if let Some(agent) = id.strip_prefix("switch_agent:") {
+                                if code.get_untracked() {
+                                    store.remember_code_worker(&ModelChoice::Agent {
+                                        agent: agent.to_owned(),
+                                    });
+                                }
+                                if let Some(session_id) = session.as_deref() {
+                                    store.set_composer_target(
+                                        session_id,
+                                        ComposerTarget::SwitchAgent {
+                                            agent: agent.to_owned(),
+                                        },
+                                    );
+                                }
                             } else if let Some(agent) = id.strip_prefix("new_agent:") {
                                 let agent_model = ModelChoice::Agent {
                                     agent: agent.to_owned(),
@@ -296,8 +311,11 @@ pub fn model_picker(store: Store, session: Option<String>) -> View {
 
 /// Recipient picker for conversations with coding agents (or Code mode):
 /// 1. Every addressable session in the conversation, working/waiting first;
-/// 2. `"New <Agent>"` for each ready coding agent;
-/// 3. AIDaemon (plus its model & effort options when AIDaemon is selected).
+/// 2. In a conversation set to a coding agent, `"Switch to <Agent>"` for
+///    each other ready one: it takes the conversation over;
+/// 3. `"New <Agent>"` for a fresh session (of the conversation's own agent,
+///    or of any ready one where no agent has the conversation);
+/// 4. AIDaemon (plus its model & effort options when AIDaemon is selected).
 fn recipient_choices(
     store: Store,
     has_session: bool,
@@ -337,19 +355,57 @@ fn recipient_choices(
         }
     }
     if let Read::Ready(options) = untracked(|| store.model_options()) {
+        // The agent an open conversation is set to: any other takes it over.
+        let conversation_agent = match &model {
+            ModelChoice::Agent { agent } if has_session => Some(agent.as_str()),
+            _ => None,
+        };
+        let now = crate::store::now_ms();
+        let mut fresh = Vec::new();
         for agent in &options.agents {
-            let checked =
-                matches!(&target, ComposerTarget::NewAgent { agent: id } if *id == agent.id);
-            items.push(
-                ui::PickItem::new(
-                    format!("new_agent:{}", agent.id),
-                    format!("New {}", agent.name),
-                )
-                .detail("Start a fresh session")
-                .group("New session")
-                .checked(checked),
-            );
+            if conversation_agent.is_some_and(|current| current != agent.id) {
+                let checked = matches!(
+                    &target,
+                    ComposerTarget::SwitchAgent { agent: id } if *id == agent.id
+                );
+                // Out of usage (typed, as the agent itself said): the
+                // daemon refuses the switch until it resets.
+                let detail = match agent.out_of_usage {
+                    Some(out) => match out.resets_at_ms {
+                        Some(at) if at > now => format!(
+                            "{} until {}",
+                            ui::WorkState::OutOfUsage.word(),
+                            ui::time::clock(at)
+                        ),
+                        Some(_) => "Takes over this conversation".to_owned(),
+                        None => ui::WorkState::OutOfUsage.word().to_owned(),
+                    },
+                    None => "Takes over this conversation".to_owned(),
+                };
+                items.push(
+                    ui::PickItem::new(
+                        format!("switch_agent:{}", agent.id),
+                        format!("Switch to {}", agent.name),
+                    )
+                    .detail(detail)
+                    .group("Switch agent")
+                    .checked(checked),
+                );
+            } else {
+                let checked =
+                    matches!(&target, ComposerTarget::NewAgent { agent: id } if *id == agent.id);
+                fresh.push(
+                    ui::PickItem::new(
+                        format!("new_agent:{}", agent.id),
+                        format!("New {}", agent.name),
+                    )
+                    .detail("Start a fresh session")
+                    .group("New session")
+                    .checked(checked),
+                );
+            }
         }
+        items.extend(fresh);
     }
     items.push(
         ui::PickItem::new("aidaemon", "AIDaemon")
