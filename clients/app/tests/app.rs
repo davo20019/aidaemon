@@ -1400,7 +1400,7 @@ fn a_file_write_in_a_code_conversation_opens_its_changes() -> Result<(), String>
             r#"{"type":"event","seq":0,"at_ms":0,"event":{"type":"project_updated","project":{"id":"project-acme","name":"Acme site","path":"/home/synthetic/acme-site"}}}"#,
         ),
         frame(
-            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-2","channel":"app","title":"Add the contact form","writable":true,"project_id":"project-acme"},{"id":"app:synthetic-team","channel":"app","title":"Review the form","writable":true,"project_id":"project-acme","run_agents":["Codex","Claude Code","Antigravity CLI","OpenCode"]},{"id":"app:synthetic-chat","channel":"app","title":"Plan the trip","writable":true}]}}"#,
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-2","channel":"app","title":"Add the contact form","writable":true,"project_id":"project-acme"},{"id":"app:synthetic-team","channel":"app","title":"Review the form","writable":true,"project_id":"project-acme","run_agents":[{"name":"Codex","mark":"openai_chatgpt"},{"name":"Claude Code","mark":"anthropic"},{"name":"Antigravity CLI","mark":"gemini"},{"name":"OpenCode","mark":"opencode"}]},{"id":"app:synthetic-chat","channel":"app","title":"Plan the trip","writable":true}]}}"#,
         ),
     ]);
     // A chat has no details pane.

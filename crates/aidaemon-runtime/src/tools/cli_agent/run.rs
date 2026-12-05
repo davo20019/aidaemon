@@ -976,9 +976,11 @@ impl CliAgentTool {
             );
         }
         // Which agent it is, for every surface that shows the run.
-        handles
-            .runs
-            .set_agent(&cli_run_id(&task_id), prep.coding_agent.name());
+        handles.runs.set_agent(
+            &cli_run_id(&task_id),
+            prep.coding_agent.name(),
+            prep.coding_agent.mark(),
+        );
         handles
             .runs
             .asked(&cli_run_id(&task_id), run_ask(&prep, &call));
@@ -1441,7 +1443,9 @@ impl CliAgentTool {
             call.began,
         )
         .await;
-        handles.runs.set_agent(&run_id, prep.coding_agent.name());
+        handles
+            .runs
+            .set_agent(&run_id, prep.coding_agent.name(), prep.coding_agent.mark());
         handles.runs.asked(&run_id, run_ask(&prep, &call));
         // Its place in the team from its first update: the tree knew the
         // run before its record existed.

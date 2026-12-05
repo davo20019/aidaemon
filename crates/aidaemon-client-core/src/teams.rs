@@ -192,21 +192,30 @@ pub struct Moment {
     pub kind: MomentKind,
 }
 
+/// A member's agent as a moment names it: its id (the
+/// [`TeamMember::agent`](aidaemon_client_protocol::TeamMember::agent) a
+/// mark is drawn from), and whether another member of the exchange has the
+/// same agent, so its mark alone would not tell them apart and its name goes
+/// beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartyAgent {
+    pub id: String,
+    pub shared: bool,
+}
+
 /// What a [`Moment`] was.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MomentKind {
     /// A member's work, one row however often it ran: who gave it what,
     /// and how it stands now (it changes in place as it runs and ends).
     Work {
-        /// The member, by name, and its agent's id (its mark): `None` when
-        /// another member of the exchange has the same agent, so its mark
-        /// would not tell them apart.
+        /// The member, by name, and its agent ([`PartyAgent`]).
         name: String,
-        agent: Option<String>,
-        /// Who gave it the work, by name and agent id (as `agent`); empty
+        agent: Option<PartyAgent>,
+        /// Who gave it the work, by name and agent (as `agent`); empty
         /// when unknown.
         by: String,
-        by_agent: Option<String>,
+        by_agent: Option<PartyAgent>,
         /// The lead gave it (most work is the lead's to give).
         by_lead: bool,
         /// What it was first given.
@@ -222,14 +231,14 @@ pub enum MomentKind {
         /// Its latest run: what pressing the row opens.
         run: String,
     },
-    /// A post: who wrote it, for whom (by name, and agent id when an
-    /// agent whose mark tells it apart, as [`Self::Work`]), the post. The daemon's own notices are not moments: what
-    /// they say is a finding of the team's.
+    /// A post: who wrote it, for whom (by name, and agent as
+    /// [`Self::Work`]), the post. The daemon's own notices are not moments:
+    /// what they say is a finding of the team's.
     Posted {
         from: String,
-        from_agent: Option<String>,
+        from_agent: Option<PartyAgent>,
         to: String,
-        to_agent: Option<String>,
+        to_agent: Option<PartyAgent>,
         post: BoardPost,
     },
 }
@@ -657,13 +666,15 @@ pub fn team_view(
     // Each member's work, one row from its first run on (a follow-up runs
     // it again, the same row); the lead's own work is the card itself.
     let mut moments = Vec::new();
-    // A member's mark, when no other member of the exchange shares it.
-    let agent_of = |peer: &str| -> Option<String> {
+    // A member's agent, and whether another member of the exchange shares
+    // it.
+    let agent_of = |peer: &str| -> Option<PartyAgent> {
         let agent = lanes
             .iter()
             .find(|lane| lane.peer == peer)
             .map(|lane| lane.agent.clone())?;
-        (lanes.iter().filter(|lane| lane.agent == agent).count() == 1).then_some(agent)
+        let shared = lanes.iter().filter(|lane| lane.agent == agent).count() > 1;
+        Some(PartyAgent { id: agent, shared })
     };
     for lane in lanes.iter().filter(|lane| !lane.is_lead()) {
         let mut its: Vec<&RunSummary> = in_exchange
@@ -1256,6 +1267,13 @@ mod tests {
         // The daemon's notice is a finding, not a row; the helper's work is
         // one row.
         assert_eq!(kinds, vec!["work"]);
+        // Its row names its agent (typed, the member's), alone in the
+        // exchange, so its mark alone tells it apart.
+        assert!(matches!(
+            &v.moments[0].kind,
+            MomentKind::Work { agent: Some(PartyAgent { id, shared: false }), .. }
+                if id == "peer-1-agent"
+        ));
     }
 
     #[test]

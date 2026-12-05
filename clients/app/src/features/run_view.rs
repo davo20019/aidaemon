@@ -2420,6 +2420,7 @@ mod tests {
             session_id: "app:synthetic-1".into(),
             label: "Review the codebase".into(),
             agent: Some("Antigravity CLI".into()),
+            agent_mark: Some("gemini".into()),
             phase: RunPhase::Succeeded,
             background: true,
             step: String::new(),

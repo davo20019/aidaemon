@@ -466,6 +466,7 @@ impl TurnObserver for GatewayObserver {
             RunRecord {
                 activity: change.activity.as_deref(),
                 agent: change.agent.as_deref(),
+                agent_mark: change.agent_mark.as_deref(),
                 group: change.group.as_deref(),
                 edited: &change.edited,
                 continues: change.continues.as_deref(),
@@ -563,6 +564,7 @@ impl TurnObserver for GatewayObserver {
 pub(crate) struct RunRecord<'a> {
     pub activity: Option<&'a str>,
     pub agent: Option<&'a str>,
+    pub agent_mark: Option<&'a str>,
     pub group: Option<&'a str>,
     pub edited: &'a [String],
     pub continues: Option<&'a str>,
@@ -588,6 +590,7 @@ pub(crate) fn run_summary(
     let RunRecord {
         activity,
         agent,
+        agent_mark,
         group,
         edited,
         continues,
@@ -616,6 +619,7 @@ pub(crate) fn run_summary(
         session_id: session_id.to_string(),
         label: view.label.clone(),
         agent: agent.map(str::to_string),
+        agent_mark: agent_mark.map(str::to_string),
         phase,
         background: view.background,
         step: step_words(view, activity),

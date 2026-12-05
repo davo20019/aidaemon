@@ -543,11 +543,17 @@ impl ClientHost for Host {
                 archived: false,
                 agent: None,
                 // Three agents worked in the team conversation.
-                run_agents: vec![
-                    "Claude Code".into(),
-                    "Codex".into(),
-                    "Antigravity CLI".into(),
-                ],
+                run_agents: [
+                    ("Claude Code", "anthropic"),
+                    ("Codex", "openai_chatgpt"),
+                    ("Antigravity CLI", "gemini"),
+                ]
+                .into_iter()
+                .map(|(name, mark)| aidaemon_client_protocol::RunAgent {
+                    name: name.into(),
+                    mark: Some(mark.into()),
+                })
+                .collect(),
                 id: "app:team".into(),
                 channel: "app".into(),
                 title: Some("Review the synthetic memory backend".into()),

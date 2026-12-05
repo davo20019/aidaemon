@@ -3,6 +3,7 @@
   "event": {
     "run": {
       "agent": "Claude Code",
+      "agent_mark": "anthropic",
       "background": true,
       "edited": [
         "/w/synthetic/release.md"

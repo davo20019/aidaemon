@@ -33,8 +33,9 @@ pub type AutomationsRead = Read<Vec<aidaemon_client_protocol::AutomationSummary>
 /// ([`Store::agent_work`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentWork {
-    /// Each kind of agent and how many, in the order they started.
-    pub kinds: Vec<(String, usize)>,
+    /// Each kind of agent (its name and mark, as its runs record them) and
+    /// how many, in the order they started.
+    pub kinds: Vec<(String, Option<String>, usize)>,
     pub total: usize,
     /// How many of them ended.
     pub done: usize,
@@ -86,12 +87,12 @@ pub fn agent_work(runs: &[RunSummary]) -> Option<AgentWork> {
             .filter(|run| run.phase.is_running() && work_key(run).is_none())
             .collect(),
     };
-    let mut kinds: Vec<(String, usize)> = Vec::new();
+    let mut kinds: Vec<(String, Option<String>, usize)> = Vec::new();
     for run in &members {
         let name = run.agent.clone().unwrap_or_else(|| "Agent".to_string());
-        match kinds.iter_mut().find(|(kind, _)| *kind == name) {
-            Some((_, count)) => *count += 1,
-            None => kinds.push((name, 1)),
+        match kinds.iter_mut().find(|(kind, _, _)| *kind == name) {
+            Some((_, _, count)) => *count += 1,
+            None => kinds.push((name, run.agent_mark.clone(), 1)),
         }
     }
     Some(AgentWork {
@@ -2358,17 +2359,11 @@ impl Store {
         crate::ui::agent_glyph(mark.as_deref())
     }
 
-    /// The mark of the coding agent named `name` (as a run names it).
-    pub fn agent_glyph_named(&self, name: &str) -> crate::ui::Glyph {
-        let mark = match self.model_options() {
-            Read::Ready(options) => options
-                .agents
-                .iter()
-                .find(|a| a.name == name)
-                .and_then(|a| a.mark.clone()),
-            _ => None,
-        };
-        crate::ui::agent_glyph(mark.as_deref())
+    /// The mark of the coding agent whose id is `agent`, when it tells it
+    /// apart: `None` for the generic agent mark, which tells no one apart
+    /// (its name does).
+    pub fn agent_mark_of(&self, agent: &str) -> Option<crate::ui::Glyph> {
+        Some(self.agent_glyph_of(agent)).filter(|glyph| *glyph != crate::ui::Glyph::Agent)
     }
 
     /// The project of what is on screen: the selected conversation's, or

@@ -352,15 +352,17 @@ fn board(store: Store) -> View {
         use aidaemon_client_core::teams::MomentKind;
         exchanges.with(|exchanges| {
             let mut names: Vec<(String, Option<String>)> = Vec::new();
-            let mut add = |name: &String, agent: &Option<String>| {
-                if name != "everyone"
-                    && name != "You"
-                    && !name.is_empty()
-                    && !names.iter().any(|(n, _)| n == name)
-                {
-                    names.push((name.clone(), agent.clone()));
-                }
-            };
+            let mut add =
+                |name: &String, agent: &Option<aidaemon_client_core::teams::PartyAgent>| {
+                    let agent = agent.as_ref().map(|agent| agent.id.clone());
+                    if name != "everyone"
+                        && name != "You"
+                        && !name.is_empty()
+                        && !names.iter().any(|(n, _)| n == name)
+                    {
+                        names.push((name.clone(), agent));
+                    }
+                };
             for moment in exchanges.iter().flat_map(|e| e.moments.iter()) {
                 match &moment.kind {
                     MomentKind::Work {
@@ -461,11 +463,11 @@ fn board(store: Store) -> View {
                                                 only.get().as_deref() == Some(chosen.as_str())
                                             });
                                             ui::chip_marked(
+                                                // Every member's chip has its agent's
+                                                // mark, beside its name.
                                                 agent
                                                     .as_deref()
-                                                    .map(|agent| store.agent_glyph_of(agent))
-                                                    // The generic mark tells no one apart.
-                                                    .filter(|glyph| *glyph != Glyph::Work),
+                                                    .and_then(|agent| store.agent_mark_of(agent)),
                                                 label.clone(),
                                                 move || picked.get(),
                                                 move || {

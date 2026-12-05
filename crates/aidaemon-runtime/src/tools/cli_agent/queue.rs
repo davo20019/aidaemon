@@ -62,7 +62,9 @@ impl CliAgentTool {
         .await;
         record_background(&self.state, &call).await;
         let handles = self.run_handles();
-        handles.runs.set_agent(&run_id, prep.coding_agent.name());
+        handles
+            .runs
+            .set_agent(&run_id, prep.coding_agent.name(), prep.coding_agent.mark());
         handles.runs.asked(&run_id, run_ask(&prep, &call));
         if let Some(earlier) = &prep.continues {
             handles

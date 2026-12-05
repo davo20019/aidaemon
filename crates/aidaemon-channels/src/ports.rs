@@ -151,6 +151,9 @@ pub struct ChatRun {
     pub activity: Option<String>,
     /// The coding agent it is ("Claude Code"), when it launched one.
     pub agent: Option<String>,
+    /// That agent's mark (its maker's provider id, or its own), when it
+    /// has one: what a client draws its logo by.
+    pub agent_mark: Option<String>,
     /// The chat turn (its task id) that started it: runs one request
     /// started share it.
     pub group: Option<String>,

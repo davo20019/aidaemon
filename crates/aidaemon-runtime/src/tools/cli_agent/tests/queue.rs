@@ -861,7 +861,7 @@ async fn continue_run_steers_live_host_that_accepts_mid_run_notes() {
 
     let handles = tool.run_handles();
     handles.runs.begin(&run_id, chat, "Synthetic Codex", None);
-    handles.runs.set_agent(&run_id, "Codex");
+    handles.runs.set_agent(&run_id, "Codex", None);
     handles.runs.set_accepts_mid_run(&run_id, true);
 
     let shared = RunShared::default();

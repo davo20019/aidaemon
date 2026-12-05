@@ -3442,6 +3442,7 @@ impl ClientGateway {
                 observer::RunRecord {
                     activity: run.activity.as_deref(),
                     agent: run.agent.as_deref(),
+                    agent_mark: run.agent_mark.as_deref(),
                     group: run.group.as_deref(),
                     edited: &run.edited,
                     continues: run.continues.as_deref(),
@@ -3533,6 +3534,7 @@ impl ClientGateway {
                     observer::RunRecord {
                         activity: run.activity.as_deref(),
                         agent: run.agent.as_deref(),
+                        agent_mark: run.agent_mark.as_deref(),
                         group: run.group.as_deref(),
                         edited: &run.edited,
                         continues: run.continues.as_deref(),

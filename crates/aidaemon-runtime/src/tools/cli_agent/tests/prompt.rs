@@ -535,7 +535,7 @@ mod agent_runs_in_the_transcript {
             "Codex",
             None,
         );
-        runs.set_agent("cli-agent-synthetic-live", "Codex");
+        runs.set_agent("cli-agent-synthetic-live", "Codex", None);
         store.seed_history(vec![
             turn("user", "HERON-4 is the build green?"),
             receipt(Some("cli-agent-synthetic-live"), false),
@@ -572,7 +572,7 @@ mod agent_runs_in_the_transcript {
             "Codex",
             None,
         );
-        runs.set_agent("cli-agent-synthetic-ended", "Codex");
+        runs.set_agent("cli-agent-synthetic-ended", "Codex", None);
         runs.owner_stopping("cli-agent-synthetic-ended");
         runs.finish(
             "cli-agent-synthetic-ended",

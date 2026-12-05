@@ -7111,6 +7111,26 @@
       ],
       "type": "string"
     },
+    "RunAgent": {
+      "description": "A coding agent that worked in a conversation\n([`SessionSummary::run_agents`]), as its runs record it.",
+      "properties": {
+        "mark": {
+          "description": "Its mark ([`RunSummary::agent_mark`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name ([`RunSummary::agent`]).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "RunAsked": {
       "description": "What a run was asked (protocol 1.48).",
       "properties": {
@@ -7622,6 +7642,13 @@
         },
         "agent": {
           "description": "The coding agent it is (\"Claude Code\"), for a run that launched one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_mark": {
+          "description": "That agent's mark (protocol 1.75): the id a client draws its logo by,\nas [`AgentOption::mark`]. Absent: none of its own.",
           "type": [
             "string",
             "null"
@@ -8306,9 +8333,9 @@
           ]
         },
         "run_agents": {
-          "description": "The coding agents whose sessions worked in it (protocol 1.75), each\nonce, by name as their runs record it ([`RunSummary::agent`]), in the\norder each first started: who a list shows working there, from the\ndaemon's kept run records. A run started since is in the runs.",
+          "description": "The coding agents whose sessions worked in it (protocol 1.75), each\nonce, in the order each first started: who a list shows working\nthere, from the daemon's kept run records. A run started since is in\nthe runs.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/RunAgent"
           },
           "type": "array"
         },

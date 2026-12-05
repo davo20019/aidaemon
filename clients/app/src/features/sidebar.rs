@@ -264,7 +264,7 @@ fn work_line(store: Store, id: String) -> View {
                         .pl(px(ui::fit::sidebar_body_indent()))
                         .pr(px(ui::fit::sidebar_row_inset()))
                         .py_1()
-                        .child(work_marks(store, &work, words, color))
+                        .child(work_marks(&work, words, color))
                         .child(
                             text(move || {
                                 store.tick();
@@ -283,12 +283,7 @@ fn work_line(store: Store, id: String) -> View {
 /// The work line's body: a failure in words; else how far along, then
 /// each kind of agent by its mark with how many ("1 of 3 done · ◆×2 ●"),
 /// a lone agent by its mark and name. The words stay the line's label.
-fn work_marks(
-    store: Store,
-    work: &crate::store::AgentWork,
-    words: String,
-    color: AdaptiveColor,
-) -> View {
+fn work_marks(work: &crate::store::AgentWork, words: String, color: AdaptiveColor) -> View {
     let size = px(ui::fit::meta());
     let line = view()
         .flex_row()
@@ -316,8 +311,9 @@ fn work_marks(
         );
     }
     let alone = work.kinds.len() == 1 && work.total == 1;
-    for (name, count) in &work.kinds {
-        let glyph = store.agent_glyph_named(name);
+    for (name, mark, count) in &work.kinds {
+        // Typed: the mark its runs record.
+        let glyph = ui::agent_glyph(mark.as_deref());
         line = line.child(ui::icon_inline(glyph).text_color(color));
         if alone {
             line = line.child(
@@ -347,7 +343,7 @@ fn work_words(work: &crate::store::AgentWork) -> (String, AdaptiveColor) {
     let kinds = work
         .kinds
         .iter()
-        .map(|(name, count)| match count {
+        .map(|(name, _, count)| match count {
             1 => name.clone(),
             n => format!("{name} ×{n}"),
         })

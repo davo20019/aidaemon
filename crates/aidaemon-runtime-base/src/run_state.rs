@@ -496,6 +496,9 @@ pub struct RunState {
     pub activity: Option<String>,
     /// The coding agent it is ("Claude Code"), for a run that launched one.
     pub agent: Option<String>,
+    /// That agent's mark (its maker's provider id, or its own), when it
+    /// has one: what a client draws its logo by.
+    pub agent_mark: Option<String>,
     /// The files the coding agent it launched changed, as its typed steps
     /// named them, in the order first changed.
     pub edited: Vec<String>,
@@ -857,6 +860,7 @@ impl RunStates {
             step: None,
             activity: None,
             agent: None,
+            agent_mark: None,
             edited: Vec::new(),
             continues: None,
             thread: None,
@@ -980,6 +984,7 @@ impl RunStates {
             view,
             activity: state.activity.clone(),
             agent: state.agent.clone(),
+            agent_mark: state.agent_mark.clone(),
             group: state.request.clone(),
             edited: state.edited.clone(),
             continues: state.continues.clone(),
@@ -1374,11 +1379,12 @@ impl RunStates {
         }
     }
 
-    /// Run `id` is coding agent `agent` ("Claude Code").
-    pub fn set_agent(&self, id: &str, agent: &str) {
+    /// Run `id` is coding agent `agent` ("Claude Code"), drawn by `mark`.
+    pub fn set_agent(&self, id: &str, agent: &str, mark: Option<&str>) {
         let set = match self.lock().get_mut(id) {
             Some(entry) => {
                 entry.state.agent = Some(agent.to_string());
+                entry.state.agent_mark = mark.map(str::to_string);
                 true
             }
             None => false,
@@ -1727,7 +1733,7 @@ mod tests {
         runs.forget_chat("app:synthetic-erased");
         assert!(runs.for_chat("app:synthetic-erased").is_empty());
         assert_eq!(runs.for_chat("app:synthetic-kept").len(), 1);
-        runs.set_agent("cli-agent-a", "Codex");
+        runs.set_agent("cli-agent-a", "Codex", Some("openai_chatgpt"));
         assert!(runs.get("cli-agent-a").is_none());
         // A run that began before the erase answers nothing; one begun
         // after (the conversation goes on) does.
@@ -1753,10 +1759,11 @@ mod tests {
             Utc::now(),
             None,
         );
-        runs.set_agent("cli-agent-x", "Codex");
+        runs.set_agent("cli-agent-x", "Codex", Some("openai_chatgpt"));
         let moved = runs.begin("cli-agent-x", "app:synthetic", "Fix the slug", None);
         assert!(moved.background);
         assert_eq!(moved.agent.as_deref(), Some("Codex"));
+        assert_eq!(moved.agent_mark.as_deref(), Some("openai_chatgpt"));
         // A new run under a new id starts afresh.
         let fresh = runs.begin("cli-agent-y", "app:synthetic", "Other", None);
         assert_eq!(fresh.agent, None);
@@ -1785,7 +1792,7 @@ mod tests {
             now,
             Some("task-1"),
         );
-        runs.set_agent("cli-agent-a", "Codex");
+        runs.set_agent("cli-agent-a", "Codex", Some("openai_chatgpt"));
         runs.result("cli-agent-a", clean());
         assert!(!runs.agents_answered("task-1"), "still running");
         runs.finish(
@@ -2075,6 +2082,7 @@ mod tests {
             step: None,
             activity: None,
             agent: None,
+            agent_mark: None,
             edited: Vec::new(),
             continues: None,
             thread: None,

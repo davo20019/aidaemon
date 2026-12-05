@@ -1267,6 +1267,7 @@ mod tests {
             session_id: "app:s1".into(),
             label: "Claude Code: synthetic release".into(),
             agent: None,
+            agent_mark: None,
             phase,
             background: true,
             step: String::new(),

@@ -54,10 +54,13 @@ pub(crate) async fn agents(pool: &sqlx::SqlitePool) -> HashMap<String, String> {
 /// (`client_runs`, written by `client_runs::keep`): every agent whose runs
 /// worked there, once, in the order each first started. One query for the
 /// whole list.
-pub(crate) async fn run_agents(pool: &sqlx::SqlitePool) -> HashMap<String, Vec<String>> {
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT session_id, agent FROM ( \
+pub(crate) async fn run_agents(
+    pool: &sqlx::SqlitePool,
+) -> HashMap<String, Vec<aidaemon_client_protocol::RunAgent>> {
+    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT session_id, agent, mark FROM ( \
              SELECT session_id, json_extract(data, '$.agent') AS agent, \
+                    MAX(json_extract(data, '$.agent_mark')) AS mark, \
                     MIN(json_extract(data, '$.started_at_ms')) AS first \
              FROM client_runs \
              WHERE json_extract(data, '$.agent') IS NOT NULL \
@@ -67,9 +70,15 @@ pub(crate) async fn run_agents(pool: &sqlx::SqlitePool) -> HashMap<String, Vec<S
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    let mut agents: HashMap<String, Vec<String>> = HashMap::new();
-    for (session, agent) in rows {
-        agents.entry(session).or_default().push(agent);
+    // Runs kept before runs recorded their mark.
+    let marks = super::client_runs::agent_marks();
+    let mut agents: HashMap<String, Vec<aidaemon_client_protocol::RunAgent>> = HashMap::new();
+    for (session, name, mark) in rows {
+        let mark = mark.or_else(|| marks(&name));
+        agents
+            .entry(session)
+            .or_default()
+            .push(aidaemon_client_protocol::RunAgent { name, mark });
     }
     agents
 }
@@ -153,25 +162,61 @@ mod tests {
         .await
         .unwrap();
         for (id, session, agent, started) in [
-            ("run-1", "app:synthetic-a", Some("Codex"), 2000),
-            ("run-2", "app:synthetic-a", Some("Claude Code"), 1000),
-            ("run-3", "app:synthetic-a", Some("Codex"), 3000),
+            (
+                "run-1",
+                "app:synthetic-a",
+                Some(("Codex", "openai_chatgpt")),
+                2000,
+            ),
+            (
+                "run-2",
+                "app:synthetic-a",
+                Some(("Claude Code", "anthropic")),
+                1000,
+            ),
+            (
+                "run-3",
+                "app:synthetic-a",
+                Some(("Codex", "openai_chatgpt")),
+                3000,
+            ),
             ("run-4", "app:synthetic-a", None, 500),
-            ("run-5", "app:synthetic-b", Some("Antigravity CLI"), 100),
+            (
+                "run-5",
+                "app:synthetic-b",
+                Some(("Antigravity CLI", "gemini")),
+                100,
+            ),
         ] {
             let mut run = serde_json::json!({
                 "id": id, "session_id": session, "label": "Synthetic work",
                 "phase": "running", "background": true, "started_at_ms": started
             });
-            if let Some(agent) = agent {
+            if let Some((agent, mark)) = agent {
                 run["agent"] = agent.into();
+                run["agent_mark"] = mark.into();
             }
             let run: aidaemon_client_protocol::RunSummary = serde_json::from_value(run).unwrap();
             super::super::client_runs::keep(&pool, &run).await.unwrap();
         }
         let agents = super::run_agents(&pool).await;
-        assert_eq!(agents["app:synthetic-a"], ["Claude Code", "Codex"]);
-        assert_eq!(agents["app:synthetic-b"], ["Antigravity CLI"]);
+        let named = |session: &str| -> Vec<(String, Option<String>)> {
+            agents[session]
+                .iter()
+                .map(|a| (a.name.clone(), a.mark.clone()))
+                .collect()
+        };
+        assert_eq!(
+            named("app:synthetic-a"),
+            [
+                ("Claude Code".to_owned(), Some("anthropic".to_owned())),
+                ("Codex".to_owned(), Some("openai_chatgpt".to_owned())),
+            ]
+        );
+        assert_eq!(
+            named("app:synthetic-b"),
+            [("Antigravity CLI".to_owned(), Some("gemini".to_owned()))]
+        );
         assert!(!agents.contains_key("app:synthetic-c"));
     }
 

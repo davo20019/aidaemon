@@ -107,6 +107,7 @@ pub trait ChatWorkControl: TurnHost {
                 ended_at: run.ended_at,
                 activity: run.activity.clone(),
                 agent: run.agent.clone(),
+                agent_mark: run.agent_mark.clone(),
                 group: run.request.clone(),
                 edited: run.edited.clone(),
                 continues: run.continues.clone(),

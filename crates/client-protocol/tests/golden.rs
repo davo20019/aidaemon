@@ -65,7 +65,16 @@ fn session() -> SessionSummary {
         group: Default::default(),
         archived: false,
         agent: None,
-        run_agents: vec!["Claude Code".into(), "Codex".into()],
+        run_agents: vec![
+            RunAgent {
+                name: "Claude Code".into(),
+                mark: Some("anthropic".into()),
+            },
+            RunAgent {
+                name: "Codex".into(),
+                mark: Some("openai_chatgpt".into()),
+            },
+        ],
         id: "app:6c1f".into(),
         channel: "app".into(),
         title: Some("Synthetic report for Alice Rivera".into()),
@@ -267,6 +276,7 @@ fn run() -> RunSummary {
         session_id: "app:6c1f".into(),
         label: "Claude Code: prepare the synthetic release".into(),
         agent: Some("Claude Code".into()),
+        agent_mark: Some("anthropic".into()),
         phase: RunPhase::Running,
         background: true,
         step: "Running a command".into(),

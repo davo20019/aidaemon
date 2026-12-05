@@ -86,6 +86,7 @@ pub(super) fn ended_run(
         step: None,
         activity: None,
         agent: None,
+        agent_mark: None,
         edited: Vec::new(),
         continues: None,
         thread: None,

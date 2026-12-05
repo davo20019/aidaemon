@@ -3456,11 +3456,22 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// The coding agents whose sessions worked in it (protocol 1.75), each
-    /// once, by name as their runs record it ([`RunSummary::agent`]), in the
-    /// order each first started: who a list shows working there, from the
-    /// daemon's kept run records. A run started since is in the runs.
+    /// once, in the order each first started: who a list shows working
+    /// there, from the daemon's kept run records. A run started since is in
+    /// the runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub run_agents: Vec<String>,
+    pub run_agents: Vec<RunAgent>,
+}
+
+/// A coding agent that worked in a conversation
+/// ([`SessionSummary::run_agents`]), as its runs record it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct RunAgent {
+    /// Its name ([`RunSummary::agent`]).
+    pub name: String,
+    /// Its mark ([`RunSummary::agent_mark`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
 
 /// A message waiting for its session's running work to end (protocol
@@ -3620,6 +3631,10 @@ pub struct RunSummary {
     /// The coding agent it is ("Claude Code"), for a run that launched one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// That agent's mark (protocol 1.75): the id a client draws its logo by,
+    /// as [`AgentOption::mark`]. Absent: none of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_mark: Option<String>,
     pub phase: RunPhase,
     /// It goes on after the turn that started it ended.
     pub background: bool,

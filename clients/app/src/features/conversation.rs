@@ -602,7 +602,7 @@ fn working_with(work: &crate::store::AgentWork) -> String {
             "Working with {}",
             work.kinds
                 .first()
-                .map(|(name, _)| name.as_str())
+                .map(|(name, _, _)| name.as_str())
                 .unwrap_or("an agent")
         ),
         (total, 0) => format!("Working with {total} agents"),

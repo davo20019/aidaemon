@@ -250,6 +250,7 @@ mod tests {
             ended_at: None,
             activity: None,
             agent: None,
+            agent_mark: None,
             group: None,
             edited: Vec::new(),
             continues: None,

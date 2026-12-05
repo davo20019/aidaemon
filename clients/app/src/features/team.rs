@@ -11,7 +11,9 @@
 //! `aidaemon_client_core::teams`; post bodies are agents' words, rendered
 //! as Markdown with HTML off.
 
-use aidaemon_client_core::teams::{self, Lane, LaneState, Moment, MomentKind, TeamView, Verdict};
+use aidaemon_client_core::teams::{
+    self, Lane, LaneState, Moment, MomentKind, PartyAgent, TeamView, Verdict,
+};
 use aidaemon_client_protocol::{BoardPost, RunSummary};
 use nsh_base::button;
 use nsh_core::prelude::*;
@@ -711,18 +713,30 @@ pub(super) fn with_times(moments: &[Moment], shown_at: Option<u64>) -> Vec<(usiz
         .collect()
 }
 
-/// A party of a row: its agent's mark when that tells it apart, else its
-/// name ("You", "everyone", "Claude Code 2"). Names are in the row's label.
-fn party(store: Store, name: &str, agent: Option<&str>) -> View {
-    // The generic mark tells no one apart: the name does.
-    let mark = agent
-        .map(|agent| store.agent_glyph_of(agent))
-        .filter(|glyph| *glyph != Glyph::Work);
-    match mark {
-        Some(glyph) => ui::icon(glyph)
-            .text_color(colors::MUTED)
-            .accessibility_elements_hidden(true),
-        None => view().child(ui::caption(name.to_string()).number_of_lines(1)),
+/// A party of a row: its agent's mark, alone when that tells it apart in
+/// the exchange, beside its name when another member has the same agent
+/// ("Ⓐ Claude Code 2"); just its name with no mark ("You", "everyone", an
+/// agent with only the generic mark). Names are in the row's label.
+fn party(store: Store, name: &str, agent: Option<&PartyAgent>) -> View {
+    let mark = agent.and_then(|agent| store.agent_mark_of(&agent.id));
+    let named = view().child(ui::caption(name.to_string()).number_of_lines(1));
+    match (mark, agent) {
+        (Some(glyph), Some(agent)) => {
+            let mark = ui::icon(glyph)
+                .text_color(colors::MUTED)
+                .accessibility_elements_hidden(true);
+            if agent.shared {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(mark)
+                    .child(named)
+            } else {
+                mark
+            }
+        }
+        _ => named,
     }
 }
 
@@ -796,7 +810,7 @@ pub(super) fn moment_row(
                     let mut row = view().flex_row().items_center().gap_1().pl_1();
                     // Who gave it, unless the lead (as most is).
                     if !by.is_empty() && !by_lead {
-                        row = row.child(party(store, &by, by_agent.as_deref())).child(
+                        row = row.child(party(store, &by, by_agent.as_ref())).child(
                             // A plain arrow between parties (a terminal draws it too).
                             ui::meta("→"),
                         );
@@ -818,7 +832,7 @@ pub(super) fn moment_row(
                                 .number_of_lines(1)
                                 .text_color(color),
                         );
-                    let row = row.child(party(store, &name, agent.as_deref())).child(
+                    let row = row.child(party(store, &name, agent.as_ref())).child(
                         text(task)
                             .flex_1()
                             .min_w(px(0.0))
@@ -853,8 +867,8 @@ pub(super) fn moment_row(
 /// pressing it opens what it says (an agent's words: Markdown, HTML off).
 pub(super) fn posted(
     store: Store,
-    from: (String, Option<String>),
-    to: (String, Option<String>),
+    from: (String, Option<PartyAgent>),
+    to: (String, Option<PartyAgent>),
     post: BoardPost,
     at: String,
     stacked: bool,
@@ -886,12 +900,12 @@ pub(super) fn posted(
                         .items_center()
                         .gap_1()
                         .pl_1()
-                        .child(party(store, &from.0, from.1.as_deref()))
+                        .child(party(store, &from.0, from.1.as_ref()))
                         .child(
                             // A plain arrow between parties (a terminal draws it too).
                             ui::meta("→"),
                         )
-                        .child(party(store, &to.0, to.1.as_deref()))
+                        .child(party(store, &to.0, to.1.as_ref()))
                         .child(
                             text(line)
                                 .flex_1()

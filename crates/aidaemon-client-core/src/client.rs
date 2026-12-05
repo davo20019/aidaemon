@@ -2587,13 +2587,11 @@ impl Client {
             .get(id)
             .and_then(|view| view.summary.as_ref());
         let pinned = summary.and_then(|s| s.agent.clone());
-        let option = |name: &str| {
-            self.models.ready().and_then(|options| {
-                options
-                    .agents
-                    .iter()
-                    .find(|a| a.id == name || a.name.eq_ignore_ascii_case(name))
-            })
+        // The pinned agent by its id (typed).
+        let option = |id: &str| {
+            self.models
+                .ready()
+                .and_then(|options| options.agents.iter().find(|a| a.id == id))
         };
         let mut workers = vec![match &pinned {
             Some(agent) => Worker {
@@ -2607,25 +2605,30 @@ impl Client {
                 aidaemon: true,
             },
         }];
+        // Each agent with its mark as its runs record them: kept ones, then
+        // any run since.
         let kept = summary.map(|s| s.run_agents.clone()).unwrap_or_default();
-        let live = self
-            .state
-            .runs_for(id)
-            .into_iter()
-            .filter_map(|run| run.agent.clone());
-        for name in kept.into_iter().chain(live) {
-            let same = |w: &Worker| !w.aidaemon && w.name.eq_ignore_ascii_case(&name);
+        let live = self.state.runs_for(id).into_iter().filter_map(|run| {
+            Some(aidaemon_client_protocol::RunAgent {
+                name: run.agent.clone()?,
+                mark: run.agent_mark.clone(),
+            })
+        });
+        for agent in kept.into_iter().chain(live) {
+            // One agent is one name: the daemon writes a run's agent name
+            // from the agent itself (`CodingAgent::name`), the same name the
+            // pinned agent's option carries.
+            let same = |w: &Worker| !w.aidaemon && w.name == agent.name;
             if pinned
                 .as_deref()
-                .is_some_and(|agent| self.agent_matches(agent, &name))
+                .is_some_and(|pin| self.agent_matches(pin, &agent.name))
                 || workers.iter().any(same)
             {
                 continue;
             }
-            let known = option(&name);
             workers.push(Worker {
-                name: known.map_or(name.clone(), |a| a.name.clone()),
-                mark: known.and_then(|a| a.mark.clone()),
+                name: agent.name,
+                mark: agent.mark,
                 aidaemon: false,
             });
         }
@@ -6909,7 +6912,7 @@ mod tests {
             &here,
         );
         client.update(
-            frame(r#"{"type":"snapshot","seq":2,"state":{"sessions":[{"id":"app:pinned","channel":"app","writable":true,"project_id":"project-acme","agent":"claude","run_agents":["Codex","Claude Code","Codex"]},{"id":"app:own","channel":"app","writable":true,"project_id":"project-acme","run_agents":["Codex"]},{"id":"app:chat","channel":"app","writable":true,"run_agents":["Codex"]}],"running_tasks":[],"pending_approvals":[],"runs":[{"id":"run-agy","session_id":"app:pinned","label":"Review","agent":"Antigravity CLI","phase":"running","background":true,"started_at_ms":100}]}}"#),
+            frame(r#"{"type":"snapshot","seq":2,"state":{"sessions":[{"id":"app:pinned","channel":"app","writable":true,"project_id":"project-acme","agent":"claude","run_agents":[{"name":"Codex","mark":"openai_chatgpt"},{"name":"Claude Code","mark":"anthropic"}]},{"id":"app:own","channel":"app","writable":true,"project_id":"project-acme","run_agents":[{"name":"Codex","mark":"openai_chatgpt"}]},{"id":"app:chat","channel":"app","writable":true,"run_agents":[{"name":"Codex","mark":"openai_chatgpt"}]}],"running_tasks":[],"pending_approvals":[],"runs":[{"id":"run-agy","session_id":"app:pinned","label":"Review","agent":"Antigravity CLI","agent_mark":"gemini","phase":"running","background":true,"started_at_ms":100}]}}"#),
             &here,
         );
         let names = |id: &str| {
@@ -6928,7 +6931,11 @@ mod tests {
                     false
                 ),
                 ("Codex".to_owned(), Some("openai_chatgpt".to_owned()), false),
-                ("Antigravity CLI".to_owned(), None, false),
+                (
+                    "Antigravity CLI".to_owned(),
+                    Some("gemini".to_owned()),
+                    false
+                ),
             ]
         );
         assert_eq!(

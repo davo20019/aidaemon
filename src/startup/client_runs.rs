@@ -350,12 +350,34 @@ pub(crate) async fn past(
     .bind(PAST_RUNS)
     .fetch_all(pool)
     .await?;
+    let marks = agent_marks();
     let mut runs: Vec<aidaemon_client_protocol::RunSummary> = rows
         .into_iter()
         .filter_map(|(data,)| serde_json::from_str(&data).ok())
+        .map(|mut run: aidaemon_client_protocol::RunSummary| {
+            if run.agent_mark.is_none() {
+                run.agent_mark = run.agent.as_deref().and_then(&marks);
+            }
+            run
+        })
         .collect();
     runs.sort_by_key(|run| run.started_at_ms);
     Ok(runs)
+}
+
+/// The mark of the coding agent a run kept before runs recorded their
+/// agent's mark (protocol 1.75) names: its name is the one the daemon wrote
+/// from that agent (`CodingAgent::name`, a daemon-written marker), so it
+/// finds the agent the daemon knows by it. `None`: no such agent, or one
+/// with no mark.
+pub(crate) fn agent_marks() -> impl Fn(&str) -> Option<String> {
+    let agents = aidaemon_runtime::tools::agent_mode::agents();
+    move |name: &str| {
+        agents
+            .iter()
+            .find(|info| info.agent.name() == name)
+            .and_then(|info| info.agent.mark().map(str::to_string))
+    }
 }
 
 /// Whether `thread` is one of conversation `session_id`'s coding agent

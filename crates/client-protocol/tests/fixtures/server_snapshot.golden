@@ -116,6 +116,7 @@
     "runs": [
       {
         "agent": "Claude Code",
+        "agent_mark": "anthropic",
         "background": true,
         "edited": [
           "/w/synthetic/release.md"
@@ -153,8 +154,14 @@
         "last_activity_ms": 1767225600000,
         "project_id": "project-acme",
         "run_agents": [
-          "Claude Code",
-          "Codex"
+          {
+            "mark": "anthropic",
+            "name": "Claude Code"
+          },
+          {
+            "mark": "openai_chatgpt",
+            "name": "Codex"
+          }
         ],
         "title": "Synthetic report for Alice Rivera",
         "writable": true

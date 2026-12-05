@@ -300,7 +300,7 @@ async fn a_capped_note_never_enters_a_full_access_run() {
         });
         let handles = tool.run_handles();
         handles.runs.begin(&run_id, chat, "Synthetic agent", None);
-        handles.runs.set_agent(&run_id, "Synthetic agent");
+        handles.runs.set_agent(&run_id, "Synthetic agent", None);
         handles.runs.set_accepts_mid_run(&run_id, true);
         let shared = RunShared::default();
         shared.process.start(
