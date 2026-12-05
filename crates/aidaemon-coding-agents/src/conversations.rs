@@ -87,6 +87,10 @@ pub struct ConversationsQuery {
     /// absolute inside it): reported as overlaps too, beside its own changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// Only conversations whose name contains this, ignoring case: how a
+    /// lead finds one by the name the owner gave it, beyond the bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Where a conversation works, as the host's workspace adapter sees it.
