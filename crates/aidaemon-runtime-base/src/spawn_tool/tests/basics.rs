@@ -87,6 +87,7 @@ pub(super) fn ended_run(
         activity: None,
         activity_kind: None,
         waiting: None,
+        pulse: Default::default(),
         agent: None,
         agent_mark: None,
         edited: Vec::new(),

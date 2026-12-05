@@ -715,10 +715,12 @@ fn group_line(total: usize, ended: usize, queued: usize) -> String {
 
 /// A run's line: the agent (or its name), then what it is doing or how it
 /// ended. Every word comes from the run's record.
-fn run_line(r: &RunSummary) -> String {
+fn run_line(r: &RunSummary, now_ms: u64) -> String {
     let state = match r.phase {
-        RunPhase::Running if r.step.is_empty() => String::new(),
-        RunPhase::Running => r.step.clone(),
+        // Its status, the same words every surface uses: its open step and
+        // for how long, what it waits for, what it said while it thinks,
+        // or how long it has been quiet.
+        RunPhase::Running => r.status_line(now_ms).words,
         RunPhase::Succeeded => match r.edited.len() {
             0 => "Finished".into(),
             1 => format!(
@@ -802,7 +804,23 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
                 .is_some_and(|r| r.phase.is_running() && r.background)
         })
     });
-    let line = computed(move || run.with(|r| r.as_ref().map(run_line).unwrap_or_default()));
+    // Read again each second: its status says for how long.
+    let line = computed(move || {
+        let now = {
+            store.tick();
+            crate::store::now_ms()
+        };
+        run.with(|r| r.as_ref().map(|r| run_line(r, now)).unwrap_or_default())
+    });
+    // Quiet that long with nothing open is worth a look: its line says so
+    // in the warning colour.
+    let quiet = computed(move || {
+        let now = {
+            store.tick();
+            crate::store::now_ms()
+        };
+        run.with(|r| r.as_ref().is_some_and(|r| r.status_line(now).quiet))
+    });
     // How it ended by its mark as well as its colour: a check, a warning,
     // or the work mark while it runs.
     // A working run's mark says what it is doing (its step's typed kind);
@@ -856,7 +874,13 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
                                 .min_w(px(0.0))
                                 .number_of_lines(1)
                                 .text_size(px(ui::fit::small()))
-                                .text_color(colors::MUTED),
+                                .text_color(move || {
+                                    if quiet.get() {
+                                        colors::WARNING
+                                    } else {
+                                        colors::MUTED
+                                    }
+                                }),
                         ),
                 ),
         )

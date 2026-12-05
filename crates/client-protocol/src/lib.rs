@@ -3850,6 +3850,84 @@ pub struct RunSummary {
     pub wrote: Vec<String>,
 }
 
+/// How long a running coding agent's program printed nothing, between its
+/// steps, before its row says so ([`RunSummary::status_line`]).
+pub const QUIET_AFTER_MS: u64 = 120_000;
+
+/// A running run's status as its row says it ([`RunSummary::status_line`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunStatusLine {
+    /// The words: its step and for how long, what it last said while it
+    /// thinks, or how long it has been quiet.
+    pub words: String,
+    /// It printed nothing for [`QUIET_AFTER_MS`] with no step or
+    /// background work open: maybe stuck, worth a look.
+    pub quiet: bool,
+}
+
+impl RunSummary {
+    /// What a running run's row says it is doing at `now_ms`, the same for
+    /// every agent and every surface: its open step and for how long
+    /// ("Running cargo · 4m"), what it waits for ("Waiting · CI · 7m"),
+    /// what it last said while it thinks between steps (else "Thinking"),
+    /// and "No output for 4m" once its program printed nothing that long
+    /// with nothing open. Any other run reads its step as it is.
+    pub fn status_line(&self, now_ms: u64) -> RunStatusLine {
+        let plain = RunStatusLine {
+            words: self.step.clone(),
+            quiet: false,
+        };
+        if !self.phase.is_running() || self.queued {
+            return plain;
+        }
+        let silent_ms = self.output_at_ms.map(|at| now_ms.saturating_sub(at));
+        let nothing_open = self.between_steps || self.step.is_empty();
+        if let Some(silent) = silent_ms.filter(|ms| nothing_open && *ms >= QUIET_AFTER_MS) {
+            return RunStatusLine {
+                words: format!("No output for {}", short_span(silent)),
+                quiet: true,
+            };
+        }
+        if self.between_steps {
+            let said = self
+                .said
+                .as_deref()
+                .and_then(|said| said.lines().map(str::trim).find(|line| !line.is_empty()));
+            return RunStatusLine {
+                words: said.map_or_else(|| "Thinking".to_string(), |line| shorten(line, 90)),
+                quiet: false,
+            };
+        }
+        match self.step_since_ms.map(|since| now_ms.saturating_sub(since)) {
+            // A step is worth a clock once it took a while.
+            Some(ms) if !self.step.is_empty() && ms >= 10_000 => RunStatusLine {
+                words: format!("{} · {}", self.step, short_span(ms)),
+                quiet: false,
+            },
+            _ => plain,
+        }
+    }
+}
+
+/// `ms` as a short span: "45s", "4m", "1h 5m".
+fn short_span(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m", secs / 60),
+        _ if secs % 3600 / 60 == 0 => format!("{}h", secs / 3600),
+        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+/// `text` cut to about `max` characters, with an ellipsis when cut.
+fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text.to_string(),
+    }
+}
+
 /// A build or test a run ran: a command that runs the project's own code,
 /// seen by the daemon (protocol 1.73).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]

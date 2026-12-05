@@ -893,6 +893,12 @@ impl State {
                 if let Some(run) = self.runs.get_mut(&run_id)
                     && run.phase.is_running()
                 {
+                    // A step report is a step starting: it holds from now
+                    // and is open until the run's record says it ended.
+                    if run.step != step || run.step_kind != kind || run.between_steps {
+                        run.step_since_ms = Some(at_ms);
+                    }
+                    run.between_steps = false;
                     run.step = step;
                     run.step_kind = kind;
                     self.moved.insert(run_id, at_ms);

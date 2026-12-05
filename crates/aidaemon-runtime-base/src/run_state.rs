@@ -1969,6 +1969,50 @@ mod tests {
         assert_eq!(shown(&runs).1, Some(AgentStepKind::Coordinate));
     }
 
+    /// A coding agent's row follows its pulse: its open step, then the
+    /// work it left running while it waits for it, then between steps.
+    #[test]
+    fn a_runs_row_follows_its_agents_pulse() {
+        use aidaemon_channels::turns::RunBackground;
+        use aidaemon_core::card::AgentStepKind;
+        let runs = RunStates::default();
+        runs.begin("cli-agent-p", "app:synthetic-pulse", "Release run", None);
+        let get = |runs: &RunStates| runs.get("cli-agent-p").unwrap();
+        runs.activity("cli-agent-p", AgentStepKind::Run, "Running gh".into());
+        let open = get(&runs);
+        assert!(open.pulse.step_open);
+        assert!(!open.pulse.between_steps(open.shown_activity().1));
+        assert!(open.pulse.shown_since(open.shown_activity().1).is_some());
+        // The step ends with a CI wait left running: its row waits for it.
+        runs.step_ended("cli-agent-p");
+        let since = Utc::now() - chrono::Duration::minutes(7);
+        runs.background(
+            "cli-agent-p",
+            vec![RunBackground::new(Some("Wait for CI".into()), Some(since))],
+        );
+        runs.said("cli-agent-p", "Waiting on CI.".into());
+        let waiting = get(&runs);
+        assert_eq!(
+            waiting.shown_activity(),
+            (
+                Some("Waiting · Wait for CI".into()),
+                Some(AgentStepKind::Wait)
+            )
+        );
+        assert_eq!(
+            waiting.pulse.shown_since(waiting.shown_activity().1),
+            Some(since)
+        );
+        assert_eq!(waiting.pulse.said.as_deref(), Some("Waiting on CI."));
+        // The wait reports back: between steps, its last step shown.
+        runs.background("cli-agent-p", Vec::new());
+        let between = get(&runs);
+        assert_eq!(between.shown_activity().0.as_deref(), Some("Running gh"));
+        assert!(between.pulse.between_steps(between.shown_activity().1));
+        runs.heard("cli-agent-p");
+        assert!(get(&runs).pulse.output_at.is_some());
+    }
+
     /// An erased conversation's run records go, another's stay, and a late
     /// update to an erased run brings nothing back.
     #[test]

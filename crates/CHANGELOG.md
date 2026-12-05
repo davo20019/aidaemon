@@ -12,6 +12,12 @@ stability promise.
 
 ## [Unreleased]
 
+### Added
+
+- `aidaemon-coding-agents`: `AgentEvent::Said` (a progress line: Claude Code's own text, Codex's `commentary` messages, an ACP agent's message before a tool call) and `AgentEvent::Background` with `BackgroundWork` (Claude Code's open background work). Breaking: new variants of a public enum.
+- `aidaemon-channels`: `turns::RunPulse` and `RunBackground` (`#[non_exhaustive]`), on `RunChange::pulse` and `ports::ChatRun::pulse`. Breaking: new public fields.
+- `aidaemon-client-protocol` 1.84: `RunSummary::step_since_ms`, `between_steps`, `said` and `output_at_ms`; `RunSummary::status_line` and `QUIET_AFTER_MS`, the one wording of a running run's status.
+
 ## [0.29.0] - 2026-12-05
 
 ### Added

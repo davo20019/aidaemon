@@ -509,8 +509,8 @@ fn lane_detail(lane: &Lane) -> String {
             Some(at) => format!("Out of usage until {}", ui::time::clock(at)),
             None => "Out of usage".to_string(),
         },
-        LaneState::Working => match run.map(|run| run.step.as_str()) {
-            Some(step) if !step.is_empty() => step.to_string(),
+        LaneState::Working => match run.map(|run| run.status_line(crate::store::now_ms()).words) {
+            Some(step) if !step.is_empty() => step,
             _ if lane.is_lead() => "Working".to_string(),
             _ => task(),
         },

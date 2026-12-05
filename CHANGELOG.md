@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A coding agent's row says whether it works, waits or is quiet, for every agent.** It shows its open step and for how long ("Running cargo · 4m"), the work it left running while it waits for it ("Waiting · Wait for CI · 7m"), what it last said while it thinks between steps, and "No output for 4m" in the warning colour once it printed nothing that long with nothing open. Before, a Claude Code run waiting 10 minutes on CI read "Running grep".
+- **Claude Code takes your messages while it waits on its background work.** A turn it ends with a background command or monitor still running no longer closes its input, so a question sent then is answered in seconds, not after the wait.
+
 ## [0.29.0] - 2026-12-05
 
 ### Added

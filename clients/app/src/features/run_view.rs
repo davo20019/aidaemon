@@ -192,7 +192,13 @@ pub fn run_view(store: Store, id: String) -> View {
                             let this = item.with_untracked(|(_, run)| run.id == opened_id);
                             let steady =
                                 computed(move || item.with(|(at, run)| (*at, steady(run))));
-                            let step = computed(move || item.with(|(_, run)| run.step.clone()));
+                            // Its status, read again each second (it says
+                            // for how long).
+                            let step = computed(move || {
+                                store.tick();
+                                let now = crate::store::now_ms();
+                                item.with(|(_, run)| run.status_line(now).words)
+                            });
                             view()
                                 .gap_4()
                                 .child(when(move || place.get() > 0, ui::separator))

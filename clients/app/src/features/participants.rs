@@ -238,12 +238,19 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
                 }
                 _ => state_words(p),
             };
-            if p.working() && !p.waiting && !p.step.is_empty() {
+            // Its running run's status (the same words every surface uses),
+            // else its step as kept.
+            let step = if p.working() && !p.queued && p.latest.phase.is_running() {
+                p.latest.status_line(crate::store::now_ms()).words
+            } else {
+                p.step.clone()
+            };
+            if p.working() && !p.waiting && !step.is_empty() {
                 // Lined up, its step already says it waits and for what.
                 words = if p.queued {
-                    p.step.clone()
+                    step
                 } else {
-                    format!("{words} · {}", p.step)
+                    format!("{words} · {step}")
                 };
             }
             if p.runs > 1 {

@@ -926,7 +926,8 @@ fn a_background_run_shows_its_step_and_its_end() -> Result<(), String> {
     app.press("Prepare the synthetic release >> nth=0")?;
     app.wait_for("text:Claude Code · Prepare the release")?;
     feed([frame(
-        r#"{"type":"event","seq":null,"at_ms":2,"session_id":"app:synthetic-runs","event":{"type":"run_step","run_id":"cli-agent-r1","session_id":"app:synthetic-runs","step":"Running a command","at_ms":2}}"#,
+        // A step started just now (its time is the event's): no clock yet.
+        r#"{"type":"event","seq":null,"at_ms":9999999998000,"session_id":"app:synthetic-runs","event":{"type":"run_step","run_id":"cli-agent-r1","session_id":"app:synthetic-runs","step":"Running a command","at_ms":9999999998000}}"#,
     )]);
     app.wait_for("text:Claude Code · Running a command")?;
     let before = sent("cancel_task");
