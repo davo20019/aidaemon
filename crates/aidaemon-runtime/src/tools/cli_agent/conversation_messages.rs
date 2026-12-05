@@ -36,6 +36,9 @@ use super::peers::{ConversationLead, PeerCoordinator};
 /// messages before its owner writes to it again.
 pub(super) const MAX_WAKES_WITHOUT_OWNER: u32 = 6;
 
+/// The longest message one conversation's lead may send another.
+pub(super) const MAX_MESSAGE_CHARS: usize = 4_000;
+
 /// The mark that starts the turn a message from another conversation wakes
 /// (a marker the daemon itself writes).
 pub(super) const WOKEN_BY_CONVERSATION_MARK: &str = "[Message from another conversation";
@@ -186,6 +189,20 @@ impl PeerCoordinator {
     ) -> Result<ConversationSent, String> {
         let id = message.id.clone();
         self.messages.note_sent(&id, &message.from, to);
+        // The receiving conversation's history keeps it, however it is
+        // delivered: its owner sees it there, and later turns read it.
+        if let Some(runtime) = tool.run_handles().agent {
+            let record = crate::spawn::ConversationMessageRecord {
+                id: message.id.clone(),
+                from: message.from.clone(),
+                from_label: message.from_label.clone(),
+                in_reply_to: message.in_reply_to.clone(),
+                body: message.body.clone(),
+            };
+            if let Err(error) = runtime.record_conversation_message(to, &record).await {
+                warn!(to = %to, %error, "Could not keep another conversation's message in its history");
+            }
+        }
         let sent = |delivered| ConversationSent {
             id: id.clone(),
             delivered,

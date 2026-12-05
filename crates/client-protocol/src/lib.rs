@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 81;
+pub const PROTOCOL_MINOR: u16 = 82;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -3579,6 +3579,40 @@ pub struct HistoryMessage {
     /// For a reply: the provider and model that wrote it (protocol 1.35).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_by: Option<ServedBy>,
+    /// A message another conversation's lead sent this one (protocol
+    /// 1.82): who sent it; `text` is its words, the other agent's, shown as
+    /// data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_conversation: Option<ConversationFrom>,
+    /// The owner made another coding agent this conversation's lead here
+    /// (protocol 1.82); `text` says so in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_change: Option<LeadChange>,
+}
+
+/// Who sent a message from another conversation
+/// ([`HistoryMessage::from_conversation`], protocol 1.82).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct ConversationFrom {
+    /// The conversation it came from (a session id).
+    pub conversation: String,
+    /// That conversation's name, the owner's words.
+    pub label: String,
+    /// The message's own id.
+    pub message: String,
+    /// The message of this conversation it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+}
+
+/// A conversation's lead changed ([`HistoryMessage::lead_change`], protocol
+/// 1.82): the agents by name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct LeadChange {
+    /// The agent that led before; it stays in the conversation's group.
+    pub from: String,
+    /// The agent that leads from here.
+    pub to: String,
 }
 
 /// The provider and model that wrote a reply (protocol 1.35).

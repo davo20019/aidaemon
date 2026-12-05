@@ -194,6 +194,39 @@ pub fn caption(words: impl IntoReactive<SharedString>) -> Text {
         .text_color(colors::MUTED)
 }
 
+/// A labelled line across the transcript: a day, or the agent that leads
+/// the conversation from here.
+pub fn transcript_break(label: impl IntoReactive<SharedString>) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .py_1()
+        .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
+        .child(
+            text(label)
+                .role(AccessibilityRole::Header)
+                .text_size(px(fit::meta()))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors::FAINT),
+        )
+        .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
+}
+
+/// Words neither the owner nor this conversation's agent wrote (another
+/// conversation's lead): under a line that says whose they are, set off by
+/// a rule at the left, so they never read as the agent's own reply.
+pub fn quoted(whose: impl IntoReactive<SharedString>, words: impl IntoElement) -> View {
+    view().w_full().gap_1().child(meta(whose)).child(
+        view()
+            .w_full()
+            .pl_3()
+            .border_l_1()
+            .border_color(colors::BORDER)
+            .child(words),
+    )
+}
+
 /// Helper text under a control or in a card: what it does, why.
 pub fn note(words: impl IntoReactive<SharedString>) -> Text {
     text(words)

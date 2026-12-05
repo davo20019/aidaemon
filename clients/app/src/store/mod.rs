@@ -1765,6 +1765,17 @@ impl Store {
                 Line::User { text, at_ms, .. } => ("You", text, at_ms),
                 Line::Assistant { text, at_ms, .. } => ("AIDaemon", text, at_ms),
                 Line::Note { text, .. } => ("Note", text, 0),
+                Line::FromConversation { text, from, .. } => {
+                    out.push_str(&format!("\n**From {}:**\n\n{text}\n", from.label));
+                    continue;
+                }
+                Line::LeadChange { change, .. } => {
+                    out.push_str(&format!(
+                        "\n_{} leads from here; {} before_\n",
+                        change.to, change.from
+                    ));
+                    continue;
+                }
                 Line::Activity { tools, .. } => {
                     out.push_str(&format!("\n_Used: {}_\n", tools.join(", ")));
                     continue;

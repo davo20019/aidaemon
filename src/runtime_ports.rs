@@ -36,4 +36,12 @@ pub(crate) trait DaemonAgentRuntime: ChannelAgentRuntime {
         name: &str,
         arguments: &str,
     ) -> Option<aidaemon_core::card::ActivityKind>;
+    /// The owner made coding agent `to` the lead of `session_id` in place
+    /// of `from` (display names): a note in its history a client shows.
+    async fn record_lead_change(
+        &self,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<()>;
 }

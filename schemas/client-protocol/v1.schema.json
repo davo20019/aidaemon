@@ -4277,6 +4277,36 @@
       ],
       "type": "object"
     },
+    "ConversationFrom": {
+      "description": "Who sent a message from another conversation\n([`HistoryMessage::from_conversation`], protocol 1.82).",
+      "properties": {
+        "conversation": {
+          "description": "The conversation it came from (a session id).",
+          "type": "string"
+        },
+        "in_reply_to": {
+          "description": "The message of this conversation it answers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "That conversation's name, the owner's words.",
+          "type": "string"
+        },
+        "message": {
+          "description": "The message's own id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversation",
+        "label",
+        "message"
+      ],
+      "type": "object"
+    },
     "CredentialState": {
       "description": "How a connected provider is signed in.",
       "oneOf": [
@@ -5586,12 +5616,34 @@
           },
           "type": "array"
         },
+        "from_conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A message another conversation's lead sent this one (protocol\n1.82): who sent it; `text` is its words, the other agent's, shown as\ndata."
+        },
         "handed_off": {
           "description": "A reply that only says its turn's work went on in the background\n(the turn ended handed off; protocol 1.29). The report comes later\nas its own reply.",
           "type": "boolean"
         },
         "id": {
           "type": "string"
+        },
+        "lead_change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LeadChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The owner made another coding agent this conversation's lead here\n(protocol 1.82); `text` says so in words."
         },
         "role": {
           "description": "`user` or `assistant`.",
@@ -5748,6 +5800,24 @@
         "turn_id",
         "text",
         "at_ms"
+      ],
+      "type": "object"
+    },
+    "LeadChange": {
+      "description": "A conversation's lead changed ([`HistoryMessage::lead_change`], protocol\n1.82): the agents by name.",
+      "properties": {
+        "from": {
+          "description": "The agent that led before; it stays in the conversation's group.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The agent that leads from here.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
       ],
       "type": "object"
     },

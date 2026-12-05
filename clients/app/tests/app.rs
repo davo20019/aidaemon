@@ -1192,6 +1192,33 @@ fn a_stopped_run_offers_try_again_and_its_prompt_copy_and_edit() -> Result<(), S
     Ok(())
 }
 
+/// What another conversation's lead wrote shows in the transcript as that
+/// conversation's words, under a line saying whose, and a change of lead
+/// as a line across it; neither reads as this conversation's reply.
+#[test]
+fn another_conversations_message_and_a_new_lead_show_in_the_transcript() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"snapshot","seq":7,"state":{"sessions":[{"id":"app:synthetic-release","channel":"app","title":"Release synthetic notes","writable":true}],"running_tasks":[],"pending_approvals":[],"runs":[]}}"#,
+        ),
+    ]);
+    settle(&mut app)?;
+    let before = sent("get_history");
+    app.press("Release synthetic notes >> nth=0")?;
+    let id = wait_sent_new("get_history", before)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"history","session_id":"app:synthetic-release","messages":[{{"id":"m1","role":"user","text":"Ship the notes release","at_ms":9999999900000}},{{"id":"m2","role":"assistant","text":"Please take branch heron-fix into the release.","at_ms":9999999910000,"from_conversation":{{"conversation":"app:synthetic-build","label":"Fix the parser","message":"cmsg-1"}}}},{{"id":"m3","role":"assistant","text":"The owner made Claude Code this conversation's lead.","at_ms":9999999920000,"lead_change":{{"from":"Codex","to":"Claude Code"}}}}]}}}}"#
+    ))]);
+    app.wait_for("text:Message from Fix the parser")?;
+    app.wait_for("text:Please take branch heron-fix into the release.")?;
+    app.wait_for("text:Claude Code leads from here · Codex stays in the conversation")?;
+    Ok(())
+}
+
 /// A lead that could not go on (its run stopped: its plan ran out) is no
 /// dead end: beside Try again, the run offers to continue with each other
 /// ready agent (not one out of usage), which leads the conversation from

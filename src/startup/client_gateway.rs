@@ -751,6 +751,8 @@ impl ClientHost for DaemonClientHost {
         model: Option<aidaemon_client_protocol::ModelChoice>,
         effort: Option<aidaemon_client_protocol::Effort>,
     ) -> Result<aidaemon_client_protocol::SessionModel, String> {
+        // Who led before, by name, when the owner makes another agent lead.
+        let mut lead_change: Option<(String, String)> = None;
         if let Some(aidaemon_client_protocol::ModelChoice::Agent { agent }) = &model {
             let agents = super::client_settings::direct_agents(&self.settings.permissions).await;
             let Some(option) = agents.iter().find(|option| option.id == *agent) else {
@@ -769,6 +771,16 @@ impl ClientHost for DaemonClientHost {
             {
                 return Err(refusal);
             }
+            if let Some(before) = current.as_deref().filter(|before| *before != agent) {
+                let name = |id: &str| {
+                    agents
+                        .iter()
+                        .find(|option| option.id == id)
+                        .map(|option| option.name.clone())
+                        .unwrap_or_else(|| id.to_string())
+                };
+                lead_change = Some((name(before), option.name.clone()));
+            }
             let project =
                 super::client_projects::session_folder(self.state.as_ref(), session_id).await;
             if project.is_none() {
@@ -778,7 +790,15 @@ impl ClientHost for DaemonClientHost {
                 );
             }
         }
-        super::client_models::set(self.state.as_ref(), &self.llm, session_id, model, effort).await
+        let set =
+            super::client_models::set(self.state.as_ref(), &self.llm, session_id, model, effort)
+                .await?;
+        if let Some((from, to)) = lead_change
+            && let Err(error) = self.agent.record_lead_change(session_id, &from, &to).await
+        {
+            tracing::warn!(%session_id, %error, "Could not note a conversation's new lead in its history");
+        }
+        Ok(set)
     }
 
     async fn set_session_project(
@@ -1159,10 +1179,42 @@ impl ClientHost for DaemonClientHost {
                 }
                 _ => None,
             });
-            let text = match &delivered {
-                Some(caption) => caption.clone(),
-                None => m.content.unwrap_or_default(),
+            // Another conversation's message: its words alone, with who
+            // sent it; the header around them is for the model.
+            let from_conversation = m.annotations.iter().find_map(|a| match a {
+                crate::traits::MessageAnnotation::ConversationMessage {
+                    id,
+                    from,
+                    from_label,
+                    in_reply_to,
+                    body,
+                } => Some((
+                    aidaemon_client_protocol::ConversationFrom {
+                        conversation: from.clone(),
+                        label: from_label.clone(),
+                        message: id.clone(),
+                        in_reply_to: in_reply_to.clone(),
+                    },
+                    body.clone(),
+                )),
+                _ => None,
+            });
+            let lead_change = m.annotations.iter().find_map(|a| match a {
+                crate::traits::MessageAnnotation::LeadChange { from, to } => {
+                    Some(aidaemon_client_protocol::LeadChange {
+                        from: from.clone(),
+                        to: to.clone(),
+                    })
+                }
+                _ => None,
+            });
+            let marked = from_conversation.is_some() || lead_change.is_some();
+            let text = match (&delivered, &from_conversation) {
+                (Some(caption), _) => caption.clone(),
+                (None, Some((_, body))) => body.clone(),
+                (None, None) => m.content.unwrap_or_default(),
             };
+            let from_conversation = from_conversation.map(|(from, _)| from);
             // A helper's result as the owner was shown it, without the
             // label that tells the model where it came from.
             let text = match aidaemon_runtime::turn::notes::parent_note_shown_text(&text) {
@@ -1200,7 +1252,7 @@ impl ClientHost for DaemonClientHost {
             }
             // A delivery lands mid-turn: the turn's tools stay for its reply.
             let calls: Vec<aidaemon_client_protocol::ToolCallInfo> =
-                if m.role == "assistant" && delivered.is_none() {
+                if m.role == "assistant" && delivered.is_none() && !marked {
                     std::mem::take(&mut pending)
                         .into_iter()
                         .map(|c| c.info)
@@ -1211,6 +1263,7 @@ impl ClientHost for DaemonClientHost {
             let tools = calls.iter().map(|c| c.name.clone()).collect();
             let handed_off = m.role == "assistant"
                 && delivered.is_none()
+                && !marked
                 && aidaemon_runtime::background_run::is_launch_line(&text);
             let served_by = (m.role == "assistant")
                 .then(|| models.get(&m.id))
@@ -1221,6 +1274,8 @@ impl ClientHost for DaemonClientHost {
             out.push(HistoryMessage {
                 served_by,
                 handed_off,
+                from_conversation,
+                lead_change,
                 attachments,
                 id: m.id,
                 role: m.role,

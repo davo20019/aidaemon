@@ -2072,6 +2072,12 @@ impl PeerLauncher for RuntimePeerLauncher {
             );
         }
         let to = send.conversation_id.trim().to_string();
+        let max = super::conversation_messages::MAX_MESSAGE_CHARS;
+        if send.message.chars().count() > max {
+            return Err(format!(
+                "a message to another conversation is at most {max} characters: say it shorter, or name a file it can read"
+            ));
+        }
         if to == self.root.session_id {
             return Err("that is this conversation".to_string());
         }

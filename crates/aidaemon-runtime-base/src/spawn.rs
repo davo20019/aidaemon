@@ -1430,6 +1430,18 @@ pub trait ConversationRuntime: Send + Sync {
         Ok(())
     }
 
+    /// Enters a message another conversation's lead sent `session_id` in
+    /// its history, durably, in a turn of its own recorded tainted
+    /// ([`aidaemon_events::conversation::MessageAnnotation::ConversationMessage`]).
+    /// A no-op where this host keeps no history.
+    async fn record_conversation_message(
+        &self,
+        _session_id: &str,
+        _message: &ConversationMessageRecord,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Where its continuations are shown live as turns; `None` when no one
     /// watches.
     fn turn_watch(&self) -> Option<aidaemon_channels::turns::TurnWatch> {
@@ -2425,6 +2437,20 @@ mod tests {
         assert!(plain_child_prompt("P", 1, 3, "Count", None, false).contains(rule));
         assert!(plain_child_prompt("P", 1, 3, "Coordinate", Some("profile"), true).contains(rule));
     }
+}
+
+/// A message another conversation's lead sent, as the receiving chat's
+/// history keeps it ([`ConversationRuntime::record_conversation_message`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationMessageRecord {
+    pub id: String,
+    /// The conversation it came from, and its name.
+    pub from: String,
+    pub from_label: String,
+    /// The message it answers.
+    pub in_reply_to: Option<String>,
+    /// The other agent's words: untrusted, wrapped when written.
+    pub body: String,
 }
 
 /// A coding agent run's end, as its chat's history keeps it

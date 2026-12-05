@@ -3226,7 +3226,13 @@ impl Client {
     pub fn last_activity(&self, id: &str) -> Option<u64> {
         let view = self.state.sessions.get(id)?;
         let line = view.lines.iter().rev().find_map(|line| match line {
-            Line::User { at_ms, .. } | Line::Assistant { at_ms, .. } if *at_ms > 0 => Some(*at_ms),
+            Line::User { at_ms, .. }
+            | Line::Assistant { at_ms, .. }
+            | Line::FromConversation { at_ms, .. }
+                if *at_ms > 0 =>
+            {
+                Some(*at_ms)
+            }
             _ => None,
         });
         let summary = view.summary.as_ref().and_then(|m| m.last_activity_ms);

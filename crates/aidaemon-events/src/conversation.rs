@@ -83,6 +83,26 @@ pub enum MessageAnnotation {
         agent: Option<String>,
         outcome: AgentRunOutcome,
     },
+    /// A message another conversation's lead sent this conversation,
+    /// written by the daemon as it delivered it, in a turn of its own
+    /// recorded tainted. The text is a header the daemon wrote, then the
+    /// message wrapped as untrusted data; `body` is the message alone, for
+    /// a client to show as the other conversation's words.
+    ConversationMessage {
+        /// The message's id (an answer names it in `in_reply_to`).
+        id: String,
+        /// The conversation it came from.
+        from: String,
+        /// That conversation's name (the owner's words to it).
+        from_label: String,
+        /// The message of this conversation it answers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_reply_to: Option<String>,
+        body: String,
+    },
+    /// The owner made another coding agent this conversation's lead here,
+    /// by name; the agent that led before stays in its group.
+    LeadChange { from: String, to: String },
 }
 
 /// How a coding agent run ended ([`MessageAnnotation::AgentRunResult`]).
@@ -251,7 +271,9 @@ fn annotation_appended_marker(annotation: &MessageAnnotation) -> Option<&'static
         | MessageAnnotation::DeliveredFiles { .. }
         | MessageAnnotation::FailureNotice
         | MessageAnnotation::AgentReceipt { .. }
-        | MessageAnnotation::AgentRunResult { .. } => None,
+        | MessageAnnotation::AgentRunResult { .. }
+        | MessageAnnotation::ConversationMessage { .. }
+        | MessageAnnotation::LeadChange { .. } => None,
     }
 }
 

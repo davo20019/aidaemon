@@ -40,6 +40,10 @@ enum Row {
         Option<ServedBy>,
     ),
     Note(String),
+    /// A message another conversation's lead sent: its words and whose.
+    FromConversation(String, u64, aidaemon_client_protocol::ConversationFrom),
+    /// Another agent leads the conversation from here.
+    LeadChange(aidaemon_client_protocol::LeadChange),
     /// The reply being written and what the agent is doing.
     Live,
     Approval(String),
@@ -83,7 +87,8 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
     for line in store.lines(session) {
         let at = match &line {
             Line::User { at_ms, .. } | Line::Assistant { at_ms, .. } => *at_ms,
-            Line::Note { .. } | Line::Activity { .. } => 0,
+            Line::FromConversation { at_ms, .. } => *at_ms,
+            Line::Note { .. } | Line::Activity { .. } | Line::LeadChange { .. } => 0,
         };
         if at > 0 {
             let day = ui::time::day(at);
@@ -111,6 +116,10 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
                 served_by,
             } => Row::Assistant(text, at_ms, attachments, handed_off, false, served_by),
             Line::Note { text, .. } => Row::Note(text),
+            Line::FromConversation { text, at_ms, from } => {
+                Row::FromConversation(text, at_ms, from)
+            }
+            Line::LeadChange { change, .. } => Row::LeadChange(change),
             Line::Activity { .. } if mode == ActivityMode::Hidden => continue,
             Line::Activity { tools, secs, calls } => Row::Activity(tools, secs, calls),
         });
@@ -2533,6 +2542,8 @@ fn transcript_list(
                         Row::Background => 8,
                         Row::Runs { .. } => 10,
                         Row::Sending(..) => 11,
+                        Row::FromConversation(..) => 12,
+                        Row::LeadChange(_) => 13,
                     })
                 })
             });
@@ -2628,6 +2639,35 @@ fn transcript_list(
                             9 => column.child(handed_off(content)),
                             2 => column.child(note(content)),
                             5 => column.child(day_break(content)),
+                            12 => {
+                                let whose = move || {
+                                    row.with(|r| match r {
+                                        Some(Row::FromConversation(_, _, from)) => {
+                                            from_conversation_line(from)
+                                        }
+                                        _ => String::new(),
+                                    })
+                                };
+                                let words = move || {
+                                    row.with(|r| match r {
+                                        Some(Row::FromConversation(words, ..)) => words.clone(),
+                                        _ => String::new(),
+                                    })
+                                };
+                                column.child(ui::quoted(
+                                    whose,
+                                    markdown(move || words().into(), || false),
+                                ))
+                            }
+                            13 => column.child(ui::transcript_break(move || {
+                                row.with(|r| match r {
+                                    Some(Row::LeadChange(change)) => format!(
+                                        "{} leads from here · {} stays in the conversation",
+                                        change.to, change.from
+                                    ),
+                                    _ => String::new(),
+                                })
+                            })),
                             3 => column.child(live(store, session)),
                             6 => column.child(activity(
                                 store,
@@ -2968,20 +3008,20 @@ fn message_footer(
 
 /// "Today", centred between hairlines.
 fn day_break(label: impl Fn() -> String + 'static) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .py_1()
-        .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
-        .child(
-            text(label)
-                .role(AccessibilityRole::Header)
-                .text_size(px(ui::fit::meta()))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(colors::FAINT),
-        )
-        .child(view().flex_1().h(px(1.0)).bg(colors::LINE))
+    ui::transcript_break(label)
+}
+
+/// Whose a message from another conversation is: the line above its words.
+fn from_conversation_line(from: &aidaemon_client_protocol::ConversationFrom) -> String {
+    let label = if from.label.trim().is_empty() {
+        "another conversation"
+    } else {
+        from.label.trim()
+    };
+    match from.in_reply_to {
+        Some(_) => format!("Answer from {label}"),
+        None => format!("Message from {label}"),
+    }
 }
 
 /// The files sent with a message: pictures in place, other files as chips

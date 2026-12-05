@@ -221,6 +221,69 @@ pub trait TurnNotes: TurnHost + crate::turn::turn_context::TurnHistory {
         .await
     }
 
+    /// A message another conversation's lead sent this chat: a header
+    /// from typed fields, then the message wrapped as untrusted data, in a
+    /// turn of its own recorded tainted, so later turns (and a client) see
+    /// it as the other conversation's words.
+    async fn record_conversation_message(
+        &self,
+        session_id: &str,
+        message: &crate::spawn::ConversationMessageRecord,
+    ) -> anyhow::Result<()> {
+        let turn_id = Uuid::new_v4().to_string();
+        crate::untrusted::record_tainted_turn(self.settings(), session_id, &turn_id).await?;
+        let label: String = message.from_label.chars().take(60).collect();
+        let what = match &message.in_reply_to {
+            Some(yours) => format!("answering this conversation's message `{yours}`"),
+            None => "message".to_string(),
+        };
+        let content = format!(
+            "Another conversation's lead sent a {what} (`{}`, from conversation `{}`, \"{}\"):\n{}",
+            message.id,
+            message.from,
+            label.replace('"', "'"),
+            aidaemon_tools::sanitize::wrap_untrusted_output("cli_agent", &message.body)
+        );
+        let annotations = vec![
+            aidaemon_events::conversation::MessageAnnotation::ConversationMessage {
+                id: message.id.clone(),
+                from: message.from.clone(),
+                from_label: message.from_label.clone(),
+                in_reply_to: message.in_reply_to.clone(),
+                body: message.body.clone(),
+            },
+        ];
+        self.record_assistant_note_with_files(
+            session_id,
+            &content,
+            Some(&turn_id),
+            Vec::new(),
+            annotations,
+        )
+        .await
+    }
+
+    /// The owner made coding agent `to` this chat's lead in place of
+    /// `from` (by name): a note in its history, where a client shows it.
+    async fn record_lead_change(
+        &self,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<()> {
+        let content = format!(
+            "The owner made {to} this conversation's lead; {from} led it before and stays in its group."
+        );
+        let annotations = vec![
+            aidaemon_events::conversation::MessageAnnotation::LeadChange {
+                from: from.to_string(),
+                to: to.to_string(),
+            },
+        ];
+        self.record_assistant_note_with_files(session_id, &content, None, Vec::new(), annotations)
+            .await
+    }
+
     async fn record_assistant_note_with_files(
         &self,
         session_id: &str,

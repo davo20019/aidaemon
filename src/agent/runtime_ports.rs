@@ -31,4 +31,14 @@ impl DaemonAgentRuntime for Agent {
     ) -> Option<aidaemon_core::card::ActivityKind> {
         Agent::tool_activity(self, name, arguments)
     }
+
+    async fn record_lead_change(
+        &self,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<()> {
+        aidaemon_runtime::turn::notes::TurnNotes::record_lead_change(self, session_id, from, to)
+            .await
+    }
 }

@@ -162,6 +162,8 @@ impl ClientHost for Host {
     async fn history(&self, _: &str, _: usize) -> anyhow::Result<Vec<HistoryMessage>> {
         Ok((1..=5)
             .map(|n| HistoryMessage {
+                from_conversation: None,
+                lead_change: None,
                 attachments: Vec::new(),
                 id: format!("m{n}"),
                 role: "user".into(),

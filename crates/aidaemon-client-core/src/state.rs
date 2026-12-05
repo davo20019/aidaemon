@@ -41,6 +41,20 @@ pub enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         served_by: Option<ServedBy>,
     },
+    /// A message another conversation's lead sent this conversation: the
+    /// other agent's words (data), and who sent it.
+    FromConversation {
+        text: String,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at_ms: u64,
+        from: aidaemon_client_protocol::ConversationFrom,
+    },
+    /// The owner made another coding agent this conversation's lead here.
+    LeadChange {
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at_ms: u64,
+        change: aidaemon_client_protocol::LeadChange,
+    },
     /// A note from the client itself (a stopped turn, an error).
     Note {
         text: String,
@@ -497,6 +511,23 @@ impl State {
                     at_ms: m.at_ms,
                     attachments: m.attachments,
                 }),
+                _ if m.from_conversation.is_some() => {
+                    if let Some(from) = m.from_conversation {
+                        lines.push(Line::FromConversation {
+                            text: m.text,
+                            at_ms: m.at_ms,
+                            from,
+                        });
+                    }
+                }
+                _ if m.lead_change.is_some() => {
+                    if let Some(change) = m.lead_change {
+                        lines.push(Line::LeadChange {
+                            at_ms: m.at_ms,
+                            change,
+                        });
+                    }
+                }
                 _ => {
                     if !m.tools.is_empty() {
                         lines.push(Line::Activity {
@@ -1921,6 +1952,8 @@ mod tests {
                 attachments: Vec::new(),
                 handed_off: false,
                 served_by: None,
+                from_conversation: None,
+                lead_change: None,
             }],
         );
         let Line::Activity { calls, .. } = &state.sessions["app:s1"].lines[0] else {
@@ -2073,8 +2106,58 @@ mod tests {
                 Line::Assistant { text, .. } => format!("a:{text}"),
                 Line::Note { text, .. } => format!("n:{text}"),
                 Line::Activity { .. } => "tools".into(),
+                Line::FromConversation { text, from, .. } => format!("c:{}:{text}", from.label),
+                Line::LeadChange { change, .. } => format!("l:{}>{}", change.from, change.to),
             })
             .collect()
+    }
+
+    /// A message from another conversation and a change of lead come from
+    /// history as lines of their own, never as replies of this one.
+    #[test]
+    fn another_conversations_message_and_a_new_lead_are_lines_of_their_own() {
+        let mut state = State::default();
+        let message = |id: &str, text: &str, at_ms: u64| HistoryMessage {
+            id: id.into(),
+            role: "assistant".into(),
+            text: text.into(),
+            at_ms,
+            tools: Vec::new(),
+            calls: Vec::new(),
+            attachments: Vec::new(),
+            handed_off: false,
+            served_by: None,
+            from_conversation: None,
+            lead_change: None,
+        };
+        let mut from = message("m1", "Please take branch heron-fix.", 1);
+        from.from_conversation = Some(aidaemon_client_protocol::ConversationFrom {
+            conversation: "app:synthetic-build".into(),
+            label: "Fix the parser".into(),
+            message: "cmsg-1".into(),
+            in_reply_to: None,
+        });
+        let mut lead = message(
+            "m2",
+            "The owner made Claude Code this conversation's lead.",
+            2,
+        );
+        lead.lead_change = Some(aidaemon_client_protocol::LeadChange {
+            from: "Codex".into(),
+            to: "Claude Code".into(),
+        });
+        state.set_history(
+            "app:synthetic-release",
+            vec![from, lead, message("m3", "Done.", 3)],
+        );
+        assert_eq!(
+            words(&state.sessions["app:synthetic-release"].lines),
+            [
+                "c:Fix the parser:Please take branch heron-fix.",
+                "l:Codex>Claude Code",
+                "a:Done."
+            ]
+        );
     }
 
     /// The first read of a conversation goes before what arrived live.
