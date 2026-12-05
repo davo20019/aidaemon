@@ -43,13 +43,7 @@ pub async fn emit_call_record(record: CallRecord<'_>) -> Result<(), String> {
     call_data.declared_effects = record.declared;
     // A test seam only adds a failure a test arms (nothing is armed
     // otherwise); the store's own write is the same in every build.
-    #[allow(unused_mut)]
-    let mut injected = false;
-    #[cfg(any(test, feature = "testing"))]
-    {
-        injected = super::tool_calls::call_record_seam::fails(record.session_id);
-    }
-    let recorded = if injected {
+    let recorded = if injected_record_failure(record.session_id) {
         Err(anyhow::anyhow!("injected call record failure"))
     } else {
         record.emitter.emit(EventType::ToolCall, call_data).await
@@ -68,6 +62,20 @@ pub async fn emit_call_record(record: CallRecord<'_>) -> Result<(), String> {
         "SDK engine: could not record a tool call that may change something; not running it"
     );
     Err(error.to_string())
+}
+
+/// Whether a test armed a record failure for `session_id` (the test seam's
+/// check; nothing is ever armed outside tests).
+fn injected_record_failure(session_id: &str) -> bool {
+    #[cfg(any(test, feature = "testing"))]
+    {
+        return super::tool_calls::call_record_seam::fails(session_id);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = session_id;
+        false
+    }
 }
 
 /// What the model reads when a call was refused because its record could
