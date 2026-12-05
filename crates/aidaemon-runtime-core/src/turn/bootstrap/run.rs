@@ -718,6 +718,7 @@ pub async fn run_bootstrap(
                 spawned_by: agent
                     .inherited_authority()
                     .and_then(|inherited| inherited.parent_task.clone()),
+                call_record_coverage: Some(TaskStartData::CALL_RECORD_COVERAGE),
             },
         )
         .await;

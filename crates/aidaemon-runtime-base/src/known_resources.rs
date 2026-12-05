@@ -477,6 +477,7 @@ mod tests {
                     session_id: session_id.to_string(),
                     task_id: task_id.to_string(),
                 }),
+                call_record_coverage: None,
             })
             .unwrap(),
         );

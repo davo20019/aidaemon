@@ -1823,6 +1823,7 @@ mod tests {
                 user_message: None,
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some(task_id),
         )
@@ -2002,6 +2003,7 @@ mod tests {
                 user_message: None,
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("t1"),
         )
@@ -2047,6 +2049,7 @@ mod tests {
                 user_message: None,
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("t1"),
         )
@@ -2110,6 +2113,7 @@ mod tests {
                 user_message: None,
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("t-replay"),
         )
@@ -2231,6 +2235,7 @@ mod tests {
                 user_message: None,
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("t1"),
         )
@@ -2338,6 +2343,7 @@ mod tests {
                 user_message: None,
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("t-ctx"),
         )
@@ -2400,6 +2406,7 @@ mod tests {
                 user_message: None,
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("t1"),
         )
@@ -2543,6 +2550,7 @@ mod tests {
                 user_message: Some("Build website and deploy".to_string()),
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("parent-1"),
         )
@@ -2622,6 +2630,7 @@ mod tests {
                 user_message: Some("continue".to_string()),
                 turn_id: None,
                 spawned_by: None,
+                call_record_coverage: None,
             },
             Some("child-1"),
         )

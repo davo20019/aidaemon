@@ -1353,6 +1353,20 @@ pub struct TaskStartData {
     /// into its own context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<TaskRef>,
+    /// Which tool calls this run records as `ToolCall` events
+    /// ([`TaskStartData::CALL_RECORD_COVERAGE`] for a run started by this
+    /// binary). `None`: a run from an older binary, whose calls the kernel
+    /// ran itself (memory tools, `skip_learning`) left no record, so the
+    /// absence of a record there proves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_record_coverage: Option<u8>,
+}
+
+impl TaskStartData {
+    /// The current call-record coverage: every call the turn's kernel runs,
+    /// the dispatcher's and the kernel's own (memory tools,
+    /// `skip_learning`), writes a `ToolCall` record before it runs.
+    pub const CALL_RECORD_COVERAGE: u8 = 1;
 }
 
 /// One task in one session.
@@ -2414,6 +2428,7 @@ mod tests {
             user_message: None,
             turn_id: Some("t1".to_string()),
             spawned_by: None,
+            call_record_coverage: None,
         };
         let back: TaskStartData =
             serde_json::from_value(serde_json::to_value(&ts).unwrap()).unwrap();

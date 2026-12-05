@@ -1778,6 +1778,20 @@ impl EventStore {
             if seen.len() > MAX_TASKS {
                 return Ok(false);
             }
+            // A run started before every call was recorded may have saved
+            // to memory with no record of it: its missing records prove
+            // nothing.
+            let uncovered_start = sqlx::query_scalar::<_, i64>(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE task_id = ? AND event_type = 'task_start'
+                 AND COALESCE(json_extract(data, '$.call_record_coverage'), 0) < ?)",
+            )
+            .bind(&task_id)
+            .bind(i64::from(crate::TaskStartData::CALL_RECORD_COVERAGE))
+            .fetch_one(&self.pool)
+            .await?;
+            if uncovered_start != 0 {
+                return Ok(false);
+            }
             // Read at most the remaining count budget, plus a sentinel row.
             let rows = sqlx::query_scalar::<_, String>(
                 "SELECT data FROM events WHERE task_id = ? AND event_type = 'tool_call' LIMIT ?",
@@ -4318,6 +4332,7 @@ mod tests {
                 user_message: None,
                 turn_id: Some(turn.to_string()),
                 spawned_by,
+                call_record_coverage: Some(crate::TaskStartData::CALL_RECORD_COVERAGE),
             })
             .unwrap(),
         );
@@ -4447,6 +4462,61 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    /// A run from a binary that did not record every call (a memory save
+    /// the kernel ran itself left no `ToolCall`) proves nothing by its
+    /// missing records; one with coverage and only read-only calls does.
+    #[tokio::test]
+    async fn restart_replay_tree_requires_call_record_coverage() {
+        let session = "synthetic-session";
+        let task = "synthetic-run";
+        for coverage in [
+            None,
+            Some(0),
+            Some(crate::TaskStartData::CALL_RECORD_COVERAGE),
+        ] {
+            let (store, _file) = setup_store().await;
+            let mut event = Event::new(
+                session,
+                EventType::TaskStart,
+                serde_json::to_value(crate::TaskStartData {
+                    task_id: task.to_string(),
+                    description: "synthetic".to_string(),
+                    parent_task_id: None,
+                    user_message: None,
+                    turn_id: Some("turn-1".to_string()),
+                    spawned_by: None,
+                    call_record_coverage: coverage,
+                })
+                .unwrap(),
+            );
+            event.task_id = Some(task.to_string());
+            store.append(event).await.unwrap();
+            let mut call = ToolCallData::from_tool_call(
+                "synthetic-recall",
+                "synthetic-recall-tool",
+                serde_json::json!({}),
+                Some(task.into()),
+            );
+            call.declared_effects = Some(crate::ToolCallDeclaredEffects {
+                read_only: true,
+                ..Default::default()
+            });
+            let mut event = Event::new(
+                session,
+                EventType::ToolCall,
+                serde_json::to_value(call).unwrap(),
+            );
+            event.task_id = Some(task.into());
+            store.append(event).await.unwrap();
+            let roots = vec![task.to_string()];
+            assert_eq!(
+                store.task_tree_is_effect_free(&roots, &[]).await.unwrap(),
+                coverage.is_some_and(|c| c >= 1),
+                "coverage {coverage:?}"
+            );
+        }
     }
 
     #[tokio::test]

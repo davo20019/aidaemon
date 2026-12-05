@@ -5165,6 +5165,7 @@ mod tests {
                     user_message: None,
                     turn_id: None,
                     spawned_by: None,
+                    call_record_coverage: None,
                 },
             ),
             contract_with_response(Vec::new(), Some(Box::new(response))),
