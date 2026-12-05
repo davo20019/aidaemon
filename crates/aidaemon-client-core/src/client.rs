@@ -373,9 +373,6 @@ pub enum Effect {
     Gone(String),
     /// The greeting's conversation the setup asked to open.
     OpenGreeting(String),
-    /// `session` was just found to work on code: its details belong
-    /// beside it.
-    NowCoding(String),
     /// Show the changes of `session` (if it is on screen).
     OpenChanges(String),
     /// A project was made or saved.
@@ -611,8 +608,6 @@ pub struct Client {
     /// The latest turn whose end is worth a notification (a long turn, or
     /// one that reported background work): its session and when.
     pub finished: Option<(String, u64)>,
-    /// Conversations that wrote files or showed code changes.
-    coded: BTreeSet<String>,
     /// Each conversation's messages waiting for its running work, as last
     /// read.
     pub queued: BTreeMap<String, Vec<QueuedMessage>>,
@@ -1518,15 +1513,6 @@ impl Client {
                 result: CommandResult::Changes { changes },
             } if mine(&self.changes_request, request_id) => {
                 self.changes_request = None;
-                // Changes found: the conversation is a coding one, and one
-                // just found to be shows them.
-                if changes.repos.iter().any(|r| !r.files.is_empty())
-                    && let Some(session) = self.changes_of.clone()
-                    && !self.is_coding(&session)
-                {
-                    self.mark_coded(&session, out);
-                    out.push(Effect::OpenChanges(session));
-                }
                 self.changes = Read::Ready(changes.clone());
                 if std::mem::take(&mut self.changes_again) {
                     self.refresh_changes(cx.selected.as_deref());
@@ -2571,20 +2557,14 @@ impl Client {
             .map(|changes| changes.repos.iter().map(|r| r.files.len()).sum())
     }
 
-    /// Whether conversation `id` works on code: it is in a project with a
-    /// folder, or it wrote files or showed changes.
+    /// Whether conversation `id` is a Code conversation: it works in a
+    /// project's folder (typed, from its project), whoever does the work
+    /// there, a coding agent or AIDaemon. Anything else is a chat, even one
+    /// whose turns wrote files.
     pub fn is_coding(&self, id: &str) -> bool {
-        self.coded.contains(id)
-            || self
-                .session_project(id)
-                .and_then(|p| self.state.projects.get(&p))
-                .is_some_and(|p| p.path.is_some())
-    }
-
-    fn mark_coded(&mut self, session: &str, out: &mut Vec<Effect>) {
-        if self.coded.insert(session.to_owned()) {
-            out.push(Effect::NowCoding(session.to_owned()));
-        }
+        self.session_project(id)
+            .and_then(|p| self.state.projects.get(&p))
+            .is_some_and(|p| p.path.is_some())
     }
 
     /// A tool that can change files finished in the selected session: the
@@ -2607,8 +2587,8 @@ impl Client {
                 return;
             }
             if WRITING_TOOLS.contains(&name) && self.changes_shown.insert(turn_id.clone()) {
-                if let Some(session) = &session {
-                    self.mark_coded(session, out);
+                // Only a Code conversation has Changes to show.
+                if let Some(session) = session.as_ref().filter(|s| self.is_coding(s)) {
                     out.push(Effect::OpenChanges(session.clone()));
                 }
                 // Showing them reads them.
@@ -6401,18 +6381,51 @@ mod tests {
             frame(r#"{"type":"event","at_ms":3,"session_id":"app:a","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"tool_completed","name":"write_file","summary":"a.rs"}}}"#),
             &here,
         );
-        assert_eq!(
-            effects,
-            [
-                Effect::NowCoding("app:a".into()),
-                Effect::OpenChanges("app:a".into())
-            ]
-        );
-        assert!(client.is_coding("app:a"));
+        // A chat that wrote a file stays a chat: no Changes to open, though
+        // they are read.
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(!client.is_coding("app:a"));
         assert_eq!(client.changes, Read::Loading);
         let log = client.latest_turn("app:a").unwrap();
         assert_eq!(log.items.len(), 1);
         assert_eq!(log.items[0].kind, ActivityKind::ToolDone);
+    }
+
+    /// A Code conversation is one in a project's folder (typed, from its
+    /// project), whoever works there; its first file write opens Changes.
+    #[test]
+    fn a_conversation_in_a_projects_folder_is_code_and_shows_its_changes() {
+        let mut client = Client::new();
+        let here = cx(Some("app:code"));
+        client.update(Update::Connected, &here);
+        client.update(
+            frame(r#"{"type":"event","seq":1,"at_ms":1,"event":{"type":"project_updated","project":{"id":"project-acme","name":"Acme site","path":"/synthetic/acme"}}}"#),
+            &here,
+        );
+        client.update(
+            frame(r#"{"type":"event","seq":2,"at_ms":1,"event":{"type":"project_updated","project":{"id":"project-notes","name":"Notes"}}}"#),
+            &here,
+        );
+        client.update(
+            frame(r#"{"type":"event","seq":3,"at_ms":1,"session_id":"app:code","event":{"type":"session_created","session":{"id":"app:code","channel":"app","title":"Fix the footer","last_activity_ms":1,"writable":true,"project_id":"project-acme"}}}"#),
+            &here,
+        );
+        client.update(
+            frame(r#"{"type":"event","seq":4,"at_ms":1,"session_id":"app:notes","event":{"type":"session_created","session":{"id":"app:notes","channel":"app","title":"Plan the trip","last_activity_ms":1,"writable":true,"project_id":"project-notes"}}}"#),
+            &here,
+        );
+        assert!(client.is_coding("app:code"));
+        // A project with no folder holds chats.
+        assert!(!client.is_coding("app:notes"));
+        client.update(
+            frame(r#"{"type":"event","seq":5,"at_ms":2,"session_id":"app:code","event":{"type":"turn_started","turn_id":"t1","session_id":"app:code","origin":"app"}}"#),
+            &here,
+        );
+        let effects = client.update(
+            frame(r#"{"type":"event","seq":6,"at_ms":3,"session_id":"app:code","event":{"type":"turn_status","turn_id":"t1","status":{"kind":"tool_completed","name":"write_file","summary":"a.rs"}}}"#),
+            &here,
+        );
+        assert_eq!(effects, [Effect::OpenChanges("app:code".into())]);
     }
 
     #[test]

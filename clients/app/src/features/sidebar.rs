@@ -1898,10 +1898,12 @@ fn session_button(store: Store, id: String, dated: bool) -> nsh_base::ButtonElem
 }
 
 /// A conversation row's name, trailing state/timestamp on line 1, and where it
-/// is from on line 2: its project's name (outside that project's page), its
-/// coding agent when set to one, or the chat it came from when not the app
-/// (Telegram, Discord and Slack by their icons, a group adding people; any
-/// other by name). A row with nothing to say stays one line.
+/// is from on line 2: its project's name (outside that project's page), then
+/// for a Code conversation who does the work there, by mark and name (the
+/// coding agent it is set to, or AIDaemon), or the chat it came from when not
+/// the app (Telegram, Discord and Slack by their icons, a group adding
+/// people; any other by name). A chat names no worker: a worker on line 2 is
+/// what marks a Code row. A row with nothing to say stays one line.
 #[allow(clippy::too_many_arguments)]
 fn row_names(
     store: Store,
@@ -1980,17 +1982,35 @@ fn row_names(
             .text_size(px(ui::fit::meta()))
             .text_color(colors::MUTED)
     };
-    // The coding agent the conversation is set to (messages there go
-    // straight to it), by its maker's mark; the row's label names it.
-    let has_agent = move || store.session_agent(&agent_shown_id).is_some();
+    // Who does the work in a Code conversation: the coding agent it is set
+    // to (messages there go straight to it), by its maker's mark, or
+    // AIDaemon. Named beside the mark, so a lone icon never floats; the
+    // project's name gives way before it.
+    let has_agent = move || store.session_worker(&agent_shown_id).is_some();
     let agent_text = move || {
         let id = agent_id.clone();
         dynamic(move || {
-            let glyph = store.session_agent_glyph(&id);
+            let (glyph, name) = store.session_worker(&id)?;
             Some(untracked(move || {
-                ui::icon_inline(glyph)
+                view()
+                    .flex_row()
+                    .items_center()
                     .flex_shrink(0.0)
-                    .text_color(colors::FAINT)
+                    .gap_1()
+                    .role(AccessibilityRole::Image)
+                    .label(name.clone())
+                    .child(
+                        ui::icon_inline(glyph)
+                            .flex_shrink(0.0)
+                            .text_color(colors::FAINT),
+                    )
+                    .child(
+                        text(name)
+                            .number_of_lines(1)
+                            .text_size(px(ui::fit::meta()))
+                            .text_color(colors::MUTED)
+                            .accessibility_elements_hidden(true),
+                    )
             }))
         })
     };
@@ -2031,7 +2051,7 @@ fn row_names(
     let said = move || {
         !row_tag(store, &any_id).is_empty()
             || row_glyph(store, &any_id).is_some()
-            || store.session_agent(&any_id).is_some()
+            || store.session_worker(&any_id).is_some()
     };
     let mut top = view().flex_row().items_center().gap_2();
     if ui::touch() {

@@ -445,6 +445,8 @@ struct RowFacts {
     agent: Option<String>,
     /// That agent's mark (a provider id), when the daemon names one.
     agent_mark: Option<String>,
+    /// A Code conversation: it works in a project's folder.
+    coding: bool,
     last_activity: Option<u64>,
 }
 
@@ -481,6 +483,7 @@ impl RowFacts {
             project: c.session_project(id),
             agent: c.session_agent(id),
             agent_mark: agent_mark_of(c, id),
+            coding: c.is_coding(id),
             last_activity: c.last_activity(id),
         }
     }
@@ -1081,11 +1084,6 @@ impl Store {
                 let _ = nsh_core::storage::Storage::set_item(OPEN_KEY, session.clone());
                 self.selected.set(Some(session));
                 self.page.set(Page::Conversation);
-            }
-            Effect::NowCoding(session) => {
-                if self.selected.get_untracked().as_deref() == Some(session.as_str()) {
-                    self.show_details(true);
-                }
             }
             Effect::OpenChanges(session) => {
                 if self.selected.get_untracked().as_deref() == Some(session.as_str()) {
@@ -2320,6 +2318,22 @@ impl Store {
     /// else the generic agent mark.
     pub fn session_agent_glyph(&self, session: &str) -> crate::ui::Glyph {
         crate::ui::agent_glyph(self.row(session, |r| r.agent_mark.clone()).as_deref())
+    }
+
+    /// Who does the work in Code conversation `session`, by mark and name:
+    /// the coding agent it is set to (each message goes straight to it), else
+    /// AIDaemon working in its folder. `None`: a chat, which names none.
+    pub fn session_worker(&self, session: &str) -> Option<(crate::ui::Glyph, String)> {
+        self.row(session, |r| {
+            if let Some(agent) = &r.agent {
+                return Some((
+                    crate::ui::agent_glyph(r.agent_mark.as_deref()),
+                    agent.clone(),
+                ));
+            }
+            r.coding
+                .then(|| (crate::ui::Glyph::Aidaemon, "AIDaemon".to_owned()))
+        })
     }
 
     /// Read the coding agents (their marks) once, when nothing has yet.

@@ -1390,21 +1390,29 @@ fn a_medium_window_opens_a_run_over_the_page() -> Result<(), String> {
 }
 
 #[test]
-fn a_file_write_gives_a_conversation_its_changes_tab() -> Result<(), String> {
+fn a_file_write_in_a_code_conversation_opens_its_changes() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();
     app.wait_for("What can I help you with?")?;
     feed([
         Update::Connected,
         frame(
-            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-2","channel":"app","title":"Add the contact form","writable":true}]}}"#,
+            r#"{"type":"event","seq":0,"at_ms":0,"event":{"type":"project_updated","project":{"id":"project-acme","name":"Acme site","path":"/home/synthetic/acme-site"}}}"#,
+        ),
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-2","channel":"app","title":"Add the contact form","writable":true,"project_id":"project-acme"},{"id":"app:synthetic-chat","channel":"app","title":"Plan the trip","writable":true}]}}"#,
         ),
     ]);
-    app.wait_for("Add the contact form")?;
-    app.press("Add the contact form >> nth=0")?;
-    // A conversation that has not touched code has no details pane.
+    // A chat has no details pane.
+    app.wait_for("Plan the trip")?;
+    app.press("Plan the trip >> nth=0")?;
     assert!(app.press("Changes and steps").is_err());
-    // The turn's first file write gives it Changes and opens them.
+    // A Code conversation (in a project's folder) names who works there.
+    app.wait_for("label:AIDaemon")?;
+    app.press("Add the contact form >> nth=0")?;
+    // Opening it reads its changes; the write below reads them again.
+    let opened = wait_sent("get_changes").ok();
+    // The turn's first file write opens its Changes.
     feed([
         frame(
             r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:synthetic-2","event":{"type":"turn_started","turn_id":"t2","session_id":"app:synthetic-2","origin":"app"}}"#,
@@ -1416,10 +1424,17 @@ fn a_file_write_gives_a_conversation_its_changes_tab() -> Result<(), String> {
     app.wait_for("Reading changes")?;
     // The changes arrive; a file opens on its diff, which fills the pane.
     let patch = r#"diff --git a/src/contact.rs b/src/contact.rs\n--- a/src/contact.rs\n+++ b/src/contact.rs\n@@ -1,2 +1,3 @@\n-fn send() {}\n+fn send() {\n+}\n fn main() {}\n"#;
-    let id = wait_sent("get_changes")?;
-    feed([frame(&format!(
-        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"changes","changes":{{"repos":[{{"root":"/home/synthetic/acme-site","branch":"main","files":[{{"path":"src/contact.rs","status":"modified","added":2,"removed":1,"by_session":true}}],"patch":"{patch}"}}]}}}}}}"#
-    ))]);
+    let changes = |id: &str| {
+        frame(&format!(
+            r#"{{"type":"ack","request_id":"{id}","result":{{"type":"changes","changes":{{"repos":[{{"root":"/home/synthetic/acme-site","branch":"main","files":[{{"path":"src/contact.rs","status":"modified","added":2,"removed":1,"by_session":true}}],"patch":"{patch}"}}]}}}}}}"#
+        ))
+    };
+    // The read the opening started answers first; the one the write asked
+    // for while it was out follows it.
+    let id = opened.ok_or("no get_changes was sent")?;
+    feed([changes(&id)]);
+    let again = wait_sent_new("get_changes", Some(id))?;
+    feed([changes(&again)]);
     app.wait_for("acme-site")?;
     app.press("src/contact.rs, modified, written in this conversation")?;
     app.wait_for("All files")?;
@@ -2314,21 +2329,6 @@ fn a_phone_starts_a_new_conversation_in_the_project_on_screen() -> Result<(), St
 }
 
 #[test]
-fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed()
--> Result<(), String> {
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = start();
-    app.wait_for("What can I help you with?")?;
-    feed([
-        Update::Connected,
-        frame(
-            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-9","channel":"app","title":"Old receipts","writable":true,"archived":true},{"id":"app:synthetic-10","channel":"app","title":"Write the newsletter","writable":true}]}}"#,
-        ),
-    ]);
-    app.wait_for("Write the newsletter")?;
-    // An archived conversation is not in the list: the filter by Recent
-    // offers the archived, which open as their own page.
-#[test]
 fn a_phone_project_page_starts_one_from_its_conversations_header() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start_at(390.0, 844.0);
@@ -2362,6 +2362,21 @@ fn a_phone_project_page_starts_one_from_its_conversations_header() -> Result<(),
     Ok(())
 }
 
+#[test]
+fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed()
+-> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-9","channel":"app","title":"Old receipts","writable":true,"archived":true},{"id":"app:synthetic-10","channel":"app","title":"Write the newsletter","writable":true}]}}"#,
+        ),
+    ]);
+    app.wait_for("Write the newsletter")?;
+    // An archived conversation is not in the list: the filter by Recent
+    // offers the archived, which open as their own page.
     app.wait_for_gone("Old receipts", std::time::Duration::from_secs(2))?;
     app.press("Show conversations from: All")?;
     app.press("Archived")?;
@@ -2417,7 +2432,10 @@ fn the_terminal_build_shows_tool_output_as_text() -> Result<(), String> {
     feed([
         Update::Connected,
         frame(
-            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-11","channel":"app","title":"Run the build","writable":true}]}}"#,
+            r#"{"type":"event","seq":0,"at_ms":0,"event":{"type":"project_updated","project":{"id":"project-acme","name":"Acme site","path":"/home/synthetic/acme-site"}}}"#,
+        ),
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-11","channel":"app","title":"Run the build","writable":true,"project_id":"project-acme"}]}}"#,
         ),
     ]);
     // The terminal starts on the conversation; the list is a key away.
@@ -2779,7 +2797,10 @@ fn the_changed_files_tree_takes_presses_on_folders_and_files() -> Result<(), Str
     feed([
         Update::Connected,
         frame(
-            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-3","channel":"app","title":"Tidy the bots","writable":true}]}}"#,
+            r#"{"type":"event","seq":0,"at_ms":0,"event":{"type":"project_updated","project":{"id":"project-acme","name":"Acme site","path":"/home/synthetic/acme-site"}}}"#,
+        ),
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-3","channel":"app","title":"Tidy the bots","writable":true,"project_id":"project-acme"}]}}"#,
         ),
     ]);
     app.wait_for("Tidy the bots")?;
