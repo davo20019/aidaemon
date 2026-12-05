@@ -40,6 +40,9 @@ struct TestStore {
     /// Kept teams, in the order last saved, and their posts.
     teams: std::sync::Mutex<Vec<aidaemon_tools::services::TeamRecord>>,
     team_posts: std::sync::Mutex<Vec<aidaemon_tools::services::TeamPostRecord>>,
+    /// A chat's history a test seeded (oldest first), whatever the session;
+    /// messages appended later are not kept.
+    seeded_history: std::sync::Mutex<Vec<Message>>,
 }
 
 /// A kept run's metadata: (run_id, mode, keeps_session, thread).
@@ -57,8 +60,25 @@ impl TestStore {
             run_tags: Default::default(),
             teams: Default::default(),
             team_posts: Default::default(),
+            seeded_history: Default::default(),
         }
     }
+}
+
+impl TestStore {
+    /// Seed the chat history every session reads.
+    fn seed_history(&self, history: Vec<Message>) {
+        *self.seeded_history.lock().unwrap() = history;
+    }
+}
+
+/// The echo tool on a test store the test keeps, to seed its history and
+/// invocations.
+async fn setup_echo_tool_with_store() -> (CliAgentTool, Arc<TestStore>, tempfile::NamedTempFile) {
+    let (mut tool, db) = setup_echo_tool().await;
+    let store = Arc::new(TestStore::open(db.path().to_str().unwrap()).await);
+    tool.state = store.clone() as Arc<dyn CliAgentStore>;
+    (tool, store, db)
 }
 
 /// Only what a test stored: with no agent mode stored, each agent runs in
@@ -99,8 +119,9 @@ impl aidaemon_events::stores::MessageStore for TestStore {
         Ok(())
     }
 
-    async fn get_history(&self, _session_id: &str, _limit: usize) -> anyhow::Result<Vec<Message>> {
-        Ok(Vec::new())
+    async fn get_history(&self, _session_id: &str, limit: usize) -> anyhow::Result<Vec<Message>> {
+        let history = self.seeded_history.lock().unwrap();
+        Ok(history[history.len().saturating_sub(limit)..].to_vec())
     }
 
     async fn clear_session(&self, _session_id: &str) -> anyhow::Result<()> {

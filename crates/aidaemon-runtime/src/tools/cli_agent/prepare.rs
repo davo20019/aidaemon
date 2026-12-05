@@ -458,6 +458,7 @@ impl CliAgentTool {
                 canonical_working_dir.as_deref(),
                 project,
                 coding_agent.launch_arguments().is_some(),
+                spec.continues.is_none(),
             )
             .await
         } else {

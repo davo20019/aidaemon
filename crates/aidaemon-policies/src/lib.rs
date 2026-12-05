@@ -84,7 +84,9 @@ pub use shell::{
     exceeds_program_grant, irreversible_delete_reason, scan_shell,
 };
 pub use tracing_sink::TracingSink;
-pub use untrusted::{UNTRUSTED_PREFIX, UNTRUSTED_SUFFIX, UntrustedOutput, wrap_untrusted};
+pub use untrusted::{
+    UNTRUSTED_PREFIX, UNTRUSTED_SUFFIX, UntrustedOutput, unwrap_untrusted, wrap_untrusted,
+};
 
 use aidaemon_core::{Message, Role};
 

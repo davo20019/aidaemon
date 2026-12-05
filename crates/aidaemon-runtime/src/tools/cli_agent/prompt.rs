@@ -11,15 +11,20 @@ impl CliAgentTool {
         session_id: &str,
         prompt: &str,
     ) -> String {
-        let Ok(history) = self.state.get_history(session_id, 10).await else {
+        let Ok(history) = self.state.get_history(session_id, TRANSCRIPT_HISTORY).await else {
             return prompt.to_string();
         };
-        with_prior_conversation(&history, prompt)
+        self.conversation_context(session_id, &history, Some(prompt), PRIOR_TURNS, true)
+            .await
+            .before(prompt)
     }
 
     /// Build an enriched prompt with context from memory and conversation
     /// history. A known coding agent (`native_agent`) explores its folder
-    /// itself, so it is given no file listing.
+    /// itself, so it is given no file listing. A run that starts a new
+    /// agent session (`new_session`) is also shown the conversation's
+    /// earlier agent results.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn build_enriched_prompt(
         &self,
         session_id: &str,
@@ -28,6 +33,7 @@ impl CliAgentTool {
         working_dir: Option<&str>,
         project: Option<&aidaemon_core::ProjectRef>,
         native_agent: bool,
+        new_session: bool,
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
 
@@ -45,13 +51,19 @@ impl CliAgentTool {
 
         let history = self
             .state
-            .get_history(session_id, 10)
+            .get_history(session_id, TRANSCRIPT_HISTORY)
             .await
             .unwrap_or_default();
 
         // Conversation context, oldest first: the owner's and the
-        // assistant's turns only (tool output is not context for this run).
-        let mut context_text = conversation_lines(&history).join("\n");
+        // assistant's turns only (tool output is not context for this run),
+        // through the same projection a direct agent's new session gets.
+        let ConversationContext {
+            entries: mut context_entries,
+            earlier: mut earlier_text,
+        } = self
+            .conversation_context(session_id, &history, None, usize::MAX, new_session)
+            .await;
 
         // Relevant facts (query both task prompt and recent user message).
         // Facts about the owner and the people around them stay out: this
@@ -162,7 +174,11 @@ impl CliAgentTool {
             + project_instructions_text.len()
             + facts_text.len()
             + files_text.len()
-            + context_text.len();
+            + context_entries
+                .iter()
+                .map(|entry| entry.len() + 1)
+                .sum::<usize>()
+            + earlier_text.as_ref().map_or(0, String::len);
         if total > budget {
             let goal_budget = budget / 10;
             let docs_budget = budget * 3 / 10;
@@ -190,13 +206,24 @@ impl CliAgentTool {
                 files_text = files_text.chars().take(files_budget).collect();
                 files_text.push_str("...[truncated]");
             }
-            if context_text.len() > context_budget {
-                // Keep the newest turns: cut from the start.
-                let skip = context_text.chars().count().saturating_sub(context_budget);
-                context_text = format!(
-                    "[earlier turns cut]...{}",
-                    context_text.chars().skip(skip).collect::<String>()
-                );
+            // Keep the newest turns: earlier results go first, then whole
+            // entries from the start, so no wrapped report is cut open.
+            let context_len = |entries: &[String], earlier: &Option<String>| {
+                entries.iter().map(|entry| entry.len() + 1).sum::<usize>()
+                    + earlier.as_ref().map_or(0, String::len)
+            };
+            if context_len(&context_entries, &earlier_text) > context_budget {
+                earlier_text = None;
+            }
+            let mut cut = false;
+            while context_entries.len() > 1
+                && context_len(&context_entries, &earlier_text) > context_budget
+            {
+                context_entries.remove(0);
+                cut = true;
+            }
+            if cut {
+                context_entries.insert(0, "[earlier turns cut]".to_string());
             }
         }
 
@@ -222,10 +249,13 @@ impl CliAgentTool {
         if !files_text.is_empty() {
             parts.push(format!("## Project Files\n{}", files_text));
         }
-        if !context_text.is_empty() {
+        if let Some(earlier) = earlier_text {
+            parts.push(earlier);
+        }
+        if !context_entries.is_empty() {
             parts.push(format!(
                 "## Conversation Context (oldest first)\n{}",
-                context_text
+                context_entries.join("\n")
             ));
         }
 
@@ -424,26 +454,396 @@ pub(super) struct DiffBase {
     pub(super) head: Option<String>,
 }
 
+/// How many history messages a new session's transcript is read from.
+const TRANSCRIPT_HISTORY: usize = 10;
+/// How many of those turns a direct agent's new session is shown.
+const PRIOR_TURNS: usize = 8;
+/// An ordinary turn's cut in a transcript.
+const TURN_CAP: usize = 400;
+/// A run result's report cut in a transcript: a result is the answer to a
+/// question shown above it, so it gets more room than a turn.
+const RESULT_CAP: usize = 800;
+/// The stored history page read for earlier results, how many of them a new
+/// session is shown, and each one's report cut.
+const EARLIER_RESULTS_PAGE: usize = 120;
+const EARLIER_RESULTS: usize = 3;
+const EARLIER_RESULT_CAP: usize = 600;
+
+/// What typed state says of a run a receipt in the transcript names when no
+/// result for it is in the transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReceiptRunStatus {
+    /// It is still running, or queued for a free slot.
+    Working { agent: Option<String>, queued: bool },
+    /// It ended: its result, from the chat's stored record or its
+    /// invocation's.
+    Ended(crate::spawn::RunResultRecord),
+    /// Nothing on record says how it ended.
+    NoRecord,
+}
+
+/// The typed facts a transcript is rendered with, looked up before the
+/// (pure) rendering: each unanswered receipt's run, and the earlier results
+/// a new session is shown.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TranscriptRuns {
+    pub(super) receipts: HashMap<String, ReceiptRunStatus>,
+    /// Oldest first.
+    pub(super) earlier: Vec<crate::spawn::RunResultRecord>,
+}
+
+/// A transcript as a run is given it: its entries, oldest first, and the
+/// earlier results section, when there is one.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ConversationContext {
+    pub(super) entries: Vec<String>,
+    pub(super) earlier: Option<String>,
+}
+
+impl ConversationContext {
+    /// `prompt` after it, for an agent that starts a new session and so has
+    /// none of the conversation.
+    pub(super) fn before(&self, prompt: &str) -> String {
+        let mut sections = Vec::new();
+        if let Some(earlier) = &self.earlier {
+            sections.push(earlier.clone());
+        }
+        if !self.entries.is_empty() {
+            sections.push(format!(
+                "## Prior conversation\n{}",
+                self.entries.join("\n")
+            ));
+        }
+        if sections.is_empty() {
+            return prompt.to_string();
+        }
+        format!("{}\n\n## Current request\n{prompt}", sections.join("\n\n"))
+    }
+}
+
+impl CliAgentTool {
+    /// The conversation's transcript for a run, from `history` (the chat's
+    /// last messages, oldest first): the turns `transcript_window` keeps,
+    /// each receipt whose answer is not among them given its run's status
+    /// from typed state, and, for a new session (`fresh`), the conversation's
+    /// earlier agent results outside it. One projection for every handoff.
+    pub(super) async fn conversation_context(
+        &self,
+        session_id: &str,
+        history: &[Message],
+        current: Option<&str>,
+        max_turns: usize,
+        fresh: bool,
+    ) -> ConversationContext {
+        let window = transcript_window(history, current, max_turns);
+        let pending = unanswered_receipt_runs(&window);
+        let page = if fresh {
+            self.state
+                .get_stored_history(session_id, EARLIER_RESULTS_PAGE)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut runs = TranscriptRuns::default();
+        for run in pending {
+            let status = self.receipt_run_status(&run, &page).await;
+            runs.receipts.insert(run, status);
+        }
+        if fresh {
+            runs.earlier = earlier_results(&page, &window, &runs);
+        }
+        render_conversation(&window, &runs)
+    }
+
+    /// `run`'s status, for a receipt whose answer the transcript lacks:
+    /// live in this daemon (running or queued), else its stored result
+    /// (the chat's record in `page`, else its invocation's), else none.
+    async fn receipt_run_status(&self, run: &str, page: &[Message]) -> ReceiptRunStatus {
+        let tracked = self.runs.get().and_then(|runs| runs.get(run));
+        let live = match cli_agent_task_id(run) {
+            Some(task_id) => self
+                .running
+                .lock()
+                .await
+                .get(task_id)
+                .map(|agent| (agent.label.clone(), agent.process.is_queued())),
+            None => None,
+        };
+        let tracked_agent = tracked.as_ref().and_then(|state| state.agent.clone());
+        if let Some((label, queued)) = live {
+            return ReceiptRunStatus::Working {
+                agent: tracked_agent.or(Some(label)),
+                queued,
+            };
+        }
+        if tracked
+            .as_ref()
+            .is_some_and(|state| !state.phase.is_terminal())
+        {
+            return ReceiptRunStatus::Working {
+                agent: tracked_agent,
+                queued: false,
+            };
+        }
+        if let Some(record) = page
+            .iter()
+            .rev()
+            .filter_map(stored_result)
+            .find(|record| record.run == run)
+        {
+            return ReceiptRunStatus::Ended(record);
+        }
+        match self.state.cli_agent_run(run).await {
+            Ok(Some(invocation)) => {
+                let outcome = match tracked.as_ref().map(|state| state.phase) {
+                    Some(crate::run_state::RunPhase::Stopped) => {
+                        Some(aidaemon_events::conversation::AgentRunOutcome::Stopped)
+                    }
+                    _ => invocation.success.map(|success| {
+                        if success {
+                            aidaemon_events::conversation::AgentRunOutcome::Succeeded
+                        } else {
+                            aidaemon_events::conversation::AgentRunOutcome::Failed
+                        }
+                    }),
+                };
+                match outcome {
+                    Some(outcome) => ReceiptRunStatus::Ended(crate::spawn::RunResultRecord {
+                        run: run.to_string(),
+                        agent: tracked_agent.or(Some(invocation.agent_name)),
+                        outcome,
+                        report: invocation.output_summary.unwrap_or_default(),
+                    }),
+                    // Logged but never ended: a restart cut it off.
+                    None => ReceiptRunStatus::NoRecord,
+                }
+            }
+            _ => ReceiptRunStatus::NoRecord,
+        }
+    }
+}
+
 /// `prompt` after a compact transcript of the conversation's last turns
 /// (`history`, oldest first; the current message itself left out), for an
-/// agent that starts a new session and so has none of it.
-pub(super) fn with_prior_conversation(history: &[Message], prompt: &str) -> String {
-    let mut lines = conversation_lines(history);
-    // Drop the trailing entry if it is the current message itself, judged
-    // on the whole message (a snippet of a long one never matches).
-    let last_is_current = history
+/// agent that starts a new session and so has none of it: the pure half
+/// of [`CliAgentTool::prepend_direct_conversation_context`], given the run
+/// facts it looked up.
+#[cfg(test)]
+pub(super) fn with_prior_conversation(
+    history: &[Message],
+    runs: &TranscriptRuns,
+    prompt: &str,
+) -> String {
+    render_conversation(&transcript_window(history, Some(prompt), PRIOR_TURNS), runs).before(prompt)
+}
+
+/// The turns of `history` a transcript shows, oldest first: at most
+/// `max_turns` shown turns, without the trailing `current` message (judged
+/// on the whole message; a snippet of a long one never matches), and
+/// without a leading receipt whose message to an agent was cut off.
+pub(super) fn transcript_window<'a>(
+    history: &'a [Message],
+    current: Option<&str>,
+    max_turns: usize,
+) -> Vec<&'a Message> {
+    let mut shown: Vec<&Message> = history
         .iter()
-        .rev()
-        .find(|msg| shown_turn(msg).is_some())
-        .is_some_and(|msg| msg.role == "user" && shown_turn(msg) == Some(prompt.trim()));
-    if last_is_current {
-        lines.pop();
+        .filter(|msg| shown_turn(msg).is_some())
+        .collect();
+    if let Some(current) = current
+        && shown
+            .last()
+            .is_some_and(|msg| msg.role == "user" && shown_turn(msg) == Some(current.trim()))
+    {
+        shown.pop();
     }
-    if lines.is_empty() {
-        return prompt.to_string();
+    let mut window = shown.split_off(shown.len().saturating_sub(max_turns));
+    while window.first().is_some_and(|msg| receipt_run(msg).is_some()) {
+        window.remove(0);
     }
-    let prior = lines[lines.len().saturating_sub(8)..].join("\n");
-    format!("## Prior conversation\n{prior}\n\n## Current request\n{prompt}")
+    window
+}
+
+/// The runs receipts in `window` name with no result in it, in order, once
+/// each.
+pub(super) fn unanswered_receipt_runs(window: &[&Message]) -> Vec<String> {
+    let answered = window_results(window);
+    let mut pending: Vec<String> = Vec::new();
+    for run in window.iter().filter_map(|msg| receipt_run(msg).flatten()) {
+        if !answered.contains(run) && !pending.iter().any(|seen| seen == run) {
+            pending.push(run.to_string());
+        }
+    }
+    pending
+}
+
+/// The runs whose results are in `window`.
+fn window_results<'a>(window: &[&'a Message]) -> HashSet<&'a str> {
+    window
+        .iter()
+        .flat_map(|msg| msg.annotations.iter())
+        .filter_map(|annotation| annotation.result_run())
+        .collect()
+}
+
+/// The run a receipt names: `Some(None)` for a receipt written before
+/// receipts named one, `None` for a message that is no receipt.
+fn receipt_run(msg: &Message) -> Option<Option<&str>> {
+    msg.annotations
+        .iter()
+        .find_map(|annotation| annotation.receipt_run())
+}
+
+/// A stored run result as its record: the typed fields, and the report
+/// taken back out of the daemon's wrapper.
+pub(super) fn stored_result(msg: &Message) -> Option<crate::spawn::RunResultRecord> {
+    let (run, agent, outcome) = msg
+        .annotations
+        .iter()
+        .find_map(|annotation| match annotation {
+            aidaemon_events::conversation::MessageAnnotation::AgentRunResult {
+                run,
+                agent,
+                outcome,
+            } => Some((run, agent, *outcome)),
+            _ => None,
+        })?;
+    // The daemon's own text (`agent_run_result_text`): its one-line header,
+    // then the wrapped report; a header alone when it reported nothing.
+    let body = msg
+        .content
+        .as_deref()
+        .and_then(|content| content.trim().split_once('\n'))
+        .map(|(_, body)| body)
+        .unwrap_or_default();
+    let report = match aidaemon_policies::unwrap_untrusted(body) {
+        Some((_, report)) => report,
+        // Not the daemon's block: all of it is the agent's.
+        None => body,
+    };
+    Some(crate::spawn::RunResultRecord {
+        run: run.clone(),
+        agent: agent.clone(),
+        outcome,
+        report: report.to_string(),
+    })
+}
+
+/// A result as a transcript shows it: the daemon's header, then the report
+/// cut to `cap` and wrapped again, so a cut never leaves the block open.
+fn result_text(record: &crate::spawn::RunResultRecord, cap: usize) -> String {
+    crate::turn::notes::agent_run_result_text(&crate::spawn::RunResultRecord {
+        report: aidaemon_tools::text::truncate_with_note(record.report.trim(), cap),
+        ..record.clone()
+    })
+}
+
+/// What a receipt whose answer is not in the transcript says instead, from
+/// its run's typed status. Each says the message went to another agent, so
+/// it never reads as a request still open for this one.
+fn receipt_status_text(run: Option<&str>, status: Option<&ReceiptRunStatus>) -> String {
+    let Some(run) = run else {
+        return "[The owner's message above went straight to another coding agent in its own \
+                thread; its answer is not on record here. It is not a request for you.]"
+            .to_string();
+    };
+    match status {
+        Some(ReceiptRunStatus::Working { agent, queued }) => format!(
+            "[The owner's message above went to {} in its own thread (run {run}), which is \
+             still {}; its answer is not in yet. It is not a request for you.]",
+            agent.as_deref().unwrap_or("another coding agent"),
+            if *queued {
+                "queued to start"
+            } else {
+                "working on it"
+            }
+        ),
+        Some(ReceiptRunStatus::Ended(record)) => result_text(record, RESULT_CAP),
+        Some(ReceiptRunStatus::NoRecord) | None => format!(
+            "[The owner's message above went straight to another coding agent in its own \
+             thread (run {run}); no answer to it is on record. It is not a request for you.]"
+        ),
+    }
+}
+
+/// `window` rendered with `runs`: each turn a `role: text` entry (cut to
+/// 400 characters), each result its header and wrapped report, each
+/// receipt whose answer is missing its run's status.
+pub(super) fn render_conversation(
+    window: &[&Message],
+    runs: &TranscriptRuns,
+) -> ConversationContext {
+    let answered = window_results(window);
+    let entries = window
+        .iter()
+        .filter_map(|msg| {
+            if let Some(record) = stored_result(msg) {
+                return Some(format!(
+                    "{}: {}",
+                    msg.role,
+                    result_text(&record, RESULT_CAP)
+                ));
+            }
+            if let Some(run) = receipt_run(msg)
+                && !run.is_some_and(|run| answered.contains(run))
+            {
+                let status = run.and_then(|run| runs.receipts.get(run));
+                return Some(format!(
+                    "{}: {}",
+                    msg.role,
+                    receipt_status_text(run, status)
+                ));
+            }
+            let content = shown_turn(msg)?;
+            let snippet: String = content.chars().take(TURN_CAP).collect();
+            Some(format!("{}: {snippet}", msg.role))
+        })
+        .collect();
+    let earlier = (!runs.earlier.is_empty()).then(|| {
+        let results: Vec<String> = runs
+            .earlier
+            .iter()
+            .map(|record| result_text(record, EARLIER_RESULT_CAP))
+            .collect();
+        format!(
+            "## Earlier coding agent results in this conversation (oldest first)\n{}",
+            results.join("\n\n")
+        )
+    });
+    ConversationContext { entries, earlier }
+}
+
+/// The conversation's last results in `page` (its stored history, oldest
+/// first) that the transcript does not show: none already in `window` or
+/// shown for a receipt, the newest of each run, at most
+/// [`EARLIER_RESULTS`], oldest first.
+pub(super) fn earlier_results(
+    page: &[Message],
+    window: &[&Message],
+    runs: &TranscriptRuns,
+) -> Vec<crate::spawn::RunResultRecord> {
+    let mut shown: HashSet<String> = window_results(window)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    shown.extend(
+        runs.receipts
+            .iter()
+            .filter(|(_, status)| matches!(status, ReceiptRunStatus::Ended(_)))
+            .map(|(run, _)| run.clone()),
+    );
+    let mut picked: Vec<crate::spawn::RunResultRecord> = Vec::new();
+    for record in page.iter().rev().filter_map(stored_result) {
+        if picked.len() == EARLIER_RESULTS {
+            break;
+        }
+        if shown.insert(record.run.clone()) {
+            picked.push(record);
+        }
+    }
+    picked.reverse();
+    picked
 }
 
 /// A history entry's text when it is a turn worth showing an agent: the
@@ -459,17 +859,4 @@ fn shown_turn(msg: &Message) -> Option<&str> {
         return None;
     }
     Some(content)
-}
-
-/// `history`'s turns (oldest first) as `role: text` lines, each cut to 400
-/// characters.
-pub(super) fn conversation_lines(history: &[Message]) -> Vec<String> {
-    history
-        .iter()
-        .filter_map(|msg| {
-            let content = shown_turn(msg)?;
-            let snippet: String = content.chars().take(400).collect();
-            Some(format!("{}: {snippet}", msg.role))
-        })
-        .collect()
 }
