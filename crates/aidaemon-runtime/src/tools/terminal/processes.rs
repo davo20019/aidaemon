@@ -466,15 +466,29 @@ impl TerminalTool {
             session_id: String,
             owner_task_id: Option<String>,
             held_by_run: bool,
+            eligible: bool,
         }
         let candidates: Vec<Candidate> = {
             let running = self.running.lock().await;
+            let holds = self
+                .stop_holds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let held = |p: &RunningProcess| {
+                !p.notifier_active
+                    && p.owner_task_id
+                        .as_ref()
+                        .is_some_and(|task| holds.contains_key(task))
+            };
             running
                 .iter()
-                // A notifying job, or one a run holds its answer for (no
-                // notifier, owned by a task whose end would stop it): the
-                // held stop waits until the job ends, and inactivity, not
-                // its runtime, is what ends a stalled one.
+                // A notifying job, or one a run's task owns (no notifier: the
+                // task's end would stop it). Both are sampled so their
+                // progress baseline stays current, but a task's job may be
+                // stopped only while its run holds its answer until the job
+                // ends (`Tool::set_stop_held`): the held stop waits for it,
+                // and inactivity, not its runtime, is what ends a stalled
+                // one. While the run still works, a quiet job is its own.
                 .filter(|(_, p)| !p.detached && (p.notifier_active || p.owner_task_id.is_some()))
                 .map(|(pid, p)| Candidate {
                     pid: *pid,
@@ -490,7 +504,8 @@ impl TerminalTool {
                     started_at: p.started_at,
                     session_id: p.notify_session_id.clone(),
                     owner_task_id: p.owner_task_id.clone(),
-                    held_by_run: !p.notifier_active,
+                    held_by_run: held(p),
+                    eligible: p.notifier_active || held(p),
                 })
                 .collect()
         };
@@ -572,15 +587,17 @@ impl TerminalTool {
             // silence is conclusive.
             let root_gone = !remote && table_read && sampled.is_none();
 
-            if should_idle_reap(
-                true,
-                false,
-                no_progress_elapsed,
-                total_runtime,
-                effective_stall,
-                max_runtime,
-                c.progress_contract.hard_max_runtime,
-            ) {
+            if c.eligible
+                && should_idle_reap(
+                    true,
+                    false,
+                    no_progress_elapsed,
+                    total_runtime,
+                    effective_stall,
+                    max_runtime,
+                    c.progress_contract.hard_max_runtime,
+                )
+            {
                 let reason = if c.progress_contract.hard_max_runtime
                     && total_runtime >= max_runtime
                     && no_progress_elapsed < effective_stall
@@ -710,19 +727,43 @@ impl TerminalTool {
             // That record is written before the job leaves `running`, so the
             // held stop (which ends once the job is no longer tracked) never
             // finds it gone with nothing to read.
-            let held = {
+            // Eligibility is read again here: the run may have stopped
+            // holding (its jobs ended, or it was cancelled) since the sweep
+            // sampled, and a job its run no longer holds for is its own.
+            let (eligible, held) = {
                 let running = self.running.lock().await;
-                running.get(&pid).filter(|p| !p.notifier_active).map(|p| {
-                    (
-                        p.stdout_buf.clone(),
-                        p.stderr_buf.clone(),
-                        p.semantics.clone(),
-                        p.notify_session_id.clone(),
-                        p.last_progress_at.elapsed().as_secs(),
-                        p.started_at.elapsed().as_secs(),
-                    )
-                })
+                match running.get(&pid) {
+                    None => (false, None),
+                    Some(p) if p.notifier_active => (true, None),
+                    Some(p) => {
+                        let holds = self
+                            .stop_holds
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if p.owner_task_id
+                            .as_ref()
+                            .is_some_and(|task| holds.contains_key(task))
+                        {
+                            (
+                                true,
+                                Some((
+                                    p.stdout_buf.clone(),
+                                    p.stderr_buf.clone(),
+                                    p.semantics.clone(),
+                                    p.notify_session_id.clone(),
+                                    p.last_progress_at.elapsed().as_secs(),
+                                    p.started_at.elapsed().as_secs(),
+                                )),
+                            )
+                        } else {
+                            (false, None)
+                        }
+                    }
+                }
             };
+            if !eligible {
+                continue;
+            }
             let held_by_run = held.is_some();
             if let Some((stdout_buf, stderr_buf, semantics, session, idle_secs, runtime_secs)) =
                 held

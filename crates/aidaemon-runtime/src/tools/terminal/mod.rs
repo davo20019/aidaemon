@@ -100,6 +100,10 @@ pub struct TerminalTool {
     running: Arc<Mutex<HashMap<u32, RunningProcess>>>,
     running_by_dedupe_key: Arc<Mutex<HashMap<String, u32>>>,
     task_processes: Arc<Mutex<HashMap<String, HashSet<u32>>>>,
+    /// Tasks whose run holds its answer until their jobs end
+    /// ([`Tool::set_stop_held`]), each with how many holds are open: only
+    /// their non-notifying jobs may be stopped for making no progress.
+    stop_holds: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     completed: Arc<Mutex<HashMap<u32, CompletedProcess>>>,
     /// The trust judged for each background process when it was launched,
     /// by pid: `check` and `kill` output carries it; an unknown pid is

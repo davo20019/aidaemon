@@ -92,6 +92,34 @@ const UNREPORTED_JOB_POLL: std::time::Duration = std::time::Duration::from_milli
 /// checks, never a limit on the work, which the held wait leaves unbounded.
 pub(crate) const STOP_JUDGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
+/// A run holding its answer until its task's jobs end
+/// ([`aidaemon_tools::Tool::set_stop_held`]), released when dropped, so a
+/// cancelled wait releases it too.
+struct StopHold {
+    tools: Vec<std::sync::Arc<dyn aidaemon_tools::OutcomeTool>>,
+    task_id: String,
+}
+
+impl StopHold {
+    fn begin(tools: &[std::sync::Arc<dyn aidaemon_tools::OutcomeTool>], task_id: &str) -> Self {
+        for tool in tools {
+            tool.set_stop_held(task_id, true);
+        }
+        Self {
+            tools: tools.to_vec(),
+            task_id: task_id.to_string(),
+        }
+    }
+}
+
+impl Drop for StopHold {
+    fn drop(&mut self) {
+        for tool in &self.tools {
+            tool.set_stop_held(&self.task_id, false);
+        }
+    }
+}
+
 impl TurnEngine<'_> {
     /// Judge a stop. A stop sent back for more work holds the reply the
     /// model was about to give: the kernel ships only the run's last reply,
@@ -269,6 +297,10 @@ impl TurnEngine<'_> {
     /// tools' typed process state, never from the reply.
     pub async fn sdk_wait_for_unreported_jobs(&self, scope: &TurnScope<'_>) -> bool {
         let mut waited = false;
+        // Held until this wait ends, by its jobs ending or by the wait being
+        // dropped (the run cancelled): only while it holds may a tool stop
+        // one of these jobs for making no progress.
+        let mut _hold: Option<StopHold> = None;
         let _running = self
             .child_progress()
             .map(aidaemon_channels::owner_wait::ProgressClock::begin);
@@ -282,6 +314,7 @@ impl TurnEngine<'_> {
             }
             if !waited {
                 waited = true;
+                _hold = Some(StopHold::begin(self.tools(), scope.task_id));
                 self.emit_decision_point(
                     scope.emitter,
                     scope.task_id,

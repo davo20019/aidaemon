@@ -2873,6 +2873,13 @@ pub trait ToolSemantics: Send + Sync {
         0
     }
 
+    /// A run starts (`held`) or stops holding its answer until task
+    /// `task_id`'s jobs ([`Self::jobs_ended_by_task_end`]) end. Only while a
+    /// run holds may a tool stop such a job for making no progress: while
+    /// the run still works, a quiet job (a test server it still uses) is the
+    /// run's own. Holds nest; each start is matched by one stop.
+    fn set_stop_held(&self, _task_id: &str, _held: bool) {}
+
     /// Categorize this tool for role-based scoping.
     /// Default: Action (most tools are action tools).
     fn tool_role(&self) -> ToolRole {

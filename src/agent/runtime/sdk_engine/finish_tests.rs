@@ -703,6 +703,8 @@ async fn timed_out_send_is_not_sent_again() {
 struct UnreportedJob {
     hold: std::time::Duration,
     asked_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Each `set_stop_held` the run made, in order.
+    holds: std::sync::Mutex<Vec<bool>>,
 }
 
 #[async_trait::async_trait]
@@ -741,6 +743,10 @@ impl crate::traits::ToolSemantics for UnreportedJob {
         let first = *asked.get_or_insert_with(std::time::Instant::now);
         usize::from(first.elapsed() < self.hold)
     }
+
+    fn set_stop_held(&self, _task_id: &str, held: bool) {
+        self.holds.lock().unwrap().push(held);
+    }
 }
 
 /// A run that answers while a job it started is still running, with
@@ -755,16 +761,20 @@ async fn an_answer_while_an_unreported_job_runs_waits_for_the_job() {
         MockProvider::text_response("Counted to 300. Done."),
     ]);
     let hold = std::time::Duration::from_millis(700);
-    let tool = UnreportedJob {
+    let tool = Arc::new(UnreportedJob {
         hold,
         asked_at: std::sync::Mutex::new(None),
-    };
-    let harness = root(provider, vec![Arc::new(tool)]).await;
+        holds: std::sync::Mutex::new(Vec::new()),
+    });
+    let harness = root(provider, vec![tool.clone()]).await;
     let started = std::time::Instant::now();
     let reply = ask(&harness, "finish-unreported-job", "Count to 300 slowly").await;
 
     assert_eq!(reply, "Counted to 300. Done.");
     assert!(started.elapsed() >= hold);
+    // The run held its answer for the job (so only then may a tool stop it
+    // for making no progress), and released the hold once it ended.
+    assert_eq!(*tool.holds.lock().unwrap(), vec![true, false]);
     assert_eq!(harness.provider.call_count().await, 2);
     let calls = harness.provider.call_log.lock().await;
     let second = serde_json::to_string(&calls[1].messages).unwrap();

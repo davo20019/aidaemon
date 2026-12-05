@@ -565,11 +565,12 @@ async fn test_idle_reap_stops_hung_background_process() {
     );
 }
 
-/// A job a delegated run holds its answer for (no notifier, owned by the
-/// run's task) is watched for inactivity too: the held stop has no cap of
-/// its own, so a stalled job is stopped by the watchdog, which tells no
-/// chat and leaves why it stopped for the run's `check` to read; its task
-/// then holds no job.
+/// A job a delegated run's task owns (no notifier) is never stopped while
+/// the run still works: a quiet job is its own. Once the run holds its
+/// answer until the job ends, it is watched for inactivity (the held stop
+/// has no cap of its own): a stalled one is stopped by the watchdog, which
+/// tells no chat and leaves why it stopped for the run's `check` to read;
+/// its task then holds no job.
 #[tokio::test]
 async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
     let db_file = tempfile::NamedTempFile::new().unwrap();
@@ -603,6 +604,20 @@ async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
     assert_eq!(tool.jobs_ended_by_task_end("held-task").await, 1);
     let pid = extract_pid_from_background_message(&outcome.output);
 
+    // While the run still works, its quiet job is its own: never stopped.
+    for _ in 0..5 {
+        assert_eq!(
+            tool.reap_stale_background_processes(Duration::from_millis(1))
+                .await,
+            0
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(tool.jobs_ended_by_task_end("held-task").await, 1);
+
+    // Once the run holds its answer until the job ends, a stalled one is
+    // stopped.
+    tool.set_stop_held("held-task", true);
     let mut reaped = 0;
     for _ in 0..40 {
         reaped = tool
@@ -615,6 +630,7 @@ async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
     }
     assert_eq!(reaped, 1, "expected the stalled held job to be stopped");
     assert_eq!(tool.jobs_ended_by_task_end("held-task").await, 0);
+    tool.set_stop_held("held-task", false);
 
     let checked = tool
         .call_with(
@@ -676,6 +692,7 @@ async fn a_held_job_whose_command_exited_but_left_its_output_open_is_stopped() {
         .unwrap();
     assert!(outcome.metadata.background_started, "{}", outcome.output);
     assert_eq!(tool.jobs_ended_by_task_end("orphan-task").await, 1);
+    tool.set_stop_held("orphan-task", true);
     let mut reaped = 0;
     for _ in 0..40 {
         reaped = tool

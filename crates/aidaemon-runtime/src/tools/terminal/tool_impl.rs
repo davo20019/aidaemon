@@ -487,6 +487,21 @@ impl crate::tools::traits::ToolSemantics for TerminalTool {
             .count()
     }
 
+    fn set_stop_held(&self, task_id: &str, held: bool) {
+        let mut holds = self
+            .stop_holds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held {
+            *holds.entry(task_id.to_string()).or_default() += 1;
+        } else if let Some(open) = holds.get_mut(task_id) {
+            *open = open.saturating_sub(1);
+            if *open == 0 {
+                holds.remove(task_id);
+            }
+        }
+    }
+
     async fn session_context_note(&self, session_id: &str) -> Option<String> {
         let session_id = session_id.trim();
         if session_id.is_empty() {
