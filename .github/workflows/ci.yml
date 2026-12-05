@@ -842,7 +842,9 @@ jobs:
       - name: Headless tests
         shell: bash
         run: |
-          set -uo pipefail
+          # GitHub runs `shell: bash` with -e: turn it off, or a failed run
+          # ends the step before its failures are retried.
+          set +e -uo pipefail
           log="$(mktemp)"
           cargo test -q 2>&1 | tee "$log"
           [ "${PIPESTATUS[0]}" -eq 0 ] && exit 0
