@@ -226,6 +226,8 @@ pub struct RunRequest<'a> {
     /// The model the owner chose for it (an id it knows); `None`: its own
     /// default. Only an agent that [`CodingAgent::takes_model`] uses it.
     pub model: Option<&'a str>,
+    /// A level supported by the selected model; None keeps the agent default.
+    pub effort: Option<&'a str>,
     /// Hold its final message to the report schema ([`crate::report`])
     /// where it can be ([`CodingAgent::reports_in_fields`]).
     pub report: bool,

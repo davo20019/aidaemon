@@ -321,6 +321,7 @@ impl CliAgentTool {
         let mut launch = base_launch.clone();
         let plan = match coding_agent.prepare(
             &aidaemon_coding_agents::RunRequest {
+                effort: None,
                 mode,
                 enforce: enforce_native_access,
                 read_only: workspace_mode == CliWorkspaceMode::ReadOnly,
