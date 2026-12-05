@@ -355,7 +355,7 @@ impl TerminalTool {
                         write_roots: &declared_write_roots,
                         notify_session_id: &notify_session_id,
                         notify_goal_id: exec_ctx.goal_id.as_deref(),
-                        notifications_reach: notifications_reach(exec_ctx, &notify_session_id),
+                        notifications_reach: notifications_reach(exec_ctx),
                         task_id: exec_ctx.task_id.as_deref(),
                         tool_call_id: exec_ctx.tool_call_id.as_deref(),
                         detach: args.detach,

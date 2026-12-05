@@ -29,14 +29,18 @@ pub(super) fn call_title(args: &TerminalArgs) -> Option<String> {
     Some(truncate_str(&title, CALL_TITLE_CHARS).to_string())
 }
 
-/// Whether a background job's completion notification reaches a reader: the
-/// call runs in the session the owner talks in, or the notification is
-/// routed to the goal's origin session. A sub-agent's own session (its grants
-/// are its parent chat's) has neither.
-pub(super) fn notifications_reach(exec_ctx: &ToolCallContext, notify_session_id: &str) -> bool {
-    let delegated =
-        !exec_ctx.grant_session.is_empty() && exec_ctx.grant_session != exec_ctx.session_id;
-    !delegated || notify_session_id != exec_ctx.session_id
+/// Whether a background job's completion notification reaches the one
+/// waiting on its result: only when the call runs in the session the owner
+/// talks in. A delegated run (its grants are another session's: a sub-agent,
+/// or a goal run's task lead or executor) is awaited by its parent through
+/// the run's own reply, so the run keeps going and reads the job's result
+/// itself. Routing the notice to a goal's origin chat is no reader either:
+/// it re-engages that chat, not the goal run, which then ends without the
+/// result (live 2026-12-05: a scheduled blog run backgrounded its deploy,
+/// failed as "Started in the background", and its recovery published a
+/// second post).
+pub(super) fn notifications_reach(exec_ctx: &ToolCallContext) -> bool {
+    exec_ctx.grant_session.is_empty() || exec_ctx.grant_session == exec_ctx.session_id
 }
 
 pub(super) struct TerminalRunRequest<'a> {

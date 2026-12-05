@@ -556,22 +556,23 @@ async fn a_sub_agent_job_counts_as_ended_by_its_task_end() {
 }
 
 #[test]
-fn notifications_reach_the_chat_or_a_goal_session_only() {
+fn notifications_reach_the_owners_chat_only() {
     let chat = aidaemon_tools::testing::call_facts("telegram:synthetic-chat");
-    assert!(notifications_reach(&chat, "telegram:synthetic-chat"));
+    assert!(notifications_reach(&chat));
     let child = ToolCallContext {
         grant_session: "telegram:synthetic-chat".to_string(),
         ..aidaemon_tools::testing::call_facts("specialist:executor:synthetic-child")
     };
-    assert!(!notifications_reach(
-        &child,
-        "specialist:executor:synthetic-child"
-    ));
-    // A child working for a goal notifies the goal's origin session.
-    assert!(notifications_reach(
-        &child,
-        "telegram:synthetic-goal-origin"
-    ));
+    assert!(!notifications_reach(&child));
+    // A goal run's task lead is awaited by the goal runner, not by the
+    // goal's origin chat its notice would go to: its job's result comes
+    // back to its own run.
+    let task_lead = ToolCallContext {
+        grant_session: "telegram:synthetic-goal-origin".to_string(),
+        goal_id: Some("synthetic-goal".to_string()),
+        ..aidaemon_tools::testing::call_facts("specialist:task_lead:synthetic-lead")
+    };
+    assert!(!notifications_reach(&task_lead));
 }
 
 /// A background job hands the run off only when something will report
