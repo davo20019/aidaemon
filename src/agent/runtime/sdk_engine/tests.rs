@@ -5848,3 +5848,109 @@ async fn unrecorded_read_only_call_still_runs() {
     assert_eq!(reply, "Done.");
     assert!(recorded_calls(&events).is_empty(), "{events:?}");
 }
+
+/// A tool that asks the run to judge a call it would make on its own, as a
+/// coding agent's permission request is judged: the run's hooks (the
+/// dispatcher's gate among them) judge it, and the tool runs it itself.
+struct NestedAsker(Arc<std::sync::Mutex<Option<aidaemon_core::NestedVerdict>>>);
+
+#[async_trait::async_trait]
+impl crate::traits::Tool for NestedAsker {
+    fn name(&self) -> &str {
+        "nested_asker"
+    }
+    fn description(&self) -> &str {
+        "Drives a synthetic program that asks before it acts."
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": "nested_asker",
+            "description": "Drives a synthetic program that asks before it acts.",
+            "parameters": {"type": "object", "properties": {}}
+        })
+    }
+    async fn execute(
+        &self,
+        _arguments: &str,
+        facts: &crate::traits::ToolCallContext,
+    ) -> anyhow::Result<crate::traits::ToolCallOutcome> {
+        let nested = facts
+            .extensions
+            .get::<aidaemon_core::NestedCalls>()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no nested judge"))?;
+        let verdict = nested
+            .authorize(aidaemon_core::ToolCall::new(
+                format!("coding-agent-{}", uuid::Uuid::new_v4()),
+                "shell_probe",
+                serde_json::json!({"write": true}),
+            ))
+            .await;
+        *self.0.lock().unwrap() = Some(verdict);
+        Ok(crate::traits::ToolCallOutcome::from_output(
+            "The program ran.".to_string(),
+        ))
+    }
+}
+
+impl crate::traits::ToolSemantics for NestedAsker {
+    fn capabilities(&self) -> crate::traits::ToolCapabilities {
+        crate::traits::ToolCapabilities::IDEMPOTENT_LOCAL_WRITE
+    }
+    fn call_semantics(&self, _arguments: &str) -> crate::traits::ToolCallSemantics {
+        crate::traits::ToolCallSemantics::mutation()
+    }
+}
+
+/// A nested judgment runs the whole hook chain, the dispatcher's gate
+/// included, for a call the dispatcher never runs: it writes no `ToolCall`
+/// record (no unresolved keyed record a later identical call would read as
+/// cut off), and the call that asked has exactly one.
+#[tokio::test]
+async fn a_nested_judgment_writes_no_tool_call_record() {
+    use crate::runtime_ports::AgentIngress;
+    use crate::testing::MockProvider;
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let verdict = Arc::new(std::sync::Mutex::new(None));
+    let provider = MockProvider::with_responses(vec![
+        MockProvider::tool_call_response("nested_asker", "{}"),
+        MockProvider::text_response("Done."),
+    ]);
+    let harness = crate::testing::setup_test_agent_with_extra_tools_and_llm_timeout(
+        provider,
+        vec![
+            Arc::new(ShellProbe(runs.clone())),
+            Arc::new(NestedAsker(verdict.clone())),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    let session = format!("telegram:synthetic-nested-{}", uuid::Uuid::new_v4());
+    let mut request = owner_request("Let the synthetic program update the notes.");
+    request.session_id = session.clone();
+    let reply = harness.agent.handle_inbound_message(request).await.unwrap();
+    assert!(
+        matches!(
+            *verdict.lock().unwrap(),
+            Some(aidaemon_core::NestedVerdict::Allow)
+        ),
+        "the nested call was judged and allowed: {:?}",
+        verdict.lock().unwrap()
+    );
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "the run never dispatched it"
+    );
+    let events = harness
+        .agent
+        .event_store()
+        .query_task_events_for_session(&session, &reply.task_id)
+        .await
+        .unwrap();
+    let calls = recorded_calls(&events);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].name, "nested_asker");
+    assert!(calls[0].declared_effects.is_some());
+}

@@ -439,8 +439,8 @@ impl TurnEngine<'_> {
         injected_dir: Option<&str>,
         judgment: &DispatchJudgment,
     ) -> sdk::ToolOutput {
-        // The dispatcher's gates ran as the kernel's last hook
-        // (`DispatchGate`); a call that bypassed the hook chain is gated now.
+        // The dispatcher's gates ran as a kernel hook (`DispatchGate`); a
+        // call that bypassed the hook chain is gated now.
         let outcome = match scope.gate_outcomes.take(request.run_id, &request.call_id) {
             Some(outcome) => outcome,
             None => {
@@ -486,8 +486,16 @@ impl TurnEngine<'_> {
             .then(|| crate::turn::loop_utils::extract_send_file_dedupe_key_from_args(arguments))
             .flatten();
         let idempotency_key = self.sdk_idempotency_key(scope, request, &call_semantics);
-        // The call's `ToolCall` event was recorded when the gate cleared it
-        // (`record_cleared_call`).
+        // The last point before the tool runs: every `before_tool` hook
+        // (stale-write coordination after the gate, the kernel's re-check of
+        // an egress call) has allowed it. A call that may change something
+        // runs only once its record is stored.
+        if let Err(refusal) = self
+            .record_call_before_dispatch(scope, request, arguments, idempotency_key.clone())
+            .await
+        {
+            return sdk::ToolOutput::error(refusal);
+        }
 
         // User-facing activity labels for the channel's status line;
         // `track_requirements` shows its checklist instead.
@@ -1800,12 +1808,10 @@ impl TurnEngine<'_> {
         {
             return answer(output);
         }
-        if let Err(refusal) = self
-            .record_cleared_call(scope, request, arguments, idempotency_key)
-            .await
-        {
-            return GateOutcome::Refuse(refusal);
-        }
+        // The call's `ToolCall` record is written when it is dispatched
+        // (`record_call_before_dispatch`), not here: hooks after this gate
+        // may still refuse it, and a nested judgment runs this gate for a
+        // call the dispatcher never runs.
         GateOutcome::Clear(GateClearance { scope_check, grant })
     }
 
@@ -1833,18 +1839,27 @@ impl TurnEngine<'_> {
         })
     }
 
-    /// Record a cleared call's `ToolCall` event, with its declared effects,
-    /// before it is dispatched. The record is the proof of what may have
-    /// run: a call that can change anything (not read-only by its declared
-    /// effects, or with none declared) is not dispatched unless its record
+    /// Record a call's `ToolCall` event, with its declared effects, as the
+    /// dispatcher is about to run it: after every `before_tool` hook allowed
+    /// it, so each call the dispatcher runs has exactly one record and a
+    /// call refused or never run has none from here (its refusal, if any,
+    /// is recorded where it is refused). The record is the proof of what may
+    /// have run: a call that can change anything (not read-only by its
+    /// declared effects, or with none declared) is not run unless its record
     /// is stored, so a run with no record of such a call never made it. The
     /// refusal is what the model reads. A read-only call still runs
     /// unrecorded: repeating it changes nothing.
     ///
+    /// A nested judgment (a coding agent's permission request, judged by
+    /// the hook chain but run by the agent itself) is never dispatched here,
+    /// so it writes no record. Tools the kernel runs itself, not through
+    /// this dispatcher (the memory system's tools, `skip_learning`), act on
+    /// the agent's own state and are not recorded here either.
+    ///
     /// The store's write already waits out a busy database (`BEGIN
     /// IMMEDIATE` on a pool with a busy timeout), so a failure here is not
     /// routine lock contention and is not retried.
-    pub async fn record_cleared_call(
+    pub async fn record_call_before_dispatch(
         &self,
         scope: &TurnScope<'_>,
         request: &KernelCall,

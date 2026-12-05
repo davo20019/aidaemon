@@ -281,8 +281,8 @@ impl sdk::Hook for StuckNotice {
     }
 }
 
-/// The dispatcher's own gates as the last `before_tool` hook, after the
-/// owner was asked (so a call approved after a wait is judged as of now):
+/// The dispatcher's own gates as a `before_tool` hook, after the owner was
+/// asked and before only the stale-write check (`CoordinationHook`) (so a call approved after a wait is judged as of now):
 /// the session's live mode, the untrusted-reference block, the filesystem
 /// scope and the mandate authority refuse (`Deny`); deferral for new
 /// project instructions, a duplicate `send_file` and a durable replay

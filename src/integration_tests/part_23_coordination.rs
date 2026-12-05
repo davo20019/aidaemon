@@ -190,6 +190,105 @@ mod coordination_tests {
         );
     }
 
+    /// A stale write is refused by the coordination hook, which runs after
+    /// the dispatcher's gate cleared the call: the refused call was never
+    /// dispatched, so it leaves only its refusal (one `ToolCall` record, no
+    /// dispatch record with declared effects, no unresolved idempotency
+    /// key), and the identical edit after a re-read runs instead of being
+    /// blocked as a call cut off mid-flight.
+    #[tokio::test]
+    async fn a_stale_write_refused_after_the_gate_leaves_one_record_and_its_retry_runs() {
+        use crate::events::{EventType, ToolCallData, ToolResultData};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        let p = file.to_str().unwrap();
+        std::fs::write(&file, "alpha\nbeta\ngamma\n").unwrap();
+        let (family, _permit) = tree();
+        let mut harness = harness(vec![
+            read_call(p),
+            MockProvider::text_response("Read."),
+            read_call(p),
+            edit_call(p, "alpha", "ALPHA"),
+            MockProvider::text_response("B done."),
+            edit_call(p, "gamma", "GAMMA"),
+            read_call(p),
+            edit_call(p, "gamma", "GAMMA"),
+            MockProvider::text_response("A done."),
+        ])
+        .await;
+        turn(&mut harness, &family, CHILD_A).await;
+        turn(&mut harness, &family, CHILD_B).await;
+        turn(&mut harness, &family, CHILD_A).await;
+        assert_eq!(stale_refusals(&family, CHILD_A), 1);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "ALPHA\nbeta\nGAMMA\n",
+            "the identical retry ran"
+        );
+
+        let events = harness
+            .agent
+            .event_store()
+            .query_events_by_types(CHILD_A, &[EventType::ToolCall, EventType::ToolResult], 200)
+            .await
+            .unwrap();
+        let calls: Vec<ToolCallData> = events
+            .iter()
+            .filter(|event| event.event_type == EventType::ToolCall)
+            .filter_map(|event| event.parse_data::<ToolCallData>().ok())
+            .collect();
+        let results: Vec<ToolResultData> = events
+            .iter()
+            .filter(|event| event.event_type == EventType::ToolResult)
+            .filter_map(|event| event.parse_data::<ToolResultData>().ok())
+            .collect();
+        let refused: Vec<&ToolResultData> = results
+            .iter()
+            .filter(|result| {
+                result.receipt.as_ref().is_some_and(|receipt| {
+                    receipt.invocation_stage
+                        == aidaemon_tools::semantics::ToolInvocationStage::RejectedBeforeDispatch
+                })
+            })
+            .collect();
+        assert_eq!(refused.len(), 1, "{results:?}");
+        let refused_id = &refused[0].tool_call_id;
+        let records: Vec<&ToolCallData> = calls
+            .iter()
+            .filter(|call| &call.tool_call_id == refused_id)
+            .collect();
+        assert_eq!(records.len(), 1, "one record per call id: {records:?}");
+        assert!(
+            records[0].declared_effects.is_none(),
+            "the refused call has no dispatch record: {records:?}"
+        );
+        // Every call that ran has exactly one record, with its effects.
+        let edits: Vec<&ToolCallData> = calls
+            .iter()
+            .filter(|call| call.name == "edit_file" && call.declared_effects.is_some())
+            .collect();
+        assert_eq!(edits.len(), 1, "A's retry: {calls:?}");
+        for call in &calls {
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|other| other.tool_call_id == call.tool_call_id)
+                    .count(),
+                1,
+                "{calls:?}"
+            );
+        }
+        // No keyed record is left without a result.
+        for call in calls.iter().filter(|call| call.idempotency_key.is_some()) {
+            assert!(
+                results
+                    .iter()
+                    .any(|result| result.tool_call_id == call.tool_call_id),
+                "unresolved keyed record: {call:?}"
+            );
+        }
+    }
+
     /// A write over a file a sibling changed never lands silently.
     #[tokio::test]
     async fn a_full_overwrite_of_a_siblings_change_does_not_land() {
