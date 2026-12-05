@@ -3215,6 +3215,19 @@ impl Client {
             hay.push(' ');
             hay.push_str(&agent.to_lowercase());
         }
+        // The project it works in and who works there, as its row names
+        // them.
+        if let Some(project) = self
+            .session_project(id)
+            .and_then(|p| self.state.projects.get(&p))
+        {
+            hay.push(' ');
+            hay.push_str(&project.name.to_lowercase());
+        }
+        for worker in self.workers(id) {
+            hay.push(' ');
+            hay.push_str(&worker.name.to_lowercase());
+        }
         if let Some(agent_id) = self
             .state
             .sessions
@@ -6921,6 +6934,10 @@ mod tests {
             ]
         );
         assert!(client.workers("app:chat").is_empty());
+        // Search finds a conversation by its project and by who worked there.
+        assert!(client.matches("app:own", "acme codex"));
+        assert!(client.matches("app:pinned", "antigravity"));
+        assert!(!client.matches("app:chat", "acme"));
     }
 
     #[test]
