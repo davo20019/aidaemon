@@ -570,7 +570,15 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
             }
         })
     });
-    let mark = computed(move || lane.with(|lane| WorkState::from(lane.state).mark()));
+    // A working lane's mark says what its run is doing (its step's typed
+    // kind); any other state shows the state's own mark.
+    let mark = computed(move || {
+        lane.with(|lane| match (lane.state, lane.run.as_ref()) {
+            (LaneState::Working, Some(run)) => Err(ui::Activity::of(run.step_kind)),
+            (LaneState::Working, None) => Err(ui::Activity::Busy),
+            (state, _) => Ok(WorkState::from(state).mark()),
+        })
+    });
     let needs = computed(move || lane.with(|lane| lane.state == LaneState::NeedsYou));
     let run_id = computed(move || lane.with(|lane| lane.run.as_ref().map(|run| run.id.clone())));
     let stoppable = computed(move || {
@@ -613,23 +621,10 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                         .items_center()
                         .gap_2()
                         .child(dynamic(move || {
-                            let (glyph, color) = mark.get();
-                            let working =
-                                untracked(|| lane.with(|lane| lane.state == LaneState::Working));
-                            Some(untracked(move || {
-                                let mark = view().child(ui::icon(glyph).text_color(color));
-                                // A working lane breathes; still when motion is
-                                // reduced, and in a terminal.
-                                if working
-                                    && !reduce_motion()
-                                    && idiom() != nsh_core::platform::Idiom::Terminal
-                                {
-                                    mark.animation(
-                                        KeyframeAnimation::new(Keyframes::Pulse).duration(1600.0),
-                                    )
-                                } else {
-                                    mark
-                                }
+                            let mark = mark.get();
+                            Some(untracked(move || match mark {
+                                Ok((glyph, color)) => ui::icon(glyph).text_color(color),
+                                Err(activity) => activity.icon(),
                             }))
                         }))
                         .child(
