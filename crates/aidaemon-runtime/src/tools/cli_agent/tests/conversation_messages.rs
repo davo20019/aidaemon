@@ -306,3 +306,45 @@ fn a_woken_conversation_is_told_whose_message_it_is() {
     assert!(prompt.contains("not the owner's instructions"), "{prompt}");
     assert!(prompt.contains("in_reply_to"), "{prompt}");
 }
+
+/// A sender waiting for an answer is not left waiting for ever: when the
+/// lead it asked finishes its turn without answering, the wait ends and
+/// says so; a message still on its way to that lead keeps its wait.
+#[tokio::test]
+async fn a_wait_ends_when_the_asked_lead_finishes_without_answering() {
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits("echo", vec![], PeerLimits::default())
+        .await
+        .unwrap();
+    let coord = tool.peer_coord.get().expect("peer_coord enabled").clone();
+    let waits = |id: &'static str| {
+        let coord = coord.clone();
+        tokio::spawn(async move { coord.messages.answer_to(BUILD, RELEASE, id).await })
+    };
+    let answered = waits("cmsg-a");
+    let still_coming = waits("cmsg-b");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let lead = peer_mod::ConversationLead {
+        session_id: RELEASE.into(),
+        agent: "claude".into(),
+    };
+    // Its lead ends having been shown cmsg-a; cmsg-b it was not shown, so
+    // the conversation is started again with it and that wait goes on.
+    coord.wake_with_unshown(
+        &lead,
+        vec![ConversationMessage {
+            id: "cmsg-b".into(),
+            from: BUILD.into(),
+            from_label: "Fix the parser".into(),
+            in_reply_to: None,
+            body: "Still there?".into(),
+            at_ms: 1,
+        }],
+    );
+    let ended = answered.await.unwrap().unwrap_err();
+    assert!(ended.contains("without answering"), "{ended}");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(!still_coming.is_finished(), "still on its way to that lead");
+    still_coming.abort();
+}

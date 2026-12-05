@@ -452,18 +452,42 @@ pub fn kernel_tool_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+tokio::task_local! {
+    /// Set on a turn the daemon starts for a conversation's coding agent
+    /// ([`for_coding_agent`]).
+    static CODING_AGENT_TURN: ();
+}
+
+/// Run `turn`, an internal continuation the daemon starts with a message
+/// for the conversation's coding agent (another conversation's lead wrote
+/// to it), as a turn that goes to that agent ([`TurnEngine::direct_agent`]),
+/// as the owner's message would, though it is not the owner's and is
+/// recorded as internal.
+pub async fn for_coding_agent<F: std::future::Future>(turn: F) -> F::Output {
+    CODING_AGENT_TURN.scope((), turn).await
+}
+
+/// Whether this turn runs under [`for_coding_agent`].
+fn coding_agent_turn() -> bool {
+    CODING_AGENT_TURN.try_with(|_| ()).is_ok()
+}
+
 impl TurnEngine<'_> {
     /// The coding agent a conversation is set to, when this turn goes to
-    /// it: no model runs, and the owner's message goes to that agent as
-    /// written. Only the owner's own top-level request does (not a
-    /// continuation, a sub-agent, or a message inside a run's thread).
+    /// it: no model runs, and the message goes to that agent as written.
+    /// Only the owner's own top-level request does (not a continuation, a
+    /// sub-agent, or a message inside a run's thread), and a continuation
+    /// the daemon starts for the agent ([`for_coding_agent`]).
     pub async fn direct_agent(
         &self,
         session_id: &str,
         internal_continuation: bool,
         channel_ctx: &ChannelContext,
     ) -> Option<String> {
-        if self.host.depth() != 0 || internal_continuation || channel_ctx.in_run.is_some() {
+        if self.host.depth() != 0
+            || (internal_continuation && !coding_agent_turn())
+            || channel_ctx.in_run.is_some()
+        {
             return None;
         }
         crate::session_model::get(self.host.settings(), session_id)

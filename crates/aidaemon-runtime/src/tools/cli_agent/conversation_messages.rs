@@ -48,7 +48,7 @@ struct Waiting {
     sender: String,
     /// The conversation it wrote to.
     asked: String,
-    answer: oneshot::Sender<ConversationMessage>,
+    answer: oneshot::Sender<Result<ConversationMessage, String>>,
 }
 
 #[derive(Default)]
@@ -89,7 +89,24 @@ impl ConversationMessages {
                 },
             );
         rx.await
-            .map_err(|_| "the daemon stopped waiting for it".to_string())
+            .map_err(|_| "the daemon stopped waiting for it".to_string())?
+    }
+
+    /// The waits on conversation `asked` for messages other than `pending`
+    /// (those still on their way to it) end with `why`: its lead finished
+    /// without answering, or could not start.
+    fn end_waits_on(&self, asked: &str, pending: &[String], why: &str) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let ended: Vec<String> = waiting
+            .iter()
+            .filter(|(id, wait)| wait.asked == asked && !pending.contains(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ended {
+            if let Some(wait) = waiting.remove(&id) {
+                let _ = wait.answer.send(Err(why.to_string()));
+            }
+        }
     }
 
     /// Hand `message`, for conversation `to`, to the sender there waiting
@@ -114,7 +131,7 @@ impl ConversationMessages {
             return Some(message);
         };
         drop(waiting);
-        wait.answer.send(message).err()
+        wait.answer.send(Ok(message)).err().and_then(Result::ok)
     }
 
     /// Remember that conversation `from` sent message `id` to `to`.
@@ -205,6 +222,14 @@ impl PeerCoordinator {
         lead: &ConversationLead,
         messages: Vec<ConversationMessage>,
     ) {
+        // A sender waiting on this conversation for a message its lead was
+        // shown is answered now if it is not answered yet: that lead ended.
+        let pending: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
+        self.messages.end_waits_on(
+            &lead.session_id,
+            &pending,
+            "its lead finished its turn without answering",
+        );
         if messages.is_empty() {
             return;
         }
@@ -240,10 +265,13 @@ fn wake(tool: &Arc<CliAgentTool>, to: &str, messages: Vec<ConversationMessage>) 
     let hub = handles.hub.clone();
     let to = to.to_string();
     let prompt = wake_prompt(&messages);
+    let coord = tool.peer_coord.get().cloned();
     info!(to = %to, messages = messages.len(), "A conversation is woken by another conversation's message");
     tokio::spawn(async move {
-        let (continued, _end) = crate::tools::terminal::run_background_continuation(
-            agent.as_ref(),
+        // It only hands the message to the conversation's coding agent
+        // (no model loop runs), so it does not wait behind the daemon's
+        // other continuations.
+        let continued = crate::engine::turn_engine::for_coding_agent(agent.continue_conversation(
             crate::spawn::ConversationRequest {
                 session_id: to.clone(),
                 user_text: prompt,
@@ -256,8 +284,16 @@ fn wake(tool: &Arc<CliAgentTool>, to: &str, messages: Vec<ConversationMessage>) 
                 parent_result_id: None,
                 clock: None,
             },
-        )
+        ))
         .await;
+        let launched = matches!(&continued, Ok(envelope) if envelope.text.lines().next().is_some_and(crate::background_run::is_launch_line));
+        if !launched && let Some(coord) = coord {
+            coord.messages.end_waits_on(
+                &to,
+                &[],
+                "that conversation's lead could not be started with it",
+            );
+        }
         match continued {
             // The agent took it: its run's card carries its work and answer.
             Ok(envelope)
