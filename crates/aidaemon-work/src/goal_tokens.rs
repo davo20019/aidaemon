@@ -451,6 +451,35 @@ impl GoalTokenRegistry {
 mod tests {
     use super::*;
 
+    /// Shutdown cancels every goal's runs and waits for each tracked lead's
+    /// teardown; a lead asked to start after it began never runs.
+    #[tokio::test]
+    async fn shutdown_cancels_and_joins_tracked_leads_and_admits_none() {
+        let registry = GoalTokenRegistry::new();
+        let token = {
+            registry.register("synthetic-goal").await;
+            registry.child_token("synthetic-goal").await.unwrap()
+        };
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        assert!(registry.spawn_lead(async move {
+            token.cancelled().await;
+            // The teardown still runs after the cancel.
+            tokio::task::yield_now().await;
+            let _ = done_tx.send(());
+        }));
+        registry.stop_leads_for_shutdown().await;
+        assert!(registry.is_shutting_down());
+        // Joined: its teardown finished before the stop returned.
+        assert!(done_rx.await.is_ok());
+        let started = Arc::new(AtomicBool::new(false));
+        let flag = started.clone();
+        assert!(!registry.spawn_lead(async move {
+            flag.store(true, Ordering::SeqCst);
+        }));
+        tokio::task::yield_now().await;
+        assert!(!started.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn daily_budget_extension_is_bounded_and_requires_remaining_capacity() {
         assert_eq!(

@@ -366,3 +366,241 @@ async fn scheduled_restart_replay_startup_requires_tree_proof_and_preserves_chil
         }
     }
 }
+
+/// A runtime whose tree changed something (never effect-free), settled or not.
+struct ResumeProofHost {
+    settled: bool,
+}
+
+const SYNTHETIC_SUMMARY: &str = "- wrote /synthetic/post.md (write_file): done";
+
+#[async_trait]
+impl TaskLeadHost for ResumeProofHost {
+    fn available(&self) -> bool {
+        true
+    }
+    async fn task_tree_is_effect_free(&self, _: &[String], _: &[String]) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    async fn task_tree_changes_settled(&self, _: &[String], _: &[String]) -> anyhow::Result<bool> {
+        Ok(self.settled)
+    }
+    async fn restart_resume_summary(
+        &self,
+        _: &[String],
+        _: &[String],
+    ) -> anyhow::Result<Option<String>> {
+        Ok(Some(SYNTHETIC_SUMMARY.to_string()))
+    }
+    fn spawn_task_lead(&self, _: Goal, _: String, _: String, _: Option<String>) {
+        panic!("startup recovery must not dispatch");
+    }
+    fn next_model_answer_at(&self) -> Option<SystemTime> {
+        None
+    }
+    async fn retry_deferred_provider_requests(&self) -> usize {
+        0
+    }
+    async fn tainted_note_turn(&self, _: &str) -> anyhow::Result<String> {
+        unreachable!()
+    }
+    async fn record_parent_visible_result_note_in_turn(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<()> {
+        unreachable!()
+    }
+    async fn record_mandate_owner_input_context(
+        &self,
+        _: &str,
+        _: &str,
+        _: i64,
+        _: &str,
+    ) -> anyhow::Result<()> {
+        unreachable!()
+    }
+}
+
+/// A non-idempotent scheduled root claimed by a running worker, so the
+/// ordinary recovery path blocks it.
+async fn running_scheduled_root(state: &SqliteWorkStore, mandate: bool) -> (Goal, Task) {
+    let goal = Goal::new_continuous(
+        "Synthetic scheduled objective",
+        "synthetic-session",
+        None,
+        None,
+    );
+    if mandate {
+        let mandate = Mandate::new(
+            &goal.id,
+            None,
+            "Observe a bounded synthetic domain",
+            "synthetic-session",
+            MandateAuthority::default(),
+            60,
+            3_600,
+            300,
+        );
+        state
+            .create_mandate_controller(&goal, &mandate)
+            .await
+            .unwrap();
+    } else {
+        state.create_goal(&goal).await.unwrap();
+    }
+    let run = state
+        .start_goal_run(&goal.id, "scheduled", None, None)
+        .await
+        .unwrap();
+    let now = Utc::now().to_rfc3339();
+    let task = Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        goal_id: goal.id.clone(),
+        description: "Synthetic root task".into(),
+        status: "pending".into(),
+        priority: "normal".into(),
+        task_order: 0,
+        parallel_group: None,
+        depends_on: None,
+        agent_id: None,
+        context: None,
+        result: None,
+        error: None,
+        blocker: None,
+        idempotent: false,
+        retry_count: 0,
+        max_retries: 0,
+        created_at: now.clone(),
+        started_at: None,
+        completed_at: None,
+    };
+    state.create_task(&task).await.unwrap();
+    sqlx::query("UPDATE goal_runs SET root_task_id = ? WHERE id = ?")
+        .bind(&task.id)
+        .bind(&run.id)
+        .execute(&state.pool())
+        .await
+        .unwrap();
+    state
+        .claim_task_with_lease(&task.id, "synthetic-worker", None, 180)
+        .await
+        .unwrap()
+        .unwrap();
+    (goal, task)
+}
+
+async fn boot(state: &Arc<SqliteWorkStore>, settled: bool) {
+    let mut cycle = GoalCycle::new(state.clone(), Arc::new(Presenter), None);
+    cycle.set_agent(Some(Arc::new(ResumeProofHost { settled })));
+    cycle.set_booted_at((Utc::now() + chrono::Duration::seconds(1)).to_rfc3339());
+    cycle.startup_recovery().await;
+}
+
+fn journal_kinds(journal: &[TaskJournalEntry], kind: &str) -> usize {
+    journal
+        .iter()
+        .filter(|entry| entry.entry_type == kind)
+        .count()
+}
+
+/// The shutdown's mark is written for the live attempt and changes nothing
+/// else: the run is not failed, the attempt keeps its lease, no notice.
+#[tokio::test]
+async fn requested_stop_journals_the_live_attempt_and_nothing_else() {
+    let db = tempfile::NamedTempFile::new().unwrap();
+    let state = Arc::new(open_for_tests(db.path().to_str().unwrap()).await);
+    let (goal, task) = running_scheduled_root(&state, false).await;
+    assert_eq!(
+        state
+            .journal_live_attempts_stopped_on_request()
+            .await
+            .unwrap(),
+        1
+    );
+    let attempt = state
+        .get_current_task_attempt(&task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.status, "claimed");
+    let journal = state.get_task_journal(&task.id, 50).await.unwrap();
+    let marks: Vec<_> = journal
+        .iter()
+        .filter(|entry| entry.entry_type == JOURNAL_STOPPED_ON_REQUEST)
+        .collect();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].attempt_id.as_deref(), Some(attempt.id.as_str()));
+    assert_eq!(
+        state.get_task(&task.id).await.unwrap().unwrap().status,
+        "claimed"
+    );
+    let run = state.get_current_goal_run(&goal.id).await.unwrap().unwrap();
+    assert_eq!(run.status, "running");
+    assert!(
+        state
+            .get_pending_notifications(10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Boot resumes a requested stop's scheduled root once, only with every
+/// change settled; a crash (no mark), an in-doubt change and a mandate keep
+/// the ordinary recovery.
+#[tokio::test]
+async fn requested_stop_resumes_a_settled_scheduled_root_once() {
+    for (marked, settled, mandate, resumes) in [
+        (true, true, false, true),
+        (true, false, false, false),
+        (false, true, false, false),
+        (true, true, true, false),
+    ] {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let state = Arc::new(open_for_tests(db.path().to_str().unwrap()).await);
+        let (_, task) = running_scheduled_root(&state, mandate).await;
+        if marked {
+            state
+                .journal_live_attempts_stopped_on_request()
+                .await
+                .unwrap();
+        }
+        boot(&state, settled).await;
+        let root = state.get_task(&task.id).await.unwrap().unwrap();
+        let journal = state.get_task_journal(&task.id, 50).await.unwrap();
+        let case = format!("marked={marked} settled={settled} mandate={mandate}");
+        assert_eq!(root.status == "pending", resumes, "{case}: {}", root.status);
+        assert_eq!(
+            journal_kinds(&journal, JOURNAL_RESTART_RESUME),
+            usize::from(resumes),
+            "{case}"
+        );
+        if !resumes {
+            continue;
+        }
+        // The resumed root's lead is handed the whole receipt summary.
+        let resume = journal
+            .iter()
+            .find(|entry| entry.entry_type == JOURNAL_RESTART_RESUME)
+            .unwrap();
+        assert_eq!(resume.payload.as_deref(), Some(SYNTHETIC_SUMMARY));
+        // Cut off again by another requested stop: not resumed a second time.
+        state
+            .claim_task_with_lease(&task.id, "synthetic-worker-2", None, 180)
+            .await
+            .unwrap()
+            .unwrap();
+        state
+            .journal_live_attempts_stopped_on_request()
+            .await
+            .unwrap();
+        boot(&state, true).await;
+        let root = state.get_task(&task.id).await.unwrap().unwrap();
+        assert_ne!(root.status, "pending");
+        let journal = state.get_task_journal(&task.id, 50).await.unwrap();
+        assert_eq!(journal_kinds(&journal, JOURNAL_RESTART_RESUME), 1);
+    }
+}

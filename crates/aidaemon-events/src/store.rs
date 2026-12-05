@@ -4655,6 +4655,117 @@ mod tests {
         }
     }
 
+    /// A requested stop's run may go on only when every call that could
+    /// change something has a settled result: one cut off in flight (no
+    /// result) or still running in the background leaves it in doubt. A
+    /// read and a write to the agent's own memory do not count.
+    #[tokio::test]
+    async fn restart_resume_requires_every_change_settled() {
+        use crate::ToolCallDeclaredEffects;
+        use crate::traits::{ToolMutationEffects, ToolOutcomeStatus};
+        let write = Some(ToolCallDeclaredEffects {
+            mutation_effects: ToolMutationEffects::LOCAL_WORKSPACE_WRITE,
+            ..Default::default()
+        });
+        let memory = Some(ToolCallDeclaredEffects {
+            mutation_effects: ToolMutationEffects::MEMORY_WRITE,
+            ..Default::default()
+        });
+        let read = Some(ToolCallDeclaredEffects {
+            read_only: true,
+            ..Default::default()
+        });
+        for (effects, result, settled) in [
+            (write, Some(ToolOutcomeStatus::Succeeded), true),
+            (write, Some(ToolOutcomeStatus::FailedPermanent), true),
+            (write, Some(ToolOutcomeStatus::Backgrounded), false),
+            (write, None, false),
+            (None, None, false),
+            (memory, None, true),
+            (read, None, true),
+        ] {
+            let (store, _file) = setup_store().await;
+            let roots = vec!["synthetic-work-task".to_string()];
+            let lead_session = "specialist:task_lead:synthetic-lead".to_string();
+            append_spawn_task_start(&store, &lead_session, "synthetic-lead-run", "turn-1", None)
+                .await;
+            // The change is made by a sub-agent of the lead, in its own session.
+            append_spawn_task_start(
+                &store,
+                "synthetic-child-session",
+                "synthetic-child",
+                "turn-2",
+                Some(crate::TaskRef {
+                    session_id: lead_session.clone(),
+                    task_id: "synthetic-lead-run".into(),
+                }),
+            )
+            .await;
+            let mut call = ToolCallData::from_tool_call(
+                "synthetic-call",
+                "synthetic-tool",
+                serde_json::json!({}),
+                Some("synthetic-child".into()),
+            );
+            call.declared_effects = effects;
+            let mut event = Event::new(
+                "synthetic-child-session",
+                EventType::ToolCall,
+                serde_json::to_value(call).unwrap(),
+            );
+            event.task_id = Some("synthetic-child".into());
+            store.append(event).await.unwrap();
+            if let Some(status) = result {
+                let metadata = crate::traits::ToolCallMetadata {
+                    outcome_status: Some(status),
+                    invocation_stage: crate::traits::ToolInvocationStage::Dispatched,
+                    ..Default::default()
+                };
+                let receipt = ToolReceiptV1::from_metadata(
+                    &metadata,
+                    status,
+                    ToolOutcomeEvidenceSource::ToolReported,
+                    None,
+                );
+                let mut data: ToolResultData = serde_json::from_value(json!({
+                    "tool_call_id": "synthetic-call",
+                    "name": "synthetic-tool",
+                    "result": "",
+                    "success": status == ToolOutcomeStatus::Succeeded,
+                    "duration_ms": 0
+                }))
+                .unwrap();
+                data.task_id = Some("synthetic-child".into());
+                data.receipt = Some(receipt);
+                let mut event = Event::new(
+                    "synthetic-child-session",
+                    EventType::ToolResult,
+                    serde_json::to_value(data).unwrap(),
+                );
+                event.task_id = Some("synthetic-child".into());
+                store.append(event).await.unwrap();
+            }
+            let case = format!("{effects:?} {result:?}");
+            assert_eq!(
+                store
+                    .task_tree_changes_settled(&roots, std::slice::from_ref(&lead_session))
+                    .await
+                    .unwrap(),
+                settled,
+                "{case}"
+            );
+            // The tree holds the lead's run and its sub-agent's.
+            let runs = store
+                .restart_tree_runs(&roots, std::slice::from_ref(&lead_session))
+                .await
+                .unwrap()
+                .unwrap();
+            let mut ids: Vec<_> = runs.into_iter().map(|run| run.task_id).collect();
+            ids.sort();
+            assert_eq!(ids, ["synthetic-child", "synthetic-lead-run"], "{case}");
+        }
+    }
+
     #[tokio::test]
     async fn restart_replay_tree_count_bound_fails_closed() {
         let (store, _file) = setup_store().await;
