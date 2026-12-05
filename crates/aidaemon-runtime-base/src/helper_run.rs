@@ -244,6 +244,9 @@ pub struct ProgramEnd {
     /// Actions the agent's own permission check refused, as the agent
     /// typed them (tool and target).
     pub refused: Vec<String>,
+    /// Actions it asked to take that AIDaemon's host refused (not asked of
+    /// the owner): its safeguards, or no rule for what was asked.
+    pub host_refused: Vec<String>,
     /// Actions it asked to take that the owner declined when asked.
     pub declined: Vec<String>,
     /// Its agent's account was out of usage when the run failed, as the
@@ -323,6 +326,17 @@ pub fn program_phase(end: &ProgramEnd) -> (RunEnd, RunEvidence) {
             RunEnd::Stopped(Some(RunFailure::Declined {
                 steps: end.declined.clone(),
             })),
+            RunEvidence::default(),
+        );
+    }
+    // AIDaemon refused what it asked for and nothing changed (first: what
+    // AIDaemon refused is what the owner can change): said as
+    // AIDaemon's answer, so no one looks for it in the agent's settings.
+    if !end.host_refused.is_empty() && !end.changed_something {
+        return (
+            RunEnd::Failed(RunFailure::HostRefused {
+                actions: end.host_refused.clone(),
+            }),
             RunEvidence::default(),
         );
     }
@@ -578,6 +592,7 @@ mod tests {
             changed_something: false,
             step: "Install WordPress in claude-wordpress-7".to_string(),
             refused: Vec::new(),
+            host_refused: Vec::new(),
             declined: Vec::new(),
             out_of_usage: None,
             protocol_error: None,
@@ -696,6 +711,20 @@ mod tests {
             ..refused.clone()
         };
         assert_eq!(program_phase(&changed).0, RunEnd::Succeeded);
+        // AIDaemon's host refused what it asked for: said as AIDaemon's
+        // answer, not the agent's own check.
+        // AIDaemon's refusal is said first even when the agent's own check
+        // refused something too.
+        let host = ProgramEnd {
+            host_refused: vec!["read: /tmp/shared/brief.md".to_string()],
+            ..refused.clone()
+        };
+        assert_eq!(
+            program_phase(&host).0,
+            RunEnd::Failed(RunFailure::HostRefused {
+                actions: vec!["read: /tmp/shared/brief.md".to_string()]
+            })
+        );
         // The owner declined it when asked: the owner's answer.
         let out = ProgramEnd {
             exit_code: Some(1),
