@@ -590,6 +590,73 @@ fn a_coding_agents_usage_left_shows_under_it_on_the_models_tab() -> Result<(), S
 }
 
 #[test]
+fn a_coding_agents_thinking_level_follows_the_model_it_runs() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before = sent("get_settings");
+    feed([Update::Connected]);
+    app.press("Settings: change how the daemon runs")?;
+    let id = wait_sent_new("get_settings", before)?;
+    let agent = |model: &str| {
+        format!(
+            r#""restart_pending": false, "coding_agents": [{{"name": "claude", "program": "Claude Code", "mode": "checked", "modes": ["checked"], "readiness": "ready", "takes_model": true, "default_model": "synthetic-large",{model} "effort": "xhigh", "models": [{{"id": "synthetic-large", "name": "Synthetic Large", "efforts": [{{"id": "low", "name": "Low"}}, {{"id": "high", "name": "High"}}, {{"id": "max", "name": "Max"}}], "default_effort": "high"}}, {{"id": "synthetic-small", "name": "Synthetic Small"}}]}}]}}"#
+        )
+    };
+    let result = SETTINGS.replace(r#""restart_pending": false}"#, &agent(""));
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
+    ))]);
+    app.wait_for("On this device")?;
+    app.press("Models")?;
+    // Its default model lists levels; a saved level it doesn't list runs
+    // as its default, and shows so.
+    app.wait_for("Thinking")?;
+    app.wait_for("Its default (High)")?;
+    let before = nsh_app_aidaemon::settings_sent_ids().len();
+    app.press("label:Claude Code thinking")?;
+    app.press("Max")?;
+    let mut change = None;
+    for _ in 0..100 {
+        change = nsh_app_aidaemon::settings_sent_ids()
+            .into_iter()
+            .skip(before)
+            .find(|(_, c)| c.contains("set_agent_effort"));
+        if change.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (_, json) = change.ok_or("no set_agent_effort was sent")?;
+    let sent_change: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    if sent_change["change"]
+        != serde_json::json!({"kind": "set_agent_effort", "agent": "claude", "effort": "max"})
+    {
+        return Err(format!("the change sent: {}", sent_change["change"]));
+    }
+    // The owner picks a model that lists no levels: once settings are read
+    // again, the Thinking picker is gone.
+    let before = sent("get_settings");
+    feed([frame(
+        r#"{"type":"event","at_ms":3,"event":{"type":"settings_updated","ok":true,"message":"Claude Code now works with synthetic-small"}}"#,
+    )]);
+    let id = wait_sent_new("get_settings", before)?;
+    let result = SETTINGS.replace(
+        r#""restart_pending": false}"#,
+        &agent(r#" "model": "synthetic-small","#),
+    );
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
+    ))]);
+    app.wait_for("Synthetic Small")?;
+    app.wait_for_gone(
+        "label:Claude Code thinking",
+        std::time::Duration::from_secs(5),
+    )?;
+    Ok(())
+}
+
+#[test]
 fn agy_s_sign_in_is_picked_in_the_app_and_a_key_is_pasted_there() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();

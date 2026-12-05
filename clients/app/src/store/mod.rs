@@ -2114,6 +2114,12 @@ impl Store {
         self.act(|c| c.set_agent_model(&agent, model));
     }
 
+    /// Set the thinking level coding agent `agent` works at (`None`: its
+    /// model's own default).
+    pub fn set_agent_effort(&self, agent: String, effort: Option<String>) {
+        self.act(|c| c.set_agent_effort(&agent, effort));
+    }
+
     pub fn set_agent_sign_in(
         &self,
         agent: String,

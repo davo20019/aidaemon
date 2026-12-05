@@ -20,7 +20,8 @@ use aidaemon_channels::ports::{
 use aidaemon_channels::turns::{TurnDeps, TurnWatch};
 use aidaemon_client_gateway::{ClientGateway, ClientGatewayConfig, ClientHost, GatewayDeps};
 use aidaemon_client_protocol::{
-    Billing, CheckedKey, ConnectedProvider, CredentialState, FileChange, FileStatus,
+    AgentEffortOption, AgentMode, AgentModelOption, AgentReadiness, AgentSignIn, Billing,
+    CheckedKey, CodingAgent, ConnectedProvider, CredentialState, FileChange, FileStatus,
     HistoryMessage, MemoryItem, ProjectSummary, ProviderChoice, ProviderOption, ProviderUsage,
     RepoChanges, SearchHit, SessionChanges, SessionSummary, Settings, SettingsChange, SignIn,
     SlashCommand, UsageWindow, ViewAction,
@@ -1200,6 +1201,58 @@ impl ClientHost for Host {
                 settings.reload_pending = false;
                 "Reloaded.".into()
             }
+            SettingsChange::SetAgentModel { agent, model } => {
+                let agent = settings
+                    .coding_agents
+                    .iter_mut()
+                    .find(|a| a.name == agent)
+                    .ok_or("Unknown coding agent")?;
+                agent.model = model;
+                // A saved level the new model doesn't list is dropped.
+                let runs = agent.model.as_ref().or(agent.default_model.as_ref());
+                let listed = agent
+                    .models
+                    .iter()
+                    .find(|m| Some(&m.id) == runs)
+                    .is_some_and(|m| {
+                        m.efforts
+                            .iter()
+                            .any(|e| Some(&e.id) == agent.effort.as_ref())
+                    });
+                if !listed {
+                    agent.effort = None;
+                }
+                format!(
+                    "{} now works with {}.",
+                    agent.program,
+                    agent.model.as_deref().unwrap_or("its default model")
+                )
+            }
+            SettingsChange::SetAgentEffort { agent, effort } => {
+                let agent = settings
+                    .coding_agents
+                    .iter_mut()
+                    .find(|a| a.name == agent)
+                    .ok_or("Unknown coding agent")?;
+                let runs = agent.model.as_ref().or(agent.default_model.as_ref());
+                let levels = agent
+                    .models
+                    .iter()
+                    .find(|m| Some(&m.id) == runs)
+                    .map(|m| m.efforts.clone())
+                    .unwrap_or_default();
+                if let Some(level) = &effort
+                    && !levels.iter().any(|e| &e.id == level)
+                {
+                    return Err(format!("Its model doesn't take the level {level}."));
+                }
+                agent.effort = effort;
+                format!(
+                    "{} now thinks at {}.",
+                    agent.program,
+                    agent.effort.as_deref().unwrap_or("its model's default")
+                )
+            }
             _ => "Done.".into(),
         };
         Ok(aidaemon_client_gateway::SettingsDone {
@@ -1317,9 +1370,103 @@ fn demo_settings() -> &'static std::sync::Mutex<Settings> {
                 ),
             ],
             chatgpt_signed_in: true,
+            coding_agents: demo_coding_agents(),
             ..Settings::default()
         })
     })
+}
+
+/// Two synthetic coding agents whose models list thinking levels, so the
+/// Models tab's Model and Thinking pickers can be tried.
+fn demo_coding_agents() -> Vec<CodingAgent> {
+    let levels = |ids: &[(&str, &str)]| {
+        ids.iter()
+            .map(|(id, name)| AgentEffortOption {
+                id: (*id).into(),
+                name: (*name).into(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let model = |id: &str, name: &str, efforts: Vec<AgentEffortOption>, default: Option<&str>| {
+        AgentModelOption {
+            id: id.into(),
+            name: name.into(),
+            efforts,
+            default_effort: default.map(Into::into),
+        }
+    };
+    let all = levels(&[
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "Extra high"),
+        ("max", "Max"),
+    ]);
+    let agent =
+        |name: &str, program: &str, default: &str, models: Vec<AgentModelOption>| CodingAgent {
+            name: name.into(),
+            program: program.into(),
+            mode: Some(AgentMode::Checked),
+            modes: vec![
+                AgentMode::Checked,
+                AgentMode::EveryCommand,
+                AgentMode::FullAccess,
+            ],
+            note: String::new(),
+            readiness: AgentReadiness::Ready,
+            readiness_reason: String::new(),
+            readiness_fix: String::new(),
+            same_as_aidaemon: false,
+            within_level: Vec::new(),
+            capped: false,
+            account: "Its own sign-in (synthetic@example.com)".into(),
+            takes_model: true,
+            model: None,
+            default_model: Some(default.into()),
+            models,
+            effort: None,
+            sign_ins: Vec::new(),
+            sign_in: AgentSignIn::Own,
+            sign_in_key_saved: false,
+            sign_in_note: None,
+            usage: Vec::new(),
+        };
+    vec![
+        agent(
+            "claude",
+            "Claude Code",
+            "synthetic-large",
+            vec![
+                model(
+                    "synthetic-large",
+                    "Synthetic Large",
+                    all.clone(),
+                    Some("high"),
+                ),
+                model("synthetic-medium", "Synthetic Medium", all, None),
+                model("synthetic-small", "Synthetic Small", Vec::new(), None),
+            ],
+        ),
+        agent(
+            "codex",
+            "Codex",
+            "synthetic-coder",
+            vec![
+                model(
+                    "synthetic-coder",
+                    "Synthetic Coder",
+                    levels(&[("low", "Low"), ("medium", "Medium"), ("high", "High")]),
+                    Some("medium"),
+                ),
+                model(
+                    "synthetic-coder-mini",
+                    "Synthetic Coder Mini",
+                    levels(&[("low", "Low"), ("medium", "Medium")]),
+                    Some("low"),
+                ),
+            ],
+        ),
+    ]
 }
 
 static FORGOTTEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

@@ -3,10 +3,12 @@
 //! model on the Models tab. Every change is a `SettingsChange::Set` of the
 //! config key, so it takes the same path, approvals and refusals as the
 //! full list on the Advanced tab; AIDaemon's permission level and a coding
-//! agent's mode and model are `SettingsChange::SetPermissionLevel`,
-//! `SetAgentMode`, `AgentSameAsAidaemon` and `SetAgentModel` on that same
+//! agent's mode, model and thinking level are
+//! `SettingsChange::SetPermissionLevel`, `SetAgentMode`,
+//! `AgentSameAsAidaemon`, `SetAgentModel` and `SetAgentEffort` on that same
 //! path.
 
+use aidaemon_client_core::client::{agent_effort_in_effect, agent_runs_model};
 use aidaemon_client_protocol::{
     AgentMode, AgentReadiness, AgentSignIn, AgentSignInNote, AgentUsageWindow, CodingAgent,
     PermissionLevel, SecretText, Setting, Settings, SettingsChange,
@@ -530,6 +532,15 @@ pub fn agent_models(store: Store, agents: &[CodingAgent]) -> View {
         } else {
             ui::inactive(picker)
         });
+        // Only for a model that lists levels; it follows the model, since
+        // the page is built again from the settings read after a change.
+        if let Some(picker) = agent_effort(store, agent, available) {
+            row = row.child(if available {
+                picker
+            } else {
+                ui::inactive(picker)
+            });
+        }
         // Offered only to one that can sign in another way; usable or
         // not, since a sign-in is how one becomes usable.
         if !agent.sign_ins.is_empty() {
@@ -798,6 +809,62 @@ fn agent_model(store: Store, agent: &CodingAgent, available: bool) -> View {
         ));
     }
     part
+}
+
+/// The pick that leaves an agent's model at its own thinking level (no
+/// level id has parentheses).
+const OWN_EFFORT: &str = "(default)";
+
+/// How hard an agent's model thinks: its own default, named when it said
+/// which, or one of the levels the model it runs lists. `None` for a model
+/// that lists none. A saved level that model doesn't list shows as its
+/// default, since that is what runs.
+fn agent_effort(store: Store, agent: &CodingAgent, available: bool) -> Option<View> {
+    let model = agent_runs_model(agent).filter(|model| !model.efforts.is_empty())?;
+    let own = match &model.default_effort {
+        Some(id) => format!(
+            "Its default ({})",
+            model
+                .efforts
+                .iter()
+                .find(|effort| &effort.id == id)
+                .map_or(id.as_str(), |effort| effort.name.as_str())
+        ),
+        None => "Its default".to_owned(),
+    };
+    let mut items = vec![(OWN_EFFORT.to_owned(), own)];
+    items.extend(
+        model
+            .efforts
+            .iter()
+            .map(|effort| (effort.id.clone(), effort.name.clone())),
+    );
+    // The choice closure must be `Copy`: the chosen id in a signal.
+    let current = signal(
+        agent_effort_in_effect(agent)
+            .unwrap_or(OWN_EFFORT)
+            .to_owned(),
+    );
+    let name = agent.name.clone();
+    let picker = ui::choice(
+        format!("{} thinking", agent.program),
+        "Choose a thinking level",
+        items,
+        move || Some(current.get()),
+        move |next: Option<String>| {
+            let effort = next.filter(|id| id != OWN_EFFORT);
+            store.set_agent_effort(name.clone(), effort);
+        },
+    )
+    .disabled(!available)
+    .flex_1()
+    .max_w(px(if ui::touch() { f32::MAX } else { 360.0 }));
+    Some(
+        view()
+            .gap_1()
+            .child(ui::caption("Thinking"))
+            .child(view().flex_row().child(picker)),
+    )
 }
 
 /// Whether an agent can do work now, as it last answered; one that cannot

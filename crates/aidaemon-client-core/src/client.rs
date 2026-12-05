@@ -15,13 +15,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aidaemon_client_protocol::{
-    AgentMode, AgentSignIn, Approval, ApprovalDecision, AttachmentRef, AutomationChange,
-    AutomationNotify, AutomationSummary, Command, CommandResult, Effort, ErrorCode, Event,
-    LiveTurnState, MemoryItem, MidRun, ModelChoice, ModelOptions, PermissionLevel, ProjectDir,
-    ProjectFile, ProjectSummary, QueuedMessage, SearchHit, SecretText, ServerFrame, SessionChanges,
-    SessionModel, Settings, SettingsChange, SettingsOutcome, SetupAction, SetupStep, SlashCommand,
-    StreamAccept, SurfaceController, SurfaceInfo, SurfaceMode, SurfaceTransport, SystemStatus,
-    TaskSummary, TurnState, TurnStatus,
+    AgentMode, AgentModelOption, AgentSignIn, Approval, ApprovalDecision, AttachmentRef,
+    AutomationChange, AutomationNotify, AutomationSummary, CodingAgent, Command, CommandResult,
+    Effort, ErrorCode, Event, LiveTurnState, MemoryItem, MidRun, ModelChoice, ModelOptions,
+    PermissionLevel, ProjectDir, ProjectFile, ProjectSummary, QueuedMessage, SearchHit, SecretText,
+    ServerFrame, SessionChanges, SessionModel, Settings, SettingsChange, SettingsOutcome,
+    SetupAction, SetupStep, SlashCommand, StreamAccept, SurfaceController, SurfaceInfo,
+    SurfaceMode, SurfaceTransport, SystemStatus, TaskSummary, TurnState, TurnStatus,
 };
 
 use crate::surfaces::LiveView;
@@ -2402,6 +2402,35 @@ impl Client {
         self.change_settings(SettingsChange::SetAgentModel {
             agent: agent.to_owned(),
             model,
+        });
+    }
+
+    /// Set the thinking level coding agent `agent` works at (`None`: its
+    /// model's own default). Nothing is sent for one that takes no model
+    /// or already has that level, nor for a level the model it runs does
+    /// not list (`agent_runs_model`); the daemon checks it again.
+    pub fn set_agent_effort(&mut self, agent: &str, effort: Option<String>) {
+        let Read::Ready(settings) = &self.settings else {
+            return;
+        };
+        let effort = effort
+            .map(|effort| effort.trim().to_owned())
+            .filter(|effort| !effort.is_empty());
+        let Some(current) = settings.coding_agents.iter().find(|a| a.name == agent) else {
+            return;
+        };
+        if !current.takes_model || current.effort == effort {
+            return;
+        }
+        if let Some(level) = &effort
+            && !agent_runs_model(current)
+                .is_some_and(|model| model.efforts.iter().any(|e| &e.id == level))
+        {
+            return;
+        }
+        self.change_settings(SettingsChange::SetAgentEffort {
+            agent: agent.to_owned(),
+            effort,
         });
     }
 
@@ -5082,6 +5111,27 @@ pub const APPROVAL_KEYS: [(&str, ApprovalDecision); 3] = [
 ];
 
 /// The answer `key` gives a waiting approval.
+/// The model coding agent `agent` runs, among those it lists: the one the
+/// owner chose, else its own default. `None`: it lists neither (it lists
+/// no models, or it runs one it did not list), so no thinking level can
+/// be chosen for it.
+pub fn agent_runs_model(agent: &CodingAgent) -> Option<&AgentModelOption> {
+    let id = agent.model.as_ref().or(agent.default_model.as_ref())?;
+    agent.models.iter().find(|model| &model.id == id)
+}
+
+/// The thinking level coding agent `agent` runs at as the owner chose it:
+/// the saved level when the model it runs lists it; `None`: the model's
+/// own default (none saved, or one the model does not take).
+pub fn agent_effort_in_effect(agent: &CodingAgent) -> Option<&str> {
+    let level = agent.effort.as_deref()?;
+    agent_runs_model(agent)?
+        .efforts
+        .iter()
+        .any(|effort| effort.id == level)
+        .then_some(level)
+}
+
 pub fn approval_for_key(key: &str) -> Option<ApprovalDecision> {
     APPROVAL_KEYS
         .iter()
@@ -6083,6 +6133,96 @@ mod tests {
             &cx(None),
         );
         assert!(!client.settings_busy());
+    }
+
+    #[test]
+    fn an_agent_effort_is_sent_only_for_a_level_its_model_lists() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.take_outgoing();
+        client.refresh_settings();
+        let read = settings_reads(&mut client);
+        let efforts =
+            r#"[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"max","name":"Max"}]"#;
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{}","result":{{"type":"settings","settings":{{"config_path":"/home/synthetic/config.toml","database_path":"","groups":[],"coding_agents":[{{"name":"claude","program":"Claude Code","modes":["checked"],"takes_model":true,"default_model":"synthetic-large","effort":"high","models":[{{"id":"synthetic-large","name":"Large","efforts":{efforts},"default_effort":"high"}},{{"id":"synthetic-small","name":"Small"}}]}},{{"name":"plain","program":"Acme Coder","modes":["checked"]}}]}}}}}}"#,
+                read[0]
+            )),
+            &cx(None),
+        );
+        // The level it has; one its model doesn't list; an unknown agent;
+        // one that takes no model.
+        client.set_agent_effort("claude", Some(" high ".into()));
+        client.set_agent_effort("claude", Some("medium".into()));
+        client.set_agent_effort("synthetic-missing", Some("low".into()));
+        client.set_agent_effort("plain", Some("low".into()));
+        assert!(client.take_outgoing().is_empty());
+        client.set_agent_effort("claude", Some(" max ".into()));
+        client.set_agent_effort("claude", Some("  ".into()));
+        let sent = client.take_outgoing();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent[0].1,
+            Command::ChangeSettings {
+                change: SettingsChange::SetAgentEffort {
+                    agent: "claude".into(),
+                    effort: Some("max".into()),
+                }
+            }
+        );
+        // Blank is its model's own default.
+        assert_eq!(
+            sent[1].1,
+            Command::ChangeSettings {
+                change: SettingsChange::SetAgentEffort {
+                    agent: "claude".into(),
+                    effort: None,
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn an_agents_levels_follow_the_model_it_runs() {
+        let effort = |id: &str| aidaemon_client_protocol::AgentEffortOption {
+            id: id.into(),
+            name: id.into(),
+        };
+        let mut agent: CodingAgent = serde_json::from_str(
+            r#"{"name":"codex","program":"Codex","modes":["checked"],"takes_model":true}"#,
+        )
+        .unwrap();
+        // It lists no models: none runs, no level.
+        agent.effort = Some("high".into());
+        assert!(agent_runs_model(&agent).is_none());
+        assert_eq!(agent_effort_in_effect(&agent), None);
+        agent.models = vec![
+            AgentModelOption {
+                id: "synthetic-large".into(),
+                name: "Large".into(),
+                efforts: vec![effort("low"), effort("high")],
+                default_effort: Some("low".into()),
+            },
+            AgentModelOption {
+                id: "synthetic-small".into(),
+                name: "Small".into(),
+                efforts: Vec::new(),
+                default_effort: None,
+            },
+        ];
+        // No model chosen: its default, when it said which.
+        assert!(agent_runs_model(&agent).is_none());
+        agent.default_model = Some("synthetic-large".into());
+        assert_eq!(agent_runs_model(&agent).unwrap().id, "synthetic-large");
+        assert_eq!(agent_effort_in_effect(&agent), Some("high"));
+        // The chosen model wins; one that takes no level runs at its own.
+        agent.model = Some("synthetic-small".into());
+        assert_eq!(agent_runs_model(&agent).unwrap().id, "synthetic-small");
+        assert_eq!(agent_effort_in_effect(&agent), None);
+        // A model it no longer lists: none to look up.
+        agent.model = Some("synthetic-gone".into());
+        assert!(agent_runs_model(&agent).is_none());
     }
 
     #[test]
