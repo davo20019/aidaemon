@@ -99,6 +99,8 @@ pub(super) struct PreparedRun {
     pub(super) enforce_native_access: bool,
     pub(super) read_paths: Vec<String>,
     pub(super) model: Option<String>,
+    /// The thinking level it runs at (`None`: its model's default).
+    pub(super) effort: Option<String>,
     pub(super) can_host: bool,
     pub(super) mode: aidaemon_coding_agents::PermissionMode,
     /// The owner gave the agent full access and the run's device ceiling

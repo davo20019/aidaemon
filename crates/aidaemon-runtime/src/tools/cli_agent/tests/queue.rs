@@ -713,6 +713,7 @@ async fn folder_queued_direct_run_refreshes_session_before_ended_at_is_stamped()
         enforce_native_access: false,
         read_paths: vec![dir_path.clone()],
         model: None,
+        effort: None,
         can_host: false,
         mode: aidaemon_coding_agents::PermissionMode::FullAccess,
         held_from_full_access: false,

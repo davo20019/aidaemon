@@ -332,6 +332,15 @@ fn prepare(
     launch: &mut Launch,
     home: MakeHome<'_>,
 ) -> Result<Plan, String> {
+    if let Some(effort) = request.effort {
+        launch.args.extend([
+            "-c".into(),
+            format!(
+                "model_reasoning_effort={}",
+                serde_json::to_string(effort).expect("string")
+            ),
+        ]);
+    }
     if let Some(model) = request.model {
         crate::agent::set_option(&mut launch.args, launch.start, "--model", &["-m"], model);
     }
@@ -506,6 +515,23 @@ fn shape(
 mod tests {
     use super::*;
 
+    #[test]
+    fn selected_effort_is_an_exec_config_override() {
+        let mut asked = request(PermissionMode::FullAccess, false, &[]);
+        asked.effort = Some("high");
+        let mut launch = Launch {
+            args: strings(&["exec", "--json"]),
+            start: 0,
+        };
+        Codex.prepare(&asked, &mut launch).unwrap();
+        assert!(
+            launch
+                .args
+                .windows(2)
+                .any(|args| args == ["-c", "model_reasoning_effort=\"high\""])
+        );
+    }
+
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
     }
@@ -516,6 +542,7 @@ mod tests {
         write_paths: &'a [String],
     ) -> RunRequest<'a> {
         RunRequest {
+            effort: None,
             mode,
             enforce: true,
             read_only,
@@ -776,6 +803,7 @@ mod tests {
         // model whatever the thread last ran with.
         asked.resume = Some("thread-a1");
         asked.model = Some("m-2");
+        asked.effort = Some("high");
         let mut launch = Launch {
             args: strings(&["exec", "--json"]),
             start: 0,
@@ -796,7 +824,7 @@ mod tests {
         assert_eq!(resume["params"]["approvalPolicy"], "on-request");
         assert_eq!(
             resume["params"]["config"],
-            serde_json::json!({"model": "m-2", "default_permissions": "aidaemon-task"})
+            serde_json::json!({"model": "m-2", "model_reasoning_effort": "high", "default_permissions": "aidaemon-task"})
         );
 
         // Every command, continuing a thread: hosted, read-only, every

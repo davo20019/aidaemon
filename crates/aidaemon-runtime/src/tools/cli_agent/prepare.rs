@@ -70,6 +70,13 @@ impl CliAgentTool {
             .takes_model()
             .then(|| self.permissions().model_of(tool_name))
             .flatten();
+        // The thinking level the owner chose for it, when the model it runs
+        // takes that level; else none, and it thinks at its default.
+        let effort = crate::tools::agent_mode::effort_for_run(
+            tool_name,
+            model.as_deref(),
+            self.permissions().effort_of(tool_name).as_deref(),
+        );
         let mode = mode.or((!enforce_native_access).then_some(PermissionMode::Checked));
         // A run its device capped (an e-ink reader) holds the agent to a
         // checked mode, so its every request comes back to the run's
@@ -323,6 +330,7 @@ impl CliAgentTool {
                 can_host,
                 stdin_open: self.backend.kind() == aidaemon_tools::backend::BackendKind::Local,
                 model: model.as_deref(),
+                effort: effort.as_deref(),
                 resume: spec
                     .continues
                     .as_ref()
@@ -472,6 +480,7 @@ impl CliAgentTool {
             enforce_native_access,
             read_paths: canonical_read_paths,
             model,
+            effort,
             can_host,
             mode,
             held_from_full_access,

@@ -177,6 +177,31 @@ pub fn models_of(name: &str) -> Option<AgentModels> {
         .and_then(|cache| cache.get(name).cloned())
 }
 
+/// The model a run of an agent that listed `listed` uses: `model`, the
+/// owner's choice, else the agent's own default; `None` when it is not
+/// among the models it listed.
+pub fn model_entry<'a>(listed: &'a AgentModels, model: Option<&str>) -> Option<&'a AgentModel> {
+    let id = model.or(listed.current.as_deref())?;
+    listed.available.iter().find(|entry| entry.id == id)
+}
+
+/// The thinking level a run of the agent named `name` is given: the
+/// owner's `chosen` level when the model the run uses (`model`, else the
+/// agent's own default) listed it when the agent was last asked; `None`
+/// otherwise (no choice, an unlisted model, a level the model does not
+/// take, or the agent not asked yet), so it thinks at its own default.
+pub fn effort_for_run(name: &str, model: Option<&str>, chosen: Option<&str>) -> Option<String> {
+    let chosen = chosen?;
+    effort_listed(&models_of(name)?, model, chosen).then(|| chosen.to_string())
+}
+
+/// Whether the model a run uses (`model`, else the agent's own default),
+/// among those `listed`, takes thinking level `effort`.
+pub fn effort_listed(listed: &AgentModels, model: Option<&str>, effort: &str) -> bool {
+    model_entry(listed, model)
+        .is_some_and(|entry| entry.efforts.iter().any(|offered| offered.id == effort))
+}
+
 /// Keep an agent's answer: its readiness, and its models when it listed
 /// them (an answer that lists none keeps the ones it listed before).
 fn remember_checked(name: &str, checked: Checked) {
@@ -708,6 +733,43 @@ impl ActionJudge for DaemonJudge {
 mod tests {
     use super::*;
     use aidaemon_coding_agents::TextEdit;
+
+    #[test]
+    fn a_thinking_level_runs_only_on_a_model_that_lists_it() {
+        let level = |id: &str| aidaemon_coding_agents::AgentEffort {
+            id: id.to_string(),
+            name: id.to_string(),
+        };
+        let listed = AgentModels {
+            current: Some("synthetic-large".to_string()),
+            available: vec![
+                AgentModel {
+                    id: "synthetic-large".to_string(),
+                    name: "Synthetic Large".to_string(),
+                    efforts: vec![level("low"), level("xhigh")],
+                    default_effort: Some("low".to_string()),
+                },
+                AgentModel {
+                    id: "synthetic-small".to_string(),
+                    name: "Synthetic Small".to_string(),
+                    efforts: Vec::new(),
+                    default_effort: None,
+                },
+            ],
+        };
+        // No model chosen: the agent's own default model decides.
+        assert!(effort_listed(&listed, None, "xhigh"));
+        assert!(effort_listed(&listed, Some("synthetic-large"), "low"));
+        // A level the model does not list, a model with none, an unlisted
+        // model: it thinks at its default.
+        assert!(!effort_listed(&listed, None, "max"));
+        assert!(!effort_listed(&listed, Some("synthetic-small"), "low"));
+        assert!(!effort_listed(&listed, Some("synthetic-typed"), "low"));
+        assert_eq!(
+            model_entry(&listed, Some("synthetic-small")).map(|m| m.name.as_str()),
+            Some("Synthetic Small")
+        );
+    }
 
     #[test]
     fn each_action_is_the_daemon_tool_whose_judgment_applies() {

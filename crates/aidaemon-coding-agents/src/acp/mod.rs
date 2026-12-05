@@ -385,6 +385,7 @@ impl CodingAgent for AcpAgent {
             agent: self.name.clone(),
             working_dir: request.working_dir.map(str::to_string),
             model: request.model.map(str::to_string),
+            effort: request.effort.map(str::to_string),
             resume: request.resume.map(str::to_string),
             mcp_servers: request.mcp_servers.to_vec(),
         };
@@ -445,6 +446,7 @@ mod tests {
 
     fn request(mode: PermissionMode, can_host: bool) -> RunRequest<'static> {
         RunRequest {
+            effort: None,
             mode,
             enforce: true,
             read_only: false,

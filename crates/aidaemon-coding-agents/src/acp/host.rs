@@ -45,6 +45,7 @@ const SESSION_NEW_ID: u64 = 2;
 const PROMPT_ID: u64 = 3;
 const SET_MODEL_ID: u64 = 4;
 const SESSION_LOAD_ID: u64 = 5;
+const SET_EFFORT_ID: u64 = 6;
 
 /// The paths a tool call names (`locations[].path`).
 fn locations(update: &Value) -> Vec<Value> {
@@ -201,9 +202,67 @@ pub fn actions(tool_call: &Value, working_dir: Option<&str>) -> Result<Vec<Agent
     })
 }
 
+// ACP category and type are machine-format protocol fields.
+fn config_option<'a>(session: &'a Value, category: &str) -> Option<&'a Value> {
+    session
+        .get("configOptions")?
+        .as_array()?
+        .iter()
+        .find(|option| option.get("category").and_then(Value::as_str) == Some(category))
+}
+
+fn select_option<'a>(session: &'a Value, category: &str) -> Option<&'a Value> {
+    config_option(session, category)
+        .filter(|option| option.get("type").and_then(Value::as_str) == Some("select"))
+}
+
+fn select_entries(option: &Value) -> Vec<crate::AgentEffort> {
+    option
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            if entry.get("options").is_some() {
+                return select_entries(entry);
+            }
+            let Some(id) = entry
+                .get("value")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+            else {
+                return Vec::new();
+            };
+            vec![crate::AgentEffort {
+                id: id.into(),
+                name: entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(id)
+                    .into(),
+            }]
+        })
+        .collect()
+}
+
+fn effort_options(session: &Value) -> Option<(&Value, &Value)> {
+    Some((
+        select_option(session, "model")?,
+        select_option(session, "thought_level")?,
+    ))
+}
+
 /// The model a session works with, as `session/new` reports it: ACP's
-/// `models.currentModelId`, else its `model` config option's value.
+/// The base config model wins when separate thinking levels are offered;
+/// otherwise `models.currentModelId`, else the config model value.
 pub(crate) fn current_model(session: &Value) -> Option<String> {
+    if let Some((model, _)) = effort_options(session) {
+        return model
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
     let id = session
         .pointer("/models/currentModelId")
         .and_then(Value::as_str)
@@ -220,9 +279,26 @@ pub(crate) fn current_model(session: &Value) -> Option<String> {
 }
 
 /// The models a session offers, as `session/new` lists them: ACP's
-/// `models.availableModels`, else the `model` config option's `options`
+/// Base config models win when separate thinking levels are offered;
+/// otherwise `models.availableModels`, else the model config `options`
 /// (flat `{value, name}` entries or grouped `{group, options: [...]}`).
 pub(crate) fn available_models(session: &Value) -> Vec<crate::AgentModel> {
+    if let Some((model, thought)) = effort_options(session) {
+        let efforts = select_entries(thought);
+        let default_effort = thought
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        return select_entries(model)
+            .into_iter()
+            .map(|entry| crate::AgentModel {
+                id: entry.id,
+                name: entry.name,
+                efforts: efforts.clone(),
+                default_effort: default_effort.clone(),
+            })
+            .collect();
+    }
     let from_models: Vec<crate::AgentModel> = session
         .pointer("/models/availableModels")
         .and_then(Value::as_array)
@@ -239,6 +315,8 @@ pub(crate) fn available_models(session: &Value) -> Vec<crate::AgentModel> {
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or(id);
             Some(crate::AgentModel {
+                efforts: Vec::new(),
+                default_effort: None,
                 id: id.to_string(),
                 name: name.to_string(),
             })
@@ -279,6 +357,8 @@ pub(crate) fn available_models(session: &Value) -> Vec<crate::AgentModel> {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or(id);
         out.push(crate::AgentModel {
+            efforts: Vec::new(),
+            default_effort: None,
             id: id.to_string(),
             name: name.to_string(),
         });
@@ -313,6 +393,7 @@ pub fn outcome(options: &[Value], allowed: bool) -> Value {
 #[derive(Default)]
 struct HostState {
     session_id: Option<String>,
+    effort_config_id: Option<String>,
     /// Its `initialize` reply said it can load an earlier session
     /// (`agentCapabilities.loadSession`).
     loads_sessions: bool,
@@ -376,6 +457,8 @@ pub struct AcpHostStarter {
     pub working_dir: Option<String>,
     /// The model the owner chose (`None`: the agent's own).
     pub model: Option<String>,
+    /// The chosen reasoning level, set before the prompt.
+    pub effort: Option<String>,
     /// The earlier session to continue (`None`: a new one).
     pub resume: Option<String>,
     /// Host-injected MCP servers passed in `session/new` / `session/load`.
@@ -398,6 +481,7 @@ impl HostStarter for OpenCodeHostStarter {
         let mut host = AcpHost::new(stdin, judge, starter.working_dir, prompt);
         host.agent = Arc::from(starter.agent);
         host.model = starter.model.map(Arc::from);
+        host.effort = starter.effort.map(Arc::from);
         host.resume = starter.resume.map(Arc::from);
         host.mcp_servers = Arc::from(starter.mcp_servers);
         host.reads_opencode_error_logs = true;
@@ -417,6 +501,7 @@ impl HostStarter for AcpHostStarter {
         let mut host = AcpHost::new(stdin, judge, self.working_dir, prompt);
         host.agent = Arc::from(self.agent);
         host.model = self.model.map(Arc::from);
+        host.effort = self.effort.map(Arc::from);
         host.resume = self.resume.map(Arc::from);
         host.mcp_servers = Arc::from(self.mcp_servers);
         host.stdin.write(&initialize_line()).await;
@@ -529,6 +614,7 @@ pub struct AcpHost {
     prompt: Arc<str>,
     /// The model the owner chose, set before the task is sent.
     model: Option<Arc<str>>,
+    effort: Option<Arc<str>>,
     /// The earlier session the run continues (`session/load`).
     resume: Option<Arc<str>>,
     /// Host-injected MCP servers passed to `session/new` / `session/load`.
@@ -556,6 +642,7 @@ impl AcpHost {
             working_dir,
             prompt: Arc::from(prompt),
             model: None,
+            effort: None,
             resume: None,
             mcp_servers: Arc::from(Vec::<crate::McpEndpoint>::new()),
             reads_opencode_error_logs: false,
@@ -598,20 +685,38 @@ impl AcpHost {
         let resumable = match self.state.lock() {
             Ok(mut state) => {
                 state.session_id = Some(session.clone());
+                state.effort_config_id = select_option(result, "thought_level")
+                    .and_then(|option| option.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 state.loads_sessions
             }
             Err(_) => false,
         };
         let model = match self.model.as_deref() {
             Some(model) => {
-                let params = json!({"sessionId": session, "modelId": model});
+                let config = config_option(result, "model")
+                    .filter(|option| select_entries(option).iter().any(|entry| entry.id == model));
+                let (method, params) = match config
+                    .and_then(|option| option.get("id"))
+                    .and_then(Value::as_str)
+                {
+                    Some(id) => (
+                        "session/set_config_option",
+                        json!({"sessionId": session, "configId": id, "value": model}),
+                    ),
+                    None => (
+                        "session/set_model",
+                        json!({"sessionId": session, "modelId": model}),
+                    ),
+                };
                 self.stdin
-                    .write(&request_line(SET_MODEL_ID, "session/set_model", params))
+                    .write(&request_line(SET_MODEL_ID, method, params))
                     .await;
                 Some(model.to_string())
             }
             None => {
-                self.send_prompt(&session).await;
+                self.send_effort_or_prompt(&session).await;
                 current_model(result)
             }
         };
@@ -635,6 +740,27 @@ impl AcpHost {
         state.message.trim().to_string()
     }
 
+    async fn send_effort_or_prompt(&self, session: &str) {
+        if let Some(effort) = self.effort.as_deref() {
+            let config_id = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| state.effort_config_id.clone());
+            if let Some(config_id) = config_id {
+                self.stdin
+                    .write(&request_line(
+                        SET_EFFORT_ID,
+                        "session/set_config_option",
+                        json!({"sessionId": session, "configId": config_id, "value": effort}),
+                    ))
+                    .await;
+                return;
+            }
+        }
+        self.send_prompt(session).await;
+    }
+
     async fn on_response(&self, id: &Value, message: &Value) -> Vec<String> {
         if let Some(error) = message.get("error") {
             let mut text = error
@@ -647,6 +773,12 @@ impl AcpHost {
                     text = format!(
                         "It could not switch to the model chosen for it ({}): {text}",
                         self.model.as_deref().unwrap_or_default()
+                    );
+                }
+                Some(SET_EFFORT_ID) => {
+                    text = format!(
+                        "It could not switch to the thinking level chosen for it ({}): {text}",
+                        self.effort.as_deref().unwrap_or_default()
                     );
                 }
                 Some(SESSION_LOAD_ID) => {
@@ -717,14 +849,18 @@ impl AcpHost {
                 let session = self.resume.as_deref().unwrap_or_default().to_string();
                 self.opened(session, result).await
             }
-            Some(SET_MODEL_ID) => {
+            Some(SET_MODEL_ID | SET_EFFORT_ID) => {
                 let session = self
                     .state
                     .lock()
                     .ok()
                     .and_then(|state| state.session_id.clone())
                     .unwrap_or_default();
-                self.send_prompt(&session).await;
+                if id.as_u64() == Some(SET_MODEL_ID) {
+                    self.send_effort_or_prompt(&session).await;
+                } else {
+                    self.send_prompt(&session).await;
+                }
                 Vec::new()
             }
             Some(PROMPT_ID) => {
@@ -1036,6 +1172,96 @@ impl AgentHost for AcpHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refused_effort_ends_the_run_before_prompt() {
+        let (_child, mut host, mut sent) = hosted(None);
+        host.effort = Some(Arc::from("low"));
+        host.on_line(LOADS).await;
+        sent.next_line().await.unwrap();
+        host.on_line(&json!({"id":2,"result":effort_session()}).to_string())
+            .await;
+        sent.next_line().await.unwrap();
+        let failed = host
+            .on_line(r#"{"id":6,"error":{"code":-32602,"message":"Unsupported level"}}"#)
+            .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&failed[0]).unwrap()["type"],
+            "error"
+        );
+        assert!(host.protocol_error().is_some());
+        assert!(sent.next_line().await.unwrap().is_none());
+    }
+
+    fn effort_session() -> serde_json::Value {
+        serde_json::json!({"sessionId":"synthetic-session", "models":{"currentModelId":"synthetic-large-high","availableModels":[{"modelId":"synthetic-large-high"}]}, "configOptions":[
+            {"id":"model-choice","category":"model","type":"select","currentValue":"synthetic-large","options":[{"group":"synthetic","options":[{"value":"synthetic-large","name":"Large"}]}]},
+            {"id":"thinking-choice","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Light"},{"value":"high","name":"Deep"}]}
+        ]})
+    }
+
+    #[test]
+    fn effort_options_prefer_base_models_and_keep_agent_names() {
+        let mut session = effort_session();
+        let models = available_models(&session);
+        assert_eq!(current_model(&session).as_deref(), Some("synthetic-large"));
+        assert_eq!(models[0].id, "synthetic-large");
+        assert_eq!(models[0].efforts[0].name, "Light");
+        assert_eq!(models[0].default_effort.as_deref(), Some("high"));
+        session["configOptions"].as_array_mut().unwrap().pop();
+        let models = available_models(&session);
+        assert_eq!(models[0].id, "synthetic-large-high");
+        assert!(models[0].efforts.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn config_model_then_effort_are_acknowledged_before_prompt() {
+        for model in [Some("synthetic-large"), Some("synthetic-large-high"), None] {
+            let (_child, mut host, mut sent) = hosted(None);
+            host.model = model.map(Arc::from);
+            host.effort = Some(Arc::from("low"));
+            host.on_line(LOADS).await;
+            sent.next_line().await.unwrap();
+            host.on_line(&json!({"id":2,"result":effort_session()}).to_string())
+                .await;
+            if let Some(model) = model {
+                let set: Value =
+                    serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+                if model == "synthetic-large" {
+                    assert_eq!(set["method"], "session/set_config_option");
+                    assert_eq!(set["params"]["configId"], "model-choice");
+                    assert_eq!(set["params"]["value"], model);
+                } else {
+                    assert_eq!(set["method"], "session/set_model");
+                }
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(10), sent.next_line())
+                        .await
+                        .is_err()
+                );
+                host.on_line(r#"{"id":4,"result":{}}"#).await;
+            }
+            let set: Value =
+                serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(set["method"], "session/set_config_option");
+            assert_eq!(
+                set["params"],
+                json!({"sessionId":"synthetic-session","configId":"thinking-choice","value":"low"})
+            );
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(10), sent.next_line())
+                    .await
+                    .is_err()
+            );
+            host.on_line(r#"{"id":6,"result":{}}"#).await;
+            let prompt: Value =
+                serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(prompt["method"], "session/prompt");
+            host.close().await;
+        }
+    }
 
     #[test]
     fn antigravity_mcp_tool_names_are_trusted_only_for_injected_servers() {
@@ -1721,10 +1947,14 @@ mod tests {
             available_models(&flat),
             vec![
                 crate::AgentModel {
+                    efforts: Vec::new(),
+                    default_effort: None,
                     id: "openrouter/synthetic-alpha".into(),
                     name: "OpenRouter/Synthetic Alpha".into(),
                 },
                 crate::AgentModel {
+                    efforts: Vec::new(),
+                    default_effort: None,
                     id: "opencode/synthetic-free".into(),
                     name: "opencode/synthetic-free".into(),
                 },
@@ -1758,10 +1988,14 @@ mod tests {
             available_models(&grouped),
             vec![
                 crate::AgentModel {
+                    efforts: Vec::new(),
+                    default_effort: None,
                     id: "openrouter/synthetic-a".into(),
                     name: "Synthetic A".into(),
                 },
                 crate::AgentModel {
+                    efforts: Vec::new(),
+                    default_effort: None,
                     id: "other/synthetic-b".into(),
                     name: "Synthetic B".into(),
                 },

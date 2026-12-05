@@ -26,10 +26,22 @@
           "account": "Its own Codex sign-in.",
           "capped": false,
           "default_model": "synthetic-small",
+          "effort": "xhigh",
           "mode": "checked",
           "model": "synthetic-large",
           "models": [
             {
+              "default_effort": "low",
+              "efforts": [
+                {
+                  "id": "low",
+                  "name": "Low"
+                },
+                {
+                  "id": "xhigh",
+                  "name": "Extra"
+                }
+              ],
               "id": "synthetic-large",
               "name": "Synthetic Large"
             },

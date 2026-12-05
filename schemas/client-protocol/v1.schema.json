@@ -40,6 +40,24 @@
       ],
       "type": "object"
     },
+    "AgentEffortOption": {
+      "description": "A thinking level a coding agent's model can be given (protocol 1.77).",
+      "properties": {
+        "id": {
+          "description": "What selects it, as the agent names it (`low`, `high`, `xhigh`).",
+          "type": "string"
+        },
+        "name": {
+          "description": "In plain words, as the agent gives it (\"Extra\"), else the id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
     "AgentMode": {
       "description": "How much a coding agent may do on its own (protocol 1.36).",
       "oneOf": [
@@ -63,6 +81,20 @@
     "AgentModelOption": {
       "description": "A model a coding agent offers (protocol 1.47).",
       "properties": {
+        "default_effort": {
+          "description": "The level it thinks at when given none, as the agent said; `None`:\nit did not say (protocol 1.77).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "efforts": {
+          "description": "The thinking levels it can be given, in the agent's order (lightest\nfirst); empty: none can be chosen for it (protocol 1.77).",
+          "items": {
+            "$ref": "#/$defs/AgentEffortOption"
+          },
+          "type": "array"
+        },
         "id": {
           "description": "What selects it.",
           "type": "string"
@@ -1364,6 +1396,13 @@
         },
         "default_model": {
           "description": "The model it uses when it is given none, as it said when last\nasked; `None`: it did not say (protocol 1.47).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "description": "The thinking level the owner chose for it; `None`: its model's own\ndefault. A level the model it runs does not list is not given: it\nthinks at its default (protocol 1.77).",
           "type": [
             "string",
             "null"
@@ -8997,6 +9036,29 @@
                 "string",
                 "null"
               ]
+            }
+          },
+          "required": [
+            "kind",
+            "agent"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Set the thinking level coding agent `agent` works at; `None`: its\nmodel's own default. It must be one of the levels its model lists\n(`AgentModelOption::efforts`) (protocol 1.77).",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "effort": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "set_agent_effort",
+              "type": "string"
             }
           },
           "required": [
