@@ -990,8 +990,9 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     settle(&mut app)?;
     app.press("Harden the synthetic parser >> nth=0")?;
     app.wait_for("text:Claude Code + 2 agents · 3 working")?;
-    // A lane per agent: what it was given or is doing now.
-    app.wait_for("text:Reading parser.rs")?;
+    // A lane per agent: what it was given or is doing now, a reviewer's
+    // led by "read only" so a narrow row cuts it short as one line.
+    app.wait_for("text:read only · Reading parser.rs")?;
     app.wait_for("text:Writing docs.md")?;
     // Posts between them, newest last: who to whom, and the topic.
     feed([

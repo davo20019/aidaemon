@@ -558,7 +558,18 @@ fn quiet_for(store: Store, lane: &Lane) -> Option<u64> {
 fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
     let depth = untracked(|| lane.with(|lane| lane.depth));
     let name = computed(move || lane.with(|lane| lane.name.clone()));
-    let detail = computed(move || lane.with(lane_detail));
+    // A reviewer reads only (it changed nothing): said first in its
+    // detail, which cuts short on a narrow screen.
+    let detail = computed(move || {
+        lane.with(|lane| {
+            let detail = lane_detail(lane);
+            match (lane.read_only && !lane.is_lead(), detail.is_empty()) {
+                (true, true) => "read only".to_string(),
+                (true, false) => format!("read only · {detail}"),
+                (false, _) => detail,
+            }
+        })
+    });
     let mark = computed(move || lane.with(|lane| WorkState::from(lane.state).mark()));
     let needs = computed(move || lane.with(|lane| lane.state == LaneState::NeedsYou));
     let run_id = computed(move || lane.with(|lane| lane.run.as_ref().map(|run| run.id.clone())));
@@ -593,7 +604,11 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                     }
                 })
                 .child(
+                    // Held to the button's width, so its words cut short
+                    // instead of running under the time and Stop.
                     view()
+                        .w_full()
+                        .min_w(px(0.0))
                         .flex_row()
                         .items_center()
                         .gap_2()
@@ -618,19 +633,15 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                             }))
                         }))
                         .child(
+                            // Cut short only when nothing else is left to give.
                             text(move || name.get())
-                                .flex_shrink(0.0)
+                                .min_w(px(0.0))
                                 .max_w(px(160.0))
                                 .number_of_lines(1)
                                 .text_size(px(ui::fit::small()))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::TEXT),
                         )
-                        // A reviewer reads only: it changed nothing.
-                        .child(when(
-                            move || lane.with(|lane| lane.read_only && !lane.is_lead()),
-                            || ui::meta("read only").flex_shrink(0.0).number_of_lines(1),
-                        ))
                         .child(
                             text(move || {
                                 store.tick();
@@ -681,6 +692,7 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                         .unwrap_or_default()
                 })
             })
+            .flex_shrink(0.0)
             .number_of_lines(1),
         )
         .child(when(
