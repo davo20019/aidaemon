@@ -166,10 +166,14 @@ impl TerminalTool {
         // Reap any finished background processes on each call.
         self.reap_finished().await;
 
-        // Route background completion notifications to the origin session
-        // when this terminal run is tied to a goal/task lead.
+        // Route background completion notifications to the goal's origin
+        // session only when they reach a reader there. A delegated run (a
+        // goal's task lead or executor) reads its job's result itself, so
+        // the job, its completion receipt and its spill stay under the run's
+        // own session, where the run's ledger reads them.
         let mut notify_session_id = exec_ctx.session_id.clone();
-        if let (Some(state), Some(goal_id)) = (self.goals.as_ref(), exec_ctx.goal_id.as_deref())
+        if notifications_reach(exec_ctx)
+            && let (Some(state), Some(goal_id)) = (self.goals.as_ref(), exec_ctx.goal_id.as_deref())
             && let Ok(Some(goal)) = state.get_goal(goal_id).await
             && !goal.session_id.trim().is_empty()
         {

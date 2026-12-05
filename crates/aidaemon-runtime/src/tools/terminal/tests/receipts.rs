@@ -503,6 +503,62 @@ async fn the_chat_lists_its_background_command_and_stops_it() {
     assert!(tool.stop_background_job(&jobs[0].key).await);
 }
 
+/// A goal run's task lead keeps its job under its own session, not the
+/// goal's origin chat: no notice goes to the chat, and the job (with its
+/// completion receipt) is the run's own, which its task's end would stop,
+/// so the run is held while it runs.
+#[tokio::test]
+async fn a_goal_task_leads_job_stays_its_own_not_the_goal_chats() {
+    let db_file = tempfile::NamedTempFile::new().unwrap();
+    let db_path = db_file.path().display().to_string();
+    let state = Arc::new(work_store(&db_path).await);
+    let goal = aidaemon_work::goals::Goal::new_finite(
+        "Publish a synthetic post",
+        "telegram:synthetic-goal-origin",
+    );
+    state.create_goal(&goal).await.unwrap();
+    let tool = TerminalTool::new(
+        aidaemon_tools::testing::active_execution_backend(),
+        vec!["*".to_string()],
+        30,
+        4000,
+        PermissionMode::Yolo,
+        state.pool(),
+    )
+    .await
+    .with_stores(state.clone(), state.clone());
+
+    let task_lead = ToolCallContext {
+        grant_session: "telegram:synthetic-goal-origin".to_string(),
+        task_id: Some("lead-task".to_string()),
+        goal_id: Some(goal.id.clone()),
+        ..aidaemon_tools::testing::call_facts("specialist:task_lead:synthetic-lead")
+    };
+    let outcome = tool
+        .call_with_execution_context(
+            r#"{"action":"run","command":"sleep 30; echo deployed","background":true}"#,
+            None,
+            task_lead,
+        )
+        .await
+        .unwrap();
+    assert!(outcome.metadata.background_started);
+    assert!(!outcome.metadata.completion_notifications_enabled);
+    assert!(!outcome.metadata.background_handoff);
+    assert!(outcome.finish.is_none());
+    assert!(
+        tool.background_jobs("telegram:synthetic-goal-origin")
+            .await
+            .is_empty()
+    );
+    let jobs = tool
+        .background_jobs("specialist:task_lead:synthetic-lead")
+        .await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(tool.jobs_ended_by_task_end("lead-task").await, 1);
+    assert!(tool.stop_background_job(&jobs[0].key).await);
+}
+
 /// A sub-agent's job (nothing reports its result) is one its task's end
 /// would stop, so the run is held while it runs; once it is killed it no
 /// longer counts.
