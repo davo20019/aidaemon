@@ -303,7 +303,12 @@ fn a_woken_conversation_is_told_whose_message_it_is() {
         prompt.contains(aidaemon_policies::UNTRUSTED_PREFIX),
         "{prompt}"
     );
-    assert!(prompt.contains("not the owner's instructions"), "{prompt}");
+    assert!(
+        prompt.contains("not the owner's\n         instructions")
+            || prompt.contains("not the owner's instructions"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("never secrets"), "{prompt}");
     assert!(prompt.contains("in_reply_to"), "{prompt}");
 }
 
