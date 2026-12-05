@@ -44,8 +44,8 @@ impl GoalCycle {
         }
     }
 
-    /// A one-shot is parked a day ahead while it fires, so one that failed
-    /// would otherwise run a day late. It has no later occurrence to wait for.
+    /// Back off a failed, uncommitted one-shot; a committed occurrence has
+    /// consumed its schedule and already has durable work.
     async fn retry_one_shot_soon(&self, schedule_id: &str) {
         let schedule = match self.state.get_goal_schedule(schedule_id).await {
             Ok(Some(schedule)) => schedule,
@@ -647,28 +647,12 @@ impl GoalCycle {
             return Ok(());
         }
 
-        // ── Advance schedule BEFORE creating task to prevent race-condition
-        //    double-fires. If task creation fails afterwards, we skip one firing
-        //    (harmless) rather than risk duplicate fires from concurrent ticks.
+        // Compute the next occurrence; persistence is atomic with its work below.
         let advanced_next_run = if schedule.is_one_shot {
-            // Park one-shot far in the future; we delete it after successful task creation.
-            (now + chrono::Duration::hours(24)).to_rfc3339()
-        } else if let Ok(next) =
-            crate::schedule::compute_next_run_in(&schedule.cron_expr, &schedule.tz)
-        {
-            next.to_rfc3339()
+            schedule.next_run_at.clone()
         } else {
-            warn!(schedule_id = %schedule.id, cron = %schedule.cron_expr, "Failed to compute next run for recurring schedule");
-            return Ok(());
+            crate::schedule::compute_next_run_in(&schedule.cron_expr, &schedule.tz)?.to_rfc3339()
         };
-
-        schedule.last_run_at = Some(now_ts.clone());
-        schedule.next_run_at = advanced_next_run;
-        schedule.updated_at = now_ts.clone();
-        if let Err(e) = self.state.update_goal_schedule(&schedule).await {
-            warn!(schedule_id = %schedule.id, error = %e, "Failed to advance schedule before task creation — skipping to avoid potential duplicate");
-            return Ok(());
-        }
 
         let run_root_task_id = uuid::Uuid::new_v4().to_string();
         if coalesce && let Some(open_run) = self.state.get_current_goal_run(&goal.id).await? {
@@ -715,95 +699,9 @@ impl GoalCycle {
                     .await?;
             }
         }
-        let goal_run = self
-            .state
-            .start_goal_run(
-                &goal.id,
-                "scheduled",
-                Some(&schedule.id),
-                Some(&run_root_task_id),
-            )
-            .await?;
-
-        // ── Plain-reminder fast path: the only deliverable is a message back
-        // to the user, so send it now instead of going through task creation
-        // and the task-lead pipeline (which adds a minute-plus of dispatch and
-        // LLM latency). Falls through to the normal pipeline if the message
-        // can't be delivered.
-        if let Some(fire_text) = crate::reminders::fire_text_for_goal(goal.context.as_deref()) {
-            let delivered = if let Some(hub_arc) = self.hub.clone() {
-                hub_arc
-                    .send_text(&goal.session_id, &fire_text)
-                    .await
-                    .is_ok()
-            } else {
-                false
-            };
-            if delivered {
-                // Delivered: nothing below may let a one-shot fire again.
-                if schedule.is_one_shot {
-                    let _ = self.state.delete_goal_schedule(&schedule.id).await;
-                }
-                // Record a completed task so history/diagnostics show the run.
-                let task = crate::traits::Task {
-                    id: run_root_task_id.clone(),
-                    goal_id: goal.id.clone(),
-                    description: format!("Deliver reminder: {}", goal.description),
-                    status: "completed".to_string(),
-                    priority: "medium".to_string(),
-                    task_order: 0,
-                    parallel_group: None,
-                    depends_on: None,
-                    agent_id: Some("reminder-fast-path".to_string()),
-                    context: None,
-                    result: Some(fire_text),
-                    error: None,
-                    blocker: None,
-                    idempotent: false,
-                    retry_count: 0,
-                    max_retries: 1,
-                    created_at: now_ts.clone(),
-                    started_at: Some(now_ts.clone()),
-                    completed_at: Some(now_ts.clone()),
-                };
-                self.state.create_task(&task).await?;
-                let _ = self
-                    .state
-                    .finish_goal_run(
-                        &goal_run.id,
-                        "completed",
-                        Some("Reminder delivered successfully."),
-                    )
-                    .await?;
-
-                let mut updated = goal.clone();
-                if schedule.is_one_shot {
-                    updated.status = "completed".to_string();
-                    updated.completed_at = Some(now_ts.clone());
-                    // The reminder itself is the notification — suppress the
-                    // generic "Goal completed" follow-up.
-                    updated.notified_at = Some(now_ts.clone());
-                }
-                updated.last_useful_action = Some(now_ts.clone());
-                updated.updated_at = now_ts.clone();
-                let _ = self.state.update_goal(&updated).await;
-
-                info!(
-                    goal_id = %goal.id,
-                    one_shot = schedule.is_one_shot,
-                    "Delivered plain reminder via fast path"
-                );
-                return Ok(());
-            }
-            warn!(
-                goal_id = %goal.id,
-                "Reminder fast path could not deliver; falling back to task pipeline"
-            );
-        }
-
         // Create a pending task for this scheduled run.
         let task = crate::traits::Task {
-            id: run_root_task_id,
+            id: run_root_task_id.clone(),
             goal_id: goal.id.clone(),
             description: if schedule.is_one_shot || goal.goal_type == "finite" {
                 format!(
@@ -842,22 +740,90 @@ impl GoalCycle {
             completed_at: None,
         };
 
-        self.state.create_task(&task).await?;
+        let Some(goal_run) = self
+            .state
+            .enqueue_scheduled_occurrence(
+                &schedule,
+                &advanced_next_run,
+                &goal,
+                &task,
+                effective_daily_budget,
+            )
+            .await?
+        else {
+            return Ok(());
+        };
 
-        // Update goal timestamp.
-        let mut updated_goal = goal.clone();
-        updated_goal.last_useful_action = Some(now_ts.clone());
-        updated_goal.updated_at = now_ts.clone();
-        if let Err(e) = self.state.update_goal(&updated_goal).await {
-            warn!(goal_id = %goal.id, error = %e, "Failed to update goal timestamp after schedule fire");
-        }
+        // ── Plain-reminder fast path: the only deliverable is a message back
+        // to the user, so deliver after committing its root, bypassing
+        // the task-lead pipeline (which adds a minute-plus of dispatch and
+        // LLM latency). Falls through to the normal pipeline if the message
+        // can't be delivered.
+        if let Some(fire_text) = crate::reminders::fire_text_for_goal(goal.context.as_deref()) {
+            let delivered = if let Some(hub_arc) = self.hub.clone() {
+                hub_arc
+                    .send_text(&goal.session_id, &fire_text)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+            if delivered {
+                // Record a completed task so history/diagnostics show the run.
+                let task = crate::traits::Task {
+                    id: run_root_task_id.clone(),
+                    goal_id: goal.id.clone(),
+                    description: format!("Deliver reminder: {}", goal.description),
+                    status: "completed".to_string(),
+                    priority: "medium".to_string(),
+                    task_order: 0,
+                    parallel_group: None,
+                    depends_on: None,
+                    agent_id: Some("reminder-fast-path".to_string()),
+                    context: None,
+                    result: Some(fire_text),
+                    error: None,
+                    blocker: None,
+                    idempotent: false,
+                    retry_count: 0,
+                    max_retries: 1,
+                    created_at: now_ts.clone(),
+                    started_at: Some(now_ts.clone()),
+                    completed_at: Some(now_ts.clone()),
+                };
+                self.state.update_task(&task).await?;
+                let _ = self
+                    .state
+                    .finish_goal_run(
+                        &goal_run.id,
+                        "completed",
+                        Some("Reminder delivered successfully."),
+                    )
+                    .await?;
 
-        // Clean up one-shot schedules after successful task creation.
-        // (Recurring schedules were already advanced before task creation.)
-        if schedule.is_one_shot
-            && let Err(e) = self.state.delete_goal_schedule(&schedule.id).await
-        {
-            warn!(schedule_id = %schedule.id, error = %e, "Failed to delete one-shot schedule after fire");
+                let mut updated = goal.clone();
+                if schedule.is_one_shot {
+                    updated.status = "completed".to_string();
+                    updated.completed_at = Some(now_ts.clone());
+                    // The reminder itself is the notification — suppress the
+                    // generic "Goal completed" follow-up.
+                    updated.notified_at = Some(now_ts.clone());
+                }
+                updated.last_useful_action = Some(now_ts.clone());
+                updated.updated_at = now_ts.clone();
+                let _ = self.state.update_goal(&updated).await;
+
+                info!(
+                    goal_id = %goal.id,
+                    one_shot = schedule.is_one_shot,
+                    "Delivered plain reminder via fast path"
+                );
+                return Ok(());
+            }
+            warn!(
+                goal_id = %goal.id,
+                "Reminder fast path could not deliver; falling back to task pipeline"
+            );
         }
 
         info!(

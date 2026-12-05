@@ -1,6 +1,58 @@
 use super::*;
 use crate::traits::{GoalNotificationStore, GoalStore, WorkCoordinationStore};
 
+pub(crate) async fn insert_task_on(
+    conn: &mut sqlx::SqliteConnection,
+    task: &Task,
+    run_id: &str,
+) -> anyhow::Result<()> {
+    let dependency_ids = task.dependency_ids().map_err(anyhow::Error::msg)?;
+    let result = task
+        .result
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let error = task
+        .error
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let blocker = task
+        .blocker
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    sqlx::query(
+        "INSERT INTO tasks (id, goal_id, goal_run_id, description, status, priority, task_order,
+             parallel_group, depends_on, agent_id, context, result, error, blocker,
+             idempotent, retry_count, max_retries, created_at, started_at, completed_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&task.id)
+    .bind(&task.goal_id)
+    .bind(run_id)
+    .bind(&task.description)
+    .bind(&task.status)
+    .bind(&task.priority)
+    .bind(task.task_order)
+    .bind(&task.parallel_group)
+    .bind(&task.depends_on)
+    .bind(&task.agent_id)
+    .bind(&task.context)
+    .bind(result)
+    .bind(error)
+    .bind(blocker)
+    .bind(task.idempotent as i32)
+    .bind(task.retry_count)
+    .bind(task.max_retries)
+    .bind(&task.created_at)
+    .bind(&task.started_at)
+    .bind(&task.completed_at)
+    .bind(&task.created_at)
+    .execute(&mut *conn)
+    .await?;
+    replace_task_dependencies(conn, &task.id, &dependency_ids).await?;
+
+    Ok(())
+}
+
 #[async_trait]
 impl<S: WorkDatabase> crate::traits::GoalStore for S {
     async fn create_goal(&self, goal: &Goal) -> anyhow::Result<()> {
@@ -524,7 +576,7 @@ pub(crate) async fn replace_task_dependencies(
 #[async_trait]
 impl<S: WorkDatabase> crate::traits::TaskStore for S {
     async fn create_task(&self, task: &Task) -> anyhow::Result<()> {
-        let dependency_ids = task.dependency_ids().map_err(anyhow::Error::msg)?;
+        task.dependency_ids().map_err(anyhow::Error::msg)?;
         let goal_run = match self.get_current_goal_run(&task.goal_id).await? {
             Some(run) => run,
             None => {
@@ -544,50 +596,8 @@ impl<S: WorkDatabase> crate::traits::TaskStore for S {
                     .await?
             }
         };
-        let result = task
-            .result
-            .as_deref()
-            .filter(|value| !value.trim().is_empty());
-        let error = task
-            .error
-            .as_deref()
-            .filter(|value| !value.trim().is_empty());
-        let blocker = task
-            .blocker
-            .as_deref()
-            .filter(|value| !value.trim().is_empty());
         let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query(
-            "INSERT INTO tasks (id, goal_id, goal_run_id, description, status, priority, task_order,
-             parallel_group, depends_on, agent_id, context, result, error, blocker,
-             idempotent, retry_count, max_retries, created_at, started_at, completed_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&task.id)
-        .bind(&task.goal_id)
-        .bind(&goal_run.id)
-        .bind(&task.description)
-        .bind(&task.status)
-        .bind(&task.priority)
-        .bind(task.task_order)
-        .bind(&task.parallel_group)
-        .bind(&task.depends_on)
-        .bind(&task.agent_id)
-        .bind(&task.context)
-        .bind(result)
-        .bind(error)
-        .bind(blocker)
-        .bind(task.idempotent as i32)
-        .bind(task.retry_count)
-        .bind(task.max_retries)
-        .bind(&task.created_at)
-        .bind(&task.started_at)
-        .bind(&task.completed_at)
-        .bind(&task.created_at)
-        .execute(&mut *tx)
-        .await?;
-        replace_task_dependencies(&mut tx, &task.id, &dependency_ids).await?;
-
+        insert_task_on(&mut tx, task, &goal_run.id).await?;
         tx.commit().await?;
         Ok(())
     }

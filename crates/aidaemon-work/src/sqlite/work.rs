@@ -162,6 +162,108 @@ async fn close_pending_task_escalations(
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+enum EmptyRunInterruption {
+    PreviousInstanceStoppedBeforeTaskCreation,
+}
+
+pub(crate) async fn start_goal_run_on(
+    conn: &mut sqlx::SqliteConnection,
+    goal_id: &str,
+    trigger_type: &str,
+    schedule_id: Option<&str>,
+    root_task_id: Option<&str>,
+) -> anyhow::Result<GoalRun> {
+    anyhow::ensure!(
+        matches!(
+            trigger_type,
+            "finite" | "scheduled" | "manual" | "mandate" | "recovery" | "legacy"
+        ),
+        "unsupported goal run trigger type"
+    );
+    let project_id = sqlx::query_scalar::<_, String>(
+        "SELECT project_id FROM goals
+             WHERE id = ? AND domain = 'orchestration'",
+    )
+    .bind(goal_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("goal not found or not dispatchable"))?;
+
+    if let Some(row) = sqlx::query(
+        "SELECT id, project_id, goal_id, trigger_type, schedule_id, root_task_id,
+                    status, outcome_summary, started_at, completed_at, created_at, updated_at
+             FROM goal_runs
+             WHERE goal_id = ? AND status IN ('pending', 'running', 'blocked')
+             ORDER BY julianday(started_at) DESC, id DESC LIMIT 1",
+    )
+    .bind(goal_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        let mut existing = goal_run_from_row(&row);
+        let task_count =
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tasks WHERE goal_run_id = ?")
+                .bind(&existing.id)
+                .fetch_one(&mut *conn)
+                .await?;
+        if task_count == 0 {
+            sqlx::query(
+                    "UPDATE goal_runs
+                     SET trigger_type = ?, schedule_id = ?, root_task_id = COALESCE(?, root_task_id),
+                         status = 'pending', updated_at = datetime('now')
+                     WHERE id = ?",
+                )
+                .bind(trigger_type)
+                .bind(schedule_id)
+                .bind(root_task_id)
+                .bind(&existing.id)
+                .execute(&mut *conn)
+                .await?;
+            existing.trigger_type = trigger_type.to_string();
+            existing.schedule_id = schedule_id.map(str::to_string);
+            if root_task_id.is_some() {
+                existing.root_task_id = root_task_id.map(str::to_string);
+            }
+            existing.status = "pending".to_string();
+            existing.updated_at = chrono::Utc::now().to_rfc3339();
+            return Ok(existing);
+        }
+        if trigger_type != "scheduled" {
+            anyhow::bail!(
+                "goal already has an open run {}; finish or cancel it before starting another",
+                existing.id
+            );
+        }
+    }
+
+    let mut run = GoalRun::new(goal_id, &project_id, trigger_type);
+    run.schedule_id = schedule_id.map(str::to_string);
+    run.root_task_id = root_task_id.map(str::to_string);
+    sqlx::query(
+        "INSERT INTO goal_runs
+                (id, project_id, goal_id, trigger_type, schedule_id, root_task_id,
+                 status, outcome_summary, started_at, completed_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&run.id)
+    .bind(&run.project_id)
+    .bind(&run.goal_id)
+    .bind(&run.trigger_type)
+    .bind(&run.schedule_id)
+    .bind(&run.root_task_id)
+    .bind(&run.status)
+    .bind(&run.outcome_summary)
+    .bind(&run.started_at)
+    .bind(&run.completed_at)
+    .bind(&run.created_at)
+    .bind(&run.updated_at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(run)
+}
+
 #[async_trait]
 impl<S: WorkDatabase> WorkCoordinationStore for S {
     async fn create_work_project(
@@ -397,6 +499,110 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
         Ok(placed.rows_affected() > 0)
     }
 
+    async fn enqueue_scheduled_occurrence(
+        &self,
+        schedule: &crate::traits::GoalSchedule,
+        next_run_at: &str,
+        goal: &Goal,
+        root: &Task,
+        effective_daily_budget: Option<i64>,
+    ) -> anyhow::Result<Option<GoalRun>> {
+        anyhow::ensure!(
+            root.goal_id == goal.id && schedule.goal_id == goal.id,
+            "occurrence goal mismatch"
+        );
+        let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
+        // Reserve the writer before rechecking all mutable admission inputs.
+        let admissible: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM goals WHERE id = ? AND domain = 'orchestration'
+             AND status = 'active' AND budget_daily IS ? AND budget_per_check IS ?
+             AND tokens_used_today = ? AND tokens_used_day = ? AND updated_at = ?",
+        )
+        .bind(&goal.id)
+        .bind(goal.budget_daily)
+        .bind(goal.budget_per_check)
+        .bind(goal.tokens_used_today)
+        .bind(&goal.tokens_used_day)
+        .bind(&goal.updated_at)
+        .fetch_one(&mut *tx)
+        .await?;
+        let today = chrono::Utc::now().date_naive().to_string();
+        if admissible == 0
+            || crate::scheduler::daily_budget_exhausted(
+                effective_daily_budget,
+                goal.tokens_used_today,
+                &goal.tokens_used_day,
+                &today,
+            )
+            || !crate::scheduler::daily_budget_has_run_capacity(
+                effective_daily_budget,
+                goal.budget_per_check,
+                goal.tokens_used_today,
+                &goal.tokens_used_day,
+                &today,
+            )
+        {
+            return Ok(None);
+        }
+        let runs = sqlx::query("SELECT * FROM goal_runs WHERE goal_id = ? AND status IN ('pending', 'running', 'blocked')")
+            .bind(&goal.id).fetch_all(&mut *tx).await?;
+        let mut open_count = 0;
+        for row in runs {
+            let run = goal_run_from_row(&row);
+            let rows = sqlx::query("SELECT * FROM tasks WHERE goal_run_id = ?")
+                .bind(&run.id)
+                .fetch_all(&mut *tx)
+                .await?;
+            let tasks: Vec<_> = rows.iter().map(task_from_row).collect();
+            open_count += tasks
+                .iter()
+                .filter(|task| {
+                    crate::scheduler::task_blocks_later_schedule_fire(&run, task, &tasks)
+                })
+                .count();
+        }
+        if (schedule.fire_policy != "always_fire" && open_count > 0)
+            || (schedule.fire_policy == "always_fire" && open_count >= 3)
+        {
+            return Ok(None);
+        }
+        // CAS the exact occurrence and configuration used by catch-up/admission.
+        let changed = sqlx::query("UPDATE goal_schedules SET next_run_at = ?, last_run_at = ?, updated_at = ?
+            WHERE id = ? AND goal_id = ? AND next_run_at = ? AND is_paused = 0
+            AND cron_expr = ? AND tz = ? AND fire_policy = ? AND is_one_shot = ? AND updated_at = ?")
+            .bind(next_run_at).bind(&root.created_at).bind(&root.created_at)
+            .bind(&schedule.id).bind(&goal.id).bind(&schedule.next_run_at)
+            .bind(&schedule.cron_expr).bind(&schedule.tz).bind(&schedule.fire_policy)
+            .bind(schedule.is_one_shot).bind(&schedule.updated_at)
+            .execute(&mut *tx).await?;
+        if changed.rows_affected() == 0 {
+            return Ok(None);
+        }
+        let run = start_goal_run_on(
+            &mut tx,
+            &goal.id,
+            "scheduled",
+            Some(&schedule.id),
+            Some(&root.id),
+        )
+        .await?;
+        super::goals::insert_task_on(&mut tx, root, &run.id).await?;
+        sqlx::query("UPDATE goals SET last_useful_action = ?, updated_at = ? WHERE id = ?")
+            .bind(&root.created_at)
+            .bind(&root.created_at)
+            .bind(&goal.id)
+            .execute(&mut *tx)
+            .await?;
+        if schedule.is_one_shot {
+            sqlx::query("DELETE FROM goal_schedules WHERE id = ?")
+                .bind(&schedule.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(Some(run))
+    }
+
     async fn start_goal_run(
         &self,
         goal_id: &str,
@@ -404,94 +610,9 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
         schedule_id: Option<&str>,
         root_task_id: Option<&str>,
     ) -> anyhow::Result<GoalRun> {
-        anyhow::ensure!(
-            matches!(
-                trigger_type,
-                "finite" | "scheduled" | "manual" | "mandate" | "recovery" | "legacy"
-            ),
-            "unsupported goal run trigger type"
-        );
         let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
-        let project_id = sqlx::query_scalar::<_, String>(
-            "SELECT project_id FROM goals
-             WHERE id = ? AND domain = 'orchestration'",
-        )
-        .bind(goal_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("goal not found or not dispatchable"))?;
-
-        if let Some(row) = sqlx::query(
-            "SELECT id, project_id, goal_id, trigger_type, schedule_id, root_task_id,
-                    status, outcome_summary, started_at, completed_at, created_at, updated_at
-             FROM goal_runs
-             WHERE goal_id = ? AND status IN ('pending', 'running', 'blocked')
-             ORDER BY julianday(started_at) DESC, id DESC LIMIT 1",
-        )
-        .bind(goal_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        {
-            let mut existing = goal_run_from_row(&row);
-            let task_count =
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tasks WHERE goal_run_id = ?")
-                    .bind(&existing.id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if task_count == 0 {
-                sqlx::query(
-                    "UPDATE goal_runs
-                     SET trigger_type = ?, schedule_id = ?, root_task_id = COALESCE(?, root_task_id),
-                         status = 'pending', updated_at = datetime('now')
-                     WHERE id = ?",
-                )
-                .bind(trigger_type)
-                .bind(schedule_id)
-                .bind(root_task_id)
-                .bind(&existing.id)
-                .execute(&mut *tx)
-                .await?;
-                existing.trigger_type = trigger_type.to_string();
-                existing.schedule_id = schedule_id.map(str::to_string);
-                if root_task_id.is_some() {
-                    existing.root_task_id = root_task_id.map(str::to_string);
-                }
-                existing.status = "pending".to_string();
-                existing.updated_at = chrono::Utc::now().to_rfc3339();
-                tx.commit().await?;
-                return Ok(existing);
-            }
-            if trigger_type != "scheduled" {
-                anyhow::bail!(
-                    "goal already has an open run {}; finish or cancel it before starting another",
-                    existing.id
-                );
-            }
-        }
-
-        let mut run = GoalRun::new(goal_id, &project_id, trigger_type);
-        run.schedule_id = schedule_id.map(str::to_string);
-        run.root_task_id = root_task_id.map(str::to_string);
-        sqlx::query(
-            "INSERT INTO goal_runs
-                (id, project_id, goal_id, trigger_type, schedule_id, root_task_id,
-                 status, outcome_summary, started_at, completed_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&run.id)
-        .bind(&run.project_id)
-        .bind(&run.goal_id)
-        .bind(&run.trigger_type)
-        .bind(&run.schedule_id)
-        .bind(&run.root_task_id)
-        .bind(&run.status)
-        .bind(&run.outcome_summary)
-        .bind(&run.started_at)
-        .bind(&run.completed_at)
-        .bind(&run.created_at)
-        .bind(&run.updated_at)
-        .execute(&mut *tx)
-        .await?;
+        let run =
+            start_goal_run_on(&mut tx, goal_id, trigger_type, schedule_id, root_task_id).await?;
         tx.commit().await?;
         Ok(run)
     }
@@ -1481,6 +1602,22 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
         started_before: &str,
     ) -> anyhow::Result<u64> {
         let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
+        // Under the boot single-instance lock, no creator from the prior process
+        // can still attach work. Do not apply an elapsed-time limit to live work.
+        sqlx::query(
+            "UPDATE goal_runs SET status = ?, outcome_summary = ?,
+                     completed_at = datetime('now'), updated_at = datetime('now')
+                     WHERE status = 'pending' AND trigger_type IN ('scheduled', 'manual')
+                     AND julianday(created_at) < julianday(?)
+                     AND NOT EXISTS (SELECT 1 FROM tasks WHERE goal_run_id = goal_runs.id)",
+        )
+        .bind(crate::goals::GOAL_RUN_INTERRUPTED)
+        .bind(serde_json::to_string(
+            &EmptyRunInterruption::PreviousInstanceStoppedBeforeTaskCreation,
+        )?)
+        .bind(started_before)
+        .execute(&mut *tx)
+        .await?;
         let rows = sqlx::query(
             "SELECT a.id AS attempt_id, a.task_id, a.goal_run_id,
                     t.goal_id, g.project_id
@@ -2365,13 +2502,13 @@ mod tests {
     use crate::traits::{Goal, GoalSchedule, Task};
     use std::sync::Arc;
 
-    async fn test_store() -> (SqliteWorkStore, tempfile::NamedTempFile) {
+    pub(super) async fn test_store() -> (SqliteWorkStore, tempfile::NamedTempFile) {
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = open_for_tests(database.path().to_str().unwrap()).await;
         (store, database)
     }
 
-    fn task(goal_id: &str, description: &str, depends_on: Option<Vec<String>>) -> Task {
+    pub(super) fn task(goal_id: &str, description: &str, depends_on: Option<Vec<String>>) -> Task {
         Task {
             id: uuid::Uuid::new_v4().to_string(),
             goal_id: goal_id.to_string(),
@@ -4074,3 +4211,7 @@ mod paused_notice_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "scheduled_occurrence_tests.rs"]
+mod scheduled_occurrence_tests;

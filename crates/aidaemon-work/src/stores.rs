@@ -750,6 +750,19 @@ pub trait WorkCoordinationStore: Send + Sync {
         Ok(false)
     }
 
+    /// Atomically consume the expected occurrence and persist its run and root.
+    /// `None` means the occurrence or its admission state changed; nothing fired.
+    async fn enqueue_scheduled_occurrence(
+        &self,
+        _schedule: &crate::traits::GoalSchedule,
+        _next_run_at: &str,
+        _goal: &crate::traits::Goal,
+        _root: &crate::traits::Task,
+        _effective_daily_budget: Option<i64>,
+    ) -> anyhow::Result<Option<crate::traits::GoalRun>> {
+        anyhow::bail!("atomic scheduled occurrences are not supported by this store")
+    }
+
     async fn start_goal_run(
         &self,
         _goal_id: &str,
@@ -864,6 +877,8 @@ pub trait WorkCoordinationStore: Send + Sync {
     /// [`recover_expired_task_attempts`](Self::recover_expired_task_attempts)
     /// then recovers them as it does any expired lease. Only sound at boot,
     /// under the single-instance lock, so no other live process owns one.
+    /// Also interrupts empty pending scheduled/manual runs created before that
+    /// boot instant: their prior-process creator cannot still attach tasks.
     /// Returns how many leases were released.
     async fn expire_attempts_of_previous_instance(
         &self,
