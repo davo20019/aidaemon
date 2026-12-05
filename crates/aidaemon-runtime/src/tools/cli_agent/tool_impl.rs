@@ -792,12 +792,21 @@ impl CliAgentTool {
 
         let action = args.action.as_deref().unwrap_or("run");
 
-        // Default to the caller session (often an internal child-agent session).
-        // If this CLI agent is running in the context of an orchestration goal,
-        // route background notifications and cancel_all scoping to the *origin*
-        // session_id (goal.session_id), which is routable via the ChannelHub.
+        // A delegated caller's grants are another session's: a sub-agent, or
+        // a goal run's task lead or executor, awaited by its parent through
+        // its own reply.
+        let delegated = delegated_caller(facts);
+        // The run's session: the caller's own. A goal call that is not
+        // delegated is routed to the goal's origin session (goal.session_id),
+        // routable via the ChannelHub, for its notices and cancel_all
+        // scoping. A delegated run keeps its own session: it stays in the
+        // foreground and reads its result itself, so its run, listing and
+        // check/cancel_all scope stay with that run, and the goal's origin
+        // chat does not list it as its own. Its authority is unchanged: it
+        // comes from the call's inherited authority and `grant_session`.
         let mut session_id = args.call_session.clone().unwrap_or_default();
-        if let Some(ref goal_id) = args.call_goal_id
+        if !delegated
+            && let Some(ref goal_id) = args.call_goal_id
             && let Ok(Some(goal)) = self.state.get_goal(goal_id).await
             && !goal.session_id.trim().is_empty()
         {
@@ -1195,8 +1204,6 @@ impl CliAgentTool {
                 // foreground until it ends: a background notice would reach
                 // no one waiting on it (live 2026-12-05: a goal run handed its
                 // turn off, failed, and its recovery redid published work).
-                let delegated = !facts.grant_session.trim().is_empty()
-                    && facts.grant_session != facts.session_id;
                 let async_mode = if args.call_goal_id.is_some() || delegated {
                     false
                 } else {
@@ -1514,6 +1521,12 @@ impl CliAgentTool {
             )),
         }
     }
+}
+
+/// The caller's grants are another session's (a sub-agent, or a goal run's
+/// task lead or executor): it is awaited by its parent through its own reply.
+pub(super) fn delegated_caller(facts: &ToolCallContext) -> bool {
+    !facts.grant_session.trim().is_empty() && facts.grant_session != facts.session_id
 }
 
 impl CliAgentTool {

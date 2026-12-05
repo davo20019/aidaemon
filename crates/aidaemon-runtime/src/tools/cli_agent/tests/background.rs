@@ -1796,3 +1796,78 @@ async fn a_delegated_async_request_runs_in_the_foreground() {
         outcome.output
     );
 }
+
+/// A delegated goal run's coding agent (a task lead: its grants are the
+/// goal's origin chat's) keeps its caller's session: the run is listed and
+/// checked under the task lead's session, never as the origin chat's own
+/// work.
+#[tokio::test]
+async fn a_delegated_goal_run_is_listed_under_its_callers_session_not_the_goal_chat() {
+    use crate::tools::traits::ToolSemantics as _;
+    const LEAD: &str = "specialist:task_lead:synthetic-lead";
+    const ORIGIN: &str = "telegram:synthetic-goal-origin";
+    let (tool, _db) = setup_bash_tool().await;
+    let goal = Goal::new_finite("Publish the synthetic post", ORIGIN);
+    tool.state.create_goal(&goal).await.unwrap();
+    let delegated = ToolCallContext {
+        goal_id: Some(goal.id.clone()),
+        grant_session: ORIGIN.into(),
+        ..aidaemon_tools::testing::call_facts(LEAD)
+    };
+
+    let run = tool.outcome_with_facts(
+        r#"{"action":"run","tool":"bash-agent","prompt":"sleep 1; echo delegated-listing-ok"}"#,
+        None,
+        false,
+        &delegated,
+    );
+    let listed = async {
+        let runs = tool.run_handles().runs;
+        let mut listed = Vec::new();
+        for _ in 0..200 {
+            listed = runs.for_chat(LEAD);
+            if !listed.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(listed.len(), 1, "the run is the task lead's own work");
+        assert!(
+            runs.for_chat(ORIGIN).is_empty(),
+            "the goal's origin chat does not list the delegated run"
+        );
+        assert!(tool.background_jobs(ORIGIN).await.is_empty());
+        listed[0]
+            .id
+            .strip_prefix(cli_run_id("").as_str())
+            .expect("a coding agent's run id")
+            .to_string()
+    };
+    let (outcome, task_id) = tokio::join!(run, listed);
+    let outcome = outcome.unwrap();
+    assert!(
+        outcome.output.contains("delegated-listing-ok"),
+        "{}",
+        outcome.output
+    );
+
+    let invocations = tool.state.get_cli_agent_invocations(8).await.unwrap();
+    assert_eq!(invocations.len(), 1);
+    assert_eq!(invocations[0].session_id, LEAD);
+
+    // The task lead's own check finds its run.
+    let checked = tool
+        .outcome_with_facts(
+            &format!(r#"{{"action":"check","task_id":"{task_id}"}}"#),
+            None,
+            false,
+            &delegated,
+        )
+        .await
+        .unwrap();
+    assert!(
+        checked.output.contains("delegated-listing-ok"),
+        "{}",
+        checked.output
+    );
+}
