@@ -1023,6 +1023,16 @@ async fn rebuild_dialogue_state_from_events(
             }
             EventType::AssistantResponse => {
                 if let Ok(data) = event.parse_data::<AssistantResponseData>() {
+                    // A coding agent's result is the agent's report, not a
+                    // reply of this conversation's: dialogue state stays.
+                    if data.annotations.iter().any(|annotation| {
+                        matches!(
+                            annotation,
+                            aidaemon_events::traits::MessageAnnotation::AgentRunResult { .. }
+                        )
+                    }) {
+                        continue;
+                    }
                     let raw = data.content.unwrap_or_default();
                     let primary = extract_primary_message_content(&raw, &data.annotations);
                     if !primary.trim().is_empty()

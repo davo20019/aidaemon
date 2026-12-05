@@ -600,6 +600,8 @@ fn is_hidden_history_message(m: &crate::traits::Message) -> bool {
             a,
             crate::traits::MessageAnnotation::InternalContinuation
                 | crate::traits::MessageAnnotation::EntireSystemNotice
+                // A run's result: its row and thread show it.
+                | crate::traits::MessageAnnotation::AgentRunResult { .. }
         )
     }) {
         return true;
@@ -1171,8 +1173,12 @@ impl ClientHost for DaemonClientHost {
             // tools (the run's row and thread show the rest), so it carries
             // those with no text, as the live turn showed them.
             let receipt = m.role == "assistant"
-                && m.annotations
-                    .contains(&crate::traits::MessageAnnotation::AgentReceipt);
+                && m.annotations.iter().any(|annotation| {
+                    matches!(
+                        annotation,
+                        crate::traits::MessageAnnotation::AgentReceipt { note: false, .. }
+                    )
+                });
             let text = if receipt { String::new() } else { text };
             if text.trim().is_empty() && attachments.is_empty() && !(receipt && !pending.is_empty())
             {

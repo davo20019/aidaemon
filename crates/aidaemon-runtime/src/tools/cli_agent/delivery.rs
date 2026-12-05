@@ -139,33 +139,62 @@ pub(super) async fn deliver_end(
     );
     let notification_type = if success { "completed" } else { "failed" };
 
-    let continuity_output = format!(
-        "Background CLI task {status_word}.\nTask ID: {task_id_for_notify}\nTask: {task_context}\nResult:\n{persisted_output}"
-    );
-    let continuity_message = Message {
-        content: Some(aidaemon_tools::sanitize::wrap_untrusted_output(
-            "cli_agent",
-            &continuity_output,
-        )),
-        importance: 0.8,
-        annotations: vec![
-            aidaemon_events::conversation::MessageAnnotation::InternalContinuation,
-            aidaemon_events::conversation::MessageAnnotation::WrappedUntrustedExternalData {
-                source_tool: Some("cli_agent".to_string()),
-            },
-        ],
-        ..Message::new_runtime(
-            Uuid::new_v4().to_string(),
-            notify_session_id.clone(),
-            "assistant",
-        )
+    // The run's result enters its chat's history durably, before any
+    // return below (a thread answer, a group member waiting for the rest, a
+    // run its owner stopped): later turns and agents read it, a receipt
+    // naming the run finds it, and a restart keeps it.
+    let result = crate::spawn::RunResultRecord {
+        run: run
+            .as_ref()
+            .map(|run| run.id().to_string())
+            .unwrap_or_else(|| super::state::cli_run_id(task_id_for_notify)),
+        agent: ended
+            .as_ref()
+            .and_then(|(state, _)| state.as_ref())
+            .and_then(|state| state.agent.clone())
+            .or_else(|| Some(call.tool_name.clone())),
+        outcome: match end.phase {
+            crate::run_state::RunEnd::Succeeded => {
+                aidaemon_events::conversation::AgentRunOutcome::Succeeded
+            }
+            crate::run_state::RunEnd::Stopped(_) => {
+                aidaemon_events::conversation::AgentRunOutcome::Stopped
+            }
+            crate::run_state::RunEnd::Failed(_) => {
+                aidaemon_events::conversation::AgentRunOutcome::Failed
+            }
+        },
+        report: persisted_output.to_string(),
     };
-    if let Err(e) = handles.state.append_message(&continuity_message).await {
+    let recorded = match handles.agent.as_ref() {
+        Some(agent) => agent.record_run_result(&notify_session_id, &result).await,
+        // No runtime to record it (a bare tool host): the window keeps it.
+        None => {
+            let message = Message {
+                content: Some(crate::turn::notes::agent_run_result_text(&result)),
+                importance: 0.2,
+                annotations: vec![
+                    aidaemon_events::conversation::MessageAnnotation::AgentRunResult {
+                        run: result.run.clone(),
+                        agent: result.agent.clone(),
+                        outcome: result.outcome,
+                    },
+                ],
+                ..Message::new_runtime(
+                    Uuid::new_v4().to_string(),
+                    notify_session_id.clone(),
+                    "assistant",
+                )
+            };
+            handles.state.append_message(&message).await
+        }
+    };
+    if let Err(e) = recorded {
         warn!(
             task_id = %task_id_for_notify,
             session_id = %notify_session_id,
             error = %e,
-            "cli_agent background completion could not enter session history"
+            "cli_agent result could not enter session history"
         );
     }
 

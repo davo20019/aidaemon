@@ -61,7 +61,66 @@ pub enum MessageAnnotation {
     /// message sent straight to a coding agent in its thread: later turns
     /// read it (the owner sent it, the daemon didn't delegate it), but a
     /// client shows no chat reply for it, since the agent's run answers.
-    AgentReceipt,
+    AgentReceipt {
+        /// The run the owner's message started, queued behind or reached
+        /// (`cli-agent-…`): its [`MessageAnnotation::AgentRunResult`] is the
+        /// answer. `None` on a receipt written before receipts named it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
+        /// A note the owner sent into a run while it worked: no new run
+        /// started, so the chat keeps this acknowledgement visible.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        note: bool,
+    },
+    /// A coding agent run's result, written by the daemon when the run
+    /// ended, in a turn of its own recorded tainted. The text is a header
+    /// the daemon wrote from these fields, then the agent's report wrapped
+    /// as untrusted data. Later turns and other agents read it; a client
+    /// leaves it out of the chat, where the run's row and thread show it.
+    AgentRunResult {
+        run: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        outcome: AgentRunOutcome,
+    },
+}
+
+/// How a coding agent run ended ([`MessageAnnotation::AgentRunResult`]).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRunOutcome {
+    Succeeded,
+    Failed,
+    Stopped,
+}
+
+impl AgentRunOutcome {
+    /// The word a header shows for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Succeeded => "completed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+impl MessageAnnotation {
+    /// The run this receipt names, when it is an [`Self::AgentReceipt`].
+    pub fn receipt_run(&self) -> Option<Option<&str>> {
+        match self {
+            Self::AgentReceipt { run, .. } => Some(run.as_deref()),
+            _ => None,
+        }
+    }
+
+    /// The run this result is for, when it is an [`Self::AgentRunResult`].
+    pub fn result_run(&self) -> Option<&str> {
+        match self {
+            Self::AgentRunResult { run, .. } => Some(run),
+            _ => None,
+        }
+    }
 }
 
 pub use aidaemon_tools::semantics::{AttachmentProvenance, MessageAttachment};
@@ -191,7 +250,8 @@ fn annotation_appended_marker(annotation: &MessageAnnotation) -> Option<&'static
         | MessageAnnotation::IdentityCritical
         | MessageAnnotation::DeliveredFiles { .. }
         | MessageAnnotation::FailureNotice
-        | MessageAnnotation::AgentReceipt => None,
+        | MessageAnnotation::AgentReceipt { .. }
+        | MessageAnnotation::AgentRunResult { .. } => None,
     }
 }
 

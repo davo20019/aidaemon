@@ -99,10 +99,16 @@ impl EventHistory {
                 created_at,
             ) {
                 let mut msg = turn.clone().into_message();
-                if msg
-                    .effective_annotations()
-                    .contains(&MessageAnnotation::InternalContinuation)
-                {
+                // Runtime input re-entering a request, and a coding agent's
+                // report (untrusted, not the owner's words): memory jobs
+                // learn from neither.
+                if msg.effective_annotations().iter().any(|annotation| {
+                    matches!(
+                        annotation,
+                        MessageAnnotation::InternalContinuation
+                            | MessageAnnotation::AgentRunResult { .. }
+                    )
+                }) {
                     continue;
                 }
                 msg.importance =
@@ -175,10 +181,16 @@ impl EventHistory {
                 created_at,
             ) {
                 let mut msg = turn.clone().into_message();
-                if msg
-                    .effective_annotations()
-                    .contains(&MessageAnnotation::InternalContinuation)
-                {
+                // Runtime input re-entering a request, and a coding agent's
+                // report (untrusted, not the owner's words): memory jobs
+                // learn from neither.
+                if msg.effective_annotations().iter().any(|annotation| {
+                    matches!(
+                        annotation,
+                        MessageAnnotation::InternalContinuation
+                            | MessageAnnotation::AgentRunResult { .. }
+                    )
+                }) {
                     continue;
                 }
                 msg.importance =
@@ -254,10 +266,16 @@ impl EventHistory {
                 created_at,
             ) {
                 let mut msg = turn.clone().into_message();
-                if msg
-                    .effective_annotations()
-                    .contains(&MessageAnnotation::InternalContinuation)
-                {
+                // Runtime input re-entering a request, and a coding agent's
+                // report (untrusted, not the owner's words): memory jobs
+                // learn from neither.
+                if msg.effective_annotations().iter().any(|annotation| {
+                    matches!(
+                        annotation,
+                        MessageAnnotation::InternalContinuation
+                            | MessageAnnotation::AgentRunResult { .. }
+                    )
+                }) {
                     continue;
                 }
                 msg.importance =

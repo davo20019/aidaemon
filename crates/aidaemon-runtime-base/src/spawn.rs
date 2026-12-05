@@ -1417,6 +1417,19 @@ pub trait ConversationRuntime: Send + Sync {
         Ok(())
     }
 
+    /// Enters a coding agent run's result in its chat's history, durably,
+    /// in a turn of its own recorded tainted, so later turns and other
+    /// agents read the answer even after a restart
+    /// ([`aidaemon_events::conversation::MessageAnnotation::AgentRunResult`]).
+    /// A no-op where this host keeps no history.
+    async fn record_run_result(
+        &self,
+        _session_id: &str,
+        _result: &RunResultRecord,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Where its continuations are shown live as turns; `None` when no one
     /// watches.
     fn turn_watch(&self) -> Option<aidaemon_channels::turns::TurnWatch> {
@@ -2412,4 +2425,17 @@ mod tests {
         assert!(plain_child_prompt("P", 1, 3, "Count", None, false).contains(rule));
         assert!(plain_child_prompt("P", 1, 3, "Coordinate", Some("profile"), true).contains(rule));
     }
+}
+
+/// A coding agent run's end, as its chat's history keeps it
+/// ([`ConversationRuntime::record_run_result`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunResultRecord {
+    /// The run's id (`cli-agent-…`), as receipts and run states name it.
+    pub run: String,
+    /// The agent's display name, when known.
+    pub agent: Option<String>,
+    pub outcome: aidaemon_events::conversation::AgentRunOutcome,
+    /// What it reported: untrusted, wrapped when written.
+    pub report: String,
 }

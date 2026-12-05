@@ -169,6 +169,8 @@ fn follow_up_script(
                     // A note starts no run: no row shows it reached the
                     // agent, so the chat keeps this acknowledgement.
                     receipt: false,
+                    // The live run it reached answers it.
+                    run: Some(run.id.clone()),
                 });
             }
             // A run that continues it (or queued behind its thread) started in
@@ -195,6 +197,7 @@ fn follow_up_script(
                         // The run it started (or queued) shows the exchange:
                         // its row and its thread, where the agent answers.
                         receipt: true,
+                        run: Some(run.id.clone()),
                     }
                 })
         },
@@ -1973,10 +1976,19 @@ impl TurnEngine<'_> {
                 // a reply the follow-up script wrote, under its author.
                 let scripted = follow_up.as_ref().and_then(|script| script.author());
                 let receipt = scripted.as_ref().is_some_and(|scripted| scripted.receipt);
-                if receipt {
-                    assistant
-                        .annotations
-                        .push(aidaemon_events::conversation::MessageAnnotation::AgentReceipt);
+                // A reply for the owner's message to a run names that run,
+                // so later readers find its result; a note's acknowledgement
+                // stays in the chat.
+                if let Some(scripted) = scripted
+                    .as_ref()
+                    .filter(|scripted| scripted.receipt || scripted.run.is_some())
+                {
+                    assistant.annotations.push(
+                        aidaemon_events::conversation::MessageAnnotation::AgentReceipt {
+                            run: scripted.run.clone(),
+                            note: !scripted.receipt,
+                        },
+                    );
                 }
                 let model = scripted
                     .map(|scripted| scripted.author)

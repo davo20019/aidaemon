@@ -283,6 +283,14 @@ impl ConversationRuntime for Agent {
         .await
     }
 
+    async fn record_run_result(
+        &self,
+        session_id: &str,
+        result: &crate::spawn::RunResultRecord,
+    ) -> anyhow::Result<()> {
+        self.record_agent_run_result(session_id, result).await
+    }
+
     fn turn_watch(&self) -> Option<aidaemon_channels::turns::TurnWatch> {
         Agent::turn_watch(self)
     }

@@ -48,6 +48,8 @@ pub struct ScriptedSteps {
 pub struct ScriptedAuthor {
     pub author: String,
     pub receipt: bool,
+    /// The run the reply speaks for ([`ScriptedReply::run`]).
+    pub run: Option<String>,
 }
 
 /// The step after a scripted call, known without a model: its text and who
@@ -61,6 +63,10 @@ pub struct ScriptedReply {
     /// run the owner sees (its row and thread), so the chat gets no reply,
     /// streamed or final.
     pub receipt: bool,
+    /// The run the owner's message started, queued behind or reached, from
+    /// typed run state: the stored reply names it, so later readers find
+    /// that run's result.
+    pub run: Option<String>,
 }
 
 impl ScriptedSteps {
@@ -99,6 +105,7 @@ impl ScriptedSteps {
             *replied = known.as_ref().map(|reply| ScriptedAuthor {
                 author: reply.author.clone(),
                 receipt: reply.receipt,
+                run: reply.run.clone(),
             });
         }
         known.map(|reply| scripted(reply.text, Vec::new()))
@@ -541,6 +548,7 @@ mod tests {
                             text: "Sent.".to_string(),
                             author: "coding-agent:Synthetic Coder".to_string(),
                             receipt,
+                            run: Some("cli-agent-1".to_string()),
                         })
                     },
                 ))),
@@ -582,6 +590,7 @@ mod tests {
                     text: "Passed on.".to_string(),
                     author: "coding-agent:Synthetic Coder".to_string(),
                     receipt: true,
+                    run: Some("cli-agent-2".to_string()),
                 })
         }));
         let provider = HostProvider {
@@ -606,6 +615,7 @@ mod tests {
             Some(ScriptedAuthor {
                 author: "coding-agent:Synthetic Coder".to_string(),
                 receipt: true,
+                run: Some("cli-agent-2".to_string()),
             })
         );
         // Every later step is the model's.

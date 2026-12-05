@@ -191,6 +191,36 @@ pub trait TurnNotes: TurnHost + crate::turn::turn_context::TurnHistory {
             .await
     }
 
+    /// A coding agent run's result in the chat's history: a header from
+    /// typed fields, then the report wrapped as untrusted data, in a turn
+    /// of its own recorded tainted before the note is written (it joins no
+    /// running request's turn). An empty report still records how the run
+    /// ended, so a receipt naming it finds an answer.
+    async fn record_agent_run_result(
+        &self,
+        session_id: &str,
+        result: &crate::spawn::RunResultRecord,
+    ) -> anyhow::Result<()> {
+        let turn_id = Uuid::new_v4().to_string();
+        crate::untrusted::record_tainted_turn(self.settings(), session_id, &turn_id).await?;
+        let content = agent_run_result_text(result);
+        let annotations = vec![
+            aidaemon_events::conversation::MessageAnnotation::AgentRunResult {
+                run: result.run.clone(),
+                agent: result.agent.clone(),
+                outcome: result.outcome,
+            },
+        ];
+        self.record_assistant_note_with_files(
+            session_id,
+            &content,
+            Some(&turn_id),
+            Vec::new(),
+            annotations,
+        )
+        .await
+    }
+
     async fn record_assistant_note_with_files(
         &self,
         session_id: &str,
@@ -519,4 +549,28 @@ mod tests {
         );
         assert_eq!(parent_note_shown_text("Started in the background."), None);
     }
+}
+
+/// The stored text of a run's result: the daemon's header, from typed
+/// fields, then the agent's report inside the untrusted-data wrapper.
+pub fn agent_run_result_text(result: &crate::spawn::RunResultRecord) -> String {
+    let agent = result
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty())
+        .unwrap_or("The coding agent");
+    let header = format!(
+        "{agent}'s result (run {}, {}):",
+        result.run,
+        result.outcome.word()
+    );
+    let report = result.report.trim();
+    if report.is_empty() {
+        return format!("{header} it reported nothing.");
+    }
+    format!(
+        "{header}\n{}",
+        aidaemon_tools::sanitize::wrap_untrusted_output("cli_agent", report)
+    )
 }
