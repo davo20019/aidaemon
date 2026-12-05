@@ -112,7 +112,19 @@ fn item_events(item: &Value, completed: bool) -> Vec<AgentEvent> {
                 .collect();
             return vec![AgentEvent::Plan(items)];
         }
-        // Its messages and reasoning are not steps.
+        // A message it marks `commentary` (the app-server's typed
+        // `phase`: mid-turn progress, more work to follow) is its progress
+        // line; its final answer is the turn's report, and a message with
+        // no phase is not guessed at.
+        Some("agent_message")
+            if completed && text(item, "/phase").as_deref() == Some("commentary") =>
+        {
+            return text(item, "/text")
+                .and_then(|t| crate::events::said(&t))
+                .into_iter()
+                .collect();
+        }
+        // Its other messages and its reasoning are not steps.
         _ => return Vec::new(),
     };
     let mut events = vec![AgentEvent::Step(AgentStep {
@@ -237,5 +249,25 @@ mod tests {
                 report: Some(report)
             }
         );
+    }
+
+    #[test]
+    fn a_commentary_message_is_its_progress_line() {
+        assert_eq!(
+            read_events(
+                r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"I'll run the tests.\n","phase":"commentary"}}"#
+            ),
+            vec![AgentEvent::Said {
+                text: "I'll run the tests.".into()
+            }]
+        );
+        for phase in [r#""final_answer""#, "null"] {
+            assert!(
+                read_events(&format!(
+                    r#"{{"type":"item.completed","item":{{"id":"m2","type":"agent_message","text":"Done.","phase":{phase}}}}}"#
+                ))
+                .is_empty()
+            );
+        }
     }
 }

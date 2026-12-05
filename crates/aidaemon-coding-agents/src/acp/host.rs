@@ -1263,7 +1263,12 @@ impl AcpHost {
             // status, the paths it touches and the command it runs), so the
             // run's reader records the step without reading its title.
             "tool_call" => {
-                state.message.clear();
+                // What it said before the call is its progress line.
+                let said = std::mem::take(&mut state.message);
+                let mut lines: Vec<String> = (!said.trim().is_empty())
+                    .then(|| json!({"type": "acp.said", "text": said.trim()}).to_string())
+                    .into_iter()
+                    .collect();
                 let ended = matches!(
                     update.get("status").and_then(Value::as_str),
                     Some("completed" | "failed")
@@ -1279,9 +1284,10 @@ impl AcpHost {
                     && !tool_call_has_details(update)
                 {
                     state.announced.push(update.clone());
-                    return Vec::new();
+                    return lines;
                 }
-                vec![tool_call_line(update)]
+                lines.push(tool_call_line(update));
+                lines
             }
             "tool_call_update" => {
                 let id = update.get("toolCallId");

@@ -7,11 +7,17 @@
 //! (its turn's end, cost and usage, and its final message: `result`, the
 //! text, and `structured_output`, the report when it was held to the
 //! schema with `--json-schema`). A tool is told apart by its name, the
-//! protocol's identifier for it.
+//! protocol's identifier for it. Its own `text` blocks are its progress
+//! lines, and `system`/`background_tasks_changed` lists the work it left
+//! running (each task's id, `description` and `start_time`; live probe,
+//! 2.1.337: one process ends a turn, with its own `result`, while that
+//! work runs, and starts another when it reports back).
 
 use serde_json::Value;
 
-use crate::events::{AgentEvent, AgentStep, PlanItem, PlanStatus, StepTool, host_of, text};
+use crate::events::{
+    AgentEvent, AgentStep, BackgroundWork, PlanItem, PlanStatus, StepTool, host_of, said, text,
+};
 
 /// The events one stdout line carries.
 pub fn read_events(line: &str) -> Vec<AgentEvent> {
@@ -30,10 +36,39 @@ pub fn read_events(line: &str) -> Vec<AgentEvent> {
                 .into_iter()
                 .collect()
         }
+        // Its own text between steps is what it tells the owner as it
+        // works; a helper's text (under a parent tool call) is the helper's
+        // talk with it, not shown.
         Some("assistant") => blocks(&message)
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
-            .flat_map(|block| tool_use(block, parent.clone()))
+            .flat_map(|block| match block.get("type").and_then(Value::as_str) {
+                Some("tool_use") => tool_use(block, parent.clone()),
+                Some("text") if parent.is_none() => text(block, "/text")
+                    .and_then(|t| said(&t))
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            })
             .collect(),
+        // The work it left running, the whole list each time it changes.
+        Some("system")
+            if text(&message, "/subtype").as_deref() == Some("background_tasks_changed") =>
+        {
+            vec![AgentEvent::Background(
+                message
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|task| {
+                        Some(BackgroundWork {
+                            id: text(task, "/task_id")?,
+                            what: text(task, "/description"),
+                            since_ms: task.get("start_time").and_then(Value::as_u64),
+                        })
+                    })
+                    .collect(),
+            )]
+        }
         Some("user") => blocks(&message)
             .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
             .filter_map(|block| {
@@ -320,5 +355,39 @@ mod tests {
             matches!(&other[0], AgentEvent::Step(step) if step.tool == StepTool::Other { name: "mcp__synthetic__lookup".into() })
         );
         assert!(read_events("plain text").is_empty());
+    }
+
+    #[test]
+    fn its_own_text_is_a_progress_line_and_its_background_work_a_list() {
+        assert_eq!(
+            read_events(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"  Waiting on CI for abc123.\n"},{"type":"tool_use","id":"t-1","name":"Read","input":{"file_path":"/w/a.rs"}}]}}"#
+            )[0],
+            AgentEvent::Said {
+                text: "Waiting on CI for abc123.".into()
+            }
+        );
+        // A helper's text is its talk with the agent, not the owner's line.
+        assert!(
+            read_events(
+                r#"{"type":"assistant","parent_tool_use_id":"t-0","message":{"content":[{"type":"text","text":"Looking."}]}}"#
+            )
+            .is_empty()
+        );
+        // Live shape (2.1.337).
+        assert_eq!(
+            read_events(
+                r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","run_id":"r","task_type":"local_bash","description":"Wait for CI","start_time":1796510446521}],"written_at":"2026-12-05T22:40:45Z"}"#
+            ),
+            vec![AgentEvent::Background(vec![BackgroundWork {
+                id: "b1".into(),
+                what: Some("Wait for CI".into()),
+                since_ms: Some(1_796_510_446_521),
+            }])]
+        );
+        assert_eq!(
+            read_events(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#),
+            vec![AgentEvent::Background(Vec::new())]
+        );
     }
 }

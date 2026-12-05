@@ -49,8 +49,8 @@ pub use agent::{
     McpEndpoint, Plan, PromptPlacement, RunRequest, read_through,
 };
 pub use events::{
-    AgentEvent, AgentStep, PlanItem, PlanStatus, StepTool, command_key, command_keys,
-    command_words, host_of, is_coordination_tool, is_hand_off_tool, program_of,
+    AgentEvent, AgentStep, BackgroundWork, PlanItem, PlanStatus, SAID_CHARS, StepTool, command_key,
+    command_keys, command_words, host_of, is_coordination_tool, is_hand_off_tool, program_of,
 };
 pub use mode::{PermissionMode, mode_within, modes_within};
 pub use models::{ModelListing, list_models};

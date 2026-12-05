@@ -10,7 +10,7 @@
 //!
 //! Verified against Claude Code 2.1.327 (live probes, 2026-11-17/18).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -58,6 +58,9 @@ pub enum HostLine {
     OtherControl { request_id: String },
     /// The agent's final result: its turn is over.
     Result,
+    /// How many pieces of work it left running (its
+    /// `background_tasks_changed` list).
+    Background(usize),
     /// Anything else (its own progress).
     Other,
 }
@@ -92,6 +95,16 @@ pub fn read_line(line: &str) -> HostLine {
             }
         }
         Some("result") => HostLine::Result,
+        Some("system")
+            if event.get("subtype").and_then(Value::as_str) == Some("background_tasks_changed") =>
+        {
+            HostLine::Background(
+                event
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len),
+            )
+        }
         _ => HostLine::Other,
     }
 }
@@ -276,6 +289,9 @@ pub struct ClaudeHost {
     answers: Arc<Mutex<HostAnswers>>,
     /// Set once the turn's final `result` arrives or the host closes stdin.
     finished: Arc<AtomicBool>,
+    /// The work it left running ([`HostLine::Background`]): a `result`
+    /// while some is open ends one turn, not its run.
+    background: Arc<AtomicUsize>,
 }
 
 impl ClaudeHost {
@@ -291,6 +307,7 @@ impl ClaudeHost {
             trusted_mcp_servers: Arc::from(Vec::<String>::new()),
             answers: Arc::default(),
             finished: Arc::new(AtomicBool::new(false)),
+            background: Arc::default(),
         }
     }
 
@@ -339,7 +356,13 @@ impl AgentHost for ClaudeHost {
             HostLine::OtherControl { request_id } => {
                 self.stdin.write(&unsupported_response(&request_id)).await;
             }
-            // Its turn is over: closing stdin lets it exit.
+            HostLine::Background(open) => self.background.store(open, Ordering::Release),
+            // Its turn is over. With no work left running its run is too:
+            // closing stdin lets it exit. With work open it waits for that
+            // work, and starts another turn when it reports back, so stdin
+            // stays open for the owner's notes (live probe, 2.1.337: a note
+            // sent then is answered at once).
+            HostLine::Result if self.background.load(Ordering::Acquire) > 0 => {}
             HostLine::Result => {
                 self.finished.store(true, Ordering::Release);
                 self.stdin.close().await;
@@ -685,6 +708,38 @@ if read more; then echo '{"type":"stdin_open"}'; else echo '{"type":"stdin_close
         host.on_line(r#"{"type":"result","result":"done"}"#).await;
         assert!(!host.accepts_mid_run());
         assert!(host.send_note("too late").await.is_err());
+        let _ = child.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_that_ends_with_work_left_running_keeps_taking_notes() {
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let host = ClaudeHost::new(child.stdin.take().unwrap(), Arc::new(crate::AllowAll), None);
+        let mut sent = BufReader::new(child.stdout.take().unwrap()).lines();
+        // Live shapes (2.1.337): a turn ends while its CI wait runs.
+        host.on_line(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","description":"Wait for CI"}]}"#).await;
+        host.on_line(r#"{"type":"result","subtype":"success","result":"Waiting on CI."}"#)
+            .await;
+        assert!(host.accepts_mid_run());
+        host.send_note("how is it going?")
+            .await
+            .expect("note accepted");
+        let line: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(line["message"]["content"], "how is it going?");
+        // The wait reports back, and the turn it starts ends the run.
+        host.on_line(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#)
+            .await;
+        host.on_line(r#"{"type":"result","subtype":"success","result":"CI passed."}"#)
+            .await;
+        assert!(!host.accepts_mid_run());
+        assert!(sent.next_line().await.unwrap().is_none());
         let _ = child.wait().await;
     }
 }

@@ -1051,6 +1051,7 @@ fn exec_item(item: &Value) -> Option<Value> {
             "id": id,
             "type": "agent_message",
             "text": item.get("text").and_then(Value::as_str).unwrap_or_default(),
+            "phase": item.get("phase").cloned().unwrap_or(Value::Null),
         })),
         "commandExecution" => Some(json!({
             "id": id,
@@ -1187,7 +1188,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             message,
-            json!({"id": "m1", "type": "agent_message", "text": "Done."})
+            json!({"id": "m1", "type": "agent_message", "text": "Done.", "phase": "final_answer"})
         );
         let command = exec_item(&json!({
             "type": "commandExecution", "id": "c1", "command": "ls",

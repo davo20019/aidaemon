@@ -3,14 +3,15 @@
 //! (its session id, its model, and whether a later run can continue it:
 //! the agent's own `loadSession`), `tool_call` (the call's id, its ACP `kind`, the paths
 //! it names, its command or URL), `tool_call_update` (a call completed or
-//! failed), `acp.plan` (its plan entries) and `result` (its turn's end,
+//! failed), `acp.plan` (its plan entries), `acp.said` (what it said
+//! before a tool call: its progress line) and `result` (its turn's end,
 //! with its final message as `final_message`: the protocol holds it to no
 //! schema, so it is text alone).
 //! A step's kind is the protocol's `kind` value, never its title.
 
 use serde_json::Value;
 
-use crate::events::{AgentEvent, AgentStep, PlanItem, PlanStatus, StepTool, host_of, text};
+use crate::events::{AgentEvent, AgentStep, PlanItem, PlanStatus, StepTool, host_of, said, text};
 
 /// The events one line carries.
 pub fn read_events(line: &str) -> Vec<AgentEvent> {
@@ -58,6 +59,10 @@ pub fn read_events(line: &str) -> Vec<AgentEvent> {
                 id,
                 failed: text(&event, "/status").as_deref() == Some("failed"),
             })
+            .into_iter()
+            .collect(),
+        Some("acp.said") => text(&event, "/text")
+            .and_then(|t| said(&t))
             .into_iter()
             .collect(),
         Some("acp.plan") => vec![AgentEvent::Plan(

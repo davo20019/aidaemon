@@ -46,6 +46,17 @@ pub enum AgentEvent {
         output_tokens: u64,
         cost_usd: Option<f64>,
     },
+    /// What it told the owner while it works (a progress line between its
+    /// steps, not its final message), as its protocol marks such text:
+    /// Claude Code's assistant text, Codex's `commentary` messages, an ACP
+    /// agent's message before a tool call. Shown as written, never read
+    /// for a decision.
+    Said { text: String },
+    /// The work it left running while it waits for it (Claude Code's
+    /// background commands and monitors), as a whole list each time it
+    /// changes; empty once none is open. Its turn can end while the list
+    /// is not empty: it goes on when that work reports back.
+    Background(Vec<BackgroundWork>),
     /// Its turn is over.
     TurnEnded { failed: bool },
     /// What it ended its run with: its final message as its protocol gives
@@ -55,6 +66,35 @@ pub enum AgentEvent {
         text: String,
         report: Option<crate::Report>,
     },
+}
+
+/// One piece of work a coding agent left running while it waits for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundWork {
+    /// The agent's own id for it.
+    pub id: String,
+    /// What it is, as the agent described it ("Wait for CI on e506ebc0").
+    pub what: Option<String>,
+    /// When it started (Unix ms), when the agent says.
+    pub since_ms: Option<u64>,
+}
+
+/// The longest progress line kept ([`AgentEvent::Said`]): a status line,
+/// not a report.
+pub const SAID_CHARS: usize = 600;
+
+/// `text` as a progress line ([`AgentEvent::Said`]): trimmed and bounded;
+/// `None` when nothing is left.
+pub(crate) fn said(text: &str) -> Option<AgentEvent> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let text = match text.char_indices().nth(SAID_CHARS) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    };
+    Some(AgentEvent::Said { text })
 }
 
 /// One step of a coding agent's work.
@@ -272,6 +312,19 @@ impl AgentEvent {
                     "output_tokens": output_tokens,
                     "cost_usd": cost_usd,
                 }),
+            ),
+            Self::Said { text } => ("said", json!({"text": text})),
+            Self::Background(work) => (
+                "background",
+                json!(
+                    work.iter()
+                        .map(|work| json!({
+                            "id": work.id,
+                            "what": work.what,
+                            "since_ms": work.since_ms,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
             ),
             Self::TurnEnded { failed } => ("turn_ended", json!({"failed": failed})),
             Self::Reported { text, report } => (
