@@ -38,10 +38,12 @@ pub struct HelperSpec {
     /// passed on with no model ([`is_owner_follow_up`]): its end shows in
     /// that thread and is not reviewed by the agent loop.
     pub owner_follow_up: bool,
-    /// The conversation's recent turns the daemon put before the prompt,
-    /// exactly as put there, for an agent starting a new session. A queued
-    /// run that ends up continuing the agent's own session (which holds
-    /// them already) leaves them out again.
+    /// What the daemon put before the prompt, exactly as put there, of the
+    /// conversation the run's session does not hold: its recent turns for
+    /// an agent starting a new session, the turns it missed for a session
+    /// gone back to after a switch. A queued run is told again as it
+    /// starts, and one that ends up continuing the agent's own session
+    /// (which holds them already) leaves them out.
     pub prior_context: Option<String>,
 }
 

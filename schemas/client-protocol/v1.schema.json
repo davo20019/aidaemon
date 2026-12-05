@@ -127,6 +127,17 @@
         "name": {
           "description": "In plain words (\"Claude Code\", \"Codex\").",
           "type": "string"
+        },
+        "out_of_usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunOutOfUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its plan is out of usage now (protocol 1.78), as the agent itself\nsaid: a conversation cannot be switched to it until the usage\nresets, and a client says so instead of offering it."
         }
       },
       "required": [
@@ -1577,7 +1588,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The model the conversation answers with from this message on\n(protocol 1.16); absent: as it was. Only the app's own\nconversations take one."
+              "description": "The model the conversation answers with from this message on\n(protocol 1.16); absent: as it was. Only the app's own\nconversations take one. Naming a coding agent other than the\none an existing conversation is set to switches it (protocol\n1.78): the conversation, its project and where it works stay,\nand this message goes to that agent, which goes on in its own\nearlier session there (told what the conversation did since) or\nstarts one, handed the conversation so far and the earlier\nagent's last run as the daemon recorded it. Refused, with\nnothing stored or sent, for an agent that is out of usage\n([`AgentOption::out_of_usage`])."
             },
             "project_id": {
               "description": "The project a new session starts in (protocol 1.10); ignored\nwhen continuing one.",

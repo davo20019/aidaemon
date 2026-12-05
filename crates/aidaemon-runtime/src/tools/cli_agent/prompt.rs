@@ -3,20 +3,255 @@
 use super::*;
 
 impl CliAgentTool {
-    /// For a direct coding-agent conversation whose agent did not keep a
-    /// resumable session, prepend a compact transcript of prior turns so
-    /// follow-up messages keep conversation context.
+    /// For a direct coding-agent conversation whose agent (`agent`) starts a
+    /// new session: prepend a compact transcript of prior turns so follow-up
+    /// messages keep conversation context, and, when the conversation's work
+    /// so far was another agent's (the owner switched agents), what the
+    /// daemon recorded of that agent's last run ([`Self::handover`]).
     pub(super) async fn prepend_direct_conversation_context(
         &self,
         session_id: &str,
+        agent: &str,
         prompt: &str,
     ) -> String {
         let Ok(history) = self.state.get_history(session_id, TRANSCRIPT_HISTORY).await else {
             return prompt.to_string();
         };
-        self.conversation_context(session_id, &history, Some(prompt), PRIOR_TURNS, true)
+        let handover = self.handover(session_id, agent, &history).await;
+        let with_context = self
+            .conversation_context(session_id, &history, Some(prompt), PRIOR_TURNS, true)
             .await
-            .before(prompt)
+            .before(prompt);
+        match handover {
+            None => with_context,
+            // No transcript to show: the note alone, then the request.
+            Some(note) if with_context == prompt => {
+                format!("{note}\n\n## Current request\n{prompt}")
+            }
+            Some(note) => format!("{note}\n\n{with_context}"),
+        }
+    }
+
+    /// For a direct coding-agent conversation whose agent (`agent`) goes on
+    /// in its own earlier session (`continues`) after the conversation went
+    /// on without it (the owner switched to another agent and back): the
+    /// turns since that session's last one, which it has none of, and the
+    /// other agent's last run ([`Self::handover`]), before `prompt`. The
+    /// prompt alone when the conversation was not switched, or the session
+    /// missed nothing.
+    pub(super) async fn catch_up_direct_session(
+        &self,
+        session_id: &str,
+        agent: &str,
+        continues: &crate::helper_run::Continues,
+        prompt: &str,
+    ) -> String {
+        // Only after a switch (typed: the conversation's record of the
+        // agent it was switched from): a session that simply goes on has
+        // missed nothing, however old its last message is.
+        if crate::session_model::get(self.state.as_ref(), session_id)
+            .await
+            .took_over_from
+            .is_none_or(|before| before == agent)
+        {
+            return prompt.to_string();
+        }
+        let Ok(history) = self.state.get_history(session_id, TRANSCRIPT_HISTORY).await else {
+            return prompt.to_string();
+        };
+        // The session's last message in the conversation: a receipt or a
+        // result of a run of its thread (typed: the annotation's run, and
+        // that run's thread on record).
+        let mut seen = None;
+        for (index, msg) in history.iter().enumerate().rev() {
+            let Some(run) = message_run(msg) else {
+                continue;
+            };
+            let in_thread = run == continues.run
+                || run == continues.thread
+                || self
+                    .state
+                    .cli_agent_run(run)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|found| found.thread.as_deref() == Some(&continues.thread));
+            if in_thread {
+                seen = Some(index);
+                break;
+            }
+        }
+        let missed = match seen {
+            Some(index) => &history[index + 1..],
+            // Its last turn is older than the history read: all of it.
+            None => &history[..],
+        };
+        let context = self
+            .conversation_context(session_id, missed, Some(prompt), PRIOR_TURNS, false)
+            .await;
+        let mut sections = Vec::new();
+        if let Some(note) = self.handover(session_id, agent, &history).await {
+            sections.push(note);
+        }
+        if !context.entries.is_empty() {
+            sections.push(format!(
+                "## What happened in this conversation since your last turn in it\n{}",
+                context.entries.join("\n")
+            ));
+        }
+        if sections.is_empty() {
+            return prompt.to_string();
+        }
+        format!("{}\n\n## Current request\n{prompt}", sections.join("\n\n"))
+    }
+
+    /// The note `agent` gets when it takes over conversation `session_id`
+    /// from another coding agent. Typed: the conversation's setting records
+    /// the agent it was switched from
+    /// ([`crate::session_model::SessionModelSetting::took_over_from`]); that
+    /// agent's last run there (its own lead run, else its latest on record)
+    /// goes to the new one as the daemon recorded it: how it ended, its
+    /// plan, the files it changed, and its report when `history` (the
+    /// transcript the note goes with) does not show it. The record stays
+    /// until a run of the new agent starts ([`clear_handover`]), so a run
+    /// that waited is told again as it starts, with how things stand then.
+    /// `None`: the conversation was not switched, or the earlier agent
+    /// never ran there.
+    async fn handover(&self, session_id: &str, agent: &str, history: &[Message]) -> Option<String> {
+        let before = crate::session_model::get(self.state.as_ref(), session_id)
+            .await
+            .took_over_from
+            .filter(|before| before != agent)?;
+        let lead_run = match self.peer_coord.get() {
+            Some(coord) => {
+                coord
+                    .lead_run(&super::peers::ConversationLead {
+                        session_id: session_id.to_string(),
+                        agent: before.clone(),
+                    })
+                    .await
+            }
+            None => None,
+        };
+        let run = match lead_run {
+            Some(run) => run,
+            None => self
+                .state
+                .latest_cli_agent_run_by(session_id, &before)
+                .await
+                .ok()
+                .flatten()?,
+        };
+        let found = self
+            .state
+            .cli_agent_run(&run)
+            .await
+            .ok()
+            .flatten()
+            .filter(|found| found.session_id == session_id)?;
+        let from = self.agent_shown_name(&found.agent_name);
+        // What it ended with, when the transcript does not show it (its
+        // result is written to the conversation a moment after it ends).
+        let mut report = None;
+        let mut ended = match self.receipt_run_status(&run, history).await {
+            ReceiptRunStatus::Working { queued: true, .. } => {
+                "had not started when the owner switched.".to_string()
+            }
+            ReceiptRunStatus::Working { queued: false, .. } => {
+                "was still working when the owner switched: you start once it has ended."
+                    .to_string()
+            }
+            ReceiptRunStatus::Ended(record) => {
+                use aidaemon_events::conversation::AgentRunOutcome;
+                let shown = history
+                    .iter()
+                    .flat_map(|msg| msg.annotations.iter())
+                    .any(|annotation| annotation.result_run() == Some(run.as_str()));
+                if !shown && !record.report.trim().is_empty() {
+                    report = Some(record.report);
+                }
+                match record.outcome {
+                    AgentRunOutcome::Succeeded => "finished.",
+                    AgentRunOutcome::Failed => "failed before it finished.",
+                    AgentRunOutcome::Stopped => "was stopped before it finished.",
+                }
+                .to_string()
+            }
+            ReceiptRunStatus::NoRecord => {
+                "did not finish; nothing on record says how it ended.".to_string()
+            }
+        };
+        // Typed: the agent's own answer that its plan ran out
+        // ([`crate::tools::agent_mode::out_of_usage`]).
+        if let Some(until) = crate::tools::agent_mode::out_of_usage(&found.agent_name) {
+            ended.push_str(&format!(
+                " {from} is out of usage on its plan until {}.",
+                aidaemon_work::schedule::owner_time(&until)
+            ));
+        }
+        let events = self
+            .state
+            .get_cli_agent_events(found.invocation)
+            .await
+            .unwrap_or_default();
+        let asked = found.task.as_deref().unwrap_or(&found.prompt_summary);
+        Some(super::RunProgress::of(&events).handover(
+            &from,
+            &run,
+            &ended,
+            Some(asked),
+            report.as_deref(),
+        ))
+    }
+
+    /// A direct conversation's run that waited to start (for its folder, a
+    /// slot) is told again, as it starts, what the conversation did without
+    /// its session: the conversation went on while it waited (the agent it
+    /// takes over from ended its run, with a result), and what was put
+    /// before the owner's message when the run was prepared says how things
+    /// stood then.
+    pub(super) async fn refresh_conversation_brief(&self, call: &RunCall, prep: &mut PreparedRun) {
+        let request = prep.task.clone();
+        if request.is_empty() {
+            return;
+        }
+        let with_context = match prep.continues.clone() {
+            None => {
+                self.prepend_direct_conversation_context(
+                    &call.session_id,
+                    &call.tool_name,
+                    &request,
+                )
+                .await
+            }
+            Some(continues) => {
+                self.catch_up_direct_session(
+                    &call.session_id,
+                    &call.tool_name,
+                    &continues,
+                    &request,
+                )
+                .await
+            }
+        };
+        let brief = with_context
+            .strip_suffix(request.as_str())
+            .filter(|prefix| !prefix.is_empty())
+            .map(str::to_string);
+        prep.set_prior_context(brief);
+    }
+
+    /// The name the owner reads for the agent configured as `tool_name`.
+    fn agent_shown_name(&self, tool_name: &str) -> String {
+        self.tools
+            .read()
+            .ok()
+            .and_then(|tools| {
+                tools
+                    .get(tool_name)
+                    .map(|entry| self.entry_agent(entry).name().to_string())
+            })
+            .unwrap_or_else(|| tool_name.to_string())
     }
 
     /// Build an enriched prompt with context from memory and conversation
@@ -449,6 +684,25 @@ impl CliAgentTool {
     }
 }
 
+/// A run of `agent` in conversation `session_id` started: the record of the
+/// agent the conversation was switched from
+/// ([`crate::session_model::SessionModelSetting::took_over_from`]) has been
+/// told, or no longer applies (the conversation's agent has run since the
+/// switch), and goes. Kept for a run of any other agent (a team member).
+pub(super) async fn clear_handover(state: &dyn CliAgentStore, session_id: &str, agent: &str) {
+    if session_id.trim().is_empty() {
+        return;
+    }
+    let mut setting = crate::session_model::get(state, session_id).await;
+    if setting.took_over_from.is_none() || setting.agent.as_deref() != Some(agent) {
+        return;
+    }
+    setting.took_over_from = None;
+    if let Err(error) = crate::session_model::set(state, session_id, &setting).await {
+        warn!(%session_id, %error, "Could not clear a conversation's handover record");
+    }
+}
+
 /// Where a run's diff is taken and from what: its folder (clean when it
 /// started) and the commit it was at then.
 #[derive(Debug, Clone)]
@@ -658,9 +912,10 @@ pub(super) fn with_prior_conversation(
 }
 
 /// The turns of `history` a transcript shows, oldest first: at most
-/// `max_turns` shown turns, without the trailing `current` message (judged
-/// on the whole message; a snippet of a long one never matches), and
-/// without a leading receipt whose message to an agent was cut off.
+/// `max_turns` shown turns, without the `current` message when it is the
+/// owner's latest (judged on the whole message; a snippet of a long one
+/// never matches), and without a leading receipt whose message to an agent
+/// was cut off.
 pub(super) fn transcript_window<'a>(
     history: &'a [Message],
     current: Option<&str>,
@@ -670,12 +925,13 @@ pub(super) fn transcript_window<'a>(
         .iter()
         .filter(|msg| shown_turn(msg).is_some())
         .collect();
+    // The current message is the owner's latest: usually last, but another
+    // run's result may have landed after it (a run that waited to start).
     if let Some(current) = current
-        && shown
-            .last()
-            .is_some_and(|msg| msg.role == "user" && shown_turn(msg) == Some(current.trim()))
+        && let Some(latest) = shown.iter().rposition(|msg| msg.role == "user")
+        && shown_turn(shown[latest]) == Some(current.trim())
     {
-        shown.pop();
+        shown.remove(latest);
     }
     let mut window = shown.split_off(shown.len().saturating_sub(max_turns));
     while window.first().is_some_and(|msg| receipt_run(msg).is_some()) {
@@ -756,6 +1012,16 @@ fn receipt_run(msg: &Message) -> Option<Option<&str>> {
     msg.annotations
         .iter()
         .find_map(|annotation| annotation.receipt_run())
+}
+
+/// The run a message is a receipt for or a result of, when it is either.
+fn message_run(msg: &Message) -> Option<&str> {
+    msg.annotations.iter().find_map(|annotation| {
+        annotation
+            .receipt_run()
+            .flatten()
+            .or(annotation.result_run())
+    })
 }
 
 /// A stored run result as its record: the typed fields, and the report

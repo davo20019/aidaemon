@@ -215,6 +215,39 @@ impl crate::tools::traits::DynamicCliAgentStore for TestStore {
         Ok(())
     }
 
+    async fn latest_cli_agent_run_by(
+        &self,
+        session_id: &str,
+        agent_name: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let log = self.invocations.lock().unwrap();
+        let meta = self.run_meta.lock().unwrap();
+        Ok(log
+            .iter()
+            .rev()
+            .filter(|inv| inv.session_id == session_id && inv.agent_name == agent_name)
+            .find_map(|inv| meta.get(&inv.id).and_then(|meta| meta.0.clone())))
+    }
+
+    async fn get_cli_agent_events(
+        &self,
+        id: i64,
+    ) -> anyhow::Result<Vec<aidaemon_tools::services::CliAgentEvent>> {
+        let events = self.events.lock().unwrap();
+        Ok(events
+            .iter()
+            .filter(|(invocation, ..)| *invocation == id)
+            .map(
+                |(_, seq, kind, data)| aidaemon_tools::services::CliAgentEvent {
+                    seq: *seq,
+                    at: "2026-01-01 00:00:00".into(),
+                    kind: kind.clone(),
+                    data: data.clone(),
+                },
+            )
+            .collect())
+    }
+
     async fn log_cli_agent_start(
         &self,
         task_id: Option<&str>,

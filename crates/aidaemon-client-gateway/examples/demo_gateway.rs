@@ -349,6 +349,7 @@ impl ClientHost for Host {
             id: id.into(),
             name: name.into(),
             mark: Some(mark.into()),
+            out_of_usage: None,
         };
         let providers = if self.model_connected() {
             vec![ModelProvider {
@@ -700,6 +701,7 @@ impl ClientHost for Host {
                 id: "top".into(),
                 name: "top (demo)".into(),
                 mark: None,
+                out_of_usage: None,
             },
             line: "top".into(),
             env: Vec::new(),

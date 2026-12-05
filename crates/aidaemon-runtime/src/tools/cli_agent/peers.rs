@@ -550,6 +550,24 @@ impl PeerCoordinator {
         })
     }
 
+    /// The tool this coordinator serves, for work that outlives the call
+    /// that began it (a queued run's start).
+    pub(super) fn tool(&self) -> Weak<CliAgentTool> {
+        self.tool.clone()
+    }
+
+    /// The latest run of `lead` itself in its conversation's kept team (read
+    /// back from its records when the daemon restarted since), if it has one.
+    pub(super) async fn lead_run(&self, lead: &ConversationLead) -> Option<String> {
+        self.load_conversation_tree(lead).await;
+        self.conversation_trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(lead)?
+            .peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)?
+            .run_id
+    }
+
     /// The member of one of `session_id`'s kept teams (read back from its
     /// records when the daemon restarted since) whose latest run is one of
     /// `runs`, led by one of `agents`: its tree and peer id.

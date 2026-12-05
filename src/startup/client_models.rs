@@ -357,6 +357,17 @@ pub(crate) async fn current(
 /// Apply `model` and `effort` (a `None` stays as it is) to `session_id`.
 /// An effort the conversation's provider does not take is refused; moving
 /// to a provider that takes none drops the effort.
+/// The conversation leaves its coding agent for AIDaemon's own model: the
+/// agent is remembered as the one whose work a coding agent set later takes
+/// over (an earlier record, of work no agent took over since, stays).
+fn left_agent(setting: &mut SessionModelSetting) {
+    if let Some(before) = setting.agent.take()
+        && setting.took_over_from.is_none()
+    {
+        setting.took_over_from = Some(before);
+    }
+}
+
 pub(crate) async fn set(
     settings: &dyn SettingsStore,
     llm: &SharedLlmRuntime,
@@ -370,17 +381,33 @@ pub(crate) async fn set(
         None => {}
         Some(ModelChoice::Auto) => {
             setting.pinned = None;
-            setting.agent = None;
+            left_agent(&mut setting);
         }
         // The caller checked the agent is ready and the conversation has
         // a folder; it keeps its own model and effort.
         Some(ModelChoice::Agent { agent }) => {
+            // Another agent than the one it was set to takes its work
+            // over: that agent's next run is told whose
+            // (`took_over_from`).
+            let took_over_from = match (setting.agent.take(), setting.took_over_from.take()) {
+                // The same agent again: as it was.
+                (Some(before), pending) if before == agent => pending,
+                // No agent's run has started since the record was made
+                // (the agent it was set to never took the work over, or
+                // AIDaemon had the conversation in between): the work is
+                // still the earlier agent's, unless that is this agent
+                // itself, back again.
+                (_, Some(pending)) => Some(pending).filter(|pending| *pending != agent),
+                (Some(before), None) => Some(before),
+                (None, None) => None,
+            };
             // Where its worktree starts from stays: it was chosen with
             // the conversation's first message.
             setting = SessionModelSetting {
                 agent: Some(agent),
                 start_from: setting.start_from.take(),
                 worktree: setting.worktree.take(),
+                took_over_from,
                 ..SessionModelSetting::default()
             };
             session_model::set(settings, session_id, &setting)
@@ -389,7 +416,7 @@ pub(crate) async fn set(
             return Ok(current(settings, llm, session_id).await);
         }
         Some(ModelChoice::Pinned { provider, model }) => {
-            setting.agent = None;
+            left_agent(&mut setting);
             let pin = PinnedModel { provider, model };
             let Some(offered) = session_model::resolve(&snapshot, &pin) else {
                 return Err(format!(
@@ -621,6 +648,86 @@ mod tests {
                 agents: vec![]
             }),
             "No models are available."
+        );
+    }
+
+    /// Switching a conversation from one coding agent to another records
+    /// whose work the new one takes over; setting it to the same agent
+    /// again keeps that, and AIDaemon's own model clears it.
+    #[tokio::test]
+    async fn switching_coding_agents_records_whose_work_is_taken_over() {
+        let harness = crate::testing::setup_test_agent(crate::testing::MockProvider::new())
+            .await
+            .unwrap();
+        let settings = harness.state.as_ref();
+        let llm = runtime();
+        let agent = |name: &str| {
+            Some(ModelChoice::Agent {
+                agent: name.to_string(),
+            })
+        };
+        set(settings, &llm, "app:s1", agent("synthetic-a"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1").await.took_over_from,
+            None
+        );
+        set(settings, &llm, "app:s1", agent("synthetic-b"), None)
+            .await
+            .unwrap();
+        let switched = session_model::get(settings, "app:s1").await;
+        assert_eq!(switched.agent.as_deref(), Some("synthetic-b"));
+        assert_eq!(switched.took_over_from.as_deref(), Some("synthetic-a"));
+        set(settings, &llm, "app:s1", agent("synthetic-b"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1")
+                .await
+                .took_over_from
+                .as_deref(),
+            Some("synthetic-a")
+        );
+        // Switched on before the second agent ran: the work is still the
+        // first one's; switched back to the first, it takes over from no one.
+        set(settings, &llm, "app:s1", agent("synthetic-c"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1")
+                .await
+                .took_over_from
+                .as_deref(),
+            Some("synthetic-a")
+        );
+        set(settings, &llm, "app:s1", agent("synthetic-a"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1").await.took_over_from,
+            None
+        );
+        // AIDaemon's own model in between: the agent set next still takes
+        // over the work of the one the conversation left.
+        set(settings, &llm, "app:s1", agent("synthetic-b"), None)
+            .await
+            .unwrap();
+        set(settings, &llm, "app:s1", Some(ModelChoice::Auto), None)
+            .await
+            .unwrap();
+        let left = session_model::get(settings, "app:s1").await;
+        assert_eq!(left.agent, None);
+        assert_eq!(left.took_over_from.as_deref(), Some("synthetic-a"));
+        set(settings, &llm, "app:s1", agent("synthetic-c"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1")
+                .await
+                .took_over_from
+                .as_deref(),
+            Some("synthetic-a")
         );
     }
 

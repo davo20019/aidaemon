@@ -157,6 +157,7 @@ pub(crate) async fn terminal_programs() -> Vec<aidaemon_client_gateway::Terminal
                     name: info.agent.name().to_string(),
                     mark: info.agent.mark().map(str::to_string),
                     id: info.name,
+                    out_of_usage: None,
                 },
                 line: command_line(&words)?,
                 env,

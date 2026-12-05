@@ -1727,9 +1727,44 @@ pub(crate) async fn direct_agents(
         .map(|info| aidaemon_client_protocol::AgentOption {
             name: info.agent.name().to_string(),
             mark: info.agent.mark().map(str::to_string),
+            // Typed: the agent's own answer that its plan ran out, kept
+            // until it resets.
+            out_of_usage: agent_mode::out_of_usage(&info.name).map(|until| {
+                aidaemon_client_protocol::RunOutOfUsage {
+                    resets_at_ms: u64::try_from(until.timestamp_millis()).ok(),
+                }
+            }),
             id: info.name,
         })
         .collect()
+}
+
+/// Why a conversation set to `current` (`None`: to no coding agent) cannot
+/// be switched to the agent `option` now: its plan is out of usage (typed:
+/// [`aidaemon_client_protocol::AgentOption::out_of_usage`], the agent's own
+/// answer). `None`: it can, or the conversation is already that agent's.
+pub(crate) fn switch_refusal(
+    option: &aidaemon_client_protocol::AgentOption,
+    current: Option<&str>,
+) -> Option<String> {
+    let out = option.out_of_usage?;
+    if current == Some(option.id.as_str()) {
+        return None;
+    }
+    let until = out
+        .resets_at_ms
+        .and_then(|ms| chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?));
+    Some(match until {
+        Some(until) => format!(
+            "{} is out of usage on its plan until {}; pick another agent, or wait until then",
+            option.name,
+            aidaemon_work::schedule::owner_time(&until)
+        ),
+        None => format!(
+            "{} is out of usage on its plan; pick another agent",
+            option.name
+        ),
+    })
 }
 
 /// The coding agents the daemon can hand work to, each with its mode.
@@ -1969,6 +2004,34 @@ async fn coding_agents(permissions: &Permissions) -> Vec<aidaemon_client_protoco
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A conversation is not switched to a coding agent whose plan is out
+    /// of usage; one already set to it, or an agent with usage left, is
+    /// not refused.
+    #[test]
+    fn a_conversation_is_not_switched_to_an_agent_out_of_usage() {
+        let agent = |out_of_usage| aidaemon_client_protocol::AgentOption {
+            id: "synthetic".into(),
+            name: "Synthetic Agent".into(),
+            mark: None,
+            out_of_usage,
+        };
+        let out = Some(aidaemon_client_protocol::RunOutOfUsage { resets_at_ms: None });
+        assert_eq!(switch_refusal(&agent(None), Some("other")), None);
+        assert_eq!(switch_refusal(&agent(out), Some("synthetic")), None);
+        assert_eq!(
+            switch_refusal(&agent(out), Some("other")).as_deref(),
+            Some("Synthetic Agent is out of usage on its plan; pick another agent")
+        );
+        let timed = Some(aidaemon_client_protocol::RunOutOfUsage {
+            resets_at_ms: Some(4_102_444_800_000),
+        });
+        let refusal = switch_refusal(&agent(timed), None).unwrap();
+        assert!(
+            refusal.starts_with("Synthetic Agent is out of usage on its plan until "),
+            "{refusal}"
+        );
+    }
 
     #[test]
     fn the_example_config_documents_settings_with_their_notes() {

@@ -1358,8 +1358,10 @@ pub fn pane_rest(content: impl IntoElement) -> nsh_base::ResizablePanelElement {
 }
 
 /// One choice of a [`pick_list`]: what it is, a line under it (a folder,
-/// a provider; empty for none), the section it shows in, its glyph, and
-/// whether it is the one in effect (one per section).
+/// a provider; empty for none), the section it shows in, its glyph,
+/// whether it is the one in effect (one per section), and whether it
+/// cannot be chosen now (shown dimmed, its line saying why; the keys pass
+/// over it and a press does nothing).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickItem {
     pub id: String,
@@ -1368,6 +1370,7 @@ pub struct PickItem {
     pub group: Option<String>,
     pub glyph: Option<super::Glyph>,
     pub checked: bool,
+    pub disabled: bool,
 }
 
 impl PickItem {
@@ -1379,7 +1382,14 @@ impl PickItem {
             group: None,
             glyph: None,
             checked: false,
+            disabled: false,
         }
+    }
+
+    /// It cannot be chosen now; its detail says why.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -1613,7 +1623,8 @@ fn pick_body(
         .map(|item| {
             let row = CommandItem::new(item.id, item.title)
                 .keywords([item.detail])
-                .checked(item.checked);
+                .checked(item.checked)
+                .disabled(item.disabled);
             match item.group {
                 Some(group) => row.group(group),
                 None => row,
@@ -1654,7 +1665,12 @@ fn pick_body(
                             text(e.label.clone())
                                 .number_of_lines(1)
                                 .text_size(px(fit::body()))
-                                .text_color(colors::TEXT),
+                                // One that cannot be chosen reads dimmed.
+                                .text_color(if e.disabled {
+                                    colors::FAINT
+                                } else {
+                                    colors::TEXT
+                                }),
                         )
                         .child(if detail.is_empty() {
                             view().into_element()

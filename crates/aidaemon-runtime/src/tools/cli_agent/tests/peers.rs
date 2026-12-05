@@ -429,6 +429,7 @@ async fn enable_peer_coordination_and_run_child_peer_in_direct_agent_session() {
             agent: Some("bash-agent".into()),
             start_from: None,
             worktree: None,
+            took_over_from: None,
         },
     )
     .await
@@ -1185,6 +1186,7 @@ async fn peers_of_a_direct_agent_lead_writing_one_file_never_escalate() {
             agent: Some("bash-agent".into()),
             start_from: None,
             worktree: None,
+            took_over_from: None,
         },
     )
     .await
@@ -1861,6 +1863,47 @@ async fn a_member_of_a_team_kept_across_a_restart_is_found_and_its_lead_brought_
     let brought_back = coord.lead_of(&tree, root());
     // Kept: the next message finds the same lead.
     assert!(Arc::ptr_eq(&brought_back, &coord.lead_of(&tree, root())));
+
+    // The conversation's next message to its agent goes on from the lead's
+    // own session, never from the member's, though the member's run is the
+    // agent's latest there that kept its session.
+    for run in ["run-1", "run-member"] {
+        let id = tool
+            .state
+            .log_cli_agent_start(
+                Some(run),
+                "app:synthetic-member",
+                "bash-agent",
+                "work",
+                None,
+            )
+            .await
+            .unwrap();
+        tool.state.note_cli_agent_run(id, run, None).await.unwrap();
+        tool.state
+            .set_cli_agent_session(id, &format!("session-of-{run}"))
+            .await
+            .unwrap();
+        tool.state
+            .set_cli_agent_keeps_session(id, true)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        tool.state
+            .latest_kept_cli_agent_run("app:synthetic-member", "bash-agent")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("run-member")
+    );
+    assert_eq!(
+        tool.conversation_session_run("app:synthetic-member", "bash-agent")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("run-1")
+    );
 }
 
 /// A conversation whose agent asked the owner something reads as waiting

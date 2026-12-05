@@ -149,6 +149,16 @@ impl CliAgentTool {
         let claims = self.working_dir_claims.clone();
         let claims_changed = self.claims_changed.clone();
         let claim_dir_for_cleanup = prep.claim_dir.clone();
+        // The tool itself, for what a waiting run reads again as it starts
+        // (reached through its coordinator, which holds it weakly).
+        let tool = self.peer_coord.get().map(|coord| coord.tool());
+        // The owner's message to the conversation's own agent, not one
+        // addressed to a thread: it carries what the conversation did
+        // without the agent's session, told again when it starts.
+        let briefed = call.direct_agent
+            && !call.owner_follow_up
+            && !call.is_peer_run
+            && thread_wait.is_none();
         tokio::spawn(async move {
             let mut folder_wait = folder_wait;
             if let Some(tw) = thread_wait {
@@ -311,7 +321,9 @@ impl CliAgentTool {
                 }
                 info!(task_id = %call.task_id, tool = %call.tool_name, "A CLI agent's folder is free");
                 if call.direct_agent && !call.fresh_session && prep.continues.is_none() {
-                    refresh_direct_session(&handles, &running, &call, &mut prep).await;
+                    let tool = tool.as_ref().and_then(std::sync::Weak::upgrade);
+                    refresh_direct_session(&handles, &running, &call, &mut prep, tool.as_deref())
+                        .await;
                 }
             }
             let mut slot = slot.unwrap_or_else(|| Box::pin(limiter.clone().acquire_owned()));
@@ -409,6 +421,12 @@ impl CliAgentTool {
                 )
                 .await;
                 return;
+            }
+            // It waited: the conversation went on meanwhile (the agent it
+            // takes over from ended its run), so what it is told of it is
+            // read again now.
+            if briefed && let Some(tool) = tool.as_ref().and_then(std::sync::Weak::upgrade) {
+                tool.refresh_conversation_brief(&call, &mut prep).await;
             }
             let started = match handles.start_process(&call, &mut prep, &shared).await {
                 Ok(started) => started,
@@ -521,12 +539,25 @@ pub(super) async fn refresh_direct_session(
     running: &Mutex<HashMap<String, RunningCliAgent>>,
     call: &RunCall,
     prep: &mut PreparedRun,
+    tool: Option<&CliAgentTool>,
 ) {
-    let Ok(Some(run)) = handles
-        .state
-        .latest_kept_cli_agent_run(&call.session_id, &call.tool_name)
-        .await
-    else {
+    // The session the conversation's message to this agent goes on from, by
+    // the one lookup the send path uses (a team member's session is never
+    // it: [`CliAgentTool::conversation_session_run`]). With no tool to ask
+    // there is no coordinator, so no team: the agent's latest kept run.
+    let found = match tool {
+        Some(tool) => {
+            tool.conversation_session_run(&call.session_id, &call.tool_name)
+                .await
+        }
+        None => {
+            handles
+                .state
+                .latest_kept_cli_agent_run(&call.session_id, &call.tool_name)
+                .await
+        }
+    };
+    let Ok(Some(run)) = found else {
         return;
     };
     if prep

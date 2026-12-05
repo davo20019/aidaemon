@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 77;
+pub const PROTOCOL_MINOR: u16 = 78;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -277,7 +277,15 @@ pub enum Command {
         project_id: Option<String>,
         /// The model the conversation answers with from this message on
         /// (protocol 1.16); absent: as it was. Only the app's own
-        /// conversations take one.
+        /// conversations take one. Naming a coding agent other than the
+        /// one an existing conversation is set to switches it (protocol
+        /// 1.78): the conversation, its project and where it works stay,
+        /// and this message goes to that agent, which goes on in its own
+        /// earlier session there (told what the conversation did since) or
+        /// starts one, handed the conversation so far and the earlier
+        /// agent's last run as the daemon recorded it. Refused, with
+        /// nothing stored or sent, for an agent that is out of usage
+        /// ([`AgentOption::out_of_usage`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<ModelChoice>,
         /// How hard it thinks from this message on (protocol 1.16);
@@ -1047,6 +1055,11 @@ pub struct AgentOption {
     /// generic agent mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
+    /// Its plan is out of usage now (protocol 1.78), as the agent itself
+    /// said: a conversation cannot be switched to it until the usage
+    /// resets, and a client says so instead of offering it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_usage: Option<RunOutOfUsage>,
 }
 
 /// A connected provider, as a model picker lists it.

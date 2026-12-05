@@ -3011,6 +3011,60 @@ fn composer_addresses_specific_agent_sessions_and_card_reply_sets_target() -> Re
     Ok(())
 }
 
+/// A conversation set to one coding agent is handed to another from the
+/// composer's picker, without leaving it: the other ready agents are offered
+/// as "Switch to" (one out of usage says so), the conversation's own as a
+/// new session, and the composer then says who takes over.
+#[test]
+fn a_code_conversation_switches_to_another_coding_agent() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before_models = sent("list_models");
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"snapshot","seq":10,"state":{"sessions":[{"id":"app:synthetic-switch","channel":"app","title":"Switch synthetic agents","writable":true,"project_id":"project-acme","agent":"agy"}],"projects":[{"id":"project-acme","name":"Acme site","path":"/home/synthetic/acme-site"}],"running_tasks":[],"pending_approvals":[],"runs":[{"id":"cli-agent-s1","session_id":"app:synthetic-switch","label":"First pass","agent":"Antigravity CLI","phase":"stopped","background":true,"started_at_ms":9999999950000,"ended_at_ms":9999999960000,"can_continue":true,"out_of_usage":{},"result":{"text":"Synthetic quota reached."}}]}}"#,
+        ),
+    ]);
+    let models_id = wait_sent_new("list_models", before_models)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{models_id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"codex","name":"Codex","out_of_usage":{{}}}},{{"id":"agy","name":"Antigravity CLI"}}]}}}}}}"#
+    ))]);
+    settle(&mut app)?;
+    let before_session_model = sent("get_session_model");
+    app.press("Switch synthetic agents >> nth=0")?;
+    let sm_id = wait_sent_new("get_session_model", before_session_model)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{sm_id}","result":{{"type":"session_model","session_model":{{"session_id":"app:synthetic-switch","model":{{"mode":"agent","agent":"agy"}},"effort":"auto"}}}}}}"#
+    ))]);
+    settle(&mut app)?;
+    app.wait_for("text:To: Antigravity CLI · idle")?;
+    app.press("Send to: Antigravity CLI · idle")?;
+    app.wait_for("text:Switch to Claude Code")?;
+    app.wait_for("text:Takes over this conversation")?;
+    app.wait_for("text:Switch to Codex")?;
+    app.wait_for("text:Out of usage")?;
+    // One out of usage cannot be picked: its row is disabled.
+    match app.press("Switch to Codex") {
+        Err(why) if why.contains("is disabled") => {}
+        other => return Err(format!("an agent out of usage could be picked: {other:?}")),
+    }
+    // The conversation's own agent starts a new session; the others are
+    // not offered as one.
+    app.wait_for("text:New Antigravity CLI")?;
+    if app.shows("text:New Claude Code") {
+        return Err("another agent is still offered only as a new session".into());
+    }
+    app.press("Switch to Claude Code")?;
+    app.wait_for("text:To: Claude Code")?;
+    app.type_text("label:Message", "Go on from there")?;
+    let before_send = sent("send_message");
+    app.press("label:Send")?;
+    wait_sent_new("send_message", before_send)?;
+    Ok(())
+}
+
 #[test]
 fn the_changed_files_tree_takes_presses_on_folders_and_files() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());

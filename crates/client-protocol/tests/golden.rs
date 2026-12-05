@@ -2019,11 +2019,22 @@ fn server_samples() -> Vec<ServerFrame> {
                         }],
                     },
                 ],
-                agents: vec![AgentOption {
-                    id: "codex".into(),
-                    name: "Codex".into(),
-                    mark: Some("openai".into()),
-                }],
+                agents: vec![
+                    AgentOption {
+                        id: "codex".into(),
+                        name: "Codex".into(),
+                        mark: Some("openai".into()),
+                        out_of_usage: None,
+                    },
+                    AgentOption {
+                        id: "claude".into(),
+                        name: "Claude Code".into(),
+                        mark: Some("anthropic".into()),
+                        out_of_usage: Some(RunOutOfUsage {
+                            resets_at_ms: Some(1_800_000_000_000),
+                        }),
+                    },
+                ],
             },
         }),
 
@@ -2072,6 +2083,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     id: "claude".into(),
                     name: "Claude Code".into(),
                     mark: Some("anthropic".into()),
+                    out_of_usage: None,
                 }],
                 folders: vec!["/home/synthetic/acme".into(), "/home/synthetic".into()],
             },

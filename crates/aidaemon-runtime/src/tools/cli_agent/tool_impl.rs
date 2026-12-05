@@ -241,6 +241,50 @@ impl CliAgentTool {
     }
 }
 
+impl CliAgentTool {
+    /// The run of `agent` that conversation `session_id`'s next message to
+    /// it goes on from: its latest run there that kept its session. When
+    /// that run is a team member's (a peer some lead of the conversation
+    /// started; typed: the kept teams' records), its session is the
+    /// member's, not the conversation's own with that agent: then the
+    /// agent's own lead run there, if it has one.
+    pub(super) async fn conversation_session_run(
+        &self,
+        session_id: &str,
+        agent: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(run) = self
+            .state
+            .latest_kept_cli_agent_run(session_id, agent)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(coord) = self.peer_coord.get() else {
+            return Ok(Some(run));
+        };
+        let agents: Vec<String> = self
+            .tool_names
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if coord
+            .member_in_conversation(session_id, &agents, &[run.as_str()])
+            .await
+            .is_none()
+        {
+            return Ok(Some(run));
+        }
+        let lead = super::peers::ConversationLead {
+            session_id: session_id.to_string(),
+            agent: agent.to_string(),
+        };
+        let own = coord.lead_run(&lead).await;
+        info!(%session_id, %agent, member_run = %run, own_run = ?own, "Coding agent conversation: its agent's latest session here is a team member's, not its own");
+        Ok(own)
+    }
+}
+
 /// Direct calls from tests, without the dispatcher's native-access checks.
 #[cfg(test)]
 impl CliAgentTool {
@@ -834,11 +878,7 @@ impl CliAgentTool {
                     && direct_agent_conversation
                     && let Some(agent) = args.tool.clone()
                 {
-                    match self
-                        .state
-                        .latest_kept_cli_agent_run(&session_id, &agent)
-                        .await
-                    {
+                    match self.conversation_session_run(&session_id, &agent).await {
                         Ok(Some(run)) => match self.earlier_run(&run, &session_id).await {
                             Ok(_) => {
                                 info!(%session_id, %agent, %run, "Coding agent conversation: going on from the agent's last session");
@@ -1331,7 +1371,24 @@ impl CliAgentTool {
                     && thread_wait.is_none()
                 {
                     let with_context = self
-                        .prepend_direct_conversation_context(&session_id, &prompt)
+                        .prepend_direct_conversation_context(&session_id, &tool, &prompt)
+                        .await;
+                    spec.prior_context = with_context
+                        .strip_suffix(prompt.as_str())
+                        .filter(|prefix| !prefix.is_empty())
+                        .map(str::to_string);
+                    with_context
+                } else if direct_agent_conversation
+                    && !spec.owner_follow_up
+                    && thread_wait.is_none()
+                    && let Some(continues) = spec.continues.clone()
+                {
+                    // The conversation's own agent going on in its earlier
+                    // session (not a follow-up the owner addressed to one
+                    // thread): after a switch the conversation went on with
+                    // another agent, and its session has none of that.
+                    let with_context = self
+                        .catch_up_direct_session(&session_id, &tool, &continues, &prompt)
                         .await;
                     spec.prior_context = with_context
                         .strip_suffix(prompt.as_str())
