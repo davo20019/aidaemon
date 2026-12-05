@@ -75,9 +75,9 @@ pub(super) struct AgentEventRecorder {
     /// Told of each file it writes with an edit step, as it writes it
     /// ([`Self::on_write`]).
     on_write: Option<OnWrite>,
-    /// How many pieces of work it said it left running, as its latest
-    /// [`AgentEvent::Background`] list gave them.
-    background_open: usize,
+    /// Whether it is waiting on work it started: a step in flight or
+    /// background work it left running.
+    waiting: crate::tools::cli_agent_waiting::Waiting,
     /// The agent's id for the step its row shows ([`RunStates::activity`]):
     /// that step's end puts it between steps.
     shown_step: Option<String>,
@@ -103,7 +103,7 @@ impl AgentEventRecorder {
             ran: Vec::new(),
             reported: None,
             on_write: None,
-            background_open: 0,
+            waiting: Default::default(),
             shown_step: None,
         }
     }
@@ -168,12 +168,11 @@ impl AgentEventRecorder {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Whether it is waiting on work it said it left running (a background
-    /// command or monitor still open by its latest
-    /// [`AgentEvent::Background`] list): it prints nothing while it waits,
-    /// and that silence is not a stall.
-    pub(super) fn waiting_on_background(&self) -> bool {
-        self.background_open > 0
+    /// Whether it is waiting on work it started (a step still running, or
+    /// background work its latest [`AgentEvent::Background`] list holds):
+    /// it prints nothing while it waits, and that silence is not a stall.
+    pub(super) fn waiting_on_its_work(&self) -> bool {
+        self.waiting.is_waiting()
     }
 
     /// Whether its output reads as typed events ([`Self::read`] found one).
@@ -182,6 +181,7 @@ impl AgentEventRecorder {
     }
 
     async fn record(&mut self, event: AgentEvent) -> Option<String> {
+        self.waiting.see(&event);
         let mut step_words = None;
         match &event {
             AgentEvent::Step(step) => {
@@ -266,7 +266,6 @@ impl AgentEventRecorder {
                 self.reported = Some((text.clone(), report.clone()));
             }
             AgentEvent::Background(open) => {
-                self.background_open = open.len();
                 self.runs.background(
                     &self.run_id,
                     open.iter()

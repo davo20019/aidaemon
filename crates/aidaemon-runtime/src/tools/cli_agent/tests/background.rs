@@ -1219,20 +1219,20 @@ async fn a_coding_agent_waiting_on_its_background_work_is_not_idle() {
         runs,
         "cli-agent-bg".to_string(),
     );
-    assert!(!recorder.waiting_on_background());
+    assert!(!recorder.waiting_on_its_work());
     recorder
         .read(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Wait for CI on a synthetic commit","start_time":1700000000000}]}"#)
         .await;
-    assert!(recorder.waiting_on_background());
+    assert!(recorder.waiting_on_its_work());
     // Its turn ending while the work runs does not end the wait.
     recorder
         .read(r#"{"type":"result","is_error":false,"usage":{"input_tokens":1,"output_tokens":2}}"#)
         .await;
-    assert!(recorder.waiting_on_background());
+    assert!(recorder.waiting_on_its_work());
     recorder
         .read(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#)
         .await;
-    assert!(!recorder.waiting_on_background());
+    assert!(!recorder.waiting_on_its_work());
 }
 
 /// A silent background CLI agent that exceeds `idle_timeout` is stopped and

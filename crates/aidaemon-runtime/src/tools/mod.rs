@@ -5,6 +5,7 @@ pub mod agent_mode;
 pub mod cli_agent;
 mod cli_agent_events;
 mod cli_agent_left_running;
+mod cli_agent_waiting;
 pub mod command_patterns;
 #[cfg(feature = "computer_use")]
 pub mod computer_use;

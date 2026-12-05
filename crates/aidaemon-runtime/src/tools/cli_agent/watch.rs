@@ -209,11 +209,12 @@ pub(super) async fn watch_run(
                     // approval card.
                     last_output_at = now;
                 } else {
-                    // Waiting on work it said it left running (a CI watch,
-                    // a long build in the background) prints nothing: that
-                    // silence is not a stall. Its work still counts toward
-                    // any total cap.
-                    if agent_events.waiting_on_background() {
+                    // Waiting on work it started (a step still running, or
+                    // work it left running in the background: a CI watch, a
+                    // long build) prints nothing: that silence is not a
+                    // stall, for any agent whose events say so. Its work
+                    // still counts toward any total cap.
+                    if agent_events.waiting_on_its_work() {
                         last_output_at = now;
                     }
                     active_elapsed = active_elapsed.saturating_add(tick_delta);
