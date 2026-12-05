@@ -131,8 +131,55 @@ impl RunProgress {
              not finish: {why} Your own session may not hold all of it. What the daemon \
              recorded of it as it ran:"
         );
+        self.record(&mut note, Whose::Yours);
+        note.push_str(
+            "\nCheck the current state of those files before redoing anything, then go on from \
+             there with the message below.",
+        );
+        note
+    }
+
+    /// The note an agent gets when the owner hands it a conversation another
+    /// agent (`from`, as the owner names it) worked in: that agent's last
+    /// run there (`run`, `ended` saying how it stands) as the daemon
+    /// recorded it, so the new agent goes on from that work in the same
+    /// folder instead of starting over. `asked`: what that run was asked.
+    pub fn handover(&self, from: &str, run: &str, ended: &str, asked: Option<&str>) -> String {
+        let mut note = format!(
+            "[Taking over from {from}] The owner switched this conversation's coding agent from \
+             {from} to you. You work in the same folder, so everything {from} changed is there \
+             (changes it did not commit too). You do not have its session: what follows, and \
+             the conversation below, is what you have of it.\n\
+             {from}'s last run here (run {run}) {ended} What the daemon recorded of it as it ran:"
+        );
+        if let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) {
+            let asked: String = asked.chars().take(HANDOVER_ASKED_CHARS).collect();
+            note.push_str(&format!("\n- It was asked: {asked}"));
+        }
+        self.record(&mut note, Whose::Theirs);
+        note.push_str(
+            "\nCheck the current state of the folder (and of those files) before redoing \
+             anything, then go on with the owner's message below.",
+        );
+        note
+    }
+
+    /// The recorded plan, files and steps, as lines added to `note`.
+    fn record(&self, note: &mut String, whose: Whose) {
+        let (plan, changed, none) = match whose {
+            Whose::Yours => (
+                "Your plan",
+                "Files you changed",
+                "Files you changed: none recorded.",
+            ),
+            Whose::Theirs => (
+                "Its plan",
+                "Files it changed",
+                "Files it changed: none recorded.",
+            ),
+        };
         if !self.plan.is_empty() {
-            note.push_str("\n- Your plan:");
+            note.push_str(&format!("\n- {plan}:"));
             for item in &self.plan {
                 let mark = match item.status.as_str() {
                     "done" => "done",
@@ -143,9 +190,9 @@ impl RunProgress {
             }
         }
         if self.edited.is_empty() {
-            note.push_str("\n- Files you changed: none recorded.");
+            note.push_str(&format!("\n- {none}"));
         } else {
-            note.push_str("\n- Files you changed (their changes are still there):");
+            note.push_str(&format!("\n- {changed} (their changes are still there):"));
             for path in self.edited.iter().take(MAX_FILES) {
                 note.push_str(&format!("\n  - {path}"));
             }
@@ -160,13 +207,19 @@ impl RunProgress {
                 note.push_str(&format!("\n  - {step}"));
             }
         }
-        note.push_str(
-            "\nCheck the current state of those files before redoing anything, then go on from \
-             there with the message below.",
-        );
-        note
     }
 }
+
+/// Whose run a progress record is told as: the reading agent's own, or the
+/// agent's it takes over from.
+#[derive(Clone, Copy)]
+enum Whose {
+    Yours,
+    Theirs,
+}
+
+/// How much of what the earlier agent was asked a handover note keeps.
+const HANDOVER_ASKED_CHARS: usize = 600;
 
 /// Why run output `output` (its kept output summary) ended short, in plain
 /// words for [`RunProgress::note`].
@@ -262,6 +315,47 @@ mod tests {
         assert!(note.contains("[not started] Add a test"));
         assert!(note.contains("/repo/src/lib.rs"));
         assert!(!note.contains("/repo/src/main.rs"));
+    }
+
+    #[test]
+    fn a_handover_tells_the_next_agent_whose_work_it_takes_over() {
+        let events = vec![
+            event(
+                1,
+                "plan",
+                serde_json::json!([
+                    {"text": "Read the module", "status": "done"},
+                    {"text": "Fix the bug", "status": "in_progress"}
+                ]),
+            ),
+            event(
+                2,
+                "step",
+                serde_json::json!({"id": "a", "words": "Editing lib.rs",
+                    "tool": {"kind": "edit", "path": "/repo/src/lib.rs"}}),
+            ),
+            event(
+                3,
+                "step_ended",
+                serde_json::json!({"id": "a", "failed": false}),
+            ),
+        ];
+        let note = RunProgress::of(&events).handover(
+            "Synthetic Agent",
+            "cli-agent-1",
+            "stopped: its plan ran out of usage.",
+            Some("Fix the parser bug"),
+        );
+        assert!(note.starts_with("[Taking over from Synthetic Agent]"));
+        assert!(note.contains("(run cli-agent-1) stopped: its plan ran out of usage."));
+        assert!(note.contains("- It was asked: Fix the parser bug"));
+        assert!(note.contains("- Its plan:"));
+        assert!(note.contains("[in progress when it stopped] Fix the bug"));
+        assert!(note.contains("- Files it changed (their changes are still there):"));
+        assert!(note.contains("/repo/src/lib.rs"));
+        // Told as another agent's work, never as the reader's own.
+        assert!(!note.contains("Your plan"));
+        assert!(!note.contains("Files you changed"));
     }
 
     #[test]

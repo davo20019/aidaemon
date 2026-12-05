@@ -215,6 +215,25 @@ impl crate::tools::traits::DynamicCliAgentStore for TestStore {
         Ok(())
     }
 
+    async fn get_cli_agent_events(
+        &self,
+        id: i64,
+    ) -> anyhow::Result<Vec<aidaemon_tools::services::CliAgentEvent>> {
+        let events = self.events.lock().unwrap();
+        Ok(events
+            .iter()
+            .filter(|(invocation, ..)| *invocation == id)
+            .map(
+                |(_, seq, kind, data)| aidaemon_tools::services::CliAgentEvent {
+                    seq: *seq,
+                    at: "2026-01-01 00:00:00".into(),
+                    kind: kind.clone(),
+                    data: data.clone(),
+                },
+            )
+            .collect())
+    }
+
     async fn log_cli_agent_start(
         &self,
         task_id: Option<&str>,

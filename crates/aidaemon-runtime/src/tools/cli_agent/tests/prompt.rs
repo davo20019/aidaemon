@@ -541,7 +541,7 @@ mod agent_runs_in_the_transcript {
             receipt(Some("cli-agent-synthetic-live"), false),
         ]);
         let prompt = tool
-            .prepend_direct_conversation_context("app:synthetic-chat", "fix the README")
+            .prepend_direct_conversation_context("app:synthetic-chat", "echo", "fix the README")
             .await;
         assert!(
             prompt.contains("user: HERON-4 is the build green?"),
@@ -593,7 +593,7 @@ mod agent_runs_in_the_transcript {
             receipt(Some("cli-agent-synthetic-ended"), false),
         ]);
         let prompt = tool
-            .prepend_direct_conversation_context("app:synthetic-chat", "fix the README")
+            .prepend_direct_conversation_context("app:synthetic-chat", "echo", "fix the README")
             .await;
         assert!(!prompt.contains("still working"), "{prompt}");
         assert!(prompt.contains("stopped"), "{prompt}");
@@ -659,7 +659,7 @@ mod agent_runs_in_the_transcript {
             receipt(Some("cli-agent-synthetic-gone"), false),
         ]);
         let prompt = tool
-            .prepend_direct_conversation_context("app:synthetic-chat", "fix the README")
+            .prepend_direct_conversation_context("app:synthetic-chat", "echo", "fix the README")
             .await;
         assert!(
             prompt
@@ -673,6 +673,183 @@ mod agent_runs_in_the_transcript {
         );
         assert!(closed_blocks(&prompt), "{prompt}");
         assert!(!prompt.contains(RECEIPT), "{prompt}");
+    }
+
+    /// A run of `agent` in the synthetic chat, as the store keeps it: its
+    /// invocation, run id and how it ended.
+    async fn kept_run(store: &TestStore, agent: &str, run: &str, asked: &str, ok: bool) -> i64 {
+        let id = store
+            .log_cli_agent_start(Some(run), "app:synthetic-chat", agent, asked, None)
+            .await
+            .unwrap();
+        store.note_cli_agent_run(id, run, None).await.unwrap();
+        store
+            .log_cli_agent_complete(id, Some(i32::from(!ok)), "REPORT-TERN", ok, 1.0)
+            .await
+            .unwrap();
+        id
+    }
+
+    /// The owner switched the conversation to another agent: its new
+    /// session is told whose work it takes over and what the daemon
+    /// recorded of that agent's last run, before the conversation so far.
+    #[tokio::test]
+    async fn a_switched_conversation_hands_the_last_agents_run_over() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        let id = kept_run(
+            &store,
+            "codex",
+            "cli-agent-synthetic-before",
+            "GANNET-3 fix the parser",
+            false,
+        )
+        .await;
+        for (seq, kind, data) in [
+            (
+                1,
+                "plan",
+                serde_json::json!([{"text": "Fix the parser", "status": "in_progress"}]),
+            ),
+            (
+                2,
+                "step",
+                serde_json::json!({"id": "a", "words": "Editing parser.rs",
+                    "tool": {"kind": "edit", "path": "/synthetic/src/parser.rs"}}),
+            ),
+            (
+                3,
+                "step_ended",
+                serde_json::json!({"id": "a", "failed": false}),
+            ),
+        ] {
+            store
+                .record_cli_agent_event(id, seq, kind, &data.to_string())
+                .await
+                .unwrap();
+        }
+        store.seed_history(vec![
+            turn("user", "GANNET-3 fix the parser"),
+            receipt(Some("cli-agent-synthetic-before"), false),
+        ]);
+        let prompt = tool
+            .prepend_direct_conversation_context("app:synthetic-chat", "echo", "carry on")
+            .await;
+        assert!(prompt.starts_with("[Taking over from codex]"), "{prompt}");
+        assert!(
+            prompt.contains("(run cli-agent-synthetic-before) failed before it finished."),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("- It was asked: GANNET-3 fix the parser"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("[in progress when it stopped] Fix the parser"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("/synthetic/src/parser.rs"), "{prompt}");
+        // Then the conversation, then the owner's message, last.
+        let handover = prompt.find("[Taking over").unwrap();
+        let conversation = prompt.find("## Prior conversation").unwrap();
+        assert!(handover < conversation, "{prompt}");
+        assert!(prompt.ends_with("## Current request\ncarry on"), "{prompt}");
+        assert!(closed_blocks(&prompt), "{prompt}");
+    }
+
+    /// A new session of the agent the conversation already worked with (the
+    /// owner's "New <Agent>") takes over from no one.
+    #[tokio::test]
+    async fn the_same_agents_new_session_takes_over_from_no_one() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        kept_run(
+            &store,
+            "codex",
+            "cli-agent-synthetic-before",
+            "fix the parser",
+            true,
+        )
+        .await;
+        store.seed_history(vec![
+            turn("user", "fix the parser"),
+            receipt(Some("cli-agent-synthetic-before"), false),
+        ]);
+        let prompt = tool
+            .prepend_direct_conversation_context("app:synthetic-chat", "codex", "carry on")
+            .await;
+        assert!(!prompt.contains("[Taking over"), "{prompt}");
+        assert!(prompt.contains("## Prior conversation"), "{prompt}");
+    }
+
+    /// The owner switched away from an agent and back: its own session goes
+    /// on, told what the conversation did meanwhile with the other agent
+    /// and none of what it already has.
+    #[tokio::test]
+    async fn a_session_gone_back_to_is_told_what_it_missed() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        kept_run(&store, "echo", "cli-agent-synthetic-mine", "first", true).await;
+        kept_run(
+            &store,
+            "codex",
+            "cli-agent-synthetic-theirs",
+            "second",
+            true,
+        )
+        .await;
+        store.seed_history(vec![
+            turn("user", "CURLEW-1 first question"),
+            receipt(Some("cli-agent-synthetic-mine"), false),
+            result("cli-agent-synthetic-mine", "ANSWER-MINE"),
+            turn("user", "CURLEW-2 second question"),
+            receipt(Some("cli-agent-synthetic-theirs"), false),
+            result("cli-agent-synthetic-theirs", "ANSWER-THEIRS"),
+            turn("user", "carry on"),
+        ]);
+        let continues = crate::helper_run::Continues {
+            run: "cli-agent-synthetic-mine".to_string(),
+            agent_session: "synthetic-session".to_string(),
+            thread: "cli-agent-synthetic-mine".to_string(),
+        };
+        let prompt = tool
+            .catch_up_direct_session("app:synthetic-chat", "echo", &continues, "carry on")
+            .await;
+        assert!(prompt.starts_with("[Taking over from codex]"), "{prompt}");
+        assert!(
+            prompt.contains("## What happened in this conversation since your last turn in it"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("user: CURLEW-2 second question"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("ANSWER-THEIRS"), "{prompt}");
+        // What its own session holds is not repeated.
+        assert!(!prompt.contains("CURLEW-1"), "{prompt}");
+        assert!(!prompt.contains("ANSWER-MINE"), "{prompt}");
+        assert!(prompt.ends_with("## Current request\ncarry on"), "{prompt}");
+        assert!(closed_blocks(&prompt), "{prompt}");
+    }
+
+    /// A session that goes on with nothing between its last turn and the
+    /// owner's message gets that message as it is.
+    #[tokio::test]
+    async fn a_session_that_missed_nothing_gets_the_message_alone() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        kept_run(&store, "echo", "cli-agent-synthetic-mine", "first", true).await;
+        store.seed_history(vec![
+            turn("user", "first question"),
+            receipt(Some("cli-agent-synthetic-mine"), false),
+            result("cli-agent-synthetic-mine", "ANSWER-MINE"),
+            turn("user", "carry on"),
+        ]);
+        let continues = crate::helper_run::Continues {
+            run: "cli-agent-synthetic-mine".to_string(),
+            agent_session: "synthetic-session".to_string(),
+            thread: "cli-agent-synthetic-mine".to_string(),
+        };
+        let prompt = tool
+            .catch_up_direct_session("app:synthetic-chat", "echo", &continues, "carry on")
+            .await;
+        assert_eq!(prompt, "carry on");
     }
 
     /// A receipt from before receipts named their run says its answer is
