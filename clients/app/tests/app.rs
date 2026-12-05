@@ -3045,6 +3045,11 @@ fn a_code_conversation_switches_to_another_coding_agent() -> Result<(), String> 
     app.wait_for("text:Takes over this conversation")?;
     app.wait_for("text:Switch to Codex")?;
     app.wait_for("text:Out of usage")?;
+    // One out of usage cannot be picked: its row is disabled.
+    match app.press("Switch to Codex") {
+        Err(why) if why.contains("is disabled") => {}
+        other => return Err(format!("an agent out of usage could be picked: {other:?}")),
+    }
     // The conversation's own agent starts a new session; the others are
     // not offered as one.
     app.wait_for("text:New Antigravity CLI")?;

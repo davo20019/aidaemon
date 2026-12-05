@@ -369,25 +369,28 @@ fn recipient_choices(
                     ComposerTarget::SwitchAgent { agent: id } if *id == agent.id
                 );
                 // Out of usage (typed, as the agent itself said): the
-                // daemon refuses the switch until it resets.
-                let detail = match agent.out_of_usage {
+                // daemon refuses the switch until it resets, so it cannot
+                // be picked and its line says why.
+                let out = match agent.out_of_usage {
                     Some(out) => match out.resets_at_ms {
-                        Some(at) if at > now => format!(
+                        Some(at) if at > now => Some(format!(
                             "{} until {}",
                             ui::WorkState::OutOfUsage.word(),
                             ui::time::clock(at)
-                        ),
-                        Some(_) => "Takes over this conversation".to_owned(),
-                        None => ui::WorkState::OutOfUsage.word().to_owned(),
+                        )),
+                        // Its reset time has passed.
+                        Some(_) => None,
+                        None => Some(ui::WorkState::OutOfUsage.word().to_owned()),
                     },
-                    None => "Takes over this conversation".to_owned(),
+                    None => None,
                 };
                 items.push(
                     ui::PickItem::new(
                         format!("switch_agent:{}", agent.id),
                         format!("Switch to {}", agent.name),
                     )
-                    .detail(detail)
+                    .disabled(out.is_some())
+                    .detail(out.unwrap_or_else(|| "Takes over this conversation".to_owned()))
                     .group("Switch agent")
                     .checked(checked),
                 );
