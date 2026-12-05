@@ -674,6 +674,12 @@ pub async fn run(
     info!("All subsystems started, waiting for a shutdown signal");
     shutdown_signal().await;
     info!("Shutdown signal received");
+    // Asked to stop: the next boot may resume the coding agents this stop
+    // cuts off again (a crash leaves no such mark).
+    crate::startup::resume_turns::mark_stopped_on_request(
+        &*(state.clone() as Arc<dyn crate::traits::StateStore>),
+    )
+    .await;
 
     // Stop launching background work and let what is running finish.
     shutdown.cancel();

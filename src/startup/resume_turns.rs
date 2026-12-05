@@ -38,7 +38,11 @@
 //! can resume, and was not in the middle of a step that reaches outside
 //! the machine (or one whose kind is unknown), goes on from that session
 //! once through its chat (`continue_run`); a resumed agent cut off again
-//! is not resumed a second time. Any other is not started again: whatever
+//! is not resumed a second time, unless the stop was one the daemon was
+//! asked for (a deploy's or the owner's restart: [`mark_stopped_on_request`])
+//! and the agent has not yet been resumed [`RESUMES_AFTER_REQUESTED_STOPS`]
+//! boots in a row (an agent whose own work restarts the daemon would
+//! otherwise loop). Any other is not started again: whatever
 //! it changed before the stop is unknown, so its chat is told. Its
 //! invocation is closed either way.
 
@@ -72,9 +76,25 @@ struct BootRecord {
     restarted_agents: Vec<(String, String)>,
     /// The coding agents that boot resumed from their saved session, by
     /// chat and thread (the first run of the agent's thread): a resumed
-    /// run continues that thread under a new id.
+    /// run continues that thread under a new id. One entry per boot in a
+    /// row that resumed it, so its count is how many times running.
     #[serde(default)]
     resumed_agents: Vec<(String, String)>,
+    /// That boot's process stopped because it was asked to (a shutdown
+    /// signal: a deploy, a service restart, the owner), not by a crash or a
+    /// kill: what it cut off did not stop it.
+    #[serde(default)]
+    stopped_on_request: bool,
+}
+
+/// How many boots in a row a coding agent cut off by stops the daemon was
+/// asked for is resumed; after a crash, once.
+const RESUMES_AFTER_REQUESTED_STOPS: usize = 3;
+
+/// This process is stopping because it was asked to (a shutdown signal):
+/// the next boot may resume what it cuts off again ([`BootRecord`]).
+pub async fn mark_stopped_on_request(state: &dyn crate::traits::StateStore) {
+    update_record(state, |record| record.stopped_on_request = true).await;
 }
 
 /// The previous boot's mark, the chats it continued and the chats whose
@@ -85,6 +105,7 @@ pub struct PreviousBoot {
     restarted_jobs: Vec<String>,
     restarted_agents: Vec<(String, String)>,
     resumed_agents: Vec<(String, String)>,
+    stopped_on_request: bool,
 }
 
 /// Stops what is left of a coding agent's run from before the stop
@@ -169,6 +190,7 @@ pub async fn mark_boot(
         restarted_jobs: record.restarted_jobs,
         restarted_agents: record.restarted_agents,
         resumed_agents: record.resumed_agents,
+        stopped_on_request: record.stopped_on_request,
     })
 }
 
@@ -214,6 +236,7 @@ pub async fn resume_cut_off_turns(
         restarted_jobs,
         restarted_agents,
         resumed_agents,
+        stopped_on_request,
     }) = previous
     else {
         for job in &jobs {
@@ -232,7 +255,14 @@ pub async fn resume_cut_off_turns(
         notes: agent_notes,
         restarted: agents_restarted,
         resumed: agents_resumed,
-    } = plan_agent_jobs(&deps, agent_jobs, &restarted_agents, &resumed_agents).await;
+    } = plan_agent_jobs(
+        &deps,
+        agent_jobs,
+        &restarted_agents,
+        &resumed_agents,
+        stopped_on_request,
+    )
+    .await;
     for (chat, note) in agent_notes {
         job_notes
             .entry(chat)
@@ -677,6 +707,7 @@ async fn plan_agent_jobs(
     mut jobs: Vec<crate::traits::BackgroundSpawn>,
     restarted_last_boot: &[(String, String)],
     resumed_last_boot: &[(String, String)],
+    stopped_on_request: bool,
 ) -> AgentPlan {
     use aidaemon_runtime::tools::cli_agent::OrphanCleanup;
     let mut plan = AgentPlan {
@@ -742,9 +773,16 @@ async fn plan_agent_jobs(
         let restarted_before = restarted_last_boot
             .iter()
             .any(|(chat, label)| *chat == job.session_id && *label == job.mission);
+        // How many boots in a row resumed it, and how many it may be.
         let resumed_before = resumed_last_boot
             .iter()
-            .any(|(chat, key)| *chat == job.session_id && *key == thread);
+            .filter(|(chat, key)| *chat == job.session_id && *key == thread)
+            .count();
+        let may_resume = if stopped_on_request {
+            RESUMES_AFTER_REQUESTED_STOPS
+        } else {
+            1
+        };
         let fate = match (&invocation, cleanup) {
             (Some(_), Some(OrphanCleanup::StillRunning(left))) => JobFate::AgentStillRunning(left),
             (_, _) if !reachable => JobFate::Lost,
@@ -756,7 +794,7 @@ async fn plan_agent_jobs(
             ),
             (Some(invocation), cleanup) => {
                 let clear = cleanup.as_ref().is_some_and(OrphanCleanup::is_clear);
-                if resumed_before {
+                if resumed_before >= may_resume {
                     JobFate::AgentResumedAgain
                 } else if clear && !restarted_before && resumable(deps, invocation).await {
                     JobFate::AgentResumed
@@ -774,7 +812,10 @@ async fn plan_agent_jobs(
                 Some(never_started_note(&job))
             }
             JobFate::AgentResumed => {
-                plan.resumed.push((job.session_id.clone(), thread.clone()));
+                // Counted on: once more than the boots in a row before.
+                for _ in 0..=resumed_before {
+                    plan.resumed.push((job.session_id.clone(), thread.clone()));
+                }
                 Some(resume_agent_note(&job))
             }
             _ => None,
@@ -1701,6 +1742,84 @@ mod tests {
             1,
             "resumed thread must not loop on a second restart"
         );
+        let notices = state.get_pending_notifications(20).await.unwrap();
+        assert!(
+            notices
+                .iter()
+                .any(|entry| entry.message.contains("I stopped resuming it")),
+            "{notices:#?}"
+        );
+    }
+
+    /// Stops the daemon was asked for (deploys) do not cut an agent off
+    /// for good: its thread is resumed boots in a row, up to the limit; the
+    /// next cut-off is told, not resumed (an agent restarting the daemon
+    /// itself would loop).
+    #[tokio::test]
+    async fn an_agent_cut_off_by_requested_stops_resumes_up_to_the_limit() {
+        use aidaemon_runtime::tools::cli_agent::OrphanCleanup;
+        let store = SqliteStore::open_in_memory().await.unwrap();
+        let state = settings().await;
+        let chat = "app:synthetic-deploys";
+        let sessions: SessionMap = Arc::new(tokio::sync::RwLock::new(HashMap::from([(
+            chat.to_string(),
+            "app".to_string(),
+        )])));
+        let agent = Arc::new(Answers::default());
+        let hub = Arc::new(Sent::default());
+        boot(&store, &state, &sessions, &agent, &hub).await;
+        for n in 1..=RESUMES_AFTER_REQUESTED_STOPS + 1 {
+            let run = format!("cli-agent-d{n}");
+            let inv = state
+                .log_cli_agent_start(
+                    Some(&run),
+                    chat,
+                    "claude",
+                    "Review the synthetic repo",
+                    None,
+                )
+                .await
+                .unwrap();
+            state
+                .note_cli_agent_run(inv, &run, Some("checked"))
+                .await
+                .unwrap();
+            state.set_cli_agent_keeps_session(inv, true).await.unwrap();
+            state
+                .set_cli_agent_session(inv, "sess-synthetic-d")
+                .await
+                .unwrap();
+            state
+                .set_cli_agent_thread(inv, "cli-agent-d1")
+                .await
+                .unwrap();
+            state
+                .set_cli_agent_run_tag(inv, &format!("tag-synthetic-d{n}"))
+                .await
+                .unwrap();
+            // A deploy: the daemon was asked to stop.
+            mark_stopped_on_request(&*state).await;
+            boot_with_orphans(
+                &store,
+                &state,
+                &sessions,
+                &agent,
+                &hub,
+                vec![crate::traits::BackgroundSpawn {
+                    id: run.clone(),
+                    ..job(chat, "Review the synthetic repo", n as u32)
+                }],
+                true,
+                Arc::new(FixedOrphanGuard(OrphanCleanup::Clear)),
+            )
+            .await;
+            let resumed = agent.0.lock().unwrap().len();
+            assert_eq!(
+                resumed,
+                n.min(RESUMES_AFTER_REQUESTED_STOPS),
+                "after requested stop {n}"
+            );
+        }
         let notices = state.get_pending_notifications(20).await.unwrap();
         assert!(
             notices
