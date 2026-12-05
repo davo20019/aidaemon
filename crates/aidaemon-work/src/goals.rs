@@ -608,6 +608,9 @@ pub struct TaskHandoff {
     pub created_at: String,
 }
 
+/// The single automatic effect-free replay of a scheduled root after restart.
+pub const JOURNAL_SCHEDULED_RESTART_REPLAY: &str = "scheduled_restart_replay";
+
 /// Journal kind for an attempt whose daemon process stopped (crash or
 /// restart) while it held the lease; startup recovery released the lease.
 pub const JOURNAL_PREVIOUS_INSTANCE_STOPPED: &str = "previous_instance_stopped";

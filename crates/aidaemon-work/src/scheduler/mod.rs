@@ -70,6 +70,12 @@ pub trait TaskLeadHost: Send + Sync {
         true
     }
 
+    /// Prove all calls in these tasks and their spawned descendants effect-free.
+    /// Hosts without an event ledger cannot authorize a restart replay.
+    async fn task_tree_is_effect_free(&self, _task_ids: &[String]) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
     /// Start a background task lead for `goal` on its root task `task_id`,
     /// already claimed for it, as the owner on an internal channel.
     /// `running_surface_id` is a message the lead may edit with progress.
@@ -637,6 +643,26 @@ impl GoalCycle {
                 Err(error) => {
                     error!(%error, "Failed to release the previous process's execution leases");
                 }
+            }
+        }
+
+        if let Some(agent) = &self.agent {
+            let replay = async {
+                for (attempt_id, run_id) in self.state.scheduled_restart_replay_candidates().await?
+                {
+                    let tasks = self.state.get_tasks_for_goal_run(&run_id).await?;
+                    let ids = tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
+                    if !ids.is_empty() && agent.task_tree_is_effect_free(&ids).await? {
+                        self.state
+                            .replay_effect_free_scheduled_attempt(&attempt_id)
+                            .await?;
+                    }
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(error) = replay {
+                error!(%error, "Could not prove scheduled restart replay safe");
             }
         }
 

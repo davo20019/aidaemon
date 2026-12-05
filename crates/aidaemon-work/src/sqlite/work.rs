@@ -7,6 +7,24 @@ use crate::traits::{
 
 const DEFAULT_LEASE_SECS: i64 = 180;
 
+// Typed run provenance and attempt journal kinds, never diagnostic prose.
+const SCHEDULED_RESTART_CANDIDATES: &str = "
+    SELECT a.id, a.task_id, a.goal_run_id, r.goal_id, r.project_id
+    FROM task_attempts a
+    JOIN tasks t ON t.id = a.task_id AND t.current_attempt_id = a.id
+    JOIN goal_runs r ON r.id = a.goal_run_id AND r.root_task_id = t.id
+    JOIN goals g ON g.id = r.goal_id
+    WHERE r.trigger_type = 'scheduled' AND r.status IN ('pending', 'running')
+      AND g.status = 'active'
+      AND a.status IN ('claimed', 'running')
+      AND datetime(a.lease_expires_at) <= datetime('now')
+      AND EXISTS (SELECT 1 FROM task_journal j WHERE j.attempt_id = a.id AND j.entry_type = ?)
+      AND NOT EXISTS (SELECT 1 FROM task_journal j WHERE j.task_id = t.id AND j.entry_type = ?)
+      AND NOT EXISTS (SELECT 1 FROM task_attempts live WHERE live.goal_run_id = r.id
+                      AND live.status IN ('claimed', 'running')
+                      AND datetime(live.lease_expires_at) > datetime('now'))
+      AND (? IS NULL OR a.id = ?)";
+
 fn normalized_lease_secs(lease_secs: i64) -> i64 {
     if lease_secs <= 0 {
         DEFAULT_LEASE_SECS
@@ -1667,6 +1685,93 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
         }
         tx.commit().await?;
         Ok(expired)
+    }
+
+    async fn scheduled_restart_replay_candidates(&self) -> anyhow::Result<Vec<(String, String)>> {
+        let rows = sqlx::query(SCHEDULED_RESTART_CANDIDATES)
+            .bind(crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
+            .bind(crate::traits::JOURNAL_SCHEDULED_RESTART_REPLAY)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .fetch_all(self.work_pool())
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get("id"), row.get("goal_run_id")))
+            .collect())
+    }
+
+    async fn replay_effect_free_scheduled_attempt(&self, attempt_id: &str) -> anyhow::Result<bool> {
+        let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
+        let row = sqlx::query(SCHEDULED_RESTART_CANDIDATES)
+            .bind(crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
+            .bind(crate::traits::JOURNAL_SCHEDULED_RESTART_REPLAY)
+            .bind(attempt_id)
+            .bind(attempt_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let task_id: String = row.get("task_id");
+        let run_id: String = row.get("goal_run_id");
+        // The old tree is effect-free. Retain its completed work and requeue
+        // unfinished children too, before ordinary recovery can block the run.
+        sqlx::query(
+            "UPDATE task_workspaces SET status = 'preserved'
+                     WHERE status = 'active' AND attempt_id IN
+                     (SELECT id FROM task_attempts WHERE goal_run_id = ?)",
+        )
+        .bind(&run_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE task_attempts SET status = 'expired', completed_at = datetime('now')
+                     WHERE goal_run_id = ? AND status IN ('claimed', 'running')",
+        )
+        .bind(&run_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE tasks SET status = 'pending', current_attempt_id = NULL, agent_id = NULL,
+                     retry_count = retry_count + 1, started_at = NULL, completed_at = NULL,
+                     result = NULL, error = NULL, blocker = NULL,
+                     updated_at = datetime('now'), version = version + 1
+                     WHERE goal_run_id = ? AND id <> ? AND status IN ('claimed', 'running')",
+        )
+        .bind(&run_id)
+        .bind(&task_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE tasks SET status = 'pending', current_attempt_id = NULL, agent_id = NULL,
+                     retry_count = retry_count + 1, started_at = NULL, completed_at = NULL,
+                     result = NULL, error = NULL, blocker = NULL,
+                     updated_at = datetime('now'), version = version + 1 WHERE id = ?",
+        )
+        .bind(&task_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE goal_runs SET status = 'pending', outcome_summary = NULL,
+                     completed_at = NULL, updated_at = datetime('now') WHERE id = ?",
+        )
+        .bind(&run_id)
+        .execute(&mut *tx)
+        .await?;
+        let journal = TaskJournalEntry::new(
+            &row.get::<String, _>("project_id"),
+            &row.get::<String, _>("goal_id"),
+            &run_id,
+            crate::traits::JOURNAL_SCHEDULED_RESTART_REPLAY,
+            "system",
+            "startup-recovery",
+            "Requeued the scheduled root once after proving its interrupted tree effect-free.",
+        )
+        .with_task(Some(&task_id), Some(attempt_id));
+        insert_journal(self, &mut tx, &journal).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn recover_expired_task_attempts(&self) -> anyhow::Result<Vec<String>> {

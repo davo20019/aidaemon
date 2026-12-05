@@ -313,3 +313,135 @@ async fn schedule_occurrence_rechecks_budget_and_confirmation() {
         None
     );
 }
+
+#[tokio::test]
+async fn scheduled_restart_replay_once_keeps_run_pending() {
+    let (store, _file, goal, schedule, mut root) = occurrence_fixture(false).await;
+    root.idempotent = false;
+    root.max_retries = 0;
+    let next = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let run = store
+        .enqueue_scheduled_occurrence(&schedule, &next, &goal, &root, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let attempt = store
+        .claim_task_with_lease(&root.id, "synthetic-worker", None, 180)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .scheduled_restart_replay_candidates()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !store
+            .replay_effect_free_scheduled_attempt(&attempt.id)
+            .await
+            .unwrap()
+    );
+    let boot = (chrono::Utc::now() + chrono::Duration::seconds(1)).to_rfc3339();
+    store
+        .expire_attempts_of_previous_instance(&boot)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.scheduled_restart_replay_candidates().await.unwrap(),
+        vec![(attempt.id.clone(), run.id.clone())]
+    );
+    assert!(
+        store
+            .replay_effect_free_scheduled_attempt(&attempt.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .recover_expired_task_attempts()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let replay = store.get_task(&root.id).await.unwrap().unwrap();
+    assert_eq!(replay.status, "pending");
+    assert_eq!(replay.retry_count, 1);
+    assert!(!replay.idempotent);
+    assert_eq!(
+        store.get_goal_runs(&goal.id).await.unwrap()[0].status,
+        "pending"
+    );
+    let second = store
+        .claim_task_with_lease(&root.id, "synthetic-worker", None, 180)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(second.id, attempt.id);
+    store
+        .expire_attempts_of_previous_instance(&boot)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .scheduled_restart_replay_candidates()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !store
+            .replay_effect_free_scheduled_attempt(&second.id)
+            .await
+            .unwrap()
+    );
+    store.recover_expired_task_attempts().await.unwrap();
+    assert_eq!(
+        store.get_task(&root.id).await.unwrap().unwrap().status,
+        "blocked"
+    );
+}
+
+#[tokio::test]
+async fn scheduled_restart_replay_excludes_ordinary_lease_expiry() {
+    let (store, _file, goal, schedule, mut root) = occurrence_fixture(false).await;
+    root.idempotent = false;
+    root.max_retries = 0;
+    let next = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    store
+        .enqueue_scheduled_occurrence(&schedule, &next, &goal, &root, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let attempt = store
+        .claim_task_with_lease(&root.id, "synthetic-worker", None, 180)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "UPDATE task_attempts SET lease_expires_at = datetime('now', '-1 second') WHERE id = ?",
+    )
+    .bind(&attempt.id)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        store
+            .scheduled_restart_replay_candidates()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !store
+            .replay_effect_free_scheduled_attempt(&attempt.id)
+            .await
+            .unwrap()
+    );
+    store.recover_expired_task_attempts().await.unwrap();
+    assert_eq!(
+        store.get_task(&root.id).await.unwrap().unwrap().status,
+        "blocked"
+    );
+}

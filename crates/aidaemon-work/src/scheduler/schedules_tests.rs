@@ -261,3 +261,99 @@ async fn a_held_review_failure_notice_is_dropped_once_a_later_review_finishes() 
     assert!(!pending.contains(&stale.id), "{pending:?}");
     assert!(pending.contains(&current.id), "{pending:?}");
 }
+
+struct RestartProofHost {
+    effect_free: bool,
+    expected_tasks: Vec<String>,
+}
+
+#[async_trait]
+impl TaskLeadHost for RestartProofHost {
+    fn available(&self) -> bool {
+        true
+    }
+    async fn task_tree_is_effect_free(&self, tasks: &[String]) -> anyhow::Result<bool> {
+        let mut actual = tasks.to_vec();
+        actual.sort();
+        let mut expected = self.expected_tasks.clone();
+        expected.sort();
+        assert_eq!(actual, expected);
+        Ok(self.effect_free)
+    }
+    fn spawn_task_lead(&self, _: Goal, _: String, _: String, _: Option<String>) {
+        panic!("startup recovery must not dispatch");
+    }
+    fn next_model_answer_at(&self) -> Option<SystemTime> {
+        None
+    }
+    async fn retry_deferred_provider_requests(&self) -> usize {
+        0
+    }
+    async fn tainted_note_turn(&self, _: &str) -> anyhow::Result<String> {
+        unreachable!()
+    }
+    async fn record_parent_visible_result_note_in_turn(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<()> {
+        unreachable!()
+    }
+    async fn record_mandate_owner_input_context(
+        &self,
+        _: &str,
+        _: &str,
+        _: i64,
+        _: &str,
+    ) -> anyhow::Result<()> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn scheduled_restart_replay_startup_requires_tree_proof_and_preserves_children() {
+    for effect_free in [true, false] {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let state = Arc::new(open_for_tests(db.path().to_str().unwrap()).await);
+        let (goal, run, _) = fixture(&state, "scheduled", "pending", "pending", false).await;
+        let root_id = run.root_task_id.as_deref().unwrap();
+        let mut root = state.get_task(root_id).await.unwrap().unwrap();
+        root.idempotent = false;
+        root.max_retries = 0;
+        state.update_task(&root).await.unwrap();
+        let mut child = root.clone();
+        child.id = uuid::Uuid::new_v4().to_string();
+        child.task_order = 1;
+        state.create_task(&child).await.unwrap();
+        for task in [&root, &child] {
+            state
+                .claim_task_with_lease(&task.id, "synthetic-worker", None, 180)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let mut cycle = GoalCycle::new(state.clone(), Arc::new(Presenter), None);
+        cycle.set_agent(Some(Arc::new(RestartProofHost {
+            effect_free,
+            expected_tasks: vec![root.id.clone(), child.id.clone()],
+        })));
+        cycle.set_booted_at((Utc::now() + chrono::Duration::seconds(1)).to_rfc3339());
+        cycle.startup_recovery().await;
+        for task in [&root, &child] {
+            assert_eq!(
+                state.get_task(&task.id).await.unwrap().unwrap().status,
+                if effect_free { "pending" } else { "blocked" }
+            );
+        }
+        if effect_free {
+            cycle.reconcile_open_scheduled_runs().await;
+            let runs = state.get_goal_runs(&goal.id).await.unwrap();
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].id, run.id);
+            assert_eq!(runs[0].status, "pending");
+            assert!(runs[0].completed_at.is_none());
+        }
+    }
+}

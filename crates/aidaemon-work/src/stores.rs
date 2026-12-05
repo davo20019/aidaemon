@@ -887,6 +887,22 @@ pub trait WorkCoordinationStore: Send + Sync {
         Ok(0)
     }
 
+    /// Boot-swept scheduled roots eligible for a one-time effect-free replay.
+    /// Each pair is (attempt ID, goal run ID); eligibility is rechecked on write.
+    async fn scheduled_restart_replay_candidates(&self) -> anyhow::Result<Vec<(String, String)>> {
+        Ok(vec![])
+    }
+
+    /// Replay a boot-swept scheduled root after the runtime proved its entire
+    /// task tree effect-free. The caller must hold the boot single-instance
+    /// boundary, before dispatch starts. Persist the replay allowance atomically.
+    async fn replay_effect_free_scheduled_attempt(
+        &self,
+        _attempt_id: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
     /// Expire elapsed leases and return the affected task IDs. Idempotent tasks
     /// with retry budget are re-queued; ambiguous writes require verification.
     async fn recover_expired_task_attempts(&self) -> anyhow::Result<Vec<String>> {
