@@ -425,6 +425,11 @@ pub enum ComposerTarget {
     /// Start a brand-new coding-agent session of this kind (its registry id,
     /// e.g. `"claude"`, `"codex"`, `"agy"`).
     NewAgent { agent: String },
+    /// Hand this conversation to another coding agent (its registry id): the
+    /// conversation, its project and where it works stay, and the next
+    /// message goes to that agent, which goes on in its own earlier session
+    /// here or starts one, handed the conversation so far (protocol 1.78).
+    SwitchAgent { agent: String },
 }
 
 /// How the composer displays its current target and what sending will do.
@@ -541,6 +546,16 @@ pub struct Client {
     /// itself means it continued, and the watch ends. Runs that were there
     /// before (re-published, as a merge does) are not an answer.
     pending_continuations: BTreeMap<String, (String, String, BTreeSet<String>)>,
+    /// A message that hands a conversation to another coding agent
+    /// ([`ComposerTarget::SwitchAgent`]), by conversation: that agent's id
+    /// and the conversation's runs then. The agent's first run after it
+    /// (a new session, or its earlier one going on) becomes the sticky
+    /// target.
+    pending_switches: BTreeMap<String, (String, BTreeSet<String>)>,
+    /// Sends that set an existing conversation to a coding agent, by
+    /// request: the conversation and what it answered with before, shown
+    /// again if the daemon refuses the send.
+    agent_sends: BTreeMap<String, (String, Option<Read<SessionModel>>)>,
     /// Settings changes waiting for an approval, and whether another
     /// device must give it.
     pub settings_waiting: BTreeMap<String, bool>,
@@ -1003,16 +1018,59 @@ impl Client {
         // of use (a sign-in that expired, a plan out of usage): read again
         // which agents a conversation can be set to, so the picker stops
         // offering one the daemon no longer hands work to.
-        let agent_run_failed = matches!(
-            &frame,
+        // The same for one whose plan ran out of usage (typed:
+        // `RunSummary::out_of_usage`): the picker then says so.
+        let agent_run_failed = match &frame {
             ServerFrame::Event {
                 event: Event::RunUpdated { run },
                 ..
-            } if run.agent.is_some()
-                && run.phase == aidaemon_client_protocol::RunPhase::Failed
-                && self.state.runs.get(&run.id).map(|before| before.phase)
-                    != Some(aidaemon_client_protocol::RunPhase::Failed)
-        );
+            } if run.agent.is_some() => {
+                let before = self.state.runs.get(&run.id);
+                let failed = run.phase == aidaemon_client_protocol::RunPhase::Failed
+                    && before.map(|before| before.phase)
+                        != Some(aidaemon_client_protocol::RunPhase::Failed);
+                let ran_out = run.out_of_usage.is_some()
+                    && before.is_none_or(|before| before.out_of_usage.is_none());
+                failed || ran_out
+            }
+            _ => false,
+        };
+        // A send that set the conversation to a coding agent was refused
+        // (the agent is out of usage, or gone): the conversation answers as
+        // it did, and the composer no longer addresses that agent.
+        match &frame {
+            ServerFrame::Error {
+                request_id: Some(request_id),
+                ..
+            } => {
+                if let Some((session, before)) = self.agent_sends.remove(request_id) {
+                    match before {
+                        Some(before) => {
+                            self.session_models.insert(session.clone(), before);
+                        }
+                        None => {
+                            self.session_models.remove(&session);
+                        }
+                    }
+                    self.pending_switches.remove(&session);
+                    self.pending_new_sessions.remove(&session);
+                    if matches!(
+                        self.composer_targets.get(&session),
+                        Some(ComposerTarget::SwitchAgent { .. } | ComposerTarget::NewAgent { .. })
+                    ) {
+                        self.composer_targets.remove(&session);
+                    }
+                    // What the picker offers may have changed with it.
+                    if self.models.is_ready() {
+                        self.refresh_models();
+                    }
+                }
+            }
+            ServerFrame::Ack { request_id, .. } => {
+                self.agent_sends.remove(request_id);
+            }
+            _ => {}
+        }
         self.settle_sending(&frame);
         self.state.apply(frame);
         if agent_run_failed && self.models.is_ready() {
@@ -1035,6 +1093,18 @@ impl Client {
             && self.agent_matches(wanted_agent, &run_agent_name)
         {
             self.pending_new_sessions.remove(&session_id);
+            self.composer_targets
+                .insert(session_id, ComposerTarget::Session { thread });
+        }
+        // The agent a conversation was handed to runs: its session (new, or
+        // its earlier one going on) is who the composer addresses now.
+        if let Some((session_id, thread, run_agent_name)) = updated_run_info.clone()
+            && let Some(run_id) = updated_run_id.as_ref()
+            && let Some((wanted_agent, existing_runs)) = self.pending_switches.get(&session_id)
+            && !existing_runs.contains(run_id)
+            && self.agent_matches(wanted_agent, &run_agent_name)
+        {
+            self.pending_switches.remove(&session_id);
             self.composer_targets
                 .insert(session_id, ComposerTarget::Session { thread });
         }
@@ -2953,10 +3023,20 @@ impl Client {
         };
         match &next_model {
             ModelChoice::Agent { agent } => {
+                // Another agent than the conversation's takes it over (its
+                // own earlier session here goes on); the same one again is
+                // a new session of it.
+                let same = matches!(
+                    self.model_of(Some(session)).0,
+                    ModelChoice::Agent { agent: now } if now == *agent
+                );
+                let agent = agent.clone();
                 self.composer_targets.insert(
                     session.to_owned(),
-                    ComposerTarget::NewAgent {
-                        agent: agent.clone(),
+                    if same {
+                        ComposerTarget::NewAgent { agent }
+                    } else {
+                        ComposerTarget::SwitchAgent { agent }
                     },
                 );
             }
@@ -2967,6 +3047,7 @@ impl Client {
         }
         self.pending_new_sessions.remove(session);
         self.pending_continuations.remove(session);
+        self.pending_switches.remove(session);
         self.session_models.insert(
             session.to_owned(),
             Read::Ready(SessionModel {
@@ -3503,14 +3584,16 @@ impl Client {
 
     /// Set the composer's sticky recipient for `session`.
     ///
-    /// Addressing a specific session (`ComposerTarget::Session`) or starting a
-    /// fresh one (`ComposerTarget::NewAgent`) sticks on that conversation
-    /// until the owner changes it. Switching to `ComposerTarget::Aidaemon`
-    /// also clears any conversation-level coding-agent pin so AIDaemon answers
-    /// the next turn.
+    /// Addressing a specific session (`ComposerTarget::Session`), starting a
+    /// fresh one (`ComposerTarget::NewAgent`) or handing the conversation to
+    /// another agent (`ComposerTarget::SwitchAgent`) sticks on that
+    /// conversation until the owner changes it. Switching to
+    /// `ComposerTarget::Aidaemon` also clears any conversation-level
+    /// coding-agent pin so AIDaemon answers the next turn.
     pub fn set_composer_target(&mut self, session: &str, target: ComposerTarget) {
         self.pending_new_sessions.remove(session);
         self.pending_continuations.remove(session);
+        self.pending_switches.remove(session);
         match &target {
             ComposerTarget::Aidaemon => {
                 if matches!(self.model_of(Some(session)).0, ModelChoice::Agent { .. }) {
@@ -3519,7 +3602,9 @@ impl Client {
                 self.composer_targets
                     .insert(session.to_owned(), ComposerTarget::Aidaemon);
             }
-            ComposerTarget::Session { .. } | ComposerTarget::NewAgent { .. } => {
+            ComposerTarget::Session { .. }
+            | ComposerTarget::NewAgent { .. }
+            | ComposerTarget::SwitchAgent { .. } => {
                 self.composer_targets.insert(session.to_owned(), target);
             }
         }
@@ -3545,7 +3630,9 @@ impl Client {
                         return target.clone();
                     }
                 }
-                ComposerTarget::NewAgent { .. } | ComposerTarget::Aidaemon => {
+                ComposerTarget::NewAgent { .. }
+                | ComposerTarget::SwitchAgent { .. }
+                | ComposerTarget::Aidaemon => {
                     return target.clone();
                 }
             }
@@ -3684,6 +3771,29 @@ impl Client {
                     target: target.clone(),
                     chip: format!("To: New {name}"),
                     hint: None,
+                    working: false,
+                    accepts_mid_run: false,
+                    shows_recipient: true,
+                };
+            }
+            ComposerTarget::SwitchAgent { agent } => {
+                let name = self.agent_display_name(agent);
+                // An agent still working here holds the folder: the one
+                // taking over starts once it ends.
+                let hint = match participants
+                    .iter()
+                    .filter(|p| p.working())
+                    .max_by_key(|p| p.last_activity_ms)
+                {
+                    Some(working) => {
+                        format!("{name} takes over when {} finishes", working.name)
+                    }
+                    None => format!("{name} takes over this conversation"),
+                };
+                return ComposerTargetView {
+                    target: target.clone(),
+                    chip: format!("To: {name}"),
+                    hint: Some(hint),
                     working: false,
                     accepts_mid_run: false,
                     shows_recipient: true,
@@ -3949,6 +4059,8 @@ impl Client {
                 // A new conversation starts on the model picked for it; an
                 // existing one routes according to its sticky composer target
                 // (a specific agent session, a fresh agent session, or AIDaemon).
+                // The agent this send sets an existing conversation to.
+                let mut sets_agent: Option<String> = None;
                 let (model, effort, in_run, fresh_agent_session, effective_mid_run) = match session
                 {
                     None => {
@@ -4002,11 +4114,34 @@ impl Client {
                                 .collect();
                             self.pending_new_sessions
                                 .insert(session_id.to_owned(), (agent.clone(), existing_threads));
+                            sets_agent = Some(agent.clone());
                             (
                                 Some(ModelChoice::Agent { agent }),
                                 None,
                                 None,
                                 true,
+                                mid_run,
+                            )
+                        }
+                        ComposerTarget::SwitchAgent { agent } => {
+                            // The conversation is that agent's from this
+                            // message on; whether it goes on in an earlier
+                            // session of its own here or starts one is the
+                            // daemon's to say, so its next run is followed.
+                            let existing_runs: BTreeSet<String> = self
+                                .state
+                                .runs_for(session_id)
+                                .into_iter()
+                                .map(|run| run.id.clone())
+                                .collect();
+                            self.pending_switches
+                                .insert(session_id.to_owned(), (agent.clone(), existing_runs));
+                            sets_agent = Some(agent.clone());
+                            (
+                                Some(ModelChoice::Agent { agent }),
+                                None,
+                                None,
+                                false,
                                 mid_run,
                             )
                         }
@@ -4040,6 +4175,20 @@ impl Client {
                 });
                 if queueing {
                     self.queue_sends.insert(id.clone());
+                }
+                // The conversation answers with that agent from this
+                // message on: shown at once, and put back if it is refused.
+                if let (Some(session), Some(agent)) = (session, sets_agent) {
+                    let before = self.session_models.insert(
+                        session.to_owned(),
+                        Read::Ready(SessionModel {
+                            session_id: session.to_owned(),
+                            model: ModelChoice::Agent { agent },
+                            effort: Effort::Auto,
+                        }),
+                    );
+                    self.agent_sends
+                        .insert(id.clone(), (session.to_owned(), before));
                 }
                 match (session, echo) {
                     (Some(session), Some((text, attachments, thread))) => {
@@ -7272,12 +7421,31 @@ mod tests {
             "a run that succeeded changes nothing"
         );
         client.update(run(2, "run-bad", "failed"), &cx(None));
+        let sent = client.take_outgoing();
+        let again = sent
+            .iter()
+            .find_map(|(id, c)| (*c == Command::ListModels).then(|| id.clone()))
+            .expect("a failed run reads the agents again");
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{again}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"synthetic-cli","name":"Synthetic CLI"}}]}}}}}}"#
+            )),
+            &cx(None),
+        );
+        // One stopped because its plan ran out of usage does too: the
+        // picker then says which agent a conversation cannot be switched to.
+        client.update(
+            frame(
+                r#"{"type":"event","seq":3,"at_ms":3,"session_id":"app:c","event":{"type":"run_updated","run":{"id":"run-out","session_id":"app:c","label":"Fix","agent":"Synthetic CLI","phase":"stopped","background":true,"started_at_ms":1,"ended_at_ms":3,"out_of_usage":{}}}}"#,
+            ),
+            &cx(None),
+        );
         assert!(
             client
                 .take_outgoing()
                 .iter()
                 .any(|(_, c)| *c == Command::ListModels),
-            "a failed run reads the agents again"
+            "a run out of usage reads the agents again"
         );
     }
 
@@ -8025,6 +8193,215 @@ mod tests {
         assert_eq!(
             client.composer_target_view(Some("app:code1"), true).chip,
             "To: Codex 2 · working"
+        );
+    }
+
+    /// A conversation set to a coding agent, with that agent's models
+    /// listed and its session `run-agy-1` (`phase`) there.
+    fn agy_conversation(phase: &str) -> Client {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(Some("app:code1")));
+        let sent = client.take_outgoing();
+        let list_models_id = sent
+            .iter()
+            .find_map(|(id, cmd)| matches!(cmd, Command::ListModels).then(|| id.clone()))
+            .unwrap_or_else(|| {
+                client.refresh_models();
+                client.take_outgoing().pop().unwrap().0
+            });
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{list_models_id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"agy","name":"Antigravity CLI"}}]}}}}}}"#
+            )),
+            &cx(Some("app:code1")),
+        );
+        let ended = if phase == "running" {
+            ""
+        } else {
+            r#","ended_at_ms":150,"can_continue":true"#
+        };
+        client.update(
+            frame(&format!(
+                r#"{{"type":"snapshot","seq":5,"state":{{"sessions":[{{"id":"app:code1","channel":"app","title":"Fix parser","writable":true,"project_id":"proj-1","agent":"agy"}}],"running_tasks":[],"pending_approvals":[],"runs":[{{"id":"run-agy-1","session_id":"app:code1","label":"First pass","agent":"Antigravity CLI","phase":"{phase}","background":true,"started_at_ms":100{ended}}}]}}}}"#
+            )),
+            &cx(Some("app:code1")),
+        );
+        client.session_models.insert(
+            "app:code1".into(),
+            Read::Ready(SessionModel {
+                session_id: "app:code1".into(),
+                model: ModelChoice::Agent {
+                    agent: "agy".into(),
+                },
+                effort: Effort::Auto,
+            }),
+        );
+        client.take_outgoing();
+        client
+    }
+
+    /// The owner hands a conversation to another coding agent: the message
+    /// sets the conversation to it without asking for a fresh session (the
+    /// daemon goes on in that agent's own earlier session there, or starts
+    /// one with the conversation handed over), the conversation shows as
+    /// that agent's at once, and the composer follows the agent's run.
+    #[test]
+    fn switching_agent_hands_the_conversation_over_and_follows_its_run() {
+        let mut client = agy_conversation("stopped");
+        client.set_composer_target(
+            "app:code1",
+            ComposerTarget::SwitchAgent {
+                agent: "claude".into(),
+            },
+        );
+        let view = client.composer_target_view(Some("app:code1"), true);
+        assert_eq!(view.chip, "To: Claude Code");
+        assert_eq!(
+            view.hint.as_deref(),
+            Some("Claude Code takes over this conversation")
+        );
+        assert!(view.shows_recipient && !view.working);
+
+        assert_eq!(
+            client.submit(Some("app:code1"), "Go on from there", None, None),
+            Ok(true)
+        );
+        let sent = client.take_outgoing();
+        assert!(matches!(
+            &sent[..],
+            [(_, Command::SendMessage {
+                session_id: Some(session),
+                in_run: None,
+                fresh_agent_session: false,
+                model: Some(ModelChoice::Agent { agent }),
+                ..
+            })] if agent == "claude" && session == "app:code1"
+        ));
+        assert_eq!(
+            client.model_of(Some("app:code1")).0,
+            ModelChoice::Agent {
+                agent: "claude".into()
+            }
+        );
+        // The earlier agent's run published again is not the new agent's.
+        client.update(
+            frame(
+                r#"{"type":"event","seq":6,"at_ms":300,"session_id":"app:code1","event":{"type":"run_updated","run":{"id":"run-agy-1","session_id":"app:code1","label":"First pass","agent":"Antigravity CLI","phase":"stopped","background":true,"started_at_ms":100,"ended_at_ms":150,"can_continue":true}}}"#,
+            ),
+            &cx(Some("app:code1")),
+        );
+        assert_eq!(
+            client.composer_target("app:code1"),
+            ComposerTarget::SwitchAgent {
+                agent: "claude".into()
+            }
+        );
+        client.update(
+            frame(
+                r#"{"type":"event","seq":7,"at_ms":400,"session_id":"app:code1","event":{"type":"run_updated","run":{"id":"run-claude-1","session_id":"app:code1","label":"Go on","agent":"Claude Code","phase":"running","background":true,"started_at_ms":400}}}"#,
+            ),
+            &cx(Some("app:code1")),
+        );
+        assert_eq!(
+            client.composer_target("app:code1"),
+            ComposerTarget::Session {
+                thread: "run-claude-1".into()
+            }
+        );
+        assert_eq!(
+            client.composer_target_view(Some("app:code1"), true).chip,
+            "To: Claude Code · working"
+        );
+    }
+
+    /// While the conversation's agent still works, the one taking over
+    /// starts after it: the composer says so.
+    #[test]
+    fn switching_agent_mid_run_says_it_takes_over_after() {
+        let mut client = agy_conversation("running");
+        client.set_composer_target(
+            "app:code1",
+            ComposerTarget::SwitchAgent {
+                agent: "claude".into(),
+            },
+        );
+        assert_eq!(
+            client
+                .composer_target_view(Some("app:code1"), true)
+                .hint
+                .as_deref(),
+            Some("Claude Code takes over when Antigravity CLI finishes")
+        );
+    }
+
+    /// The daemon refuses the switch (the agent is out of usage): the
+    /// conversation shows as its earlier agent's again and the composer
+    /// goes back to it.
+    #[test]
+    fn a_refused_switch_leaves_the_conversation_with_its_agent() {
+        let mut client = agy_conversation("stopped");
+        client.set_composer_target(
+            "app:code1",
+            ComposerTarget::SwitchAgent {
+                agent: "claude".into(),
+            },
+        );
+        assert_eq!(
+            client.submit(Some("app:code1"), "Go on from there", None, None),
+            Ok(true)
+        );
+        let id = client.take_outgoing()[0].0.clone();
+        client.update(
+            frame(&format!(
+                r#"{{"type":"error","request_id":"{id}","error":{{"code":"invalid","message":"Claude Code is out of usage on its plan","retryable":false}}}}"#
+            )),
+            &cx(Some("app:code1")),
+        );
+        assert_eq!(
+            client.model_of(Some("app:code1")).0,
+            ModelChoice::Agent {
+                agent: "agy".into()
+            }
+        );
+        assert_eq!(
+            client.composer_target("app:code1"),
+            ComposerTarget::Session {
+                thread: "run-agy-1".into()
+            }
+        );
+        assert!(client.sending("app:code1").is_empty());
+    }
+
+    /// Setting a conversation to another agent is a switch (its own earlier
+    /// session there goes on); the same agent again is a new session of it.
+    #[test]
+    fn setting_a_conversation_to_another_agent_switches_it() {
+        let mut client = agy_conversation("stopped");
+        client.set_session_model(
+            Some("app:code1"),
+            Some(ModelChoice::Agent {
+                agent: "claude".into(),
+            }),
+            None,
+        );
+        assert_eq!(
+            client.composer_target("app:code1"),
+            ComposerTarget::SwitchAgent {
+                agent: "claude".into()
+            }
+        );
+        client.set_session_model(
+            Some("app:code1"),
+            Some(ModelChoice::Agent {
+                agent: "claude".into(),
+            }),
+            None,
+        );
+        assert_eq!(
+            client.composer_target("app:code1"),
+            ComposerTarget::NewAgent {
+                agent: "claude".into()
+            }
         );
     }
 
