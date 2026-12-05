@@ -570,7 +570,6 @@ pub(super) async fn refresh_direct_session(
     let mut launch = prep.base_launch.clone();
     let plan = match prep.coding_agent.prepare(
         &aidaemon_coding_agents::RunRequest {
-            effort: None,
             mode: prep.mode,
             enforce: prep.enforce_native_access,
             read_only: prep.workspace_mode == CliWorkspaceMode::ReadOnly,
@@ -692,7 +691,6 @@ async fn refresh_thread_session(
         .coding_agent
         .prepare(
             &aidaemon_coding_agents::RunRequest {
-                effort: None,
                 mode: prep.mode,
                 enforce: prep.enforce_native_access,
                 read_only: prep.workspace_mode == CliWorkspaceMode::ReadOnly,

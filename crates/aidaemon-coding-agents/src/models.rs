@@ -250,14 +250,18 @@ fn codex_models(listed: &Value, configured: &Value) -> Option<AgentModels> {
         .filter(|model| !model.is_empty())
         .map(str::to_string)
         .or(listed_default);
+    // The owner's `model_reasoning_effort` in Codex's own config applies to
+    // whichever model runs: it is the default of every model that takes it.
     if let Some(configured_effort) = configured
         .pointer("/config/model_reasoning_effort")
         .and_then(Value::as_str)
-        && let Some(model) = available
-            .iter_mut()
-            .find(|model| Some(&model.id) == current.as_ref())
     {
-        model.default_effort = Some(configured_effort.to_string());
+        for model in available
+            .iter_mut()
+            .filter(|model| model.efforts.iter().any(|e| e.id == configured_effort))
+        {
+            model.default_effort = Some(configured_effort.to_string());
+        }
     }
     (current.is_some() || !available.is_empty()).then_some(AgentModels { current, available })
 }
@@ -287,12 +291,12 @@ mod tests {
     }
 
     #[test]
-    fn codex_configured_effort_applies_only_to_its_current_model() {
+    fn codex_configured_effort_is_the_default_of_each_model_that_takes_it() {
         let listed = serde_json::json!({"data": [
             {"id":"synthetic-small","isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Long sentence"}]},
             {"id":"synthetic-large","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"medium","description":"Long sentence"},{"reasoningEffort":"high"}]}
         ]});
-        let models = codex_models(&listed, &serde_json::json!({"config":{"model":"synthetic-large","model_reasoning_effort":"medium"}})).unwrap();
+        let models = codex_models(&listed, &serde_json::json!({"config":{"model":"synthetic-small","model_reasoning_effort":"medium"}})).unwrap();
         assert_eq!(models.available[0].default_effort.as_deref(), Some("low"));
         assert_eq!(
             models.available[1].default_effort.as_deref(),
