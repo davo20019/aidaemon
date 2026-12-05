@@ -211,6 +211,7 @@ fn applies_of(key: &str) -> Applies {
     if key == "authority.owner_default"
         || key.starts_with("cli_agents.permissions")
         || key.starts_with("cli_agents.models")
+        || key.starts_with("cli_agents.efforts")
     {
         return Applies::Now;
     }
