@@ -45,6 +45,12 @@ fn signed(config: String) -> crate::SignedIn {
 /// The permissions OpenCode asks about (its config's `permission`).
 const ASKED: [&str; 3] = ["edit", "bash", "webfetch"];
 
+/// The ACP tool kinds of [`ASKED`]'s tools (`edit`, `execute`, `fetch`):
+/// each such call asks before it acts (or is denied by the owner's own
+/// config), so a precondition it raises first (`external_directory`) is
+/// judged when the call itself asks.
+pub(super) const ASKED_KINDS: [&str; 3] = ["edit", "execute", "fetch"];
+
 /// `existing` (a config, if any) with each of [`ASKED`] set to ask, unless
 /// it already denies it.
 fn asking(existing: Option<&str>) -> String {

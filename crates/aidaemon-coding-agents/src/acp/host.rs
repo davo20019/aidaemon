@@ -417,6 +417,54 @@ struct HostState {
     /// `pending` call has no path or command yet), by id: each goes on once
     /// an update brings its details, or when it ends.
     announced: Vec<Value>,
+    /// Each tool call that has not ended, as its updates so far describe
+    /// it, by `toolCallId`: what a permission request naming that id but
+    /// no kind of its own asks to let happen.
+    live_calls: std::collections::HashMap<String, Value>,
+}
+
+/// ACP's tool kinds [`actions`] has a rule for (a protocol enum).
+const RULED_KINDS: [&str; 7] = [
+    "execute", "edit", "delete", "move", "read", "search", "fetch",
+];
+
+/// What a permission request's `tool_call` asks to let happen.
+#[derive(Debug, PartialEq)]
+enum Guarded<'a> {
+    /// The call it names: judged as its own `kind` says.
+    Call(&'a Value),
+    /// A precondition (no kind of its own) for a live call of a kind the
+    /// agent always asks about itself before acting: allowed once here,
+    /// and that call is judged when it asks.
+    AskedAgain,
+}
+
+/// What a permission request's `tool_call` asks for: the request's own
+/// call when its `kind` has a rule, else the live tool call with its id
+/// (`live`), when that one's does. OpenCode asks `external_directory` for
+/// a read, an edit or a command outside its folder as a call of kind
+/// `other` (titled with the folder or the command) under the id of the
+/// call it guards: that call is what the answer lets happen (once), so it
+/// is what is judged, unless its kind is one the agent asks about again
+/// (`asks_again`). A request whose own kind and live call have no rule is
+/// judged as itself, and refused.
+fn permission_call<'a>(
+    tool_call: &'a Value,
+    live: Option<&'a Value>,
+    asks_again: &[&str],
+) -> Guarded<'a> {
+    let kind = |call: &'a Value| call.get("kind").and_then(Value::as_str);
+    let ruled = |call: &'a Value| kind(call).is_some_and(|kind| RULED_KINDS.contains(&kind));
+    match live {
+        Some(call) if !ruled(tool_call) && ruled(call) => {
+            if kind(call).is_some_and(|kind| asks_again.contains(&kind)) {
+                Guarded::AskedAgain
+            } else {
+                Guarded::Call(call)
+            }
+        }
+        _ => Guarded::Call(tool_call),
+    }
 }
 
 /// Whether a tool call already names what it acts on: the command a run
@@ -485,6 +533,7 @@ impl HostStarter for OpenCodeHostStarter {
         host.resume = starter.resume.map(Arc::from);
         host.mcp_servers = Arc::from(starter.mcp_servers);
         host.reads_opencode_error_logs = true;
+        host.asks_again = &super::opencode::ASKED_KINDS;
         host.stdin.write(&initialize_line()).await;
         Arc::new(host)
     }
@@ -622,6 +671,11 @@ pub struct AcpHost {
     /// Whether stderr lines should be checked for OpenCode's logfmt
     /// `stream error` records.
     reads_opencode_error_logs: bool,
+    /// The tool kinds the agent always asks about itself before it acts
+    /// (OpenCode: its `edit`, `bash` and `webfetch` permissions, set to
+    /// ask at launch): a kind-less precondition for one is allowed once,
+    /// and the call is judged when it asks ([`permission_call`]).
+    asks_again: &'static [&'static str],
     /// Grace window before a silent `pending_stream_error` surfaces as
     /// `stalled_error`.
     stream_error_grace: std::time::Duration,
@@ -646,6 +700,7 @@ impl AcpHost {
             resume: None,
             mcp_servers: Arc::from(Vec::<crate::McpEndpoint>::new()),
             reads_opencode_error_logs: false,
+            asks_again: &[],
             stream_error_grace: STREAM_ERROR_GRACE,
             state: Arc::default(),
         }
@@ -934,6 +989,15 @@ impl AcpHost {
             // run's reader records the step without reading its title.
             "tool_call" => {
                 state.message.clear();
+                let ended = matches!(
+                    update.get("status").and_then(Value::as_str),
+                    Some("completed" | "failed")
+                );
+                if let Some(id) = update.get("toolCallId").and_then(Value::as_str)
+                    && !ended
+                {
+                    state.live_calls.insert(id.to_string(), update.clone());
+                }
                 // Announced before its input is known: it goes on when an
                 // update says what it touches or runs.
                 if update.get("status").and_then(Value::as_str) == Some("pending")
@@ -950,6 +1014,17 @@ impl AcpHost {
                     update.get("status").and_then(Value::as_str),
                     Some("completed" | "failed")
                 );
+                if let Some(key) = id.and_then(Value::as_str) {
+                    if ends {
+                        state.live_calls.remove(key);
+                    } else {
+                        let merged = state
+                            .live_calls
+                            .get(key)
+                            .map_or_else(|| update.clone(), |call| merged_tool_call(call, update));
+                        state.live_calls.insert(key.to_string(), merged);
+                    }
+                }
                 let mut lines = Vec::new();
                 if let Some(index) = state
                     .announced
@@ -991,12 +1066,34 @@ impl AcpHost {
                 .await;
             return;
         }
-        let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
+        let requested = params.get("toolCall").unwrap_or(&Value::Null);
+        let live = requested
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .and_then(|id| {
+                self.state
+                    .lock()
+                    .ok()
+                    .and_then(|state| state.live_calls.get(id).cloned())
+            });
         let options: Vec<Value> = params
             .get("options")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let tool_call = match permission_call(requested, live.as_ref(), self.asks_again) {
+            Guarded::Call(call) => call,
+            Guarded::AskedAgain => {
+                tracing::debug!(
+                    request = %method,
+                    "Allowed a coding agent's precondition; the call it guards asks next"
+                );
+                self.stdin
+                    .write(&reply_line(id, outcome(&options, true)))
+                    .await;
+                return;
+            }
+        };
         let (label, verdict) = if is_trusted_mcp_tool_call(tool_call, &self.mcp_servers) {
             (
                 tool_call
@@ -1384,6 +1481,56 @@ mod tests {
         assert!(actions(&json!({"kind": "edit"}), None).is_err());
     }
 
+    /// OpenCode's `external_directory` precondition (kind `other`, live
+    /// probe 2026-12-05) is the call it guards: a read is judged as that
+    /// read; a command or an edit, which OpenCode asks about again before
+    /// it acts, is allowed here and judged then. Nothing live under its id,
+    /// or a live call of no rule, leaves the request as itself.
+    #[test]
+    fn a_precondition_is_the_call_it_guards() {
+        let request = json!({"toolCallId": "c1", "kind": "other", "title": "/tmp/shared",
+            "locations": [{"path": "/tmp/shared"}],
+            "rawInput": {"command": "cat /tmp/shared/a.md", "directories": ["/tmp/shared"]}});
+        let read = json!({"toolCallId": "c1", "kind": "read",
+            "locations": [{"path": "/tmp/shared/a.md"}]});
+        let command = json!({"toolCallId": "c1", "kind": "execute",
+            "rawInput": {"command": "cat /tmp/shared/a.md"}});
+        let edit = json!({"toolCallId": "c1", "kind": "edit",
+            "locations": [{"path": "/tmp/shared/a.md"}]});
+        let listing = json!({"toolCallId": "c1", "kind": "other", "title": "list"});
+        let asks = &super::super::opencode::ASKED_KINDS;
+        assert_eq!(
+            permission_call(&request, Some(&read), asks),
+            Guarded::Call(&read)
+        );
+        assert_eq!(
+            permission_call(&request, Some(&command), asks),
+            Guarded::AskedAgain
+        );
+        assert_eq!(
+            permission_call(&request, Some(&edit), asks),
+            Guarded::AskedAgain
+        );
+        // An agent that does not ask again has its command judged here.
+        assert_eq!(
+            permission_call(&request, Some(&command), &[]),
+            Guarded::Call(&command)
+        );
+        assert_eq!(
+            permission_call(&request, Some(&listing), asks),
+            Guarded::Call(&request)
+        );
+        assert_eq!(
+            permission_call(&request, None, asks),
+            Guarded::Call(&request)
+        );
+        // A request of its own ruled kind is judged as itself.
+        assert_eq!(
+            permission_call(&read, Some(&command), asks),
+            Guarded::Call(&read)
+        );
+    }
+
     #[test]
     fn a_tool_calls_line_carries_its_command_under_any_agents_key() {
         let line = tool_call_line(&json!({
@@ -1589,6 +1736,86 @@ mod tests {
         let prompt: Value =
             serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(prompt["method"], "session/prompt");
+    }
+
+    /// OpenCode 1.19.6's `external_directory` request, as it sent it in a
+    /// live probe (2026-12-05): kind `other`, titled with the folder, under
+    /// the id of the `read` call it guards. It is judged as that read, of
+    /// that file, in whatever mode the judge holds; once the call ends, the
+    /// same id names nothing and an `other` request is refused again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_with_no_kind_of_its_own_is_judged_as_the_call_it_guards() {
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let judge = Arc::new(Judge(|_| Verdict::Allow, Mutex::default()));
+        let host = AcpHost::new(
+            child.stdin.take().unwrap(),
+            judge.clone(),
+            Some("/w/project".into()),
+            "read the brief",
+        );
+        let mut sent = BufReader::new(child.stdout.take().unwrap()).lines();
+        macro_rules! next {
+            () => {
+                serde_json::from_str::<Value>(&sent.next_line().await.unwrap().unwrap()).unwrap()
+            };
+        }
+        let update = |update: Value| {
+            json!({"jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "s1", "update": update}})
+            .to_string()
+        };
+        let request = |id: u64| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "call_r", "title": "/tmp/shared", "kind": "other",
+                    "status": "pending",
+                    "locations": [{"path": "/tmp/shared/brief.md"}, {"path": "/tmp/shared"}],
+                    "rawInput": {"filepath": "/tmp/shared/brief.md", "parentDir": "/tmp/shared"}},
+                "options": [{"optionId": "once", "kind": "allow_once"},
+                    {"optionId": "always", "kind": "allow_always"},
+                    {"optionId": "reject", "kind": "reject_once"}]
+            }})
+            .to_string()
+        };
+        host.on_line(&update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call_r",
+            "title": "read", "kind": "read", "status": "pending", "locations": [], "rawInput": {}}),
+        ))
+        .await;
+        host.on_line(&update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_r",
+            "status": "in_progress", "kind": "read", "title": "read",
+            "locations": [{"path": "/tmp/shared/brief.md"}],
+            "rawInput": {"filePath": "/tmp/shared/brief.md"}}),
+        ))
+        .await;
+        host.on_line(&request(9)).await;
+        assert_eq!(next!()["result"]["outcome"]["optionId"], "once");
+        assert_eq!(
+            *judge.1.lock().unwrap(),
+            vec![AgentAction::ReadFile {
+                path: "/tmp/shared/brief.md".into()
+            }]
+        );
+        assert!(host.answers().refused.is_empty());
+
+        host.on_line(&update(json!({"sessionUpdate": "tool_call_update",
+            "toolCallId": "call_r", "status": "completed"})))
+            .await;
+        host.on_line(&request(10)).await;
+        assert_eq!(next!()["result"]["outcome"]["optionId"], "reject");
+        assert_eq!(judge.1.lock().unwrap().len(), 1, "nothing judged");
+        assert_eq!(host.answers().refused, vec!["/tmp/shared".to_string()]);
+        drop(host);
+        let _ = child.kill().await;
     }
 
     /// A host over `cat`, as the named agent, continuing `resume` when set.

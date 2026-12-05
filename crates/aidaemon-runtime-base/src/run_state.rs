@@ -233,6 +233,10 @@ pub enum RunFailure {
     /// and it changed nothing. Each is the tool and what it targeted, e.g.
     /// "Bash: touch notes.txt".
     AgentRefused { actions: Vec<String> },
+    /// AIDaemon refused these actions when a hosted coding agent asked for
+    /// them (its safeguards, or no rule for what was asked), and it changed
+    /// nothing. Each is what was asked, e.g. "command: touch notes.txt".
+    HostRefused { actions: Vec<String> },
     /// Its end record says it failed and records nothing more: said as
     /// that, so the owner is never left with a bare "failed".
     NoCause,
@@ -394,6 +398,15 @@ impl RunFailure {
                     "an action it needed"
                 } else {
                     "actions it needed"
+                },
+                actions.join("; ")
+            ),
+            Self::HostRefused { actions } => format!(
+                "aidaemon refused {} its coding agent asked for, so nothing was changed: {}.",
+                if actions.len() == 1 {
+                    "an action"
+                } else {
+                    "actions"
                 },
                 actions.join("; ")
             ),
@@ -2191,6 +2204,9 @@ mod tests {
             RunFailure::Looped,
             RunFailure::AgentRefused {
                 actions: vec!["Bash: touch notes.txt".into()],
+            },
+            RunFailure::HostRefused {
+                actions: vec!["read: /tmp/shared/brief.md".into()],
             },
             RunFailure::NoCause,
             RunFailure::OutOfUsage {

@@ -466,16 +466,11 @@ pub(super) async fn watch_run(
             expects_change,
             changed_something,
             step: task_context.clone(),
-            refused: coding_agent_for_task
-                .refused_actions(&stdout_buf_writer.lock().await)
-                .into_iter()
-                .chain(
-                    agent_host_for_task
-                        .as_ref()
-                        .map(|host| host.answers().refused)
-                        .unwrap_or_default(),
-                )
-                .collect(),
+            refused: coding_agent_for_task.refused_actions(&stdout_buf_writer.lock().await),
+            host_refused: agent_host_for_task
+                .as_ref()
+                .map(|host| host.answers().refused)
+                .unwrap_or_default(),
             declined: agent_host_for_task
                 .as_ref()
                 .map(|host| host.answers().declined)
