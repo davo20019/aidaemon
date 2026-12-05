@@ -133,10 +133,23 @@ pub fn telegram_channel_id_from_session(session_id: &str) -> Option<String> {
 /// Derive a canonical `channel_id` (used for memory scoping) from a session ID.
 ///
 /// Returns platform-scoped IDs:
-/// - Slack:   "slack:{CHANNEL_ID}"
-/// - Discord: "discord:dm:{ID}" / "discord:ch:{ID}"
+/// - Slack:    "slack:{CHANNEL_ID}"
+/// - Discord:  "discord:dm:{ID}" / "discord:ch:{ID}"
 /// - Telegram: "telegram:{CHAT_ID}" or "telegram:{BOT_NAMESPACE}:{CHAT_ID}"
+/// - App:      "app:{ID}"
 pub fn derive_channel_id_from_session(session_id: &str) -> Option<String> {
+    if let Some(suffix) = session_id.strip_prefix("app:") {
+        if suffix.trim().is_empty() {
+            return None;
+        }
+        // A hypothetical Telegram bot literally named "app" with a numeric
+        // chat id ("app:12345") must keep its Telegram channel mapping, so
+        // fall through to the Telegram fallback instead of colliding.
+        if suffix.trim().parse::<i64>().is_err() {
+            return Some(session_id.to_string());
+        }
+    }
+
     if let Some((marker, rest)) = find_platform_substring(session_id) {
         match marker {
             "slack:" => {
@@ -269,6 +282,44 @@ mod tests {
             derive_channel_id_from_session("mybot:telegram:12345").as_deref(),
             Some("telegram:mybot:12345")
         );
+    }
+
+    #[test]
+    fn derive_channel_id_handles_app_sessions() {
+        assert_eq!(
+            derive_channel_id_from_session("app:2e5beb4aecb846daac7e63ccf9937cf5").as_deref(),
+            Some("app:2e5beb4aecb846daac7e63ccf9937cf5")
+        );
+        assert_eq!(
+            derive_channel_id_from_session("app:synthetic-1").as_deref(),
+            Some("app:synthetic-1")
+        );
+        assert_eq!(
+            derive_channel_id_from_session("app:settings").as_deref(),
+            Some("app:settings")
+        );
+    }
+
+    #[test]
+    fn derive_channel_id_app_empty_suffix_is_none() {
+        assert_eq!(derive_channel_id_from_session("app:"), None);
+        assert_eq!(derive_channel_id_from_session("app:   "), None);
+    }
+
+    #[test]
+    fn derive_channel_id_app_numeric_stays_telegram() {
+        // A Telegram bot literally named "app" with a numeric chat id keeps
+        // its backwards-compatible Telegram channel mapping.
+        assert_eq!(
+            derive_channel_id_from_session("app:12345").as_deref(),
+            Some("telegram:app:12345")
+        );
+    }
+
+    #[test]
+    fn app_sessions_are_not_group_sessions() {
+        assert!(!is_group_session("app:synthetic-1"));
+        assert!(!is_group_session("app:2e5beb4aecb846daac7e63ccf9937cf5"));
     }
 
     #[test]

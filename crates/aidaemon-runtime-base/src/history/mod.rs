@@ -70,3 +70,40 @@ impl aidaemon_events::EventHost for HistoryEventHost {
         error_pattern(error)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use aidaemon_memory::history::ConversationSource;
+    use aidaemon_memory::sqlite::ChannelIds;
+
+    use super::{EventHistory, SessionChannelIds};
+
+    #[test]
+    fn channel_of_session_derives_canonical_app_channel() {
+        assert_eq!(
+            SessionChannelIds
+                .channel_of_session("app:synthetic-1")
+                .as_deref(),
+            Some("app:synthetic-1")
+        );
+        assert_eq!(SessionChannelIds.channel_of_session("app:"), None);
+        // Telegram bot named "app" keeps its Telegram mapping.
+        assert_eq!(
+            SessionChannelIds.channel_of_session("app:12345").as_deref(),
+            Some("telegram:app:12345")
+        );
+    }
+
+    #[tokio::test]
+    async fn event_history_channel_id_matches_session_channel_ids() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        let history = EventHistory::new(pool, None);
+        assert_eq!(
+            history.channel_id("app:synthetic-1").as_deref(),
+            Some("app:synthetic-1")
+        );
+        assert_eq!(history.channel_id("app:"), None);
+    }
+}
