@@ -192,7 +192,8 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
             "INSERT INTO team_boards (tree_id, session_id, lead_agent, created_at_ms, updated_at_ms, data)
              VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT(tree_id) DO UPDATE SET
-                updated_at_ms = excluded.updated_at_ms, data = excluded.data",
+                updated_at_ms = excluded.updated_at_ms, data = excluded.data,
+                lead_agent = excluded.lead_agent",
         )
         .bind(&team.tree_id)
         .bind(&team.session_id)

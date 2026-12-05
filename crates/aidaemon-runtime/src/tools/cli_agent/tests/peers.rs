@@ -741,6 +741,7 @@ async fn a_conversations_next_lead_run_continues_its_tree() {
             },
             fresh,
             run_id: run.into(),
+            took_over_from: None,
         })
     };
     let end = |tree: &aidaemon_coding_agents::peer::PeerTree| {
@@ -1043,6 +1044,7 @@ async fn a_conversations_tree_survives_a_restart() {
             lead: lead.clone(),
             fresh: false,
             run_id: run.into(),
+            took_over_from: None,
         })
     };
     let first = coord.start_root_tree("bash-agent", "Lead", root(), &[], continuity("run-1"));
@@ -1102,6 +1104,7 @@ async fn a_conversations_tree_survives_a_restart() {
             lead: other,
             fresh: false,
             run_id: "run-3".into(),
+            took_over_from: None,
         }),
     );
     assert_ne!(fresh.tree.id(), first.tree.id());
@@ -1117,6 +1120,7 @@ async fn a_conversations_tree_survives_a_restart() {
             lead: wiped.clone(),
             fresh: false,
             run_id: run.into(),
+            took_over_from: None,
         })
     };
     let before =
@@ -1318,6 +1322,7 @@ async fn a_lead_that_took_the_owners_message_makes_its_queued_run_unneeded() {
             },
             fresh: false,
             run_id: run.into(),
+            took_over_from: None,
         })
     };
     let end = |tree: &aidaemon_coding_agents::peer::PeerTree, state: PeerState| {
@@ -1465,6 +1470,7 @@ async fn a_team_is_kept_while_its_lead_still_runs() {
             lead: lead.clone(),
             fresh: false,
             run_id: "run-live".into(),
+            took_over_from: None,
         }),
     );
     session.tree.set_peer_run_id("peer-root", "run-live");
@@ -1521,6 +1527,7 @@ async fn a_team_is_kept_while_its_lead_still_runs() {
             lead: lead.clone(),
             fresh: false,
             run_id: "run-after".into(),
+            took_over_from: None,
         }),
     );
     assert_eq!(next.tree.id(), session.tree.id());
@@ -1600,6 +1607,7 @@ async fn a_tree_saved_the_old_way_moves_into_the_team_records() {
             lead: lead.clone(),
             fresh: false,
             run_id: "run-next".into(),
+            took_over_from: None,
         }),
     );
     assert_eq!(restored.tree.id(), old.id());
@@ -1806,6 +1814,7 @@ async fn a_member_of_a_team_kept_across_a_restart_is_found_and_its_lead_brought_
             lead: lead.clone(),
             fresh: false,
             run_id: "run-1".into(),
+            took_over_from: None,
         }),
     );
     let (member, _, _) = first
@@ -1947,6 +1956,7 @@ async fn a_conversation_with_an_open_question_waits_on_the_owner() {
             lead,
             fresh: false,
             run_id: "run-1".into(),
+            took_over_from: None,
         }),
     );
     let waiting = |coord: &peer_mod::PeerCoordinator| -> Vec<String> {
@@ -1974,4 +1984,135 @@ fn only_the_current_agents_tree_speaks_for_a_switched_conversation() {
     assert!(peer_mod::lead_is_current(Some("claude"), "claude"));
     assert!(!peer_mod::lead_is_current(Some("claude"), "codex"));
     assert!(peer_mod::lead_is_current(None, "codex"));
+}
+
+/// The owner switches a conversation to another agent: the team the earlier
+/// lead built (members, their sessions, the board) becomes the new lead's
+/// once the earlier lead's run has ended, and the earlier lead's own run is
+/// still found for switching back.
+#[tokio::test]
+async fn a_switched_conversations_team_goes_to_its_new_lead() {
+    use aidaemon_coding_agents::peer::{PeerState, PeerUpdate, PeerWorkspaceMode};
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits("echo", vec![], PeerLimits::default())
+        .await
+        .unwrap();
+    let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    let session = "app:synthetic-switch-team";
+    let root = || peer_mod::PeerRootContext {
+        lead_mode: Some(aidaemon_coding_agents::PermissionMode::FullAccess),
+        session_id: session.into(),
+        grant_session: session.into(),
+        working_dir: Some("/w/heron".into()),
+        read_paths: vec!["/w/heron".into()],
+        write_paths: Vec::new(),
+        enforce_native_access: false,
+        project: None,
+        detached_judge: None,
+        spawn_family: None,
+        status_tx: None,
+        may_send_files: false,
+        lead_task: None,
+        owner_watches: false,
+        turn: None,
+    };
+    let continuity = |agent: &str, run: &str, from: Option<&str>| {
+        Some(peer_mod::TreeContinuity {
+            lead: peer_mod::ConversationLead {
+                session_id: session.into(),
+                agent: agent.into(),
+            },
+            fresh: false,
+            run_id: run.into(),
+            took_over_from: from.map(str::to_string),
+        })
+    };
+    let end = |tree: &aidaemon_coding_agents::peer::PeerTree, peer: &str| {
+        tree.update_peer(
+            peer,
+            PeerUpdate {
+                state: PeerState::Completed,
+                run_id: None,
+                working_dir: None,
+                branch: None,
+                output: None,
+                resumable: None,
+            },
+        );
+    };
+
+    let first = coord.start_root_tree(
+        "codex",
+        "Lead",
+        root(),
+        &[],
+        continuity("codex", "run-codex-1", None),
+    );
+    first.tree.set_peer_run_id("peer-root", "run-codex-1");
+    first
+        .tree
+        .post_message("peer-root", None, "plan", "OSPREY split")
+        .unwrap();
+    let (member, _, _) = first
+        .tree
+        .reserve_child(
+            "peer-root",
+            "agy",
+            "Review the parser",
+            PeerWorkspaceMode::ReadOnly,
+        )
+        .unwrap();
+    end(&first.tree, &member);
+
+    // The earlier lead still works: its team stays its own.
+    let early = coord.start_root_tree(
+        "claude",
+        "Lead",
+        root(),
+        &[],
+        continuity("claude", "run-claude-0", Some("codex")),
+    );
+    assert_ne!(early.tree.id(), first.tree.id());
+    assert_eq!(first.tree.peer("peer-root").unwrap().agent, "codex");
+
+    // Once it ended, the new lead's run continues that team.
+    first.tree.cancel_subtree("peer-root");
+    end(&first.tree, "peer-root");
+    let switched = coord.start_root_tree(
+        "claude",
+        "Lead",
+        root(),
+        &[],
+        continuity("claude", "run-claude-1", Some("codex")),
+    );
+    assert_eq!(switched.tree.id(), first.tree.id());
+    let lead = switched.tree.peer("peer-root").unwrap();
+    assert_eq!(lead.agent, "claude");
+    assert_eq!(lead.run_id.as_deref(), Some("run-claude-1"));
+    assert_eq!(switched.tree.peer(&member).unwrap().agent, "agy");
+    assert_eq!(
+        switched.tree.read_messages("peer-root", 0, false)[0].body,
+        "OSPREY split"
+    );
+    // Switching back finds the earlier lead's own run on the team.
+    let codex = peer_mod::ConversationLead {
+        session_id: session.into(),
+        agent: "codex".into(),
+    };
+    assert_eq!(coord.lead_run(&codex).await.as_deref(), Some("run-codex-1"));
+    let team = coord
+        .switched_team(session, "codex", "claude")
+        .await
+        .expect("the team the earlier lead built");
+    assert_eq!(team.id(), first.tree.id());
+
+    // The new lead is told how to reach it; the members' titles are data.
+    let note = super::super::prompt::team_handover("Codex", &team);
+    assert!(
+        note.contains(&format!("`{member}` (agy, done): Review the parser")),
+        "{note}"
+    );
+    assert!(note.contains("message_peer"), "{note}");
+    assert!(note.contains(aidaemon_policies::UNTRUSTED_PREFIX), "{note}");
 }

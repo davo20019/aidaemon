@@ -195,13 +195,20 @@ impl CliAgentTool {
             .await
             .unwrap_or_default();
         let asked = found.task.as_deref().unwrap_or(&found.prompt_summary);
-        Some(super::RunProgress::of(&events).handover(
+        let mut note = super::RunProgress::of(&events).handover(
             &from,
             &run,
             &ended,
             Some(asked),
             report.as_deref(),
-        ))
+        );
+        if let Some(coord) = self.peer_coord.get()
+            && let Some(tree) = coord.switched_team(session_id, &before, agent).await
+        {
+            note.push_str("\n\n");
+            note.push_str(&team_handover(&from, &tree));
+        }
+        Some(note)
     }
 
     /// A direct conversation's run that waited to start (for its folder, a
@@ -689,6 +696,65 @@ impl CliAgentTool {
 /// ([`crate::session_model::SessionModelSetting::took_over_from`]) has been
 /// told, or no longer applies (the conversation's agent has run since the
 /// switch), and goes. Kept for a run of any other agent (a team member).
+/// The most members of an inherited team a handover lists.
+const HANDOVER_MEMBERS: usize = 12;
+/// How much of each inherited member's title a handover shows.
+const HANDOVER_MEMBER_TITLE_CHARS: usize = 120;
+
+/// The team `from` led, which the conversation's new lead takes over
+/// ([`super::peers::PeerCoordinator::switched_team`]): how to reach it, and
+/// its members (their titles are the earlier lead's words: data).
+pub(super) fn team_handover(from: &str, tree: &aidaemon_coding_agents::peer::PeerTree) -> String {
+    use aidaemon_coding_agents::peer::{PeerState, ROOT_PEER_ID};
+    let members: Vec<_> = tree
+        .peers()
+        .into_iter()
+        .filter(|peer| peer.peer_id != ROOT_PEER_ID)
+        .collect();
+    let mut list = String::new();
+    for peer in members.iter().rev().take(HANDOVER_MEMBERS).rev() {
+        let title: String = peer
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(HANDOVER_MEMBER_TITLE_CHARS)
+            .collect();
+        list.push_str(&format!(
+            "- `{}` ({}, {}): {title}\n",
+            peer.peer_id,
+            peer.agent,
+            match peer.state {
+                PeerState::Queued => "queued",
+                PeerState::Running => "working",
+                PeerState::Completed => "done",
+                PeerState::Failed => "failed",
+                PeerState::Cancelled => "stopped",
+            }
+        ));
+    }
+    let more = members.len().saturating_sub(HANDOVER_MEMBERS);
+    if more > 0 {
+        list.push_str(&format!("- and {more} earlier (`list_peers` shows all)\n"));
+    }
+    let open = tree.questions().iter().filter(|q| !q.answered).count();
+    let open = if open > 0 {
+        format!(
+            " It has {open} question(s) to the owner still open; the owner's next message answers them."
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{from}'s team comes with the conversation and is yours to lead: its members keep \
+         their sessions (reach them with `message_peer`, `resume=true` to go on with one, \
+         `check_peer`), and its board is yours (`read_board` with `since_seq` 0 shows what was \
+         posted before you).{open} Its members:\n{}",
+        aidaemon_tools::sanitize::wrap_untrusted_output("cli_agent", list.trim_end())
+    )
+}
+
 pub(super) async fn clear_handover(state: &dyn CliAgentStore, session_id: &str, agent: &str) {
     if session_id.trim().is_empty() {
         return;

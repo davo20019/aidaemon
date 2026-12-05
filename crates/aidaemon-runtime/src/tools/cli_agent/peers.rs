@@ -154,6 +154,10 @@ pub(super) struct TreeContinuity {
     pub(super) fresh: bool,
     /// The run's id, recorded on the continued tree's root.
     pub(super) run_id: String,
+    /// The agent the owner switched the conversation from
+    /// (`SessionModelSetting::took_over_from`): its team becomes this
+    /// lead's once its own lead run has ended ([`PeerCoordinator::move_team`]).
+    pub(super) took_over_from: Option<String>,
 }
 
 impl PeerCoordinator {
@@ -198,6 +202,9 @@ impl PeerCoordinator {
         available_agents: &[String],
         continuity: Option<TreeContinuity>,
     ) -> RootPeerSession {
+        if let Some(c) = continuity.as_ref().filter(|c| !c.fresh) {
+            self.move_team_to(c);
+        }
         let continued = continuity.as_ref().filter(|c| !c.fresh).and_then(|c| {
             let kept = self
                 .conversation_trees
@@ -208,7 +215,7 @@ impl PeerCoordinator {
             let same_folder = kept
                 .peer("peer-root")
                 .is_some_and(|root| root.working_dir == root_ctx.working_dir);
-            (same_folder && kept.continue_root(c.run_id.clone())).then_some(kept)
+            (same_folder && kept.continue_root_as(root_agent, c.run_id.clone())).then_some(kept)
         });
         let continued_any = continued.is_some();
         let conversation_lead = continuity.as_ref().map(|c| c.lead.clone());
@@ -239,6 +246,7 @@ impl PeerCoordinator {
                         lead: c.lead.clone(),
                         fresh: false,
                         run_id: c.run_id.clone(),
+                        took_over_from: c.took_over_from.clone(),
                     },
                     owner_post_seq: std::sync::OnceLock::new(),
                 })
@@ -323,6 +331,47 @@ impl PeerCoordinator {
             }
         }
         kept.insert(lead, tree);
+    }
+
+    /// The owner switched `continuity`'s conversation to its lead from
+    /// another agent ([`TreeContinuity::took_over_from`]): that agent's team
+    /// (its members, their sessions, its board and open questions) becomes
+    /// this lead's, so the conversation keeps one team whoever leads it.
+    /// Only a team whose lead run has ended and that nothing of still runs
+    /// moves (a lead still working keeps its own; a run queued behind it
+    /// tries again as it starts). The tree is continued under the new lead
+    /// by [`PeerTree::continue_root_as`]; its record follows its lead.
+    /// Whether it moved. Load the earlier agent's team first
+    /// ([`Self::load_conversation_tree`]) when the daemon may have restarted.
+    fn move_team_to(&self, continuity: &TreeContinuity) -> bool {
+        let Some(from) = continuity
+            .took_over_from
+            .as_deref()
+            .filter(|from| *from != continuity.lead.agent)
+        else {
+            return false;
+        };
+        let from_lead = ConversationLead {
+            session_id: continuity.lead.session_id.clone(),
+            agent: from.to_string(),
+        };
+        let mut kept = self
+            .conversation_trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(tree) = kept.get(&from_lead).cloned() else {
+            return false;
+        };
+        if !tree.can_continue() || !super::team::is_team(&tree.roster_snapshot()) {
+            return false;
+        }
+        kept.remove(&from_lead);
+        Self::keep_conversation_tree(&mut kept, continuity.lead.clone(), tree.clone());
+        drop(kept);
+        self.team
+            .watch(&tree, &continuity.lead.session_id, &continuity.lead.agent);
+        info!(tree_id = %tree.id(), session_id = %continuity.lead.session_id, from = %from, to = %continuity.lead.agent, "A conversation's team goes to the agent the owner switched it to");
+        true
     }
 
     /// The settings key `lead`'s kept tree is saved under.
@@ -558,14 +607,58 @@ impl PeerCoordinator {
 
     /// The latest run of `lead` itself in its conversation's kept team (read
     /// back from its records when the daemon restarted since), if it has one.
+    /// A team another agent took over keeps its earlier leads' runs
+    /// ([`PeerTree::earlier_lead_run`]): an agent that led one of the
+    /// conversation's teams kept in memory before is found there.
     pub(super) async fn lead_run(&self, lead: &ConversationLead) -> Option<String> {
         self.load_conversation_tree(lead).await;
-        self.conversation_trees
+        let kept = self
+            .conversation_trees
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(lead)?
-            .peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)?
-            .run_id
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(root) = kept
+            .get(lead)
+            .and_then(|tree| tree.peer(aidaemon_coding_agents::peer::ROOT_PEER_ID))
+            .filter(|root| root.agent == lead.agent)
+        {
+            return root.run_id;
+        }
+        kept.iter()
+            .filter(|(other, _)| other.session_id == lead.session_id)
+            .find_map(|(_, tree)| tree.earlier_lead_run(&lead.agent))
+    }
+
+    /// The team agent `from` led in conversation `session_id` before the
+    /// owner switched it to `to`: still kept as `from`'s, or already
+    /// `to`'s ([`Self::move_team_to`]). `None` when `from` led no team there.
+    pub(super) async fn switched_team(
+        &self,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Option<Arc<PeerTree>> {
+        for agent in [from, to] {
+            let lead = ConversationLead {
+                session_id: session_id.to_string(),
+                agent: agent.to_string(),
+            };
+            self.load_conversation_tree(&lead).await;
+            let tree = self
+                .conversation_trees
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&lead)
+                .cloned();
+            let Some(tree) = tree else { continue };
+            let led = match tree.peer(aidaemon_coding_agents::peer::ROOT_PEER_ID) {
+                Some(root) if root.agent == from => true,
+                _ => tree.earlier_leads().iter().any(|lead| lead.agent == from),
+            };
+            if led && super::team::is_team(&tree.roster_snapshot()) {
+                return Some(tree);
+            }
+        }
+        None
     }
 
     /// The member of one of `session_id`'s kept teams (read back from its
@@ -789,6 +882,9 @@ impl ActivePeerBinding {
         if !self.is_root || self.tree.acted() {
             return Adoption::Stayed;
         }
+        // The agent the owner switched from has ended by now: its team is
+        // this lead's from here.
+        plan.coord.move_team_to(&plan.continuity);
         let kept = plan
             .coord
             .conversation_trees
@@ -817,7 +913,9 @@ impl ActivePeerBinding {
         let same_folder = kept
             .peer("peer-root")
             .is_some_and(|root| root.working_dir == plan.root_ctx.working_dir);
-        if !same_folder || !kept.continue_root(plan.continuity.run_id.clone()) {
+        if !same_folder
+            || !kept.continue_root_as(&plan.continuity.lead.agent, plan.continuity.run_id.clone())
+        {
             // It stays on its own tree; once the conversation's lead has
             // ended, that tree is the one the next exchange continues.
             let kept_lead_ended = kept

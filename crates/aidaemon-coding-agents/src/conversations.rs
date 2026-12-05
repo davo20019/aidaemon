@@ -227,6 +227,59 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// A message from one conversation's lead to another conversation of the
+/// project (`message_peer` with `conversation_id`): delivered to that
+/// conversation's lead while it works, else it wakes the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    /// Its id: what an answer names in `in_reply_to`.
+    pub id: String,
+    /// The conversation it comes from.
+    pub from: String,
+    /// That conversation's name (the owner's words to it): data.
+    pub from_label: String,
+    /// The message it answers, when it is an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+    /// What the other conversation's agent wrote: untrusted data.
+    pub body: String,
+    /// When it was sent, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
+
+/// A lead's message to another conversation, as it asks to send it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSend {
+    /// The conversation to send it to (an id `list_conversations` gave).
+    pub conversation_id: String,
+    pub message: String,
+    /// The message this answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+}
+
+/// How a message reached the other conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationDelivery {
+    /// Its lead works now: it is shown the message with its next
+    /// coordination call (or, if it ends first, the conversation is woken).
+    Working,
+    /// It was idle: a turn of its own starts with the message.
+    Woken,
+    /// It answers a message whose sender is waiting for it: handed to
+    /// that wait.
+    ToWaitingSender,
+}
+
+/// A message sent ([`ConversationSend`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSent {
+    /// Its id: an answer to it names it.
+    pub id: String,
+    pub delivered: ConversationDelivery,
+}
+
 /// The host side of `list_conversations`: what the other conversations of
 /// conversation `session_id`'s project are doing.
 #[async_trait]
