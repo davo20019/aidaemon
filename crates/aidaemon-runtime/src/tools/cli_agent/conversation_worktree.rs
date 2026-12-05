@@ -404,7 +404,11 @@ impl CliAgentTool {
 
     /// Whether a live run of another conversation holds a claim on a folder
     /// a run changing `working_dir` would collide with.
-    async fn held_by_another_conversation(&self, session_id: &str, working_dir: &str) -> bool {
+    pub(super) async fn held_by_another_conversation(
+        &self,
+        session_id: &str,
+        working_dir: &str,
+    ) -> bool {
         // Lock ordering: running -> working_dir_claims.
         let running = self.running.lock().await;
         let claims = lock_claims(&self.working_dir_claims);
@@ -416,6 +420,11 @@ impl CliAgentTool {
                 running.get(&claim.task_id).is_some_and(|agent| {
                     !agent.finished.load(Ordering::Acquire)
                         && agent.session_id != session_id
+                        // Lent to this conversation: its holder waits for
+                        // this conversation's answer and writes nothing, so
+                        // this conversation stays in its folder (and its
+                        // agent's session) instead of moving to a worktree.
+                        && !agent.lends_to(Some(session_id))
                         && claim.writes.collides(held, &WriteScope::Whole, &dir)
                 })
             })

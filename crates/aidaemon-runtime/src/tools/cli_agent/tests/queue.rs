@@ -1837,6 +1837,17 @@ async fn a_lead_waiting_for_another_conversations_answer_lends_it_the_folder() {
     let FolderTurn::Taken(guard) = take("asked").await else {
         panic!("the asked conversation's run takes the lent folder");
     };
+    // Nor is it moved to a worktree of its own for it (its agent's session
+    // is kept for its folder), while a third conversation still would be.
+    assert!(
+        !tool
+            .held_by_another_conversation("app:synthetic-asked", &dir)
+            .await
+    );
+    assert!(
+        tool.held_by_another_conversation("app:synthetic-third", &dir)
+            .await
+    );
     drop(guard);
     *lent_to.lock().unwrap() = None;
     assert!(matches!(take("asked").await, FolderTurn::Waits(Some(_))));
