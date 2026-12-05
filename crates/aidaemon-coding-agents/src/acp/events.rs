@@ -48,11 +48,23 @@ pub fn read_events(line: &str) -> Vec<AgentEvent> {
                     name: text(&event, "/name").unwrap_or_else(|| "a tool".to_string()),
                 },
             };
-            vec![AgentEvent::Step(AgentStep {
-                id: text(&event, "/id"),
+            let id = text(&event, "/id");
+            // A call announced already finished gets no update after it:
+            // it ends here (ACP's tool call status, a protocol enum).
+            let ended = match text(&event, "/status").as_deref() {
+                Some("completed") => Some(false),
+                Some("failed") => Some(true),
+                _ => None,
+            };
+            let mut events = vec![AgentEvent::Step(AgentStep {
+                id: id.clone(),
                 parent: None,
                 tool,
-            })]
+            })];
+            if let (Some(id), Some(failed)) = (id, ended) {
+                events.push(AgentEvent::StepEnded { id, failed });
+            }
+            events
         }
         Some("tool_call_update") => text(&event, "/id")
             .map(|id| AgentEvent::StepEnded {
