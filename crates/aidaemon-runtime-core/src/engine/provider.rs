@@ -37,9 +37,17 @@ pub struct ScriptedSteps {
     first: sdk::ModelResponse,
     then: Box<dyn Fn() -> Option<ScriptedReply> + Send + Sync>,
     step: std::sync::atomic::AtomicUsize,
-    /// Who wrote the latest step's text, while that step is the script's
-    /// own reply; cleared once the model is asked.
-    author: std::sync::Mutex<Option<String>>,
+    /// The script's own reply, while it is the latest step; cleared once
+    /// the model is asked.
+    replied: std::sync::Mutex<Option<ScriptedAuthor>>,
+}
+
+/// Who the script's reply is recorded under, and whether it is a receipt
+/// the chat leaves out ([`ScriptedReply::receipt`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptedAuthor {
+    pub author: String,
+    pub receipt: bool,
 }
 
 /// The step after a scripted call, known without a model: its text and who
@@ -49,6 +57,10 @@ pub struct ScriptedReply {
     /// The author a reply is recorded under, e.g.
     /// [`crate::session_model::CODING_AGENT_AUTHOR`] and the agent's name.
     pub author: String,
+    /// A receipt for later turns only: what it says is already shown by a
+    /// run the owner sees (its row and thread), so the chat gets no reply,
+    /// streamed or final.
+    pub receipt: bool,
 }
 
 impl ScriptedSteps {
@@ -60,15 +72,20 @@ impl ScriptedSteps {
             first: scripted(String::new(), vec![call]),
             then: Box::new(then),
             step: std::sync::atomic::AtomicUsize::new(0),
-            author: std::sync::Mutex::new(None),
+            replied: std::sync::Mutex::new(None),
         }
     }
 
     /// Who the turn's reply is recorded under when the script wrote it (its
     /// last step was the script's, not a model's); `None`: a model wrote
     /// it, or the script wrote no reply.
-    pub fn author(&self) -> Option<String> {
-        self.author.lock().ok().and_then(|author| author.clone())
+    pub fn author(&self) -> Option<ScriptedAuthor> {
+        self.replied.lock().ok().and_then(|replied| replied.clone())
+    }
+
+    /// The latest step is the script's receipt, which the chat leaves out.
+    fn receipt(&self) -> bool {
+        self.author().is_some_and(|author| author.receipt)
     }
 
     /// The next step's response when it is known; `None`: ask the model.
@@ -78,8 +95,11 @@ impl ScriptedSteps {
             1 => (self.then)(),
             _ => None,
         };
-        if let Ok(mut author) = self.author.lock() {
-            *author = known.as_ref().map(|reply| reply.author.clone());
+        if let Ok(mut replied) = self.replied.lock() {
+            *replied = known.as_ref().map(|reply| ScriptedAuthor {
+                author: reply.author.clone(),
+                receipt: reply.receipt,
+            });
         }
         known.map(|reply| scripted(reply.text, Vec::new()))
     }
@@ -131,9 +151,12 @@ impl sdk::Provider for HostProvider {
         &'a self,
         request: &'a sdk::ModelRequest,
     ) -> BoxStream<'a, Result<sdk::StreamEvent, sdk::ProviderError>> {
-        if let Some(known) = self.script.as_ref().and_then(|script| script.next()) {
+        if let Some(script) = self.script.as_ref()
+            && let Some(known) = script.next()
+        {
             let mut events = Vec::new();
-            if !known.text.is_empty() {
+            // A receipt is for later turns, not the chat: nothing streams.
+            if !known.text.is_empty() && !script.receipt() {
                 events.push(Ok(sdk::StreamEvent::TextDelta(known.text.clone())));
             }
             events.push(Ok(sdk::StreamEvent::Done(known)));
@@ -492,6 +515,53 @@ mod tests {
         })
     }
 
+    /// A receipt the script writes is for later turns: it streams nothing
+    /// to the chat, while a scripted reply that is no receipt does.
+    #[tokio::test]
+    async fn a_scripted_receipt_streams_no_text() {
+        use futures::StreamExt;
+        let call = sdk::ToolCall {
+            id: "follow-up-1".into(),
+            name: "cli_agent".into(),
+            arguments: json!({"action": "run", "continue_run": "cli-agent-1"}),
+            provider_data: None,
+        };
+        let request = sdk::ModelRequest {
+            model: "mock-model".into(),
+            ..Default::default()
+        };
+        for receipt in [true, false] {
+            let (calls_tx, _calls_rx) = mpsc::channel(4);
+            let provider = HostProvider {
+                calls: calls_tx,
+                script: Some(std::sync::Arc::new(ScriptedSteps::new(
+                    call.clone(),
+                    move || {
+                        Some(ScriptedReply {
+                            text: "Sent.".to_string(),
+                            author: "coding-agent:Synthetic Coder".to_string(),
+                            receipt,
+                        })
+                    },
+                ))),
+            };
+            let _ = sdk::Provider::stream(&provider, &request)
+                .collect::<Vec<_>>()
+                .await;
+            let events = sdk::Provider::stream(&provider, &request)
+                .collect::<Vec<_>>()
+                .await;
+            let streamed = events
+                .iter()
+                .any(|event| matches!(event, Ok(sdk::StreamEvent::TextDelta(_))));
+            assert_eq!(streamed, !receipt);
+            let Some(Ok(sdk::StreamEvent::Done(done))) = events.last() else {
+                panic!("the step ends with its response");
+            };
+            assert_eq!(done.text, "Sent.", "the transcript keeps the receipt");
+        }
+    }
+
     /// A known first step is answered without the model; the second only
     /// once its typed check says the call did its work, else the model is
     /// asked; every later step goes to the model.
@@ -511,6 +581,7 @@ mod tests {
                 .then(|| ScriptedReply {
                     text: "Passed on.".to_string(),
                     author: "coding-agent:Synthetic Coder".to_string(),
+                    receipt: true,
                 })
         }));
         let provider = HostProvider {
@@ -531,8 +602,11 @@ mod tests {
         assert!(second.tool_calls.is_empty());
         // The scripted reply is recorded under its author, not a model.
         assert_eq!(
-            script.author().as_deref(),
-            Some("coding-agent:Synthetic Coder")
+            script.author(),
+            Some(ScriptedAuthor {
+                author: "coding-agent:Synthetic Coder".to_string(),
+                receipt: true,
+            })
         );
         // Every later step is the model's.
         let server = tokio::spawn(async move {

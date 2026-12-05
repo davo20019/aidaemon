@@ -166,6 +166,9 @@ fn follow_up_script(
                          didn't delegate it."
                     ),
                     author: format!("{}{agent}", crate::session_model::CODING_AGENT_AUTHOR),
+                    // A note starts no run: no row shows it reached the
+                    // agent, so the chat keeps this acknowledgement.
+                    receipt: false,
                 });
             }
             // A run that continues it (or queued behind its thread) started in
@@ -189,6 +192,9 @@ fn follow_up_script(
                              delegate it. Its answer shows in that thread."
                         ),
                         author: format!("{}{agent}", crate::session_model::CODING_AGENT_AUTHOR),
+                        // The run it started (or queued) shows the exchange:
+                        // its row and its thread, where the agent answers.
+                        receipt: true,
                     }
                 })
         },
@@ -1965,9 +1971,15 @@ impl TurnEngine<'_> {
                 let output_tokens = Some(usage.output_tokens.min(u32::MAX as u64) as u32);
                 // Recorded under the model that wrote it, a failover's too;
                 // a reply the follow-up script wrote, under its author.
-                let model = follow_up
-                    .as_ref()
-                    .and_then(|script| script.author())
+                let scripted = follow_up.as_ref().and_then(|script| script.author());
+                let receipt = scripted.as_ref().is_some_and(|scripted| scripted.receipt);
+                if receipt {
+                    assistant
+                        .annotations
+                        .push(aidaemon_events::conversation::MessageAnnotation::AgentReceipt);
+                }
+                let model = scripted
+                    .map(|scripted| scripted.author)
                     .or_else(|| scope.answered_by.lock().ok().and_then(|slot| slot.clone()))
                     .unwrap_or_else(|| model.clone());
                 if scope.background_handoff.load(Ordering::Relaxed) {
@@ -1996,6 +2008,9 @@ impl TurnEngine<'_> {
                 (
                     match run_failure {
                         Some(failure) => Err(anyhow::anyhow!(failure)),
+                        // The receipt is kept for later turns; the chat gets
+                        // no reply, as a turn its agents answered ships none.
+                        None if receipt => Ok(String::new()),
                         None => Ok(reply),
                     },
                     status,

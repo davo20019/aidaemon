@@ -600,6 +600,9 @@ fn is_hidden_history_message(m: &crate::traits::Message) -> bool {
             a,
             crate::traits::MessageAnnotation::InternalContinuation
                 | crate::traits::MessageAnnotation::EntireSystemNotice
+                // The receipt for the owner's message sent straight to an
+                // agent: its run's row and thread show the exchange.
+                | crate::traits::MessageAnnotation::AgentReceipt
         )
     }) {
         return true;
@@ -2317,6 +2320,11 @@ mod tests {
             "Background CLI task completed.\nResult:\n```rust\nconst X: usize = 1;\n```\nAfter code.",
         ));
         assert!(is_hidden_history_message(&legacy_cli));
+
+        let mut receipt = crate::traits::Message::new_runtime("m4", "app:s1", "assistant");
+        receipt.content = Some("You sent this to Synthetic Coder directly.".to_string());
+        receipt.annotations = vec![crate::traits::MessageAnnotation::AgentReceipt];
+        assert!(is_hidden_history_message(&receipt));
 
         let mut visible = crate::traits::Message::new_runtime("m3", "app:s1", "assistant");
         visible.content = Some("Finished reviewing the synthetic module.".to_string());

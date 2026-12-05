@@ -57,6 +57,11 @@ pub enum MessageAnnotation {
     /// provider failure). Rendering leaves it out of later turns so the
     /// model never reads its own earlier "I couldn't" and gives up.
     FailureNotice,
+    /// An assistant receipt the daemon wrote, with no model, for the owner's
+    /// message sent straight to a coding agent in its thread: later turns
+    /// read it (the owner sent it, the daemon didn't delegate it), but a
+    /// client shows no chat reply for it, since the agent's run answers.
+    AgentReceipt,
 }
 
 pub use aidaemon_tools::semantics::{AttachmentProvenance, MessageAttachment};
@@ -185,7 +190,8 @@ fn annotation_appended_marker(annotation: &MessageAnnotation) -> Option<&'static
         | MessageAnnotation::InboundFileAttachment { .. }
         | MessageAnnotation::IdentityCritical
         | MessageAnnotation::DeliveredFiles { .. }
-        | MessageAnnotation::FailureNotice => None,
+        | MessageAnnotation::FailureNotice
+        | MessageAnnotation::AgentReceipt => None,
     }
 }
 
