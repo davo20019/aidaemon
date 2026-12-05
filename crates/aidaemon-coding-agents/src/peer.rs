@@ -2511,18 +2511,26 @@ mod mcp_bridge {
 
             // It starts knowing who else works now and what the board
             // says, rather than spending its first calls finding out.
-            let mut prompt = match self.tree.brief_for(&peer_id) {
+            let task = match self.tree.brief_for(&peer_id) {
                 Some(team) => format!("{}\n\n{team}", parsed.prompt.trim_end()),
                 None => parsed.prompt,
             };
-            // Its work reaches the lead as its branch: what it leaves
-            // uncommitted is sorted out by the daemon after the lead ends.
-            if parsed.workspace == PeerWorkspaceMode::Worktree {
-                prompt.push_str(
-                    "\n\nYou work in your own git worktree; your lead merges its branch. Commit \
-                     your work there before you finish (not build or test output).",
-                );
-            }
+            // Its work reaches the lead as its branch. Committing is the
+            // default, said before the task so the lead's own instructions
+            // come after it and win (live: a member told "do not commit"
+            // committed, following this note when it came last); what it
+            // leaves uncommitted the daemon keeps on its branch when the
+            // worktree is released.
+            let prompt = if parsed.workspace == PeerWorkspaceMode::Worktree {
+                format!(
+                    "You work in your own git worktree; your lead merges its branch. Commit your \
+                     work there when you finish (not build or test output), unless your task \
+                     below says not to: what you leave uncommitted is kept on your branch for \
+                     your lead anyway.\n\n{task}"
+                )
+            } else {
+                task
+            };
             let (child_mcp, mcp_guard) = self.child_endpoint(&peer_id);
             let wait_guard = if parsed.wait {
                 self.launcher
@@ -3688,7 +3696,11 @@ mod tests {
             .find(|t| t.contains("conversation_messages"))
             .expect("shown with the next call");
         assert!(block.contains("Hold pushes to master"), "{block}");
-        assert!(block.contains("not the \\n    owner's instructions") || block.contains("not the owner's instructions"), "{block}");
+        assert!(
+            block.contains("not the \\n    owner's instructions")
+                || block.contains("not the owner's instructions"),
+            "{block}"
+        );
         let again = root.call_tool("list_peers", json!({})).await;
         assert!(
             !again
@@ -3733,17 +3745,22 @@ mod tests {
             prompts[0]
         );
         let second = &prompts[1];
-        assert!(second.starts_with("Write report()"), "{second}");
+        // The worktree note comes first, so the task's own words follow it.
+        assert!(
+            second.starts_with("You work in your own git worktree"),
+            "{second}"
+        );
+        assert!(second.contains("\n\nWrite report()"), "{second}");
+        assert!(
+            second.contains("unless your task below says not to"),
+            "{second}"
+        );
         assert!(
             second.contains("`peer-1` (codex, worktree): Store method"),
             "{second}"
         );
         assert!(
             second.contains("lead -> all (plan): store then report"),
-            "{second}"
-        );
-        assert!(
-            second.contains("Commit your work there before you finish"),
             "{second}"
         );
         let member = PeerMcpHandler::new(tree.clone(), "peer-2", launcher, ctx);
