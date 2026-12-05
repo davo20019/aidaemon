@@ -396,7 +396,18 @@ pub async fn pair_with(
     request: &PairRequest,
     poll: Duration,
 ) -> anyhow::Result<StoredDevice> {
-    let key = DeviceKey::generate();
+    pair_with_key(http, request, DeviceKey::generate(), poll).await
+}
+
+/// Pair over `http` as `key`: over iroh, `http` dials with that key's
+/// endpoint ([`crate::remote::Dialer::for_key`]), the one the daemon then
+/// admits. Returns the identity to keep.
+pub async fn pair_with_key(
+    http: &impl Http,
+    request: &PairRequest,
+    key: DeviceKey,
+    poll: Duration,
+) -> anyhow::Result<StoredDevice> {
     let device_id = redeem_and_wait(http, request, key.public_key_b64(), poll).await?;
     Ok(StoredDevice {
         gateway: request.gateway.trim_end_matches('/').to_string(),

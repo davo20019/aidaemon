@@ -42,7 +42,10 @@ pub fn is_remote(url: &str) -> bool {
 pub enum Dialer {
     /// A paired device: the key derived from its device key.
     Device(Box<SecretKey>),
-    /// Pairing, before there is a device key: one throwaway key per run.
+    /// One throwaway key per run. Not for pairing a device: the daemon
+    /// records the key that redeemed an offer as the device's endpoint and
+    /// admits only that one, so a device pairs with [`Dialer::for_key`]
+    /// of the key it keeps.
     Pairing,
 }
 
@@ -53,6 +56,18 @@ impl Dialer {
             .decode(device.secret_key.trim())
             .map_err(|_| SignInError::Refused("the stored device key is damaged".into()))?;
         Ok(Self::Device(Box::new(aidaemon_remote::derive_key(&seed))))
+    }
+
+    /// The dialer a device holding `key` dials with, before and after it
+    /// pairs: [`Dialer::for_device`] of the device it becomes. Pairing
+    /// dials with it, so the key the daemon records for the device (the
+    /// one that redeemed the offer) is the key the device signs in from.
+    pub fn for_key(key: &crate::signin::DeviceKey) -> Result<Self, SignInError> {
+        Self::for_device(&StoredDevice {
+            gateway: String::new(),
+            device_id: String::new(),
+            secret_key: key.secret_b64(),
+        })
     }
 
     /// The dialer with endpoint key `secret` (32 bytes): a browser keeps
@@ -385,6 +400,22 @@ pub async fn websocket_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device pairs from the endpoint key it signs in from afterwards:
+    /// the daemon admits only the key that redeemed its offer.
+    #[test]
+    fn a_device_pairs_from_the_key_it_signs_in_from() {
+        let key = crate::signin::DeviceKey::generate();
+        let paired = StoredDevice {
+            gateway: "iroh://synthetic@relay.example.invalid".into(),
+            device_id: "dv-synthetic-1".into(),
+            secret_key: key.secret_b64(),
+        };
+        assert_eq!(
+            Dialer::for_key(&key).unwrap().endpoint(),
+            Dialer::for_device(&paired).unwrap().endpoint()
+        );
+    }
 
     /// A dial that cannot get anywhere (its only relay does not exist)
     /// waits out its timeout; `reset` ends it at once.

@@ -267,9 +267,13 @@ pub async fn pair_from_link(link: &str, name: &str, kind: ClientKind) -> Result<
     let poll = Duration::from_millis(500);
     #[cfg(feature = "remote")]
     let paired = if crate::remote::is_remote(&request.gateway) {
-        let http = crate::remote::RemoteHttp::new(&request.gateway, crate::remote::Dialer::Pairing)
-            .map_err(|e| e.to_string())?;
-        crate::signin::pair_with(&http, &request, poll).await
+        // Dialed from the endpoint key this device signs in from later:
+        // the daemon admits only the key that redeemed the offer.
+        let key = crate::signin::DeviceKey::generate();
+        let dialer = crate::remote::Dialer::for_key(&key).map_err(|e| e.to_string())?;
+        let http =
+            crate::remote::RemoteHttp::new(&request.gateway, dialer).map_err(|e| e.to_string())?;
+        crate::signin::pair_with_key(&http, &request, key, poll).await
     } else {
         crate::signin::pair(&crate::tls::http_client(), &request, poll).await
     };

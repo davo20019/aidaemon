@@ -1226,10 +1226,15 @@ async fn the_app_link_runs_over_iroh_through_a_relay() {
     use aidaemon_client_core::remote::{Dialer, RemoteHttp};
     use aidaemon_remote::{Access, Relays, RemoteListener, RemotePeer, SecretKey};
     let f = fixture(RiskLevel::Medium).await;
+    // Admitted as the daemon admits: the key that redeemed the offer, then
+    // the device's recorded keys.
+    let pairing_gate = f.gateway.pairing().clone();
     let listener = RemoteListener::bind(
         SecretKey::generate(),
         &Relays::Aidaemon,
-        Access::Any,
+        Access::Only(std::sync::Arc::new(move |peer| {
+            pairing_gate.admits(&aidaemon_remote::endpoint_hex(peer))
+        })),
         aidaemon_client_gateway::remote_router::<RemotePeer>(f.gateway.clone()),
     )
     .await
@@ -1250,9 +1255,17 @@ async fn the_app_link_runs_over_iroh_through_a_relay() {
         device_kind: ClientKind::Mobile,
         fingerprint: link.fingerprint.clone(),
     };
+    // As the app pairs: from the endpoint key it signs in from later.
     let pairing = tokio::spawn(async move {
-        let http = RemoteHttp::new(&request.gateway, Dialer::Pairing).unwrap();
-        aidaemon_client_core::signin::pair_with(&http, &request, Duration::from_millis(200)).await
+        let key = aidaemon_client_core::signin::DeviceKey::generate();
+        let http = RemoteHttp::new(&request.gateway, Dialer::for_key(&key).unwrap()).unwrap();
+        aidaemon_client_core::signin::pair_with_key(
+            &http,
+            &request,
+            key,
+            Duration::from_millis(200),
+        )
+        .await
     });
     let mut approved = false;
     for _ in 0..150 {
