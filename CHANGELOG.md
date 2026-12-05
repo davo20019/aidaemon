@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Conversations of a project message each other.** A conversation's coding agent can write to another conversation of the same project (one `list_conversations` names): to ask it to wait, to take its changes into a release, or to agree who does a shared step. A conversation whose agent is working gets the message with its next coordination step; an idle one is woken with a turn of its own; the sender can wait for the answer, and an answer that comes after it stopped waiting wakes it. The message is shown as the other agent's words, never as yours, and changes nothing about what the woken agent may do; a conversation woken six times in a row without a message from you is not woken again until you write to it. Only your own private conversations take part, and only ones a coding agent answers.
 - **A switched conversation keeps its team.** When you switch a conversation to another coding agent, the agents the earlier one delegated to (with their sessions), its team board and its open questions become the new agent's once the earlier one has finished, and the new agent is told who they are.
 
+### Changed
+
+- **A message to Antigravity or OpenCode reaches it while it works**, in every mode, as Claude Code does: it joins the running work at its next step instead of waiting for the run to end. Any other agent over the Agent Client Protocol that offers `_session/steering` takes it the same way. A message the agent turns down mid-run goes to it as soon as its turn ends, before the run closes. Gemini CLI, which cancels its running work for a new message, still gets it when the run ends.
+
 ## [0.29.0] - 2026-12-05
 
 ### Added
@@ -50,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A watching automation's review cut off by a restart** closes as interrupted, not failed, runs again within minutes and says so plainly ("was interrupted before it decided anything"), instead of "didn't finish (decision missing)" a whole interval later.
 - **Work continued in the background keeps who asked for it:** an owner's private request is never continued as an internal channel, nor a guest's as the owner's; owner-only automation controls work from every channel.
 - **Every tool call that may change something is recorded before it runs.**
-- **A message to a coding agent in full access reaches it while it works.** It used to wait until the run ended ("Send when Claude Code finishes"); Claude Code and Codex now take it into the running work, as they do in the checked modes, and Stop interrupts their turn rather than ending the process. A full-access Codex run still uses your own Codex settings. Agents whose protocol has no way to add to a running turn (OpenCode, Antigravity, Gemini) still get the message when their turn ends.
+- **A message to a coding agent in full access reaches it while it works.** It used to wait until the run ended ("Send when Claude Code finishes"); Claude Code and Codex now take it into the running work, as they do in the checked modes, and Stop interrupts their turn rather than ending the process. A full-access Codex run still uses your own Codex settings. Agents over the Agent Client Protocol (OpenCode, Antigravity, Gemini) still get the message when their turn ends.
 
 ## [0.28.0] - 2026-12-03
 
