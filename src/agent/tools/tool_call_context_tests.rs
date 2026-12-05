@@ -178,6 +178,8 @@ fn owner_ctx<'a>(
         lone_root_call: false,
         nested: None,
         detached_judge: None,
+        continuation_origin: None,
+        device_cap: None,
     }
 }
 
@@ -432,6 +434,8 @@ async fn workspace_root_and_mandate_fence_are_dispatcher_facts() {
         lone_root_call: false,
         nested: None,
         detached_judge: None,
+        continuation_origin: None,
+        device_cap: None,
     };
     let facts = harness
         .agent
@@ -517,6 +521,8 @@ fn mandate_free_ctx() -> ToolExecCtx<'static> {
         lone_root_call: false,
         nested: None,
         detached_judge: None,
+        continuation_origin: None,
+        device_cap: None,
     }
 }
 

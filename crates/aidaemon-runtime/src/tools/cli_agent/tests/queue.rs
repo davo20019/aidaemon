@@ -527,6 +527,7 @@ async fn folder_waiter_blocks_subfolder_waiter_but_allows_disjoint_write_paths()
         continues_session: false,
         peer_binding: None,
         device_cap: None,
+        origin: None,
     };
     let earlier_at = Instant::now() - Duration::from_secs(5);
     let later_shared = RunShared::default();
@@ -764,6 +765,7 @@ async fn folder_queued_direct_run_refreshes_session_before_ended_at_is_stamped()
         continues_session: false,
         peer_binding: None,
         device_cap: None,
+        origin: None,
     };
 
     // The peer endpoint's guard: dropping it revokes the run's MCP token.
@@ -887,6 +889,7 @@ async fn continue_run_steers_live_host_that_accepts_mid_run_notes() {
         continues_session: false,
         peer_binding: None,
         device_cap: None,
+        origin: None,
     };
     tool.running.lock().await.insert(
         task_id.to_string(),
@@ -999,6 +1002,7 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
         continues_session: false,
         peer_binding: None,
         device_cap: None,
+        origin: None,
     };
     let holder_shared = RunShared::default();
     tool.running.lock().await.insert(
@@ -1138,6 +1142,7 @@ async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
         continues_session: false,
         peer_binding: None,
         device_cap: None,
+        origin: None,
     };
     let holder_shared = RunShared::default();
     tool.running.lock().await.insert(

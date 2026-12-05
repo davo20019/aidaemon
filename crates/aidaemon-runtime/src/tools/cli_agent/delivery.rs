@@ -283,14 +283,24 @@ pub(super) async fn deliver_end(
                 },
             )
             .await;
+            // It runs as the request that launched the agent did; without
+            // that request's origin here, the agent resolves the chat's
+            // recorded one.
+            let (user_role, channel_ctx) = match call.origin.as_ref() {
+                Some(origin) => origin.for_continuation(capped),
+                None => (
+                    aidaemon_tools::semantics::UserRole::Owner,
+                    crate::device_cap::continuation_context(capped),
+                ),
+            };
             let (continued, _followup_end) = crate::tools::terminal::run_background_continuation(
                 agent.as_ref(),
                 ConversationRequest {
                     session_id: notify_session_id.clone(),
                     user_text: followup,
                     status_tx: None,
-                    user_role: aidaemon_tools::semantics::UserRole::Owner,
-                    channel_ctx: crate::device_cap::continuation_context(capped),
+                    user_role,
+                    channel_ctx,
                     heartbeat: None,
                     parent_task_id,
                     parent_tool_call_id: None,

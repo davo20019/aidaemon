@@ -434,6 +434,8 @@ fn mandate_tool_ctx<'a>(
         lone_root_call: false,
         nested: None,
         detached_judge: None,
+        continuation_origin: None,
+        device_cap: None,
     }
 }
 
@@ -524,6 +526,8 @@ async fn execute_tool_watchdog_times_out_slow_tool() {
                 lone_root_call: false,
                 nested: None,
                 detached_judge: None,
+                continuation_origin: None,
+                device_cap: None,
             },
         )
         .await
@@ -584,6 +588,8 @@ async fn execute_tool_watchdog_skips_cli_agent() {
                 lone_root_call: false,
                 nested: None,
                 detached_judge: None,
+                continuation_origin: None,
+                device_cap: None,
             },
         )
         .await
@@ -633,6 +639,8 @@ async fn execute_tool_watchdog_allows_fast_tool() {
                 lone_root_call: false,
                 nested: None,
                 detached_judge: None,
+                continuation_origin: None,
+                device_cap: None,
             },
         )
         .await
@@ -684,6 +692,8 @@ async fn execute_tool_watchdog_hands_project_scope_and_causal_tool_call_id() {
                 lone_root_call: false,
                 nested: None,
                 detached_judge: None,
+                continuation_origin: None,
+                device_cap: None,
             },
         )
         .await
@@ -755,6 +765,8 @@ async fn mandate_dispatch_requires_an_exact_fenced_grant_and_rechecks_policy() {
         lone_root_call: false,
         nested: None,
         detached_judge: None,
+        continuation_origin: None,
+        device_cap: None,
     };
 
     let executor_read = harness
@@ -1054,6 +1066,8 @@ async fn mandate_pause_resume_cannot_resurrect_a_pre_pause_grant() {
                 lone_root_call: false,
                 nested: None,
                 detached_judge: None,
+                continuation_origin: None,
+                device_cap: None,
             },
         )
         .await

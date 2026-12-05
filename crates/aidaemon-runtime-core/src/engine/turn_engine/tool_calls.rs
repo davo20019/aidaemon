@@ -1573,6 +1573,11 @@ impl TurnEngine<'_> {
             lone_root_call: self.depth() == 0 && scope.last_batch_size.load(Ordering::Relaxed) == 1,
             nested: request.nested.as_ref(),
             detached_judge: scope.detached_judge.clone(),
+            continuation_origin: Some(crate::device_cap::TurnOrigin::of_turn(
+                scope.user_role,
+                scope.channel_ctx,
+            )),
+            device_cap: Some(scope.spawn_family.device_cap().clone()),
         }
     }
 

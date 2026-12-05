@@ -149,6 +149,8 @@ mod tests {
             lone_root_call: false,
             nested: None,
             detached_judge: None,
+            continuation_origin: None,
+            device_cap: None,
         };
         use aidaemon_runtime::engine::dispatcher::ToolDispatch as _;
         let error = harness

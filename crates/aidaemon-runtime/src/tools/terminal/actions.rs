@@ -364,6 +364,19 @@ impl TerminalTool {
                         confined: run_is_confined(self.confinement),
                         status_tx,
                         launch_trust,
+                        // The turn's own origin, typed by the dispatcher;
+                        // only when its result comes back to the turn's own
+                        // chat (else the continuation resolves the chat's
+                        // recorded origin).
+                        origin: exec_ctx
+                            .extensions
+                            .get::<crate::device_cap::TurnOrigin>()
+                            .filter(|_| notify_session_id == exec_ctx.session_id)
+                            .cloned(),
+                        device_cap: exec_ctx
+                            .extensions
+                            .get::<crate::device_cap::DeviceCap>()
+                            .cloned(),
                     })
                     .await;
                 // A future root the runtime created is the runtime's own
