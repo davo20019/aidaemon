@@ -524,6 +524,7 @@ impl WorkState {
             return Self::NeedsYou;
         }
         match run.phase {
+            RunPhase::Running if run.queued => Self::Queued,
             RunPhase::Running => Self::Working,
             RunPhase::Succeeded => Self::Finished,
             RunPhase::Failed => Self::Failed,
@@ -537,6 +538,26 @@ impl WorkState {
 
 #[cfg(test)]
 mod tests {
+    /// A run lined up behind another reads as waiting to start, not as
+    /// working, until its agent starts.
+    #[test]
+    fn a_queued_run_reads_as_waiting_to_start() {
+        use super::WorkState;
+        let mut run: aidaemon_client_protocol::RunSummary =
+            serde_json::from_value(serde_json::json!({
+                "id": "cli-agent-q1", "session_id": "app:synthetic", "label": "Continue",
+                "agent": "Claude Code", "phase": "running", "background": true,
+                "started_at_ms": 1000, "queued": true,
+                "step": "Waiting for Claude Code to finish"
+            }))
+            .unwrap();
+        assert_eq!(WorkState::of_run(&run, false), WorkState::Queued);
+        assert_eq!(WorkState::of_run(&run, false).word(), "Waiting to start");
+        assert_eq!(WorkState::of_run(&run, true), WorkState::NeedsYou);
+        run.queued = false;
+        assert_eq!(WorkState::of_run(&run, false), WorkState::Working);
+    }
+
     #[test]
     fn a_line_joins_its_parts_and_a_fragment_follows_a_dot() {
         use super::copy::{fragment, line};

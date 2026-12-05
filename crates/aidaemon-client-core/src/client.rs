@@ -3743,6 +3743,8 @@ impl Client {
                 if let Some(p) = participants.iter().find(|p| p.thread == *thread) {
                     let state = if p.waiting {
                         "needs approval"
+                    } else if p.queued {
+                        "waiting to start"
                     } else if p.working() {
                         "working"
                     } else {
@@ -3852,6 +3854,20 @@ impl Client {
     /// The names the owner gave agents, by thread.
     pub fn agent_names(&self) -> &std::collections::BTreeMap<String, String> {
         &self.state.agent_names
+    }
+
+    /// Conversation `session`'s work only waits to start: no turn runs,
+    /// and every run of its that runs is lined up behind another run, its
+    /// folder or a free slot ([`crate::participants::lined_up`]). Its
+    /// running tasks are not asked: a lined-up coding agent is listed as
+    /// one, and a task names no run to tell them apart by.
+    pub fn waits_to_start(&self, session: &str) -> bool {
+        let turn = self
+            .state
+            .sessions
+            .get(session)
+            .is_some_and(|v| v.live.is_some());
+        !turn && crate::participants::lined_up(self.state.runs_for(session))
     }
 
     /// Every helper run on record (protocol 1.46), oldest first.
@@ -8063,6 +8079,55 @@ mod tests {
             }
         );
         assert!(client.composer_target_view(Some("app:code2"), true).working);
+    }
+
+    /// A conversation whose only run is lined up waits to start, and its
+    /// session reads so on the composer's chip; once the run starts, both
+    /// read working. A follow-up lined up behind a working run leaves the
+    /// session working.
+    #[test]
+    fn a_lined_up_run_reads_as_waiting_to_start_until_it_starts() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(Some("app:q1")));
+        client.take_outgoing();
+        client.update(
+            frame(
+                r#"{"type":"snapshot","seq":5,"state":{"sessions":[{"id":"app:q1","channel":"app","title":"Queued work","writable":true,"project_id":"proj-1","agent":"claude"}],"running_tasks":[{"id":"task-q-1","session_id":"app:q1","number":1,"description":"Claude Code: Fix it","state":"running","started_at_ms":100}],"pending_approvals":[],"runs":[{"id":"run-q-1","session_id":"app:q1","label":"Fix it","agent":"Claude Code","phase":"running","background":true,"started_at_ms":100,"step":"Waiting for a free slot","queued":true,"keeps_session":true}]}}"#,
+            ),
+            &cx(Some("app:q1")),
+        );
+        client.take_outgoing();
+        assert!(client.waits_to_start("app:q1"));
+        client.set_composer_target(
+            "app:q1",
+            ComposerTarget::Session {
+                thread: "run-q-1".into(),
+            },
+        );
+        let view = client.composer_target_view(Some("app:q1"), true);
+        assert_eq!(view.chip, "To: Claude Code · waiting to start");
+
+        // It started.
+        client.update(
+            frame(
+                r#"{"type":"event","seq":6,"at_ms":200,"session_id":"app:q1","event":{"type":"run_updated","run":{"id":"run-q-1","session_id":"app:q1","label":"Fix it","agent":"Claude Code","phase":"running","background":true,"started_at_ms":100,"keeps_session":true}}}"#,
+            ),
+            &cx(Some("app:q1")),
+        );
+        assert!(!client.waits_to_start("app:q1"));
+        let view = client.composer_target_view(Some("app:q1"), true);
+        assert_eq!(view.chip, "To: Claude Code · working");
+
+        // A follow-up lined up behind it: the session still works.
+        client.update(
+            frame(
+                r#"{"type":"event","seq":7,"at_ms":300,"session_id":"app:q1","event":{"type":"run_updated","run":{"id":"run-q-2","session_id":"app:q1","label":"Continue","agent":"Claude Code","phase":"running","background":true,"started_at_ms":300,"thread":"run-q-1","step":"Waiting for Claude Code to finish","queued":true}}}"#,
+            ),
+            &cx(Some("app:q1")),
+        );
+        assert!(!client.waits_to_start("app:q1"));
+        let view = client.composer_target_view(Some("app:q1"), true);
+        assert_eq!(view.chip, "To: Claude Code · working");
     }
 
     #[test]

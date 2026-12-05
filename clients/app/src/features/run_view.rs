@@ -88,6 +88,10 @@ pub fn run_view(store: Store, id: String) -> View {
         let waiting = person.is_some_and(|p| p.waiting);
         (name, title, waiting)
     });
+    // The agent only waits to start: no run of its thread started yet. A
+    // follow-up lined up behind a run still working leaves it working.
+    let lined_up =
+        computed(move || thread.with(|runs| aidaemon_client_core::participants::lined_up(runs)));
     let ready = computed(move || matches!(store.run_view(), Read::Ready(_)));
     let scroller = element_ref();
     let opened = element_ref();
@@ -144,7 +148,7 @@ pub fn run_view(store: Store, id: String) -> View {
         .bg(colors::SIDEBAR)
         .border_l_1()
         .border_color(colors::LINE)
-        .child(header(store, latest, who))
+        .child(header(store, latest, who, lined_up))
         .child(exchange_nav(store, thread, nav_id))
         .child(
             scroll().flex_1().element_ref(&scroller).child(
@@ -248,10 +252,15 @@ fn header(
     store: Store,
     latest: Memo<Option<RunSummary>>,
     who: Memo<(String, String, bool)>,
+    lined_up: Memo<bool>,
 ) -> View {
     let status_info = computed(move || {
         let waiting = who.with(|(_, _, waiting)| *waiting);
-        latest.with(|run| run.as_ref().and_then(|run| state_of(run, waiting)))
+        let lined_up = lined_up.get();
+        latest.with(|run| {
+            run.as_ref()
+                .and_then(|run| state_of(run, waiting, lined_up))
+        })
     });
     let stoppable = computed(move || {
         latest.with(|run| {
@@ -426,12 +435,16 @@ fn exchange_nav(store: Store, thread: Memo<Vec<RunSummary>>, id: String) -> View
 
 /// The agent's state and its words, under its name: what its latest run is
 /// doing, and "can continue" once it ended and takes a follow-up. Nothing
-/// until its run's phase is known.
-fn state_of(run: &RunSummary, waiting: bool) -> Option<(WorkState, String)> {
+/// until its run's phase is known. `lined_up`: no run of its thread started
+/// yet; a latest run lined up behind one still working leaves it working.
+fn state_of(run: &RunSummary, waiting: bool, lined_up: bool) -> Option<(WorkState, String)> {
     if run.phase == RunPhase::Unknown && !waiting {
         return None;
     }
-    let state = WorkState::of_run(run, waiting);
+    let state = match WorkState::of_run(run, waiting) {
+        WorkState::Queued if run.phase.is_running() && !lined_up => WorkState::Working,
+        state => state,
+    };
     let mut words = state.word().to_string();
     if run.can_continue && !run.phase.is_running() && !waiting {
         words.push_str(" · can continue");
@@ -472,6 +485,8 @@ fn exchange(
 /// `run` as its exchange is drawn: without what changes with each step
 /// of a running one (what it does now, its tokens, what it wrote and the
 /// checks it ran), which this view either reads live or does not show.
+///
+/// It keeps `queued`: the exchange is drawn again when its run starts.
 fn steady(run: &RunSummary) -> RunSummary {
     RunSummary {
         step: String::new(),
@@ -493,7 +508,9 @@ fn exchange_meta(store: Store, run: &RunSummary, index: usize, this: bool) -> Vi
             caption.push_str(&format!(" · {dur}"));
         }
     } else if run.phase == RunPhase::Running {
-        caption.push_str(" · working");
+        // Lined up behind another run, it has not started: not "working".
+        let state = WorkState::of_run(run, false).word().to_lowercase();
+        caption.push_str(&format!(" · {state}"));
     }
     let clock = ui::time::clock(run.started_at_ms);
     if !clock.is_empty() {
@@ -715,6 +732,18 @@ fn answer(
     this: bool,
 ) -> View {
     let mut said = view().gap_2();
+    if run.phase == RunPhase::Running && run.queued {
+        // Lined up: still, not the working pulse; its step says what for.
+        return said.child(ui::waiting_line(move || {
+            step.with(|step| {
+                if step.is_empty() {
+                    SharedString::from(WorkState::Queued.word())
+                } else {
+                    SharedString::from(step.clone())
+                }
+            })
+        }));
+    }
     if run.phase == RunPhase::Running {
         return said.child(ui::working(move || {
             step.with(|step| {
@@ -2096,8 +2125,9 @@ fn line(glyph: Glyph, tone: Tone, words: String, nested: bool) -> View {
 mod tests {
     use super::{
         FOCUSED_REPLY_BUDGET, Row, clean_asked_text, files_changed, is_owner_prompt,
-        markdown_preview, rest_of_work, rows, work_summary,
+        markdown_preview, rest_of_work, rows, state_of, work_summary,
     };
+    use crate::ui::WorkState;
     use aidaemon_client_protocol::{RunStepItem, RunStepKind, RunStepState};
 
     fn step(kind: RunStepKind, state: RunStepState) -> RunStepItem {
@@ -2446,6 +2476,7 @@ mod tests {
             can_continue: true,
             accepts_mid_run: false,
             keeps_session: None,
+            queued: false,
             result: None,
             asked,
             team: None,
@@ -2453,6 +2484,24 @@ mod tests {
             tokens: None,
             wrote: Vec::new(),
         }
+    }
+
+    /// The header heads the agent: a latest run lined up behind one still
+    /// working leaves it working; only a thread that started nothing reads
+    /// as waiting to start.
+    #[test]
+    fn the_header_waits_to_start_only_when_nothing_of_its_thread_started() {
+        let mut run = sample_run(None);
+        run.phase = RunPhase::Running;
+        run.ended_at_ms = None;
+        run.queued = true;
+        let state = |lined_up| state_of(&run, false, lined_up).map(|(state, _)| state);
+        assert_eq!(state(true), Some(WorkState::Queued));
+        assert_eq!(state(false), Some(WorkState::Working));
+        assert_eq!(
+            state_of(&run, true, true).map(|(state, _)| state),
+            Some(WorkState::NeedsYou)
+        );
     }
 
     #[test]

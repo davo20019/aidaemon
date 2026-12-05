@@ -41,10 +41,19 @@ pub struct AgentWork {
     pub total: usize,
     /// How many of them ended.
     pub done: usize,
+    /// How many of them are lined up and have not started.
+    pub queued: usize,
     /// The agents that failed, by name.
     pub failed: Vec<String>,
     /// When the first of them started.
     pub began_at_ms: u64,
+}
+
+impl AgentWork {
+    /// Every one of them still running is lined up: none started yet.
+    pub fn lined_up(&self) -> bool {
+        self.queued > 0 && self.queued == self.total - self.done
+    }
 }
 
 /// What a run is counted with: its team's exchange (the lead and the
@@ -101,6 +110,10 @@ pub fn agent_work(runs: &[RunSummary]) -> Option<AgentWork> {
         kinds,
         total: members.len(),
         done: members.iter().filter(|run| !run.phase.is_running()).count(),
+        queued: members
+            .iter()
+            .filter(|run| run.phase.is_running() && run.queued)
+            .count(),
         failed: members
             .iter()
             .filter(|run| run.phase == aidaemon_client_protocol::RunPhase::Failed)
@@ -3514,6 +3527,12 @@ impl Store {
                 runs.iter()
                     .any(|run| run.session_id == id && run.phase.is_running())
             })
+    }
+
+    /// Its work only waits to start: no turn runs, and every run of its
+    /// that runs is lined up behind another run, its folder or a free slot.
+    pub fn waits_to_start(&self, id: &str) -> bool {
+        self.read(|c| c.waits_to_start(id))
     }
 
     pub fn in_background(&self, id: &str) -> bool {

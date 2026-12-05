@@ -350,11 +350,17 @@ fn work_words(work: &crate::store::AgentWork) -> (String, AdaptiveColor) {
         .collect::<Vec<_>>()
         .join(", ");
     // Progress first: a narrow row cuts the end, never the count.
-    let words = if work.total > 1 {
+    let mut words = if work.total > 1 {
         format!("{} of {} done · {kinds}", work.done, work.total)
     } else {
         kinds
     };
+    if work.lined_up() {
+        words.push_str(&format!(
+            " · {}",
+            ui::WorkState::Queued.word().to_lowercase()
+        ));
+    }
     (words, colors::MUTED)
 }
 
@@ -1861,7 +1867,9 @@ fn session_button(store: Store, id: String, dated: bool) -> nsh_base::ButtonElem
         if store.is_pinned(id) {
             parts.push("pinned".into());
         }
-        if store.is_running(id) {
+        if store.waits_to_start(id) {
+            parts.push(ui::WorkState::Queued.word().to_lowercase());
+        } else if store.is_running(id) {
             parts.push("working".into());
         }
         if store.is_unread(id) {
@@ -1938,10 +1946,12 @@ fn row_names(
         } else if store.is_working(&date_id) {
             // Offline, the app only knows it was working when the link
             // dropped: the finish may have happened since.
-            if matches!(store.felt(), Felt::Online) {
-                RowState::Working
-            } else {
+            if !matches!(store.felt(), Felt::Online) {
                 RowState::WasWorking
+            } else if store.waits_to_start(&date_id) {
+                RowState::Queued
+            } else {
+                RowState::Working
             }
         } else {
             RowState::Quiet
@@ -1950,6 +1960,7 @@ fn row_names(
         Some(untracked(move || match state {
             RowState::NeedsYou => ui::badge_dot("Needs you", Tone::Warning),
             RowState::Working => ui::spinner("Working"),
+            RowState::Queued => ui::spinner_waiting(ui::WorkState::Queued.word()),
             RowState::WasWorking => ui::spinner_stale("Was working when the connection dropped"),
             RowState::Quiet => view().child(when(dated, move || {
                 let at = at.clone();
@@ -2206,6 +2217,8 @@ fn filter_glyph(source: Source) -> Option<Glyph> {
 enum RowState {
     NeedsYou,
     Working,
+    /// Its work is lined up and has not started.
+    Queued,
     WasWorking,
     Quiet,
 }

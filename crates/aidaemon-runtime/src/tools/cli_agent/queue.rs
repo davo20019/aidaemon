@@ -98,6 +98,7 @@ impl CliAgentTool {
                 _ => WAITING_FOR_SLOT.to_string(),
             }
         };
+        handles.runs.queued(&run_id, true);
         handles.runs.activity(
             &run_id,
             aidaemon_core::card::AgentStepKind::Wait,
@@ -458,6 +459,9 @@ impl CliAgentTool {
                     return;
                 }
             };
+            // Started: no longer lined up. Cleared only now, so a run the
+            // shutdown leaves unstarted still reads as waiting.
+            handles.runs.queued(&cli_run_id(&call.task_id), false);
             if !shared
                 .process
                 .start(started.handle.clone(), started.host.clone())

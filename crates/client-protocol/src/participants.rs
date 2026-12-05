@@ -25,6 +25,14 @@ pub struct Participant {
     pub named: bool,
     /// One of its runs waits on the owner's answer to an approval.
     pub waiting: bool,
+    /// It has runs that run and none of them started yet: each waits its
+    /// turn ([`RunSummary::queued`], [`lined_up`]). A follow-up lined up
+    /// behind a run still working leaves it working.
+    pub queued: bool,
+    /// What it is doing now: the step of its newest run that started and
+    /// runs, else its latest run's (a lined-up run's says what it waits
+    /// for).
+    pub step: String,
     /// Its latest run: what its row opens, and what a follow-up continues.
     pub latest: RunSummary,
     /// How many runs it took: its first and each follow-up.
@@ -71,6 +79,23 @@ impl Participant {
     }
 }
 
+/// Whether a thread's `runs` only wait to start: some run, and every one
+/// that runs is lined up ([`RunSummary::queued`]). A follow-up waiting
+/// behind its thread's working run leaves the thread working.
+pub fn lined_up<'a>(runs: impl IntoIterator<Item = &'a RunSummary>) -> bool {
+    let mut any = false;
+    for run in runs
+        .into_iter()
+        .filter(|run| run.phase == RunPhase::Running)
+    {
+        if !run.queued {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// The participants among `runs` (one conversation's): those waiting on the
 /// owner first, then working ones, then the most recently active; named as
 /// `names` (by thread) says, waiting when one of their runs is among
@@ -104,6 +129,12 @@ pub fn participants(
                 .unwrap_or(0);
             let given = names.get(&thread);
             let waiting = list.iter().any(|run| asking.contains(&run.id));
+            let queued = lined_up(list.iter().copied());
+            let step = list
+                .iter()
+                .rev()
+                .find(|run| run.phase == RunPhase::Running && !run.queued)
+                .map_or_else(|| latest.step.clone(), |run| run.step.clone());
             let agent = first.agent.clone().unwrap_or_default();
             Some((
                 first.started_at_ms,
@@ -112,6 +143,8 @@ pub fn participants(
                     agent,
                     named: given.is_some(),
                     waiting,
+                    queued,
+                    step,
                     runs: list.len(),
                     thread,
                     latest,
@@ -166,6 +199,40 @@ mod tests {
             "can_continue": phase == "succeeded",
         }))
         .expect("a run")
+    }
+
+    /// A follow-up lined up behind its thread's working run leaves the
+    /// agent working; a thread whose only running run waits reads as
+    /// waiting to start, and as working once that run starts.
+    #[test]
+    fn a_thread_waits_to_start_only_when_no_run_of_it_started() {
+        let names = std::collections::BTreeMap::new();
+        let asking = std::collections::BTreeSet::new();
+        let working = run("r1", Some("Claude Code"), None, 10, "running");
+        let mut follow_up = run("r2", Some("Claude Code"), Some("r1"), 20, "running");
+        follow_up.queued = true;
+        let mut working = working;
+        working.step = "Editing state.rs".into();
+        follow_up.step = "Waiting for Claude Code to finish".into();
+        let both = [working.clone(), follow_up.clone()];
+        assert!(!lined_up(&both));
+        let p = &participants(&both, &names, &asking)[0];
+        assert_eq!(p.latest.id, "r2");
+        assert!(p.working() && !p.queued);
+        // What it does is the working run's step, not the waiting one's.
+        assert_eq!(p.step, "Editing state.rs");
+
+        let ended = run("r1", Some("Claude Code"), None, 10, "succeeded");
+        let only_waiting = [ended, follow_up.clone()];
+        assert!(lined_up(&only_waiting));
+        let p = &participants(&only_waiting, &names, &asking)[0];
+        assert!(p.queued);
+        assert_eq!(p.step, "Waiting for Claude Code to finish");
+
+        follow_up.queued = false;
+        assert!(!lined_up(std::slice::from_ref(&follow_up)));
+        // Nothing running: nothing waits.
+        assert!(!lined_up(&[run("r3", Some("Codex"), None, 30, "failed")]));
     }
 
     /// Two runs of the same agent started apart are two participants; a

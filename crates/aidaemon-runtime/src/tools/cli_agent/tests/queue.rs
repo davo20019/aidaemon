@@ -22,6 +22,21 @@ impl aidaemon_channels::turns::TurnObserver for Watcher {
 }
 
 impl Watcher {
+    /// Whether the app was told run `task_id` started: running, no longer
+    /// queued, after it was told it waited.
+    fn told_started(&self, task_id: &str) -> bool {
+        let id = cli_run_id(task_id);
+        let changes = self.0.lock().unwrap();
+        let mut waited = false;
+        changes
+            .iter()
+            .filter(|change| change.id == id)
+            .any(|change| {
+                waited |= change.queued;
+                waited && !change.queued && change.view.phase == crate::run_state::RunPhase::Running
+            })
+    }
+
     /// What the app was last told of run `task_id`.
     fn last(&self, task_id: &str) -> Option<aidaemon_channels::turns::RunChange> {
         let id = cli_run_id(task_id);
@@ -155,10 +170,16 @@ async fn a_background_launch_past_the_cap_waits_and_starts_when_a_slot_frees() {
     assert_eq!(waiting.phase, crate::run_state::RunPhase::Running);
     assert_eq!(waiting.activity.as_deref(), Some(WAITING_FOR_SLOT));
     assert!(waiting.agent.is_some(), "{waiting:?}");
-    // The app's row reads "<agent> · Waiting for a free slot".
+    assert!(waiting.queued, "{waiting:?}");
+    // The app's row reads "<agent> · Waiting for a free slot", and the run
+    // reads as not started yet, not as working.
     let told = watcher.last(&second_id).unwrap();
     assert_eq!(told.activity.as_deref(), Some(WAITING_FOR_SLOT));
     assert!(told.agent.is_some(), "{told:?}");
+    assert!(told.queued, "{told:?}");
+    // The run that got a slot at once never waited.
+    assert!(!runs.get(&cli_run_id(&first_id)).unwrap().queued);
+    assert!(!watcher.last(&first_id).unwrap().queued);
     assert_eq!(started_task_ids(&tool).await, vec![first_id.clone()]);
     let check = tool.handle_check(&second_id, chat).await.unwrap();
     assert!(check.contains("is queued"), "{check}");
@@ -184,7 +205,11 @@ async fn a_background_launch_past_the_cap_waits_and_starts_when_a_slot_frees() {
             "{run:?}"
         );
         assert_eq!(run.activity, None, "{run:?}");
+        assert!(!run.queued, "{run:?}");
     }
+    // Each queued one was told it started once it got its slot.
+    assert!(watcher.told_started(&second_id));
+    assert!(watcher.told_started(&third_id));
     assert_eq!(
         started_task_ids(&tool).await,
         vec![first_id, second_id.clone(), third_id]
@@ -192,6 +217,64 @@ async fn a_background_launch_past_the_cap_waits_and_starts_when_a_slot_frees() {
     assert!(on_record(&tool, chat).await.is_empty());
     let result = tool.handle_check(&second_id, chat).await.unwrap();
     assert!(result.contains("second-done"), "{result}");
+}
+
+/// A follow-up the owner sends a session whose run still works lines up
+/// behind it: on record at once, reading as not started (queued) and what
+/// it waits for, and no longer queued once it leaves the wait.
+#[tokio::test]
+async fn a_follow_up_behind_its_threads_working_run_reads_as_queued() {
+    let (tool, runs, watcher, _db) = one_slot_tool().await;
+    let chat = "app:synthetic-thread-wait";
+    let first = launch(
+        &tool,
+        chat,
+        r#"{"action":"run","tool":"bash-agent","prompt":"sleep 2; echo first-done","async_mode":true}"#,
+    )
+    .await;
+    let first_id = extract_task_id_from_background_message(&first);
+    let call_id = "follow-up-synthetic-thread-wait";
+    crate::helper_run::mark_owner_follow_up(call_id);
+    let facts = ToolCallContext {
+        session_id: chat.to_string(),
+        tool_call_id: Some(call_id.to_string()),
+        ..Default::default()
+    };
+    let follow_up = tool
+        .call_with_status_under_contract(
+            &json!({
+                "action": "run",
+                "continue_run": cli_run_id(&first_id),
+                "prompt": "echo follow-up",
+                "async_mode": true,
+            })
+            .to_string(),
+            None,
+            false,
+            false,
+            &facts,
+        )
+        .await
+        .unwrap();
+    let follow_id = extract_task_id_from_background_message(&follow_up);
+    let waiting = runs.get(&cli_run_id(&follow_id)).unwrap();
+    assert_eq!(waiting.phase, crate::run_state::RunPhase::Running);
+    assert!(waiting.queued, "{waiting:?}");
+    assert!(
+        waiting
+            .activity
+            .as_deref()
+            .is_some_and(|words| words.starts_with("Waiting for")),
+        "{waiting:?}"
+    );
+    assert!(watcher.last(&follow_id).unwrap().queued);
+    // The run it waits behind works, and never read as queued.
+    assert!(!runs.get(&cli_run_id(&first_id)).unwrap().queued);
+
+    watcher.ended(&first_id, 20).await;
+    let run = watcher.ended(&follow_id, 20).await;
+    assert!(run.view.phase.is_terminal(), "{run:?}");
+    assert!(!run.queued, "{run:?}");
 }
 
 /// A queued run the owner stops before it starts never runs: it ends
@@ -255,6 +338,8 @@ async fn a_queued_run_stopped_before_it_starts_never_runs_and_frees_its_claim() 
         "{run:?}"
     );
     assert!(run.view.stopped_by_owner, "{run:?}");
+    // Ended, it no longer reads as waiting to start.
+    assert!(!run.queued, "{run:?}");
     assert!(!lock_claims(&tool.working_dir_claims).contains_key(&normalized));
     assert!(
         !on_record(&tool, chat)
@@ -414,6 +499,7 @@ async fn a_direct_agent_launch_in_a_taken_folder_waits_and_starts_when_it_frees(
         waiting.activity.as_deref(),
         Some(format!("Waiting for {holder} to finish in this folder").as_str())
     );
+    assert!(waiting.queued, "{waiting:?}");
     assert_eq!(started_task_ids(&tool).await, vec![first_id.clone()]);
     let listed = tool.handle_list().await.unwrap();
     assert!(
@@ -430,6 +516,8 @@ async fn a_direct_agent_launch_in_a_taken_folder_waits_and_starts_when_it_frees(
         );
         assert_eq!(run.activity, None, "{run:?}");
     }
+    // Once the folder freed, it was told it started.
+    assert!(watcher.told_started(&second_id));
     assert_eq!(
         started_task_ids(&tool).await,
         vec![first_id, second_id.clone()]
