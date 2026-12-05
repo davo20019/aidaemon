@@ -2314,12 +2314,6 @@ impl Store {
         self.row(session, |r| r.agent.clone())
     }
 
-    /// The mark of the coding agent `session` is set to: its maker's logo,
-    /// else the generic agent mark.
-    pub fn session_agent_glyph(&self, session: &str) -> crate::ui::Glyph {
-        crate::ui::agent_glyph(self.row(session, |r| r.agent_mark.clone()).as_deref())
-    }
-
     /// Who does the work in Code conversation `session`, by mark and name:
     /// the coding agent it is set to (each message goes straight to it), else
     /// AIDaemon working in its folder. `None`: a chat, which names none.
