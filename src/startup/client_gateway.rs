@@ -600,9 +600,6 @@ fn is_hidden_history_message(m: &crate::traits::Message) -> bool {
             a,
             crate::traits::MessageAnnotation::InternalContinuation
                 | crate::traits::MessageAnnotation::EntireSystemNotice
-                // The receipt for the owner's message sent straight to an
-                // agent: its run's row and thread show the exchange.
-                | crate::traits::MessageAnnotation::AgentReceipt
         )
     }) {
         return true;
@@ -1169,7 +1166,16 @@ impl ClientHost for DaemonClientHost {
             } else {
                 aidaemon_channels::attachments::user_authored_text(&text)
             };
-            if text.trim().is_empty() && attachments.is_empty() {
+            // The receipt for the owner's message sent straight to an agent
+            // is for the model: the owner saw no reply, only its turn's
+            // tools (the run's row and thread show the rest), so it carries
+            // those with no text, as the live turn showed them.
+            let receipt = m.role == "assistant"
+                && m.annotations
+                    .contains(&crate::traits::MessageAnnotation::AgentReceipt);
+            let text = if receipt { String::new() } else { text };
+            if text.trim().is_empty() && attachments.is_empty() && !(receipt && !pending.is_empty())
+            {
                 continue;
             }
             // A delivery lands mid-turn: the turn's tools stay for its reply.
@@ -2320,11 +2326,6 @@ mod tests {
             "Background CLI task completed.\nResult:\n```rust\nconst X: usize = 1;\n```\nAfter code.",
         ));
         assert!(is_hidden_history_message(&legacy_cli));
-
-        let mut receipt = crate::traits::Message::new_runtime("m4", "app:s1", "assistant");
-        receipt.content = Some("You sent this to Synthetic Coder directly.".to_string());
-        receipt.annotations = vec![crate::traits::MessageAnnotation::AgentReceipt];
-        assert!(is_hidden_history_message(&receipt));
 
         let mut visible = crate::traits::Message::new_runtime("m3", "app:s1", "assistant");
         visible.content = Some("Finished reviewing the synthetic module.".to_string());
