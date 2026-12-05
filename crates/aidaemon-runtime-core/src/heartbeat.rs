@@ -107,6 +107,32 @@ impl TaskLeadHost for AgentTaskLeads {
             .await
     }
 
+    async fn task_tree_changes_settled(
+        &self,
+        task_ids: &[String],
+        run_sessions: &[String],
+    ) -> anyhow::Result<bool> {
+        let Some(agent) = self.agent.upgrade() else {
+            return Ok(false);
+        };
+        agent
+            .events()
+            .task_tree_changes_settled(task_ids, run_sessions)
+            .await
+    }
+
+    async fn restart_resume_summary(
+        &self,
+        task_ids: &[String],
+        run_sessions: &[String],
+    ) -> anyhow::Result<Option<String>> {
+        let Some(agent) = self.agent.upgrade() else {
+            return Ok(None);
+        };
+        crate::background_task_lead::restart_resume_summary(agent.events(), task_ids, run_sessions)
+            .await
+    }
+
     fn spawn_task_lead(
         &self,
         goal: Goal,

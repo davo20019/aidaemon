@@ -7,8 +7,13 @@ use crate::traits::{
 
 const DEFAULT_LEASE_SECS: i64 = 180;
 
-// Typed run provenance and attempt journal kinds, never diagnostic prose.
-const SCHEDULED_RESTART_CANDIDATES: &str = "
+/// Boot-swept scheduled roots: binds the sweep's journal kind, the kind
+/// that already used this allowance, then the optional attempt id twice.
+/// `$extra` narrows it further (its own binds come last).
+macro_rules! scheduled_restart_candidates {
+    ($extra:literal) => {
+        concat!(
+            "
     SELECT a.id, a.task_id, a.goal_run_id, r.goal_id, r.project_id
     FROM task_attempts a
     JOIN tasks t ON t.id = a.task_id AND t.current_attempt_id = a.id
@@ -23,7 +28,23 @@ const SCHEDULED_RESTART_CANDIDATES: &str = "
       AND NOT EXISTS (SELECT 1 FROM task_attempts live WHERE live.goal_run_id = r.id
                       AND live.status IN ('claimed', 'running')
                       AND datetime(live.lease_expires_at) > datetime('now'))
-      AND (? IS NULL OR a.id = ?)";
+      AND (? IS NULL OR a.id = ?)",
+            $extra
+        )
+    };
+}
+
+// Typed run provenance and attempt journal kinds, never diagnostic prose.
+const SCHEDULED_RESTART_CANDIDATES: &str = scheduled_restart_candidates!("");
+
+/// A scheduled root that a requested stop cut off: the attempt also carries
+/// the shutdown's [`crate::traits::JOURNAL_STOPPED_ON_REQUEST`] mark. A
+/// mandate's goal is never resumed here: its own recovery owns it.
+const STOPPED_ON_REQUEST_CANDIDATES: &str = scheduled_restart_candidates!(
+    "
+      AND EXISTS (SELECT 1 FROM task_journal j WHERE j.attempt_id = a.id AND j.entry_type = ?)
+      AND NOT EXISTS (SELECT 1 FROM mandates m WHERE m.goal_id = g.id)"
+);
 
 fn normalized_lease_secs(lease_secs: i64) -> i64 {
     if lease_secs <= 0 {
@@ -140,6 +161,102 @@ async fn insert_journal<S: WorkDatabase>(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// How a boot-swept scheduled root is requeued once ([`requeue_boot_swept_root`]).
+struct RootRequeue<'a> {
+    /// The candidate query: [`SCHEDULED_RESTART_CANDIDATES`] or a narrower one.
+    candidates: &'static str,
+    /// The journal kind that records this allowance; its presence on the
+    /// root task makes the root no longer a candidate (once).
+    journal_kind: &'static str,
+    /// The extra mark the narrower query requires on the attempt.
+    also_marked: Option<&'static str>,
+    body: &'a str,
+    payload: Option<&'a str>,
+}
+
+/// Requeue a boot-swept scheduled root once, its eligibility rechecked in
+/// the same transaction that records the allowance.
+async fn requeue_boot_swept_root<S: WorkDatabase>(
+    store: &S,
+    attempt_id: &str,
+    requeue: RootRequeue<'_>,
+) -> anyhow::Result<bool> {
+    let mut tx = store.work_pool().begin_with("BEGIN IMMEDIATE").await?;
+    let mut query = sqlx::query(requeue.candidates)
+        .bind(crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
+        .bind(requeue.journal_kind)
+        .bind(attempt_id)
+        .bind(attempt_id);
+    if let Some(kind) = requeue.also_marked {
+        query = query.bind(kind);
+    }
+    let row = query.fetch_optional(&mut *tx).await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let task_id: String = row.get("task_id");
+    let run_id: String = row.get("goal_run_id");
+    // The runtime proved the old tree safe to run again. Retain its
+    // completed work and requeue unfinished children too, before
+    // ordinary recovery can block the run.
+    sqlx::query(
+        "UPDATE task_workspaces SET status = 'preserved'
+                 WHERE status = 'active' AND attempt_id IN
+                 (SELECT id FROM task_attempts WHERE goal_run_id = ?)",
+    )
+    .bind(&run_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE task_attempts SET status = 'expired', completed_at = datetime('now')
+                 WHERE goal_run_id = ? AND status IN ('claimed', 'running')",
+    )
+    .bind(&run_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE tasks SET status = 'pending', current_attempt_id = NULL, agent_id = NULL,
+                 retry_count = retry_count + 1, started_at = NULL, completed_at = NULL,
+                 result = NULL, error = NULL, blocker = NULL,
+                 updated_at = datetime('now'), version = version + 1
+                 WHERE goal_run_id = ? AND id <> ? AND status IN ('claimed', 'running')",
+    )
+    .bind(&run_id)
+    .bind(&task_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE tasks SET status = 'pending', current_attempt_id = NULL, agent_id = NULL,
+                 retry_count = retry_count + 1, started_at = NULL, completed_at = NULL,
+                 result = NULL, error = NULL, blocker = NULL,
+                 updated_at = datetime('now'), version = version + 1 WHERE id = ?",
+    )
+    .bind(&task_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE goal_runs SET status = 'pending', outcome_summary = NULL,
+                 completed_at = NULL, updated_at = datetime('now') WHERE id = ?",
+    )
+    .bind(&run_id)
+    .execute(&mut *tx)
+    .await?;
+    let mut journal = TaskJournalEntry::new(
+        &row.get::<String, _>("project_id"),
+        &row.get::<String, _>("goal_id"),
+        &run_id,
+        requeue.journal_kind,
+        "system",
+        "startup-recovery",
+        requeue.body,
+    )
+    .with_task(Some(&task_id), Some(attempt_id));
+    journal.payload = requeue.payload.map(str::to_string);
+    insert_journal(store, &mut tx, &journal).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 async fn task_scope(
@@ -1713,76 +1830,85 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
     }
 
     async fn replay_effect_free_scheduled_attempt(&self, attempt_id: &str) -> anyhow::Result<bool> {
+        requeue_boot_swept_root(
+            self,
+            attempt_id,
+            RootRequeue {
+                candidates: SCHEDULED_RESTART_CANDIDATES,
+                journal_kind: crate::traits::JOURNAL_SCHEDULED_RESTART_REPLAY,
+                also_marked: None,
+                body: "Requeued the scheduled root once after proving its interrupted tree effect-free.",
+                payload: None,
+            },
+        )
+        .await
+    }
+
+    async fn journal_live_attempts_stopped_on_request(&self) -> anyhow::Result<u64> {
         let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
-        let row = sqlx::query(SCHEDULED_RESTART_CANDIDATES)
-            .bind(crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
-            .bind(crate::traits::JOURNAL_SCHEDULED_RESTART_REPLAY)
-            .bind(attempt_id)
-            .bind(attempt_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let Some(row) = row else {
-            return Ok(false);
-        };
-        let task_id: String = row.get("task_id");
-        let run_id: String = row.get("goal_run_id");
-        // The old tree is effect-free. Retain its completed work and requeue
-        // unfinished children too, before ordinary recovery can block the run.
-        sqlx::query(
-            "UPDATE task_workspaces SET status = 'preserved'
-                     WHERE status = 'active' AND attempt_id IN
-                     (SELECT id FROM task_attempts WHERE goal_run_id = ?)",
+        let rows = sqlx::query(
+            "SELECT a.id AS attempt_id, a.task_id, a.goal_run_id, t.goal_id, g.project_id
+             FROM task_attempts a
+             JOIN tasks t ON t.id = a.task_id
+             JOIN goals g ON g.id = t.goal_id
+             WHERE a.status IN ('claimed', 'running')
+               AND datetime(a.lease_expires_at) > datetime('now')",
         )
-        .bind(&run_id)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE task_attempts SET status = 'expired', completed_at = datetime('now')
-                     WHERE goal_run_id = ? AND status IN ('claimed', 'running')",
-        )
-        .bind(&run_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE tasks SET status = 'pending', current_attempt_id = NULL, agent_id = NULL,
-                     retry_count = retry_count + 1, started_at = NULL, completed_at = NULL,
-                     result = NULL, error = NULL, blocker = NULL,
-                     updated_at = datetime('now'), version = version + 1
-                     WHERE goal_run_id = ? AND id <> ? AND status IN ('claimed', 'running')",
-        )
-        .bind(&run_id)
-        .bind(&task_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE tasks SET status = 'pending', current_attempt_id = NULL, agent_id = NULL,
-                     retry_count = retry_count + 1, started_at = NULL, completed_at = NULL,
-                     result = NULL, error = NULL, blocker = NULL,
-                     updated_at = datetime('now'), version = version + 1 WHERE id = ?",
-        )
-        .bind(&task_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE goal_runs SET status = 'pending', outcome_summary = NULL,
-                     completed_at = NULL, updated_at = datetime('now') WHERE id = ?",
-        )
-        .bind(&run_id)
-        .execute(&mut *tx)
-        .await?;
-        let journal = TaskJournalEntry::new(
-            &row.get::<String, _>("project_id"),
-            &row.get::<String, _>("goal_id"),
-            &run_id,
-            crate::traits::JOURNAL_SCHEDULED_RESTART_REPLAY,
-            "system",
-            "startup-recovery",
-            "Requeued the scheduled root once after proving its interrupted tree effect-free.",
-        )
-        .with_task(Some(&task_id), Some(attempt_id));
-        insert_journal(self, &mut tx, &journal).await?;
+        let mut marked = 0;
+        for row in rows {
+            let attempt_id: String = row.get("attempt_id");
+            let task_id: String = row.get("task_id");
+            let journal = TaskJournalEntry::new(
+                &row.get::<String, _>("project_id"),
+                &row.get::<String, _>("goal_id"),
+                &row.get::<String, _>("goal_run_id"),
+                crate::traits::JOURNAL_STOPPED_ON_REQUEST,
+                "system",
+                "shutdown",
+                "The daemon was asked to stop while this attempt was running.",
+            )
+            .with_task(Some(&task_id), Some(&attempt_id));
+            insert_journal(self, &mut tx, &journal).await?;
+            marked += 1;
+        }
         tx.commit().await?;
-        Ok(true)
+        Ok(marked)
+    }
+
+    async fn restart_resume_candidates(&self) -> anyhow::Result<Vec<(String, String)>> {
+        let rows = sqlx::query(STOPPED_ON_REQUEST_CANDIDATES)
+            .bind(crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
+            .bind(crate::traits::JOURNAL_RESTART_RESUME)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(crate::traits::JOURNAL_STOPPED_ON_REQUEST)
+            .fetch_all(self.work_pool())
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get("id"), row.get("goal_run_id")))
+            .collect())
+    }
+
+    async fn resume_stopped_scheduled_attempt(
+        &self,
+        attempt_id: &str,
+        summary: &str,
+    ) -> anyhow::Result<bool> {
+        requeue_boot_swept_root(
+            self,
+            attempt_id,
+            RootRequeue {
+                candidates: STOPPED_ON_REQUEST_CANDIDATES,
+                journal_kind: crate::traits::JOURNAL_RESTART_RESUME,
+                also_marked: Some(crate::traits::JOURNAL_STOPPED_ON_REQUEST),
+                body: "Requeued the scheduled root once after a requested stop: every change its run made was settled.",
+                payload: Some(summary),
+            },
+        )
+        .await
     }
 
     async fn recover_expired_task_attempts(&self) -> anyhow::Result<Vec<String>> {

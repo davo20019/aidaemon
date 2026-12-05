@@ -224,6 +224,18 @@ pub async fn promote_dispatch_trigger_attempt(
 /// deploy; its recovery, shown only the reply "Started in the background",
 /// wrote and deployed a second post).
 pub fn render_prior_run_changes(aggregate: &aidaemon_events::RunAggregate) -> String {
+    let mut lines = prior_run_change_lines(aggregate);
+    lines.truncate(PRIOR_CHANGE_LINES);
+    lines.join("\n")
+}
+
+/// The most changes a recovery's or resume's summary names. A resumed run
+/// must be told every change, so a tree with more is not resumed.
+pub const PRIOR_CHANGE_LINES: usize = 24;
+
+/// Each change a run made ([`render_prior_run_changes`]), one line each, in
+/// receipt order, untruncated.
+pub fn prior_run_change_lines(aggregate: &aidaemon_events::RunAggregate) -> Vec<String> {
     use aidaemon_tools::semantics::ToolOutcomeStatus;
     let mut operations: Vec<_> = aggregate
         .operations
@@ -250,8 +262,60 @@ pub fn render_prior_run_changes(aggregate: &aidaemon_events::RunAggregate) -> St
             lines.push(line);
         }
     }
-    lines.truncate(24);
-    lines.join("\n")
+    lines
+}
+
+/// What every run in a restart tree changed, from typed receipts, for the
+/// task lead of the scheduled root a requested stop cut off: complete, or
+/// `None` when it cannot be (the tree is too large to read whole, or holds
+/// more than [`PRIOR_CHANGE_LINES`] changes), so the resume is refused
+/// rather than handed a partial list.
+pub async fn restart_resume_summary(
+    events: &aidaemon_events::EventStore,
+    task_ids: &[String],
+    run_sessions: &[String],
+) -> anyhow::Result<Option<String>> {
+    let Some(runs) = events.restart_tree_runs(task_ids, run_sessions).await? else {
+        return Ok(None);
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for run in runs {
+        let aggregate = events
+            .task_run_aggregate(&run.session_id, &run.task_id)
+            .await?;
+        // A run's aggregate also holds its sub-agents' receipts, which are
+        // read on their own too: each change is named once.
+        for line in prior_run_change_lines(&aggregate) {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        if lines.len() > PRIOR_CHANGE_LINES {
+            return Ok(None);
+        }
+    }
+    Ok(Some(if lines.is_empty() {
+        "No change was recorded.".to_string()
+    } else {
+        lines.join("\n")
+    }))
+}
+
+/// The note a resumed scheduled root's task lead starts from: what the run a
+/// requested stop cut off already changed ([`restart_resume_summary`], kept
+/// in the root's [`aidaemon_work::traits::JOURNAL_RESTART_RESUME`] entry).
+async fn restart_resume_note(
+    state: &Arc<dyn SchedulerStore>,
+    task_id: Option<&str>,
+) -> Option<String> {
+    let journal = state.get_task_journal(task_id?, 200).await.ok()?;
+    let summary = journal
+        .into_iter()
+        .find(|entry| entry.entry_type == aidaemon_work::traits::JOURNAL_RESTART_RESUME)?
+        .payload?;
+    Some(format!(
+        "This run goes on from one the daemon's restart cut off. Changes that run already made, from its tool receipts (verify and build on them; never make a second change of the same kind):\n{summary}"
+    ))
 }
 
 /// The changes the task lead's run made before it failed
@@ -1202,7 +1266,8 @@ pub fn spawn_background_task_lead(
     // one — folding the announcement and progress into one self-updating surface.
     initial_surface_id: Option<String>,
 ) {
-    tokio::spawn(async move {
+    let tracker = goal_token_registry.clone();
+    let lead = async move {
         // Teardown handles. The body below has many early `return`s, so the
         // existing logic is wrapped in an inner future; whichever way it exits,
         // the scheduled-run teardown below runs afterward.
@@ -1250,6 +1315,11 @@ pub fn spawn_background_task_lead(
                 Some(note) => format!("{user_text}\n\n{note}"),
                 None => user_text,
             };
+            let user_text =
+                match restart_resume_note(&state, dispatch_trigger_task_id.as_deref()).await {
+                    Some(note) => format!("{user_text}\n\n{note}"),
+                    None => user_text,
+                };
             let mission = if goal.goal_type == "continuous" {
                 aidaemon_work::automations::run_mission(
                     &goal.description,
@@ -1684,6 +1754,26 @@ pub fn spawn_background_task_lead(
             // handed to starts tainted.
             request.untrusted_input = carries_previous_report;
             let task_lead_run = TurnEngine::new(&*agent).spawn_child(request).await;
+
+            // A requested shutdown cancelled the run: it did not fail. Its
+            // run, attempt and lease stay as they are and nobody is told;
+            // the next boot's recovery owns it (the shutdown journaled the
+            // attempt first). A mandate keeps its own path.
+            if !is_mandate_run
+                && goal_token_registry
+                    .as_ref()
+                    .is_some_and(|registry| registry.is_shutting_down())
+            {
+                info!(
+                    goal_id = %goal_id,
+                    "Shutting down; leaving the task lead's run for the next boot"
+                );
+                let _ = heartbeat_cancel_tx.send(());
+                let _ = heartbeat_handle.await;
+                let _ = keepalive_cancel_tx.send(());
+                let _ = keepalive_handle.await;
+                return;
+            }
 
             // A child can finish after its keepalive observed a revoked or
             // expired lease. Revalidate the exact attempt before consuming its
@@ -3357,7 +3447,19 @@ pub fn spawn_background_task_lead(
                 );
             }
         }
-    });
+    };
+    // Tracked so a requested shutdown can join it; refused once one began
+    // (the claimed root's attempt is left for the next boot's recovery).
+    match tracker {
+        Some(registry) => {
+            if !registry.spawn_lead(lead) {
+                info!("Shutting down; a task lead was not started");
+            }
+        }
+        None => {
+            tokio::spawn(lead);
+        }
+    }
 }
 
 #[cfg(test)]

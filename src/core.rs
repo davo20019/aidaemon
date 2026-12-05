@@ -681,15 +681,42 @@ pub async fn run(
     )
     .await;
 
+    // Each automation attempt still running is journaled as stopped on
+    // request before anything is cancelled: the next boot tells this stop
+    // from a crash, per attempt.
+    match state.journal_live_attempts_stopped_on_request().await {
+        Ok(marked) => info!(
+            marked,
+            "Journaled running automation attempts as stopped on request"
+        ),
+        Err(error) => tracing::warn!(%error, "Could not journal running automation attempts"),
+    }
+    // Close admission: no task lead starts from here on.
+    goal_token_registry.begin_shutdown();
+
     // Stop launching background work and let what is running finish.
     shutdown.cancel();
-    // Coding agents next, while their MCP servers still run: each is asked
-    // to stop (saving its session for the next boot to resume), and one
-    // still running after the grace period is terminated.
-    if let Some(cli_agent_tool) = &cli_agent_tool {
-        cli_agent_tool
-            .shutdown_drain(std::time::Duration::from_secs(10))
-            .await;
+    // Task leads and coding agents together, in one envelope inside the
+    // service manager's kill grace (launchd's is 20 s), while MCP servers
+    // still run. A cancelled lead leaves its run for the next boot (it is
+    // not failed and nobody is told). Each coding agent is asked to stop
+    // (saving its session for the next boot to resume), and one still
+    // running after its grace period is terminated.
+    let leads = goal_token_registry.stop_leads_for_shutdown();
+    let coding_agents = async {
+        if let Some(cli_agent_tool) = &cli_agent_tool {
+            cli_agent_tool
+                .shutdown_drain(std::time::Duration::from_secs(10))
+                .await;
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        tokio::join!(leads, coding_agents)
+    })
+    .await
+    .is_err()
+    {
+        tracing::warn!("Task leads or coding agents were still stopping at the shutdown envelope");
     }
     if let Some(background) = background {
         let _ = background.await;

@@ -910,6 +910,35 @@ pub trait WorkCoordinationStore: Send + Sync {
         Ok(false)
     }
 
+    /// At a requested shutdown, before anything is cancelled: journal every
+    /// attempt still holding a live lease as
+    /// [`JOURNAL_STOPPED_ON_REQUEST`](crate::traits::JOURNAL_STOPPED_ON_REQUEST).
+    /// Its lease is left as it is (the next boot's sweep releases it).
+    /// Returns how many attempts were marked.
+    async fn journal_live_attempts_stopped_on_request(&self) -> anyhow::Result<u64> {
+        Ok(0)
+    }
+
+    /// Boot-swept scheduled roots a requested stop cut off and not yet
+    /// resumed once: (attempt ID, goal run ID). Eligibility is rechecked on
+    /// write; whether the tree's changes are settled is the runtime's call.
+    async fn restart_resume_candidates(&self) -> anyhow::Result<Vec<(String, String)>> {
+        Ok(vec![])
+    }
+
+    /// Requeue a boot-swept scheduled root once after the runtime proved
+    /// every change its tree made settled, journaling
+    /// [`JOURNAL_RESTART_RESUME`](crate::traits::JOURNAL_RESTART_RESUME)
+    /// with `summary` (what the cut-off run changed) as its payload. The
+    /// caller must hold the boot single-instance boundary.
+    async fn resume_stopped_scheduled_attempt(
+        &self,
+        _attempt_id: &str,
+        _summary: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
     /// Expire elapsed leases and return the affected task IDs. Idempotent tasks
     /// with retry budget are re-queued; ambiguous writes require verification.
     async fn recover_expired_task_attempts(&self) -> anyhow::Result<Vec<String>> {

@@ -1834,6 +1834,142 @@ impl EventStore {
         Ok(true)
     }
 
+    /// Every run in a restart tree (the tree [`Self::task_tree_is_effect_free`]
+    /// walks: these tasks, the runs started in these sessions, and their
+    /// transitive spawned children), each with the session it ran in when
+    /// its start was recorded. `None` when the tree is too large to read
+    /// whole.
+    pub async fn restart_tree_runs(
+        &self,
+        roots: &[String],
+        run_sessions: &[String],
+    ) -> anyhow::Result<Option<Vec<crate::TaskRef>>> {
+        const MAX_TASKS: usize = 1024;
+        let mut pending = roots.to_vec();
+        for session in run_sessions {
+            pending.extend(self.task_ids_started_in_session(session).await?);
+            if pending.len() > MAX_TASKS {
+                return Ok(None);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut runs = Vec::new();
+        while let Some(task_id) = pending.pop() {
+            if !seen.insert(task_id.clone()) {
+                continue;
+            }
+            if seen.len() > MAX_TASKS {
+                return Ok(None);
+            }
+            if let Some(session_id) = sqlx::query_scalar::<_, String>(
+                "SELECT session_id FROM events WHERE task_id = ? AND event_type = 'task_start' \
+                 ORDER BY id ASC LIMIT 1",
+            )
+            .bind(&task_id)
+            .fetch_optional(&self.pool)
+            .await?
+            {
+                runs.push(crate::TaskRef {
+                    session_id,
+                    task_id: task_id.clone(),
+                });
+            }
+            let children = sqlx::query_scalar::<_, String>(
+                "SELECT task_id FROM events WHERE event_type = 'task_start' AND task_id IS NOT NULL
+                 AND json_extract(data, '$.spawned_by.task_id') = ? LIMIT ?",
+            )
+            .bind(&task_id)
+            .bind((MAX_TASKS + 1) as i64)
+            .fetch_all(&self.pool)
+            .await?;
+            if pending.len() + children.len() > MAX_TASKS {
+                return Ok(None);
+            }
+            pending.extend(children);
+        }
+        Ok(Some(runs))
+    }
+
+    /// Whether every call in a restart tree ([`Self::restart_tree_runs`])
+    /// that could change something has a settled result: a stored
+    /// `ToolResult` for the same call id carrying a typed receipt that is
+    /// neither still running in the background nor timed out. A call with no
+    /// such result was cut off in flight: what it did is unknown. A call
+    /// whose only declared effect is a write to the agent's own memory is
+    /// left out: those are recorded without a result, and repeating one
+    /// changes nothing outside the daemon. Unknown records and an oversized
+    /// tree fail closed.
+    pub async fn task_tree_changes_settled(
+        &self,
+        roots: &[String],
+        run_sessions: &[String],
+    ) -> anyhow::Result<bool> {
+        use crate::traits::ToolMutationEffects;
+        use aidaemon_tools::semantics::ToolOutcomeStatus;
+        const MAX_ROWS: usize = 200_000;
+        let Some(runs) = self.restart_tree_runs(roots, run_sessions).await? else {
+            return Ok(false);
+        };
+        // Roots with no recorded start can still hold calls.
+        let mut task_ids: Vec<String> = runs.into_iter().map(|run| run.task_id).collect();
+        for root in roots {
+            if !task_ids.contains(root) {
+                task_ids.push(root.clone());
+            }
+        }
+        let mut rows_read = 0;
+        for task_id in task_ids {
+            let rows = sqlx::query_as::<_, (String, String)>(
+                "SELECT event_type, data FROM events \
+                 WHERE task_id = ? AND event_type IN ('tool_call', 'tool_result') LIMIT ?",
+            )
+            .bind(&task_id)
+            .bind((MAX_ROWS - rows_read + 1) as i64)
+            .fetch_all(&self.pool)
+            .await?;
+            rows_read += rows.len();
+            if rows_read > MAX_ROWS {
+                return Ok(false);
+            }
+            let mut settled = std::collections::HashSet::new();
+            let mut changing = Vec::new();
+            for (event_type, data) in rows {
+                if event_type == "tool_result" {
+                    let result: ToolResultData = serde_json::from_str(&data)?;
+                    let Some(receipt) = result.receipt.as_ref() else {
+                        continue;
+                    };
+                    if receipt.outcome_status != ToolOutcomeStatus::Backgrounded
+                        && !receipt.timed_out
+                    {
+                        settled.insert(result.tool_call_id);
+                    }
+                    continue;
+                }
+                let call: ToolCallData = serde_json::from_str(&data)?;
+                let Some(effects) = call.declared_effects else {
+                    changing.push(call.tool_call_id);
+                    continue;
+                };
+                let reads = effects.read_only
+                    && effects.mutation_effects.is_empty()
+                    && !effects.egress
+                    && !effects.destructive;
+                let own_memory = !effects.egress
+                    && !effects.destructive
+                    && !effects.mutation_effects.is_empty()
+                    && ToolMutationEffects::MEMORY_WRITE.contains(effects.mutation_effects);
+                if !reads && !own_memory {
+                    changing.push(call.tool_call_id);
+                }
+            }
+            if changing.iter().any(|id| !settled.contains(id)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The aggregate of a run with no readable history.
     pub fn empty_run_aggregate(&self, task_id: &str) -> RunAggregate {
         RunAggregate::on_paths(task_id, self.paths.clone())

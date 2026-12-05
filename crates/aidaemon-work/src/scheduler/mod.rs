@@ -82,6 +82,30 @@ pub trait TaskLeadHost: Send + Sync {
         Ok(false)
     }
 
+    /// Whether every call in the same tree ([`Self::task_tree_is_effect_free`])
+    /// that could change something has a settled result: none was cut off
+    /// in flight, none was still running in the background. A call that only
+    /// writes the agent's own memory does not count. Hosts without an event
+    /// ledger cannot prove it.
+    async fn task_tree_changes_settled(
+        &self,
+        _task_ids: &[String],
+        _run_sessions: &[String],
+    ) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    /// The complete summary of what the runs in this tree changed, from
+    /// their typed receipts, for the resumed run's task lead. `None` when it
+    /// cannot be given whole (a resume is then refused).
+    async fn restart_resume_summary(
+        &self,
+        _task_ids: &[String],
+        _run_sessions: &[String],
+    ) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+
     /// Start a background task lead for `goal` on its root task `task_id`,
     /// already claimed for it, as the owner on an internal channel.
     /// `running_surface_id` is a message the lead may edit with progress.
@@ -670,6 +694,37 @@ impl GoalCycle {
             .await;
             if let Err(error) = replay {
                 error!(%error, "Could not prove scheduled restart replay safe");
+            }
+            // A scheduled root a requested stop cut off after it changed
+            // something goes on once, only if every change is settled and
+            // its next lead can be told all of them. A crash leaves no
+            // stopped-on-request mark and keeps the interrupted path.
+            let resume = async {
+                for (attempt_id, run_id) in self.state.restart_resume_candidates().await? {
+                    let tasks = self.state.get_tasks_for_goal_run(&run_id).await?;
+                    let ids = tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
+                    let sessions = self.state.goal_run_worker_sessions(&run_id).await?;
+                    if ids.is_empty() || !agent.task_tree_changes_settled(&ids, &sessions).await? {
+                        info!(%run_id, "A stopped scheduled run has an unsettled change; not resuming it");
+                        continue;
+                    }
+                    let Some(summary) = agent.restart_resume_summary(&ids, &sessions).await? else {
+                        info!(%run_id, "A stopped scheduled run's changes cannot be summarized whole; not resuming it");
+                        continue;
+                    };
+                    if self
+                        .state
+                        .resume_stopped_scheduled_attempt(&attempt_id, &summary)
+                        .await?
+                    {
+                        info!(%run_id, "Resuming a scheduled run a requested stop cut off");
+                    }
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(error) = resume {
+                error!(%error, "Could not prove a stopped scheduled run safe to resume");
             }
         }
 

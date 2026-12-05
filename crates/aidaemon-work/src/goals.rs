@@ -615,6 +615,17 @@ pub const JOURNAL_SCHEDULED_RESTART_REPLAY: &str = "scheduled_restart_replay";
 /// restart) while it held the lease; startup recovery released the lease.
 pub const JOURNAL_PREVIOUS_INSTANCE_STOPPED: &str = "previous_instance_stopped";
 
+/// Journal kind written at shutdown, before anything is cancelled, for each
+/// attempt that still held a live lease: the daemon was asked to stop (a
+/// shutdown signal), so a crash or kill never leaves this mark.
+pub const JOURNAL_STOPPED_ON_REQUEST: &str = "stopped_on_request";
+
+/// The single automatic resume of a scheduled root that a requested stop
+/// cut off after it changed something, every change settled. Its payload is
+/// the complete receipt summary of what the cut-off run changed, handed to
+/// the root's next task lead.
+pub const JOURNAL_RESTART_RESUME: &str = "restart_resume";
+
 /// Append-only collaboration and audit record. Tool/LLM telemetry remains in
 /// `TaskActivity`; this journal is for durable decisions and human interaction.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

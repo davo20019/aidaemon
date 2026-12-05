@@ -4,6 +4,7 @@
 //! derive child tokens so cancelling a goal cascades to all its agents.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::RwLock;
@@ -115,6 +116,13 @@ pub struct GoalTokenRegistry {
     // Best-effort in-memory guard to avoid spawning duplicate task leads/heartbeats
     // for the same goal_id within a single daemon process.
     active_runs: Arc<Mutex<HashSet<String>>>,
+    /// The process is shutting down on request: no new task lead starts,
+    /// and a lead whose run is cancelled leaves its run as it was for the
+    /// next boot instead of closing it as failed.
+    shutting_down: Arc<AtomicBool>,
+    /// The background task leads this process started, joined at shutdown
+    /// (each runs to the end of its own teardown, past its run guard).
+    leads: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 #[derive(Clone)]
@@ -176,6 +184,59 @@ impl GoalTokenRegistry {
             budget_overrides: Arc::new(RwLock::new(HashMap::new())),
             run_budgets: Arc::new(RwLock::new(HashMap::new())),
             active_runs: Arc::new(Mutex::new(HashSet::new())),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            leads: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Start a background task lead, tracked so shutdown can join it.
+    /// Refused (returns false, nothing runs) once shutdown has begun.
+    pub fn spawn_lead<F>(&self, lead: F) -> bool
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let Ok(mut leads) = self.leads.lock() else {
+            return false;
+        };
+        // Checked under the lock `stop_leads_for_shutdown` takes, so a lead
+        // either is joined or never starts.
+        if self.is_shutting_down() {
+            return false;
+        }
+        leads.retain(|lead| !lead.is_finished());
+        leads.push(tokio::spawn(lead));
+        true
+    }
+
+    /// Whether the process is shutting down on request
+    /// ([`Self::begin_shutdown`]).
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    /// Close admission: from now on no task lead starts.
+    pub fn begin_shutdown(&self) {
+        let _leads = self.leads.lock();
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
+    /// Cancel every goal's runs for a requested shutdown and wait for each
+    /// tracked task lead to finish its teardown. A lead that sees
+    /// [`Self::is_shutting_down`] leaves its run, attempt and lease for the
+    /// next boot's recovery: it neither fails the run nor notifies. The
+    /// caller bounds the wait (the service manager's kill grace).
+    pub async fn stop_leads_for_shutdown(&self) {
+        self.begin_shutdown();
+        for token in self.tokens.read().await.values() {
+            token.cancel();
+        }
+        let leads = self
+            .leads
+            .lock()
+            .map(|mut leads| std::mem::take(&mut *leads))
+            .unwrap_or_default();
+        for lead in leads {
+            let _ = lead.await;
         }
     }
 
