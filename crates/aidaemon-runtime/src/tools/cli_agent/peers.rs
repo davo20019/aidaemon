@@ -543,6 +543,12 @@ impl PeerCoordinator {
         })
     }
 
+    /// The tool this coordinator serves, for work that outlives the call
+    /// that began it (a queued run's start).
+    pub(super) fn tool(&self) -> Weak<CliAgentTool> {
+        self.tool.clone()
+    }
+
     /// The latest run of `lead` itself in its conversation's kept team (read
     /// back from its records when the daemon restarted since), if it has one.
     pub(super) async fn lead_run(&self, lead: &ConversationLead) -> Option<String> {

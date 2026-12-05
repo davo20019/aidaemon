@@ -769,13 +769,22 @@ mod agent_runs_in_the_transcript {
         assert!(handover < conversation, "{prompt}");
         assert!(prompt.ends_with("## Current request\ncarry on"), "{prompt}");
         assert!(closed_blocks(&prompt), "{prompt}");
-        // Told once: the agent's next new session takes over from no one.
+        // Building the note leaves the record (a run that waits is told
+        // again as it starts); the run starting clears it, and the agent's
+        // next new session takes over from no one.
         assert_eq!(
             crate::session_model::get(store.as_ref(), "app:synthetic-chat")
                 .await
-                .took_over_from,
-            None
+                .took_over_from
+                .as_deref(),
+            Some("codex")
         );
+        crate::tools::cli_agent::prompt::clear_handover(
+            store.as_ref(),
+            "app:synthetic-chat",
+            "echo",
+        )
+        .await;
         let again = tool
             .prepend_direct_conversation_context("app:synthetic-chat", "echo", "carry on")
             .await;
@@ -859,6 +868,58 @@ mod agent_runs_in_the_transcript {
         assert!(closed_blocks(&prompt), "{prompt}");
     }
 
+    /// A session that simply goes on (the conversation was not switched)
+    /// is told nothing of the conversation, whatever its history holds: an
+    /// older turn is not something it missed.
+    #[tokio::test]
+    async fn a_session_that_goes_on_without_a_switch_gets_the_message_alone() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        kept_run(&store, "echo", "cli-agent-synthetic-mine", "first", true).await;
+        kept_run(
+            &store,
+            "codex",
+            "cli-agent-synthetic-theirs",
+            "second",
+            true,
+        )
+        .await;
+        store.seed_history(vec![
+            turn("user", "an old turn with no annotation"),
+            turn("user", "CURLEW-2 second question"),
+            receipt(Some("cli-agent-synthetic-theirs"), false),
+            result("cli-agent-synthetic-theirs", "ANSWER-THEIRS"),
+            turn("user", "carry on"),
+        ]);
+        let continues = crate::helper_run::Continues {
+            run: "cli-agent-synthetic-mine".to_string(),
+            agent_session: "synthetic-session".to_string(),
+            thread: "cli-agent-synthetic-mine".to_string(),
+        };
+        let prompt = tool
+            .catch_up_direct_session("app:synthetic-chat", "echo", &continues, "carry on")
+            .await;
+        assert_eq!(prompt, "carry on");
+    }
+
+    /// The owner's current message is left out of the transcript when
+    /// another run's result landed after it (the run waited to start).
+    #[test]
+    fn the_current_message_is_left_out_with_a_result_after_it() {
+        let history = vec![
+            turn("user", "first question"),
+            turn("user", "carry on"),
+            result("cli-agent-synthetic-1", "ANSWER-LATE"),
+        ];
+        let window = transcript_window(&history, Some("carry on"), 8);
+        let shown: Vec<&str> = window
+            .iter()
+            .filter_map(|msg| msg.content.as_deref())
+            .collect();
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert_eq!(shown[0], "first question");
+        assert!(shown[1].contains("ANSWER-LATE"));
+    }
+
     /// A session that goes on with nothing between its last turn and the
     /// owner's message gets that message as it is.
     #[tokio::test]
@@ -871,6 +932,8 @@ mod agent_runs_in_the_transcript {
             result("cli-agent-synthetic-mine", "ANSWER-MINE"),
             turn("user", "carry on"),
         ]);
+        // Switched from an agent that never ran here: nothing to hand over.
+        switched(&store, "echo", "synthetic-never-ran").await;
         let continues = crate::helper_run::Continues {
             run: "cli-agent-synthetic-mine".to_string(),
             agent_session: "synthetic-session".to_string(),

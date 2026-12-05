@@ -145,7 +145,9 @@ pub(super) struct PreparedRun {
     /// What it was asked, without the daemon's mission rules.
     pub(super) task: String,
     pub(super) final_prompt: String,
-    /// The conversation history put before the prompt for a new session
+    /// What the daemon put before the owner's message of the conversation
+    /// the run's session does not hold: its recent turns for a new session,
+    /// what it missed for a session gone back to
     /// ([`crate::helper_run::HelperSpec::prior_context`]).
     pub(super) prior_context: Option<String>,
     /// Released on drop until the run is tracked in the task table, whose
@@ -210,11 +212,33 @@ impl PreparedRun {
     /// It continues its agent's own session after all: the history put
     /// before its prompt for a new session is left out (the session has it).
     pub(super) fn drop_prior_context(&mut self) {
-        if let Some(prefix) = self.prior_context.take() {
-            // The daemon's own text, removed exactly as it was put there.
-            self.final_prompt = self.final_prompt.replacen(&prefix, "", 1);
-            self.prompt = self.prompt.replacen(&prefix, "", 1);
+        self.set_prior_context(None);
+    }
+
+    /// What the daemon put before the owner's message becomes `brief` (as
+    /// the conversation stands now), in place of what was put there when
+    /// the run was prepared; `None`: nothing is put there.
+    pub(super) fn set_prior_context(&mut self, brief: Option<String>) {
+        let brief = brief.filter(|brief| !brief.is_empty());
+        if self.prior_context == brief {
+            return;
         }
+        match (self.prior_context.take(), brief.as_deref()) {
+            // The daemon's own text, replaced exactly where it was put.
+            (Some(before), now) => {
+                let now = now.unwrap_or_default();
+                self.final_prompt = self.final_prompt.replacen(&before, now, 1);
+                self.prompt = self.prompt.replacen(&before, now, 1);
+            }
+            // Nothing was there: it goes right before the owner's message.
+            (None, Some(now)) if !self.task.is_empty() => {
+                let with_brief = format!("{now}{}", self.task);
+                self.final_prompt = self.final_prompt.replacen(&self.task, &with_brief, 1);
+                self.prompt = self.prompt.replacen(&self.task, &with_brief, 1);
+            }
+            (None, _) => return,
+        }
+        self.prior_context = brief;
     }
 }
 
@@ -1915,6 +1939,11 @@ impl RunHandles {
             }
             return Err(anyhow::anyhow!(error));
         };
+        // The conversation's own agent runs (never a team member's run):
+        // whose work it took over has been told, or no longer applies.
+        if !call.is_peer_run {
+            super::prompt::clear_handover(self.state.as_ref(), &call.session_id, tool_name).await;
+        }
         Ok(StartedRun {
             child: spawned.into_child(),
             stdout,

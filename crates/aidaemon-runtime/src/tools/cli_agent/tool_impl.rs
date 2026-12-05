@@ -1381,14 +1381,20 @@ impl CliAgentTool {
                 } else if direct_agent_conversation
                     && !spec.owner_follow_up
                     && thread_wait.is_none()
-                    && let Some(continues) = spec.continues.as_ref()
+                    && let Some(continues) = spec.continues.clone()
                 {
                     // The conversation's own agent going on in its earlier
                     // session (not a follow-up the owner addressed to one
-                    // thread): the conversation may have gone on with
-                    // another agent since, and its session has none of that.
-                    self.catch_up_direct_session(&session_id, &tool, continues, &prompt)
-                        .await
+                    // thread): after a switch the conversation went on with
+                    // another agent, and its session has none of that.
+                    let with_context = self
+                        .catch_up_direct_session(&session_id, &tool, &continues, &prompt)
+                        .await;
+                    spec.prior_context = with_context
+                        .strip_suffix(prompt.as_str())
+                        .filter(|prefix| !prefix.is_empty())
+                        .map(str::to_string);
+                    with_context
                 } else {
                     prompt
                 };

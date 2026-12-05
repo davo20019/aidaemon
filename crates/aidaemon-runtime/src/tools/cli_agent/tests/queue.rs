@@ -701,73 +701,8 @@ async fn folder_queued_direct_run_refreshes_session_before_ended_at_is_stamped()
     assert!(runs.get(&earlier_run).unwrap().ended_at.is_none());
 
     // Prepare a fresh second launch (before the first had finished).
-    let coding_agent = tool.agent_named("claude").unwrap();
-    let mut prep = PreparedRun {
-        delegation_note: None,
-        command: "claude".to_string(),
-        args: vec!["-p".to_string()],
-        base_launch: aidaemon_coding_agents::Launch {
-            args: vec!["-p".to_string()],
-            start: 0,
-        },
-        enforce_native_access: false,
-        read_paths: vec![dir_path.clone()],
-        model: None,
-        effort: None,
-        can_host: false,
-        mode: aidaemon_coding_agents::PermissionMode::FullAccess,
-        held_from_full_access: false,
-        coding_agent,
-        nested: None,
-        detached_judge: None,
-        spawn_family: None,
-        timeout: Duration::from_secs(10),
-        max_output: 10_000,
-        workspace_mode: CliWorkspaceMode::ReadWrite,
-        working_dir: Some(dir_path.clone()),
-        claim_dir: Some(dir_path.clone()),
-        write_scope: WriteScope::Paths(vec![dir_path.clone()]),
-        write_paths: vec![dir_path.clone()],
-        prompt_placement: aidaemon_coding_agents::PromptPlacement::LastArgument,
-        env: Vec::new(),
-        env_remove: Vec::new(),
-        signed: aidaemon_coding_agents::SignedIn::default(),
-        host: None,
-        keep_alive: None,
-        mcp_guard: None,
-        keeps_session: true,
-        continues: None,
-        mcp_servers: Vec::new(),
-        prompt: "second turn".to_string(),
-        task: "second turn".to_string(),
-        final_prompt: "second turn".to_string(),
-        prior_context: None,
-        claim: None,
-        folder_wait: None,
-        thread_wait: None,
-    };
-    let call = RunCall {
-        task_id: "second456".to_string(),
-        tool_name: "claude".to_string(),
-        session_id: chat.to_string(),
-        goal_id: None,
-        delegated_task_id: None,
-        label: "second turn".to_string(),
-        short_summary: "second turn".to_string(),
-        async_mode: true,
-        status_tx: None,
-        grant_session: chat.to_string(),
-        new_folders: Vec::new(),
-        began: chrono::Utc::now(),
-        owner_follow_up: false,
-        direct_agent: true,
-        fresh_session: false,
-        is_peer_run: false,
-        continues_session: false,
-        peer_binding: None,
-        device_cap: None,
-        origin: None,
-    };
+    let mut prep = prepared_claude_run(&tool, &dir_path, "second turn");
+    let call = direct_claude_call(chat, "second456", "second turn");
 
     // The peer endpoint's guard: dropping it revokes the run's MCP token.
     struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
@@ -788,6 +723,7 @@ async fn folder_queued_direct_run_refreshes_session_before_ended_at_is_stamped()
         &tool.running,
         &call,
         &mut prep,
+        Some(&tool),
     )
     .await;
     assert!(
@@ -821,6 +757,201 @@ async fn folder_queued_direct_run_refreshes_session_before_ended_at_is_stamped()
         "direct_agent refresh must not attach the 3-sentence report schema: {:?}",
         prep.args
     );
+}
+
+/// A launch of the synthetic `claude` prepared for `text` in `dir`, as a
+/// queued run holds it.
+fn prepared_claude_run(tool: &CliAgentTool, dir: &str, text: &str) -> PreparedRun {
+    let coding_agent = tool.agent_named("claude").unwrap();
+    PreparedRun {
+        delegation_note: None,
+        command: "claude".to_string(),
+        args: vec!["-p".to_string()],
+        base_launch: aidaemon_coding_agents::Launch {
+            args: vec!["-p".to_string()],
+            start: 0,
+        },
+        enforce_native_access: false,
+        read_paths: vec![dir.to_string()],
+        model: None,
+        effort: None,
+        can_host: false,
+        mode: aidaemon_coding_agents::PermissionMode::FullAccess,
+        held_from_full_access: false,
+        coding_agent,
+        nested: None,
+        detached_judge: None,
+        spawn_family: None,
+        timeout: Duration::from_secs(10),
+        max_output: 10_000,
+        workspace_mode: CliWorkspaceMode::ReadWrite,
+        working_dir: Some(dir.to_string()),
+        claim_dir: Some(dir.to_string()),
+        write_scope: WriteScope::Paths(vec![dir.to_string()]),
+        write_paths: vec![dir.to_string()],
+        prompt_placement: aidaemon_coding_agents::PromptPlacement::LastArgument,
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        signed: aidaemon_coding_agents::SignedIn::default(),
+        host: None,
+        keep_alive: None,
+        mcp_guard: None,
+        keeps_session: true,
+        continues: None,
+        mcp_servers: Vec::new(),
+        prompt: text.to_string(),
+        task: text.to_string(),
+        final_prompt: text.to_string(),
+        prior_context: None,
+        claim: None,
+        folder_wait: None,
+        thread_wait: None,
+    }
+}
+
+/// The owner's message `text` to conversation `chat`'s own agent, the
+/// synthetic `claude`, as run `task_id`.
+fn direct_claude_call(chat: &str, task_id: &str, text: &str) -> RunCall {
+    RunCall {
+        task_id: task_id.to_string(),
+        tool_name: "claude".to_string(),
+        session_id: chat.to_string(),
+        goal_id: None,
+        delegated_task_id: None,
+        label: text.to_string(),
+        short_summary: text.to_string(),
+        async_mode: true,
+        status_tx: None,
+        grant_session: chat.to_string(),
+        new_folders: Vec::new(),
+        began: chrono::Utc::now(),
+        owner_follow_up: false,
+        direct_agent: true,
+        fresh_session: false,
+        is_peer_run: false,
+        continues_session: false,
+        peer_binding: None,
+        device_cap: None,
+        origin: None,
+    }
+}
+
+/// The owner switched agents while the earlier one still worked: the new
+/// agent's run waits for the folder, and as it starts it is told again how
+/// the earlier agent's run ended and what it reported, not that it "was
+/// still working"; the record of the switch goes only once the run starts.
+#[tokio::test]
+async fn a_run_that_waited_behind_the_agent_it_takes_over_from_is_told_how_it_ended() {
+    let (tool, runs, _watcher, _db) = one_slot_tool().await;
+    let chat = "app:synthetic-switch-mid-run";
+    let dir = tempfile::TempDir::new().unwrap();
+    let dir_path = dir.path().to_string_lossy().to_string();
+    {
+        let mut tools = tool.tools.write().unwrap();
+        tools.insert(
+            "claude".to_string(),
+            CliToolEntry {
+                command: "claude".to_string(),
+                args: vec!["-p".to_string()],
+                description: "Synthetic Claude".to_string(),
+                timeout: Duration::from_secs(10),
+                max_output_chars: 10_000,
+                is_dynamic: false,
+            },
+        );
+    }
+    // The earlier agent's run, still working when the owner switched.
+    let earlier_run = cli_run_id("before789");
+    let inv_id = tool
+        .state
+        .log_cli_agent_start(
+            Some("before789"),
+            chat,
+            "bash-agent",
+            "PLOVER-6 fix it",
+            None,
+        )
+        .await
+        .unwrap();
+    tool.state
+        .note_cli_agent_run(inv_id, &earlier_run, None)
+        .await
+        .unwrap();
+    runs.begin(&earlier_run, chat, "PLOVER-6 fix it", None);
+    crate::session_model::set(
+        tool.state.as_ref(),
+        chat,
+        &crate::session_model::SessionModelSetting {
+            agent: Some("claude".to_string()),
+            took_over_from: Some("bash-agent".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Prepared while the earlier run worked.
+    let stale = tool
+        .prepend_direct_conversation_context(chat, "claude", "carry on")
+        .await;
+    assert!(
+        stale.contains("was still working when the owner switched"),
+        "{stale}"
+    );
+    let mut prep = prepared_claude_run(&tool, &dir_path, "carry on");
+    prep.prior_context = stale.strip_suffix("carry on").map(str::to_string);
+    prep.final_prompt = format!("{stale}\n\nsynthetic rules");
+    prep.prompt = stale.clone();
+    let call = direct_claude_call(chat, "after012", "carry on");
+    // Building the note did not use the record up.
+    let record = || async {
+        crate::session_model::get(tool.state.as_ref(), chat)
+            .await
+            .took_over_from
+    };
+    assert_eq!(record().await.as_deref(), Some("bash-agent"));
+
+    // The earlier run ends while this one waits.
+    tool.state
+        .log_cli_agent_complete(inv_id, Some(0), "REPORT-PLOVER all fixed", true, 1.0)
+        .await
+        .unwrap();
+    runs.finish(
+        &earlier_run,
+        crate::run_state::RunEnd::Succeeded,
+        crate::run_state::RunMeasure {
+            ended_at: chrono::Utc::now(),
+            work_began: None,
+            waited: Duration::ZERO,
+        },
+        Default::default(),
+        crate::run_state::RunReport {
+            text: "REPORT-PLOVER all fixed".to_string(),
+            untrusted: true,
+        },
+    );
+    tool.refresh_conversation_brief(&call, &mut prep).await;
+    for prompt in [&prep.final_prompt, &prep.prompt] {
+        assert!(!prompt.contains("was still working"), "{prompt}");
+        assert!(
+            prompt.contains(&format!("(run {earlier_run}) finished.")),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("- It ended with this report:\nREPORT-PLOVER all fixed"),
+            "{prompt}"
+        );
+        assert_eq!(prompt.matches("[Taking over from").count(), 1, "{prompt}");
+    }
+    assert!(prep.final_prompt.ends_with("carry on\n\nsynthetic rules"));
+    assert!(prep.prompt.ends_with("## Current request\ncarry on"));
+
+    // A team member's run starting leaves the record; the conversation's
+    // own agent's run starting clears it.
+    super::super::prompt::clear_handover(tool.state.as_ref(), chat, "bash-agent").await;
+    assert_eq!(record().await.as_deref(), Some("bash-agent"));
+    super::super::prompt::clear_handover(tool.state.as_ref(), chat, "claude").await;
+    assert_eq!(record().await, None);
 }
 
 /// Addressing a live running session whose host accepts mid-run notes delivers
