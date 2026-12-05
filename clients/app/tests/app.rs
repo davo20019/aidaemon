@@ -1192,6 +1192,60 @@ fn a_stopped_run_offers_try_again_and_its_prompt_copy_and_edit() -> Result<(), S
     Ok(())
 }
 
+/// A lead that could not go on (its run stopped: its plan ran out) is no
+/// dead end: beside Try again, the run offers to continue with each other
+/// ready agent (not one out of usage), which leads the conversation from
+/// then on and is sent the owner's request again.
+#[test]
+fn a_stopped_lead_offers_to_continue_with_another_agent() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    let before_models = sent("list_models");
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"snapshot","seq":7,"state":{"sessions":[{"id":"app:synthetic-lead","channel":"app","title":"Lead synthetic notes","writable":true,"agent":"codex"}],"running_tasks":[],"pending_approvals":[],"runs":[{"id":"cli-agent-l1","session_id":"app:synthetic-lead","label":"Tidy the notes","agent":"Codex","phase":"stopped","background":true,"started_at_ms":9999999950000,"ended_at_ms":9999999990000,"can_continue":true,"out_of_usage":{},"asked":{"text":"Tidy the notes in notes.md"}}]}}"#,
+        ),
+    ]);
+    let models_id = wait_sent_new("list_models", before_models)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{models_id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"codex","name":"Codex","out_of_usage":{{}}}},{{"id":"agy","name":"Antigravity CLI","out_of_usage":{{}}}}]}}}}}}"#
+    ))]);
+    settle(&mut app)?;
+    let before_history = sent("get_history");
+    let before_model = sent("get_session_model");
+    app.press("Lead synthetic notes >> nth=0")?;
+    let id = wait_sent_new("get_history", before_history)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"history","session_id":"app:synthetic-lead","messages":[]}}}}"#
+    ))]);
+    let sm_id = wait_sent_new("get_session_model", before_model)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{sm_id}","result":{{"type":"session_model","session_model":{{"session_id":"app:synthetic-lead","model":{{"mode":"agent","agent":"codex"}},"effort":"auto"}}}}}}"#
+    ))]);
+    settle(&mut app)?;
+    let line = "Codex · Stopped";
+    app.wait_for(&format!("text:{line}"))?;
+    let before = sent("get_run");
+    app.press(&format!("{line}, show its steps"))?;
+    let id = wait_sent_new("get_run", before)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-l1","can_continue":true,"task":"Tidy the notes","steps":[]}}}}}}"#
+    ))]);
+    app.wait_for("Try again")?;
+    app.wait_for("Continue with Claude Code")?;
+    if app.shows("Continue with Antigravity CLI") {
+        return Err("an agent out of usage is offered to continue".into());
+    }
+    let before = sent("send_message");
+    app.press("Continue with Claude Code")?;
+    // Claude Code leads from this message on.
+    app.wait_for("text:To: Claude Code")?;
+    wait_sent_new("send_message", before)?;
+    Ok(())
+}
+
 /// A finished agent whose session was kept takes a follow-up from its
 /// view; the view moves to the run that takes it, the two listed as one
 /// thread, and the first run's row counts it.

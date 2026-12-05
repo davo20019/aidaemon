@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Continue with another agent when the lead can't go on.** When a conversation's coding agent stops or fails (its plan ran out, its provider is down; stop a hung one first), its run offers **Continue with <Agent>** for each other ready agent beside Try again. That agent leads the conversation from then on and gets your request again, told how the earlier agent's run ended and what it changed; the earlier agent stays in the conversation's group.
+
 ## [0.29.0] - 2026-12-05
 
 ### Added

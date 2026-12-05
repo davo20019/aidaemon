@@ -4025,6 +4025,27 @@ impl Client {
 
     // ----- Sending --------------------------------------------------------
 
+    /// The conversation's lead could not go on (its run failed or was
+    /// stopped, its plan ran out, its provider is down): coding agent
+    /// `agent` leads `session` from now on and is sent `text`, the owner's
+    /// last request (the daemon tells it first how the earlier lead's run
+    /// ended; the earlier lead stays in the conversation's group). What
+    /// [`Self::submit`] says.
+    pub fn continue_with(
+        &mut self,
+        session: &str,
+        agent: &str,
+        text: &str,
+    ) -> Result<bool, String> {
+        self.set_composer_target(
+            session,
+            ComposerTarget::SwitchAgent {
+                agent: agent.to_owned(),
+            },
+        );
+        self.submit(Some(session), text, None, None)
+    }
+
     /// Send `text` (with the draft's ready files) to `session`, or start a
     /// conversation in `project`. A leading `/` runs a slash command in an
     /// existing session. `Ok(true)` when it went (the draft is spent),
@@ -8316,6 +8337,35 @@ mod tests {
     /// daemon goes on in that agent's own earlier session there, or starts
     /// one with the conversation handed over), the conversation shows as
     /// that agent's at once, and the composer follows the agent's run.
+    #[test]
+    fn continuing_with_another_agent_makes_it_the_lead_and_sends_the_request_again() {
+        let mut client = agy_conversation("stopped");
+        assert_eq!(
+            client.continue_with("app:code1", "codex", "Fix the parser"),
+            Ok(true)
+        );
+        let sent = client.take_outgoing();
+        assert!(matches!(
+            &sent[..],
+            [(_, Command::SendMessage {
+                session_id: Some(session),
+                in_run: None,
+                fresh_agent_session: false,
+                model: Some(ModelChoice::Agent { agent }),
+                text,
+                ..
+            })] if agent == "codex" && session == "app:code1" && text == "Fix the parser"
+        ));
+        assert_eq!(
+            client.model_of(Some("app:code1")).0,
+            ModelChoice::Agent {
+                agent: "codex".into()
+            }
+        );
+        // Nothing to send: nothing goes.
+        assert_eq!(client.continue_with("app:code1", "claude", "  "), Ok(false));
+    }
+
     #[test]
     fn switching_agent_hands_the_conversation_over_and_follows_its_run() {
         let mut client = agy_conversation("stopped");

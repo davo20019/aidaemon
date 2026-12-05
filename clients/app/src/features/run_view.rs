@@ -1053,19 +1053,81 @@ fn try_again(
             })
     });
     let has_words = !words.trim().is_empty();
+    let others = other_leads(store, run);
+    // Sent to another agent: this thread's lead is not the one that goes on.
+    let handed = signal(false);
     view().child(when(
-        move || has_words && shown.get(),
+        move || has_words && shown.get() && !handed.get(),
         move || {
             let words = words.clone();
+            let continue_words = words.clone();
             view()
                 .flex_row()
+                .flex_wrap()
+                .gap_2()
                 .child(ui::action(ui::copy::TRY_AGAIN, move || {
                     if let Some(latest) = latest.get_untracked() {
                         composer.send(store, &latest, &words);
                     }
                 }))
+                .child(dynamic(move || {
+                    let leads = others.get();
+                    let words = continue_words.clone();
+                    Some(untracked(move || {
+                        let mut row = view().flex_row().flex_wrap().gap_2();
+                        for (agent, name) in leads {
+                            let words = words.clone();
+                            row =
+                                row.child(ui::action(format!("Continue with {name}"), move || {
+                                    if let Some(latest) = latest.get_untracked()
+                                        && store.continue_with(&latest.session_id, &agent, &words)
+                                    {
+                                        handed.set(true);
+                                    }
+                                }));
+                        }
+                        row
+                    }))
+                }))
         },
     ))
+}
+
+/// The other coding agents that can lead `run`'s conversation when its lead
+/// could not go on (its run failed or was stopped: its plan ran out, its
+/// provider is down), by id and name: only for a run of the conversation's
+/// lead, and only agents ready now (one out of usage until a later reset is
+/// left out, as the picker shows it).
+fn other_leads(store: Store, run: &RunSummary) -> Memo<Vec<(String, String)>> {
+    let session = run.session_id.clone();
+    let run_agent = run.agent.clone();
+    computed(move || {
+        let ModelChoice::Agent { agent: lead } = store.model_of(Some(&session)).0 else {
+            return Vec::new();
+        };
+        let Read::Ready(options) = store.model_options() else {
+            return Vec::new();
+        };
+        let lead_name = options
+            .agents
+            .iter()
+            .find(|agent| agent.id == lead)
+            .map(|agent| agent.name.clone());
+        if lead_name.is_none() || run_agent != lead_name {
+            return Vec::new();
+        }
+        let now = crate::store::now_ms();
+        options
+            .agents
+            .iter()
+            .filter(|agent| agent.id != lead)
+            .filter(|agent| match agent.out_of_usage {
+                Some(out) => out.resets_at_ms.is_some_and(|at| at <= now),
+                None => true,
+            })
+            .map(|agent| (agent.id.clone(), agent.name.clone()))
+            .collect()
+    })
 }
 
 /// Under the agent's reply: Copy and Read aloud, as under a model's.

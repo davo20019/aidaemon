@@ -3967,6 +3967,24 @@ impl Store {
         self.act(|c| c.cancel(task));
     }
 
+    /// Make coding agent `agent` the lead of `session` and send it `text`,
+    /// the owner's last request: the lead could not go on
+    /// ([`Client::continue_with`]). Whether it went.
+    pub fn continue_with(&self, session: &str, agent: &str, text: &str) -> bool {
+        match self.act(|c| c.continue_with(session, agent, text)) {
+            Ok(sent) => {
+                if sent {
+                    self.sent_at.set(now_ms());
+                }
+                sent
+            }
+            Err(note) => {
+                self.say(note);
+                false
+            }
+        }
+    }
+
     /// Stop helper run `run` from its row.
     pub fn stop_run(&self, run: &str) {
         self.act(|c| c.stop_run(run));
