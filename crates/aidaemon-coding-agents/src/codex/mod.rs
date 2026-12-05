@@ -214,9 +214,7 @@ type EnvPairs = Vec<(String, String)>;
 /// Host-injected MCP servers as `-c` entries of the owner's own config (a
 /// run on the owner's `CODEX_HOME`), with the environment they read by
 /// name (`env_vars`), so no token is an argument.
-fn mcp_config_args(
-    servers: &[crate::McpEndpoint],
-) -> Result<(Vec<String>, EnvPairs), String> {
+fn mcp_config_args(servers: &[crate::McpEndpoint]) -> Result<(Vec<String>, EnvPairs), String> {
     let mut args = Vec::new();
     let mut env = Vec::new();
     for server in servers {
