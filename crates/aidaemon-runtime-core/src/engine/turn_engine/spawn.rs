@@ -2206,7 +2206,24 @@ impl TurnEngine<'_> {
                 .await;
         }
 
+        // A requested shutdown cancelled this executor: it did not fail. Its
+        // task and attempt stay as they are (claimed or running) for the next
+        // boot, whose recovery re-queues or blocks them with the rest of the
+        // run. An executor that recorded any other end keeps its outcome.
+        let cut_off_by_shutdown = executor_cut_off_by_shutdown(
+            self.goal_tokens()
+                .is_some_and(|registry| registry.is_shutting_down()),
+            child_task_end.as_ref(),
+        );
         if role == AgentRole::Executor
+            && let Some(task_id) = saved_task_id.as_deref()
+            && cut_off_by_shutdown
+        {
+            info!(
+                task_id,
+                "Shutting down; leaving the executor's task for the next boot"
+            );
+        } else if role == AgentRole::Executor
             && let Some(task_id) = saved_task_id.as_deref()
         {
             let error_text = result.as_ref().err().map(|error| error.to_string());
@@ -2310,9 +2327,53 @@ impl TurnEngine<'_> {
     }
 }
 
+/// Whether a requested shutdown cut this executor off, so its durable task
+/// is left claimed or running for the next boot rather than failed: the
+/// registry is shutting down and the child recorded no end, or ended
+/// cancelled or interrupted. Any other recorded end keeps its outcome.
+pub(crate) fn executor_cut_off_by_shutdown(
+    shutting_down: bool,
+    end: Option<&aidaemon_events::TaskEndData>,
+) -> bool {
+    use aidaemon_events::TaskStatus;
+    shutting_down
+        && end
+            .is_none_or(|end| matches!(end.status, TaskStatus::Cancelled | TaskStatus::Interrupted))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A requested shutdown leaves a cancelled executor's task for the next
+    /// boot; a finished or failed one, or any outside shutdown, keeps its
+    /// outcome.
+    #[test]
+    fn only_a_shutdown_cut_off_executor_leaves_its_task_unfinished() {
+        let end = |status: &str| -> aidaemon_events::TaskEndData {
+            serde_json::from_value(serde_json::json!({
+                "task_id": "synthetic-executor",
+                "status": status,
+                "duration_secs": 0,
+                "iterations": 0,
+                "tool_calls_count": 0
+            }))
+            .unwrap()
+        };
+        assert!(executor_cut_off_by_shutdown(true, None));
+        assert!(executor_cut_off_by_shutdown(true, Some(&end("cancelled"))));
+        assert!(executor_cut_off_by_shutdown(
+            true,
+            Some(&end("interrupted"))
+        ));
+        assert!(!executor_cut_off_by_shutdown(true, Some(&end("completed"))));
+        assert!(!executor_cut_off_by_shutdown(true, Some(&end("failed"))));
+        assert!(!executor_cut_off_by_shutdown(
+            false,
+            Some(&end("cancelled"))
+        ));
+        assert!(!executor_cut_off_by_shutdown(false, None));
+    }
 
     #[test]
     fn an_unreadable_taint_record_counts_as_tainted() {

@@ -919,14 +919,16 @@ pub trait WorkCoordinationStore: Send + Sync {
         Ok(0)
     }
 
-    /// Boot-swept scheduled roots a requested stop cut off and not yet
-    /// resumed once: (attempt ID, goal run ID). Eligibility is rechecked on
+    /// Scheduled roots a requested stop cut off (their attempt carries
+    /// [`JOURNAL_STOPPED_ON_REQUEST`](crate::traits::JOURNAL_STOPPED_ON_REQUEST)
+    /// and its lease has ended, whether the boot sweep released it or it had
+    /// already lapsed) and not yet resumed once: (attempt ID, goal run ID). Eligibility is rechecked on
     /// write; whether the tree's changes are settled is the runtime's call.
     async fn restart_resume_candidates(&self) -> anyhow::Result<Vec<(String, String)>> {
         Ok(vec![])
     }
 
-    /// Requeue a boot-swept scheduled root once after the runtime proved
+    /// Requeue a stopped-on-request scheduled root once after the runtime proved
     /// every change its tree made settled, journaling
     /// [`JOURNAL_RESTART_RESUME`](crate::traits::JOURNAL_RESTART_RESUME)
     /// with `summary` (what the cut-off run changed) as its payload. The

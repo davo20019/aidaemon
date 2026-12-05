@@ -7,9 +7,10 @@ use crate::traits::{
 
 const DEFAULT_LEASE_SECS: i64 = 180;
 
-/// Boot-swept scheduled roots: binds the sweep's journal kind, the kind
-/// that already used this allowance, then the optional attempt id twice.
-/// `$extra` narrows it further (its own binds come last).
+/// Scheduled roots a previous process left claimed or running with an
+/// ended lease: binds the journal kind that marks the attempt (the boot
+/// sweep's, or the shutdown's), the kind that already used this allowance,
+/// then the optional attempt id twice. `$extra` narrows it further.
 macro_rules! scheduled_restart_candidates {
     ($extra:literal) => {
         concat!(
@@ -37,12 +38,13 @@ macro_rules! scheduled_restart_candidates {
 // Typed run provenance and attempt journal kinds, never diagnostic prose.
 const SCHEDULED_RESTART_CANDIDATES: &str = scheduled_restart_candidates!("");
 
-/// A scheduled root that a requested stop cut off: the attempt also carries
-/// the shutdown's [`crate::traits::JOURNAL_STOPPED_ON_REQUEST`] mark. A
-/// mandate's goal is never resumed here: its own recovery owns it.
+/// A scheduled root that a requested stop cut off: bound with the
+/// shutdown's [`crate::traits::JOURNAL_STOPPED_ON_REQUEST`] mark, so it
+/// holds whether the lease was still live at boot (released by the boot
+/// sweep) or had already ended. A mandate's goal is never resumed here:
+/// its own recovery owns it.
 const STOPPED_ON_REQUEST_CANDIDATES: &str = scheduled_restart_candidates!(
     "
-      AND EXISTS (SELECT 1 FROM task_journal j WHERE j.attempt_id = a.id AND j.entry_type = ?)
       AND NOT EXISTS (SELECT 1 FROM mandates m WHERE m.goal_id = g.id)"
 );
 
@@ -170,8 +172,8 @@ struct RootRequeue<'a> {
     /// The journal kind that records this allowance; its presence on the
     /// root task makes the root no longer a candidate (once).
     journal_kind: &'static str,
-    /// The extra mark the narrower query requires on the attempt.
-    also_marked: Option<&'static str>,
+    /// The journal kind that marks the attempt as cut off.
+    marked: &'static str,
     body: &'a str,
     payload: Option<&'a str>,
 }
@@ -184,15 +186,13 @@ async fn requeue_boot_swept_root<S: WorkDatabase>(
     requeue: RootRequeue<'_>,
 ) -> anyhow::Result<bool> {
     let mut tx = store.work_pool().begin_with("BEGIN IMMEDIATE").await?;
-    let mut query = sqlx::query(requeue.candidates)
-        .bind(crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
+    let row = sqlx::query(requeue.candidates)
+        .bind(requeue.marked)
         .bind(requeue.journal_kind)
         .bind(attempt_id)
-        .bind(attempt_id);
-    if let Some(kind) = requeue.also_marked {
-        query = query.bind(kind);
-    }
-    let row = query.fetch_optional(&mut *tx).await?;
+        .bind(attempt_id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let Some(row) = row else {
         return Ok(false);
     };
@@ -1836,7 +1836,7 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
             RootRequeue {
                 candidates: SCHEDULED_RESTART_CANDIDATES,
                 journal_kind: crate::traits::JOURNAL_SCHEDULED_RESTART_REPLAY,
-                also_marked: None,
+                marked: crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED,
                 body: "Requeued the scheduled root once after proving its interrupted tree effect-free.",
                 payload: None,
             },
@@ -1879,11 +1879,10 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
 
     async fn restart_resume_candidates(&self) -> anyhow::Result<Vec<(String, String)>> {
         let rows = sqlx::query(STOPPED_ON_REQUEST_CANDIDATES)
-            .bind(crate::traits::JOURNAL_PREVIOUS_INSTANCE_STOPPED)
+            .bind(crate::traits::JOURNAL_STOPPED_ON_REQUEST)
             .bind(crate::traits::JOURNAL_RESTART_RESUME)
             .bind(None::<&str>)
             .bind(None::<&str>)
-            .bind(crate::traits::JOURNAL_STOPPED_ON_REQUEST)
             .fetch_all(self.work_pool())
             .await?;
         Ok(rows
@@ -1903,7 +1902,7 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
             RootRequeue {
                 candidates: STOPPED_ON_REQUEST_CANDIDATES,
                 journal_kind: crate::traits::JOURNAL_RESTART_RESUME,
-                also_marked: Some(crate::traits::JOURNAL_STOPPED_ON_REQUEST),
+                marked: crate::traits::JOURNAL_STOPPED_ON_REQUEST,
                 body: "Requeued the scheduled root once after a requested stop: every change its run made was settled.",
                 payload: Some(summary),
             },

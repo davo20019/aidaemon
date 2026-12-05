@@ -1759,11 +1759,14 @@ pub fn spawn_background_task_lead(
             // run, attempt and lease stay as they are and nobody is told;
             // the next boot's recovery owns it (the shutdown journaled the
             // attempt first). A mandate keeps its own path.
-            if !is_mandate_run
-                && goal_token_registry
-                    .as_ref()
-                    .is_some_and(|registry| registry.is_shutting_down())
-            {
+            let shutdown_registry = goal_token_registry.clone();
+            let shutting_down = move || {
+                !is_mandate_run
+                    && shutdown_registry
+                        .as_ref()
+                        .is_some_and(|registry| registry.is_shutting_down())
+            };
+            if shutting_down() {
                 info!(
                     goal_id = %goal_id,
                     "Shutting down; leaving the task lead's run for the next boot"
@@ -1869,6 +1872,10 @@ pub fn spawn_background_task_lead(
                 let max_dispatch_rounds = 4; // safety limit — keep low to bound token usage
                 let mut budget_exhausted = false;
                 for _round in 0..max_dispatch_rounds {
+                    // No new executor starts once a requested shutdown began.
+                    if shutting_down() {
+                        break;
+                    }
                     if task_lead_lease_lost.load(Ordering::Acquire) {
                         warn!(
                             goal_id = %goal_id,
@@ -2080,6 +2087,20 @@ pub fn spawn_background_task_lead(
                         break;
                     }
                 }
+            }
+
+            // A requested shutdown during auto-dispatch: its executors left
+            // their tasks for the next boot, and so does the run.
+            if shutting_down() {
+                info!(
+                    goal_id = %goal_id,
+                    "Shutting down; leaving the dispatched run for the next boot"
+                );
+                let _ = heartbeat_cancel_tx.send(());
+                let _ = heartbeat_handle.await;
+                let _ = keepalive_cancel_tx.send(());
+                let _ = keepalive_handle.await;
+                return;
             }
 
             // Mark the trigger task as completed now that the task lead and auto-dispatch

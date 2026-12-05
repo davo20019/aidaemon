@@ -604,3 +604,70 @@ async fn requested_stop_resumes_a_settled_scheduled_root_once() {
         assert_eq!(journal_kinds(&journal, JOURNAL_RESTART_RESUME), 1);
     }
 }
+
+/// The resume does not need the boot sweep: a marked attempt whose lease
+/// ended before the next boot takes the same decision (settled: one resume;
+/// in doubt: the ordinary recovery blocks it for verification).
+#[tokio::test]
+async fn requested_stop_resume_holds_after_the_lease_ended_before_boot() {
+    for settled in [true, false] {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let state = Arc::new(open_for_tests(db.path().to_str().unwrap()).await);
+        let (_, task) = running_scheduled_root(&state, false).await;
+        state
+            .journal_live_attempts_stopped_on_request()
+            .await
+            .unwrap();
+        sqlx::query("UPDATE task_attempts SET lease_expires_at = datetime('now', '-1 hour')")
+            .execute(&state.pool())
+            .await
+            .unwrap();
+        boot(&state, settled).await;
+        let journal = state.get_task_journal(&task.id, 50).await.unwrap();
+        // The boot sweep never saw a live lease.
+        assert_eq!(
+            journal_kinds(&journal, JOURNAL_PREVIOUS_INSTANCE_STOPPED),
+            0
+        );
+        assert_eq!(
+            journal_kinds(&journal, JOURNAL_RESTART_RESUME),
+            usize::from(settled)
+        );
+        let root = state.get_task(&task.id).await.unwrap().unwrap();
+        assert_eq!(
+            root.status,
+            if settled { "pending" } else { "blocked" },
+            "settled={settled}"
+        );
+    }
+}
+
+/// An executor a requested shutdown cut off leaves its task claimed (not
+/// failed): the resume re-queues it with the root, so the resumed lead sees
+/// it as unfinished.
+#[tokio::test]
+async fn requested_stop_resume_requeues_a_cut_off_executor_task() {
+    let db = tempfile::NamedTempFile::new().unwrap();
+    let state = Arc::new(open_for_tests(db.path().to_str().unwrap()).await);
+    let (_, root) = running_scheduled_root(&state, false).await;
+    let mut child = root.clone();
+    child.id = uuid::Uuid::new_v4().to_string();
+    child.task_order = 1;
+    child.status = "pending".into();
+    state.create_task(&child).await.unwrap();
+    state
+        .claim_task_with_lease(&child.id, "synthetic-executor", None, 180)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .journal_live_attempts_stopped_on_request()
+        .await
+        .unwrap();
+    boot(&state, true).await;
+    for task in [&root, &child] {
+        let task = state.get_task(&task.id).await.unwrap().unwrap();
+        assert_eq!(task.status, "pending");
+        assert!(task.error.is_none());
+    }
+}
