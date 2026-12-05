@@ -211,8 +211,12 @@ impl CliAgentTool {
         // Full access: nothing is asked; the owner chose it.
         let nested = nested.filter(|_| mode != PermissionMode::FullAccess);
         let detached_judge = detached_judge.filter(|_| mode != PermissionMode::FullAccess);
-        let can_host = (nested.is_some() || detached_judge.is_some())
-            && self.backend.kind() == aidaemon_tools::backend::BackendKind::Local;
+        // A full-access run is hosted too (its host allows everything, as
+        // the owner chose): its task comes on stdin, so the owner's
+        // messages reach it mid-run and Stop interrupts its turn.
+        let can_host =
+            (mode == PermissionMode::FullAccess || nested.is_some() || detached_judge.is_some())
+                && self.backend.kind() == aidaemon_tools::backend::BackendKind::Local;
 
         // Re-check both the launcher and a wrapped nested executable. Agent
         // binaries may move during self-update, and GUI daemon PATH values can
