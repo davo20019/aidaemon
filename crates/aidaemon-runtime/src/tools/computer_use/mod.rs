@@ -1464,7 +1464,7 @@ impl Tool for ComputerUseTool {
 
     /// A consequential action's card, or one for an app not yet running,
     /// covers only that call; a running app's card may be allowed for the
-    /// session ([`CuApprovalNeed::grant_offer`]). The runtime presents the
+    /// session (`CuApprovalNeed::grant_offer`). The runtime presents the
     /// card, and caps the answer, by this offer.
     async fn approval_grant(
         &self,

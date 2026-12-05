@@ -38,6 +38,7 @@
       ],
       "task": "Prepare the synthetic release notes",
       "usage": {
+        "cached_input_tokens": 1000,
         "cost_usd": 0.02,
         "input_tokens": 1200,
         "output_tokens": 300

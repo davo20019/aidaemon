@@ -7903,6 +7903,15 @@
     "RunUsage": {
       "description": "Tokens and cost, as the agent counted them.",
       "properties": {
+        "cached_input_tokens": {
+          "description": "The part of `input_tokens` read back from the provider's prompt\ncache (protocol 1.79); `None` from a daemon or agent that did not\nsay.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "cost_usd": {
           "format": "double",
           "type": [
@@ -7911,6 +7920,7 @@
           ]
         },
         "input_tokens": {
+          "description": "Every input token the run's model calls read, summed over the calls\n(each call reads its whole context again).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

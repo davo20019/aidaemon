@@ -1674,8 +1674,16 @@ fn facts(detail: &RunDetail) -> Vec<String> {
         facts.push(format!("Model: {model}"));
     }
     if let Some(usage) = &detail.usage {
+        // Input is summed over the run's model calls, each reading its
+        // whole context again; most of it comes back from the prompt
+        // cache at a fraction of the price, so the cached part is named.
+        let cached = usage
+            .cached_input_tokens
+            .filter(|cached| *cached > 0)
+            .map(|cached| format!(" ({} cached)", ui::time::compact_count(cached)))
+            .unwrap_or_default();
         let mut tokens = format!(
-            "{} tokens in, {} out",
+            "{} tokens in{cached}, {} out",
             ui::time::compact_count(usage.input_tokens),
             ui::time::compact_count(usage.output_tokens)
         );

@@ -41,14 +41,19 @@ pub async fn emit_call_record(record: CallRecord<'_>) -> Result<(), String> {
     .with_policy_metadata(record.idempotency_key, None, None);
     call_data.turn_id = Some(record.turn_id.to_string());
     call_data.declared_effects = record.declared;
+    // A test seam only adds a failure a test arms (nothing is armed
+    // otherwise); the store's own write is the same in every build.
+    #[allow(unused_mut)]
+    let mut injected = false;
     #[cfg(any(test, feature = "testing"))]
-    let recorded = if super::tool_calls::call_record_seam::fails(record.session_id) {
+    {
+        injected = super::tool_calls::call_record_seam::fails(record.session_id);
+    }
+    let recorded = if injected {
         Err(anyhow::anyhow!("injected call record failure"))
     } else {
         record.emitter.emit(EventType::ToolCall, call_data).await
     };
-    #[cfg(not(any(test, feature = "testing")))]
-    let recorded = record.emitter.emit(EventType::ToolCall, call_data).await;
     let Err(error) = recorded else {
         return Ok(());
     };

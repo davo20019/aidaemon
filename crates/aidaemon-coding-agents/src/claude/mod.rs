@@ -11,6 +11,10 @@
 //! - Full access: `bypassPermissions`.
 //!
 //! In the first two every prompt goes to the host ([`host::ClaudeHost`]).
+//! Full access asks nothing, but where a host can run it is hosted too: its
+//! task comes on stdin, so the owner's messages reach it mid-run (verified
+//! against Claude Code 2.1.337, 2026-12-05: a message sent during a tool
+//! call was acted on in the same turn).
 //!
 //! A run continues an earlier session with `--resume <session id>`, in
 //! print mode as in its terminal. Claude Code keeps a session under the
@@ -285,7 +289,14 @@ fn shape(request: &RunRequest<'_>, launch: &mut Launch) -> Result<Plan, String> 
             PermissionMode::FullAccess => {
                 drop_permission_flags(args, launch.start);
                 push(args, &["--permission-mode", "bypassPermissions"]);
-                plan()
+                // It asks nothing, but a hosted run takes its task on stdin,
+                // so the owner's messages reach it mid-run and Stop
+                // interrupts its turn instead of killing it.
+                if request.can_host {
+                    hosted(args, request)
+                } else {
+                    plan()
+                }
             }
             _ if !request.can_host => {
                 return Err(
@@ -598,7 +609,8 @@ mod tests {
     }
 
     #[test]
-    fn full_access_bypasses_its_permissions_with_no_host() {
+    fn full_access_bypasses_its_permissions_and_is_hosted_where_it_can_be() {
+        // Hosted: the task on stdin, so mid-run messages reach it.
         let mut launch = Launch {
             args: strings(&["-p", "--permission-mode", "manual"]),
             start: 0,
@@ -615,6 +627,22 @@ mod tests {
             "{joined}"
         );
         assert!(!joined.contains("manual"));
+        assert!(joined.contains("--input-format stream-json"), "{joined}");
+        assert!(plan.host.is_some());
+        assert_eq!(plan.prompt, PromptPlacement::Host);
+
+        // No host can run: the task stays the last argument.
+        let mut launch = Launch {
+            args: strings(&["-p"]),
+            start: 0,
+        };
+        let plan = ClaudeCode
+            .prepare(
+                &request(PermissionMode::FullAccess, false, false),
+                &mut launch,
+            )
+            .unwrap();
+        assert!(!launch.args.iter().any(|arg| arg == "--input-format"));
         assert!(plan.host.is_none());
         assert_eq!(plan.prompt, PromptPlacement::LastArgument);
     }
