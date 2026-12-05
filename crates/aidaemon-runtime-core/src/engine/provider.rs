@@ -35,29 +35,53 @@ pub struct HostProvider {
 /// sees the call and its result.
 pub struct ScriptedSteps {
     first: sdk::ModelResponse,
-    then: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    then: Box<dyn Fn() -> Option<ScriptedReply> + Send + Sync>,
     step: std::sync::atomic::AtomicUsize,
+    /// Who wrote the latest step's text, while that step is the script's
+    /// own reply; cleared once the model is asked.
+    author: std::sync::Mutex<Option<String>>,
+}
+
+/// The step after a scripted call, known without a model: its text and who
+/// it is recorded under (no model wrote it).
+pub struct ScriptedReply {
+    pub text: String,
+    /// The author a reply is recorded under, e.g.
+    /// [`crate::session_model::CODING_AGENT_AUTHOR`] and the agent's name.
+    pub author: String,
 }
 
 impl ScriptedSteps {
     pub fn new(
         call: sdk::ToolCall,
-        then: impl Fn() -> Option<String> + Send + Sync + 'static,
+        then: impl Fn() -> Option<ScriptedReply> + Send + Sync + 'static,
     ) -> Self {
         Self {
             first: scripted(String::new(), vec![call]),
             then: Box::new(then),
             step: std::sync::atomic::AtomicUsize::new(0),
+            author: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Who the turn's reply is recorded under when the script wrote it (its
+    /// last step was the script's, not a model's); `None`: a model wrote
+    /// it, or the script wrote no reply.
+    pub fn author(&self) -> Option<String> {
+        self.author.lock().ok().and_then(|author| author.clone())
     }
 
     /// The next step's response when it is known; `None`: ask the model.
     fn next(&self) -> Option<sdk::ModelResponse> {
-        match self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => Some(self.first.clone()),
-            1 => (self.then)().map(|text| scripted(text, Vec::new())),
+        let known = match self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => return Some(self.first.clone()),
+            1 => (self.then)(),
             _ => None,
+        };
+        if let Ok(mut author) = self.author.lock() {
+            *author = known.as_ref().map(|reply| reply.author.clone());
         }
+        known.map(|reply| scripted(reply.text, Vec::new()))
     }
 }
 
@@ -484,7 +508,10 @@ mod tests {
         let seen = did.clone();
         let script = std::sync::Arc::new(ScriptedSteps::new(call.clone(), move || {
             seen.load(std::sync::atomic::Ordering::SeqCst)
-                .then(|| "Passed on.".to_string())
+                .then(|| ScriptedReply {
+                    text: "Passed on.".to_string(),
+                    author: "coding-agent:Synthetic Coder".to_string(),
+                })
         }));
         let provider = HostProvider {
             calls: calls_tx.clone(),
@@ -498,9 +525,15 @@ mod tests {
         assert_eq!(first.tool_calls, vec![call.clone()]);
         assert_eq!(first.usage, sdk::Usage::default(), "no model was asked");
         did.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(script.author(), None, "the call step is no reply");
         let second = sdk::Provider::complete(&provider, &request).await.unwrap();
         assert_eq!(second.text, "Passed on.");
         assert!(second.tool_calls.is_empty());
+        // The scripted reply is recorded under its author, not a model.
+        assert_eq!(
+            script.author().as_deref(),
+            Some("coding-agent:Synthetic Coder")
+        );
         // Every later step is the model's.
         let server = tokio::spawn(async move {
             let Some(HostCall::Model(call)) = calls_rx.recv().await else {
@@ -511,6 +544,7 @@ mod tests {
         let third = sdk::Provider::complete(&provider, &request).await.unwrap();
         assert_eq!(third.text, "from the model");
         server.await.unwrap();
+        assert_eq!(script.author(), None, "the model wrote the latest step");
 
         // A call that did not do its work: the model says why.
         let (calls_tx, mut calls_rx) = mpsc::channel(4);

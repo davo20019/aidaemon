@@ -142,6 +142,7 @@ fn follow_up_script(
         session_id.to_string(),
         chrono::Utc::now(),
     );
+    use crate::engine::provider::ScriptedReply;
     Some(Arc::new(crate::engine::provider::ScriptedSteps::new(
         call,
         move || {
@@ -159,10 +160,13 @@ fn follow_up_script(
                     && run.last_note_at.is_some_and(|at| at >= since)
             }) {
                 let agent = run.agent.clone().unwrap_or_else(|| "The agent".to_string());
-                return Some(format!(
-                    "You sent this note directly to {agent} while it was working; I didn't \
-                     delegate it."
-                ));
+                return Some(ScriptedReply {
+                    text: format!(
+                        "You sent this note directly to {agent} while it was working; aidaemon \
+                         didn't delegate it."
+                    ),
+                    author: format!("{}{agent}", crate::session_model::CODING_AGENT_AUTHOR),
+                });
             }
             // A run that continues it (or queued behind its thread) started in
             // this turn: the agent has it. Typed state, never the call's words.
@@ -177,10 +181,15 @@ fn follow_up_script(
                     let agent = run.agent.clone().unwrap_or_else(|| "The agent".to_string());
                     // The owner's own message to the agent, not this agent's
                     // delegation: said so, for every later turn reading it.
-                    format!(
-                        "You sent this to {agent} directly, in its thread; I didn't delegate it. \
-                         Its answer shows in that thread."
-                    )
+                    // No model wrote it: recorded under the agent, as a
+                    // coding-agent conversation's reply is.
+                    ScriptedReply {
+                        text: format!(
+                            "You sent this to {agent} directly, in its thread; aidaemon didn't \
+                             delegate it. Its answer shows in that thread."
+                        ),
+                        author: format!("{}{agent}", crate::session_model::CODING_AGENT_AUTHOR),
+                    }
                 })
         },
     )))
@@ -705,6 +714,15 @@ impl TurnEngine<'_> {
         if self.inherited_authority().is_some() {
             authority_hook = authority_hook.delegated();
         }
+        // The owner's follow-up in a run's thread: its steps known without
+        // a model, and who its reply is recorded under.
+        let follow_up = follow_up_script(
+            &channel_ctx,
+            user_role,
+            user_text,
+            session_id,
+            self.running_children().runs(),
+        );
         let mut builder = sdk::Agent::builder("aidaemon")
             .attest(sdk::Safeguard::Scope)
             .retired_tool(
@@ -746,13 +764,7 @@ impl TurnEngine<'_> {
             .model(model.clone())
             .provider(HostProvider {
                 calls: calls_tx.clone(),
-                script: follow_up_script(
-                    &channel_ctx,
-                    user_role,
-                    user_text,
-                    session_id,
-                    self.running_children().runs(),
-                ),
+                script: follow_up.clone(),
             })
             .limits(sdk::Limits {
                 max_turns: engine.max_turns,
@@ -1951,12 +1963,12 @@ impl TurnEngine<'_> {
                 }
                 let input_tokens = Some(usage.input_tokens.min(u32::MAX as u64) as u32);
                 let output_tokens = Some(usage.output_tokens.min(u32::MAX as u64) as u32);
-                // Recorded under the model that wrote it, a failover's too.
-                let model = scope
-                    .answered_by
-                    .lock()
-                    .ok()
-                    .and_then(|slot| slot.clone())
+                // Recorded under the model that wrote it, a failover's too;
+                // a reply the follow-up script wrote, under its author.
+                let model = follow_up
+                    .as_ref()
+                    .and_then(|script| script.author())
+                    .or_else(|| scope.answered_by.lock().ok().and_then(|slot| slot.clone()))
                     .unwrap_or_else(|| model.clone());
                 if scope.background_handoff.load(Ordering::Relaxed) {
                     self.append_background_handoff_message_with_event(
