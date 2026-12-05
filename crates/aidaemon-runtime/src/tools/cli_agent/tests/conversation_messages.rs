@@ -85,6 +85,7 @@ fn continuity(session: &str, agent: &str, run: &str) -> Option<peer_mod::TreeCon
         fresh: false,
         run_id: run.into(),
         took_over_from: None,
+        took_over_run: None,
     })
 }
 

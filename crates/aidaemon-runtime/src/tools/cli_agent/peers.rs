@@ -156,10 +156,13 @@ pub(super) struct TreeContinuity {
     pub(super) fresh: bool,
     /// The run's id, recorded on the continued tree's root.
     pub(super) run_id: String,
-    /// The agent the owner switched the conversation from
-    /// (`SessionModelSetting::took_over_from`): its team becomes this
-    /// lead's once its own lead run has ended ([`PeerCoordinator::move_team`]).
+    /// The agent that led the conversation before the owner made this
+    /// one its lead (`SessionModelSetting::took_over_from`): the group goes
+    /// on under this lead once that agent's run has ended
+    /// ([`PeerCoordinator::move_team_to`]), with that agent in it as a member.
     pub(super) took_over_from: Option<String>,
+    /// That agent's last run as lead: its session as a member.
+    pub(super) took_over_run: Option<String>,
 }
 
 impl PeerCoordinator {
@@ -240,6 +243,15 @@ impl PeerCoordinator {
             self.team.watch(&tree, &root_ctx.session_id, root_agent);
             tree
         });
+        // The agent that led before stays in the group as a member: here
+        // when its own group could not go on under this lead (it had none,
+        // or it still runs and this run waits behind it).
+        if let Some(c) = continuity.as_ref().filter(|c| !c.fresh)
+            && let Some(before) = c.took_over_from.as_deref()
+            && before != root_agent
+        {
+            tree.join_earlier_lead(before, c.took_over_run.clone());
+        }
         // A run queued behind its conversation's running lead takes that
         // tree when it starts ([`ActivePeerBinding::adopt_conversation_tree`]):
         // until then the conversation keeps it.
@@ -255,6 +267,7 @@ impl PeerCoordinator {
                         fresh: false,
                         run_id: c.run_id.clone(),
                         took_over_from: c.took_over_from.clone(),
+                        took_over_run: c.took_over_run.clone(),
                     },
                     owner_post_seq: std::sync::OnceLock::new(),
                 })
@@ -375,7 +388,7 @@ impl PeerCoordinator {
         let Some(tree) = kept.get(&from_lead).cloned() else {
             return false;
         };
-        if !tree.can_continue() || !super::team::is_team(&tree.roster_snapshot()) {
+        if !tree.can_continue() {
             return false;
         }
         kept.remove(&from_lead);

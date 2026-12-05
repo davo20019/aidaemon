@@ -827,15 +827,25 @@ impl CliAgentTool {
                     fresh: fresh_session,
                     run_id: cli_run_id(&task_id),
                     took_over_from: took_over_from.clone(),
+                    took_over_run: None,
                 });
-            if let Some(continuity) = &continuity {
+            let mut continuity = continuity;
+            if let Some(continuity) = continuity.as_mut() {
                 if let Some(from) = &took_over_from {
-                    coord
-                        .load_conversation_tree(&peers::ConversationLead {
-                            session_id: session_id.to_string(),
-                            agent: from.clone(),
-                        })
-                        .await;
+                    let before = peers::ConversationLead {
+                        session_id: session_id.to_string(),
+                        agent: from.clone(),
+                    };
+                    coord.load_conversation_tree(&before).await;
+                    continuity.took_over_run = match coord.lead_run(&before).await {
+                        Some(run) => Some(run),
+                        None => self
+                            .state
+                            .latest_cli_agent_run_by(session_id, from)
+                            .await
+                            .ok()
+                            .flatten(),
+                    };
                 }
                 coord.load_conversation_tree(&continuity.lead).await;
             }

@@ -311,8 +311,9 @@ pub fn model_picker(store: Store, session: Option<String>) -> View {
 
 /// Recipient picker for conversations with coding agents (or Code mode):
 /// 1. Every addressable session in the conversation, working/waiting first;
-/// 2. In a conversation set to a coding agent, `"Switch to <Agent>"` for
-///    each other ready one: it takes the conversation over;
+/// 2. In a conversation set to a coding agent, `"Make <Agent> the lead"`
+///    for each other ready one: it leads from the next message, and the
+///    agent leading now stays in the conversation's group;
 /// 3. `"New <Agent>"` for a fresh session (of the conversation's own agent,
 ///    or of any ready one where no agent has the conversation);
 /// 4. AIDaemon (plus its model & effort options when AIDaemon is selected).
@@ -355,7 +356,8 @@ fn recipient_choices(
         }
     }
     if let Read::Ready(options) = untracked(|| store.model_options()) {
-        // The agent an open conversation is set to: any other takes it over.
+        // The agent that leads an open conversation: any other can be made
+        // its lead, and the one leading now stays in its group.
         let conversation_agent = match &model {
             ModelChoice::Agent { agent } if has_session => Some(agent.as_str()),
             _ => None,
@@ -384,14 +386,20 @@ fn recipient_choices(
                     },
                     None => None,
                 };
+                let stays = conversation_agent
+                    .and_then(|current| options.agents.iter().find(|a| a.id == current))
+                    .map(|current| format!("{} stays in the conversation", current.name))
+                    .unwrap_or_else(|| {
+                        "The agent leading now stays in the conversation".to_owned()
+                    });
                 items.push(
                     ui::PickItem::new(
                         format!("switch_agent:{}", agent.id),
-                        format!("Switch to {}", agent.name),
+                        format!("Make {} the lead", agent.name),
                     )
                     .disabled(out.is_some())
-                    .detail(out.unwrap_or_else(|| "Takes over this conversation".to_owned()))
-                    .group("Switch agent")
+                    .detail(out.unwrap_or(stays))
+                    .group("Lead")
                     .checked(checked),
                 );
             } else {
