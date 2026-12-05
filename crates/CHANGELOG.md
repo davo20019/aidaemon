@@ -22,11 +22,13 @@ stability promise.
 - `aidaemon-client-protocol` 1.76: `RunOutcome::Interrupted`, a run cut off before it did anything outside (a daemon restart) that tries again by itself; not a failure and not news. Older clients read it as `Unknown`.
 - `aidaemon-client-protocol` 1.77: a coding agent's thinking level. `AgentModelOption::efforts` and `default_effort` (the levels each of its models takes, as the agent lists them), `CodingAgent::effort` (the owner's choice; `None`: the model's default) and `SettingsChange::SetAgentEffort`.
 - `aidaemon-client-protocol` 1.78: switching a conversation's coding agent. `send_message`'s `model` naming another agent than an existing conversation is set to hands the conversation over (the agent goes on in its own earlier session there, told what it missed, or starts one with the conversation and the earlier agent's last run), and `AgentOption::out_of_usage` marks an agent whose plan ran out: a conversation cannot be switched to it, nor a new one started with it, until it resets (the send is refused with nothing stored).
+- `aidaemon-client-protocol` 1.79: `RunUsage::cached_input_tokens`, the part of a run's input tokens read back from the provider's prompt cache (`None` when the agent or an older daemon did not say).
 - `aidaemon-client-core`: `ComposerTarget::SwitchAgent`, the composer handing a conversation to another coding agent; the conversation shows as that agent's at once and goes back to its earlier one when the daemon refuses.
 - `aidaemon-client-core`: `Client::workers`, who works in a Code conversation (the agent it is set to, else AIDaemon, then each other agent once).
 
 ### Changed
 
+- `aidaemon-coding-agents`: `AgentEvent::Usage` gains `cached_input_tokens` (Claude Code's `cache_read_input_tokens`, Codex's `cached_input_tokens`); `input_tokens` still counts every input token the run's model calls read.
 - **Breaking (`aidaemon-channels`, public-contract tier):** `ChatRun` and `RunChange` gain `agent_mark` (the coding agent's mark, from typed fields), so struct literals of them need it (hence 0.29.0).
 - `aidaemon-client-core`: `Client::is_coding` is typed, a conversation in a project with a folder; a chat that wrote files stays a chat, and `Effect::NowCoding` is gone.
 

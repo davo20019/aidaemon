@@ -56,6 +56,7 @@ pub fn read_events(line: &str) -> Vec<AgentEvent> {
                     input_tokens: count("input_tokens")
                         + count("cache_read_input_tokens")
                         + count("cache_creation_input_tokens"),
+                    cached_input_tokens: count("cache_read_input_tokens"),
                     output_tokens: count("output_tokens"),
                     cost_usd: message.get("total_cost_usd").and_then(Value::as_f64),
                 });
@@ -219,6 +220,7 @@ mod tests {
             vec![
                 AgentEvent::Usage {
                     input_tokens: 100,
+                    cached_input_tokens: 90,
                     output_tokens: 5,
                     cost_usd: Some(0.25)
                 },

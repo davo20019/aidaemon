@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A coding agent's run result stays in its chat's history** across restarts, and a message you send straight to a coding agent in its thread gets no extra chat reply from the assistant (the run's row and thread show the exchange). Messages to a coding agent's thread work with no model connected.
 - **Memory learns only from what you said yourself,** quoted and asserted, not from what the assistant or a tool wrote.
 - **A coding agent cut off by restarts you asked for** (a deploy, a service restart) resumes from its session up to three boots in a row; after a crash it still resumes once.
+- **A coding agent's run shows how much of its input came from the cache:** the run's details read like "3.8M tokens in (3.7M cached), 14.4k out · $1.84". The input count sums every model call in the run, and each call reads the whole conversation again, so a long run counts millions; most of that is read back from the provider's prompt cache at a fraction of the price, which the cost already reflects. Claude Code and Codex runs say it. Client protocol 1.79.
 - **OpenCode** lists the models its config offers, says when its stream stalls, can read a file shared with it from outside its folder, and a refusal by AIDaemon's own check is said as AIDaemon's.
 
 ### Fixed
