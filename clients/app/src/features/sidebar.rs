@@ -4,7 +4,8 @@
 //! last (one line each; a press goes inside one), then every conversation
 //! newest first, each with its time and tagged with its project or the
 //! chat it came from. A project's
-//! page: its folder, its conversations, New conversation there, Edit.
+//! page: its header (name, folder path, files, archived, menu), New
+//! conversation there, its conversations.
 //! Then the pages and, when something is wrong, the connection.
 
 use nsh_core::prelude::*;
@@ -82,25 +83,28 @@ pub fn sidebar(store: Store) -> View {
         // (a phone's) New conversation and Close; Search turns the line into
         // the field, Cancel turns it back.
         .child(top_line(store, query))
+        // Pinned subview header (All projects, a project, or Archived) so deep
+        // scrolling never loses the Back button or page title.
+        .child(subview_head(store, reordering))
+        // Under the page's header, so Back and the project's name lead and
+        // the row below them starts a conversation there.
         .child(when(!ui::touch(), move || {
             view().px(px(ui::fit::sidebar_list_inset())).pt_1().child(
                 sidebar_row(
                     move || store.page() == Page::Conversation && store.selected().is_none(),
                     move || new_here(store),
                 )
-                .accessibility_label("New conversation")
+                .accessibility_label(move || match store.sidebar_view() {
+                    SidebarView::Project(_) => Some("New conversation in this project".into()),
+                    _ => Some("New conversation".into()),
+                })
                 .child(icon(Glyph::Compose).text_color(colors::MUTED))
                 .child(
-                    text(move || match store.sidebar_view() {
-                        SidebarView::Project(id) => format!(
-                            "New conversation in {}",
-                            store.project(&id).map(|p| p.name).unwrap_or_default()
-                        ),
-                        _ => "New conversation".to_owned(),
-                    })
-                    .flex_1()
-                    .number_of_lines(1)
-                    .text_size(px(ui::fit::body())),
+                    // Inside a project its header, just above, names it.
+                    text("New conversation")
+                        .flex_1()
+                        .number_of_lines(1)
+                        .text_size(px(ui::fit::body())),
                 )
                 .child(when(
                     move || !store.is_compact(),
@@ -108,9 +112,6 @@ pub fn sidebar(store: Store) -> View {
                 )),
             )
         }))
-        // Pinned subview header (All projects, a project, or Archived) so deep
-        // scrolling never loses the Back button or page title.
-        .child(subview_head(store, reordering))
         .child(ui::refreshable(
             scroll().flex_1().child(
                 view()
@@ -1172,6 +1173,7 @@ fn subview_head(store: Store, reordering: Signal<bool>) -> View {
                         Some(project) => format!("Archived in {}", project.name),
                         None => "Archived".to_owned(),
                     },
+                    None,
                     view(),
                 )
             }));
@@ -1197,12 +1199,13 @@ fn subview_head(store: Store, reordering: Signal<bool>) -> View {
                 } else {
                     tools
                 };
-                page_head(store, || "Projects".to_owned(), tools)
+                page_head(store, || "Projects".to_owned(), None, tools)
             })),
             SidebarView::Project(id) => Some(untracked(move || {
                 let (name, edit, put_away) = (id.clone(), id.clone(), id.clone());
                 let (pin, unpin, pinned, unpinned, gone) =
                     (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+                let (copy, copyable) = (id.clone(), id.clone());
                 let archived_btn = dynamic(move || {
                     let any = store.session_ids().iter().any(|s| {
                         store.is_archived(s)
@@ -1219,34 +1222,93 @@ fn subview_head(store: Store, reordering: Signal<bool>) -> View {
                         })
                     })
                 });
-                let tools =
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .child(archived_btn)
-                        .child(ui::press_menu(
-                            Glyph::More,
-                            "Project options",
-                            vec![
-                                ui::MenuAction::new("Pin to the top", move || {
-                                    store.toggle_project_pin(&pin)
-                                })
-                                .shown_when(move || !store.is_project_pinned(&unpinned)),
-                                ui::MenuAction::new("Unpin", move || {
-                                    store.toggle_project_pin(&unpin)
-                                })
+                // Its folder: the way into its files (a page of their own,
+                // no conversation needed), lit while that page shows them;
+                // without one, the way to add one.
+                let (files, files_on, add, has) = (id.clone(), id.clone(), id.clone(), id.clone());
+                let folder_btn = dynamic(move || {
+                    let any = store
+                        .project(&has)
+                        .and_then(|p| p.path)
+                        .is_some_and(|f| !f.trim().is_empty());
+                    let (files, files_on, add) = (files.clone(), files_on.clone(), add.clone());
+                    Some(untracked(move || {
+                        if any {
+                            let on = computed(move || store.showing_files_of(&files_on));
+                            ui::icon_nav_btn(
+                                Glyph::Folder,
+                                "This project's files",
+                                ui::Size::Sm,
+                                move || on.get(),
+                                || false,
+                                move || store.open_project_files(&files),
+                            )
+                        } else {
+                            ui::icon_btn(
+                                Glyph::Folder,
+                                "Add a folder to this project",
+                                ui::Size::Sm,
+                                move || store.edit_project(&add),
+                            )
+                        }
+                    }))
+                });
+                // The folder's path under the name, whole in its hint.
+                let at = id.clone();
+                let path = dynamic(move || {
+                    let path = store
+                        .project(&at)
+                        .and_then(|p| p.path)
+                        .filter(|f| !f.trim().is_empty())?;
+                    Some(untracked(move || {
+                        ui::with_hint(
+                            path.clone(),
+                            text(short_path(&path))
+                                .number_of_lines(1)
+                                .font_family(ui::theme::MONO)
+                                .text_size(px(ui::fit::small()))
+                                .text_color(colors::MUTED),
+                        )
+                    }))
+                });
+                let tools = view()
+                    .flex_row()
+                    .items_center()
+                    .child(folder_btn)
+                    .child(archived_btn)
+                    .child(ui::press_menu(
+                        Glyph::More,
+                        "Project options",
+                        vec![
+                            ui::MenuAction::new("Pin to the top", move || {
+                                store.toggle_project_pin(&pin)
+                            })
+                            .shown_when(move || !store.is_project_pinned(&unpinned)),
+                            ui::MenuAction::new("Unpin", move || store.toggle_project_pin(&unpin))
                                 .shown_when(move || store.is_project_pinned(&pinned)),
-                                ui::MenuAction::new("Edit name or folder", move || {
-                                    store.edit_project(&edit)
-                                }),
-                                ui::MenuAction::new("Delete project…", move || {
-                                    confirm_delete(store, &gone)
-                                }),
-                            ],
-                        ));
+                            ui::MenuAction::new("Copy folder path", move || {
+                                if let Some(path) = store.project(&copy).and_then(|p| p.path) {
+                                    drop(set_clipboard(path));
+                                }
+                            })
+                            .shown_when(move || {
+                                store
+                                    .project(&copyable)
+                                    .and_then(|p| p.path)
+                                    .is_some_and(|f| !f.trim().is_empty())
+                            }),
+                            ui::MenuAction::new("Edit name or folder", move || {
+                                store.edit_project(&edit)
+                            }),
+                            ui::MenuAction::new("Delete project…", move || {
+                                confirm_delete(store, &gone)
+                            }),
+                        ],
+                    ));
                 page_head(
                     store,
                     move || store.project(&name).map(|p| p.name).unwrap_or_default(),
+                    Some(view().child(path)),
                     tools,
                 )
             })),
@@ -1257,7 +1319,12 @@ fn subview_head(store: Store, reordering: Signal<bool>) -> View {
 /// The top of a page inside the sidebar: Back, its title and what it
 /// offers. Back is 44 pt on touch starting at 4 pt so the title lands on the
 /// 48 pt inner rail beside the folder/New-conversation labels below it.
-fn page_head(store: Store, title: impl Fn() -> String + 'static, tools: View) -> View {
+fn page_head(
+    store: Store,
+    title: impl Fn() -> String + 'static,
+    under: Option<View>,
+    tools: View,
+) -> View {
     let in_project = untracked(|| {
         store.showing_archived() && matches!(store.sidebar_view(), SidebarView::Project(_))
     });
@@ -1296,13 +1363,17 @@ fn page_head(store: Store, title: impl Fn() -> String + 'static, tools: View) ->
             },
         ))
         .child(
-            text(title)
+            view()
                 .flex_1()
                 .min_w(px(0.0))
-                .number_of_lines(1)
-                .role(AccessibilityRole::Header)
-                .text_size(px(ui::fit::body()))
-                .font_weight(FontWeight::SEMIBOLD),
+                .child(
+                    text(title)
+                        .number_of_lines(1)
+                        .role(AccessibilityRole::Header)
+                        .text_size(px(ui::fit::body()))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .children(under),
         )
         .child(tools)
 }
@@ -1334,8 +1405,8 @@ fn all_projects(store: Store, _ids: Memo<Vec<String>>, reordering: Signal<bool>)
         ))
 }
 
-/// One project: its folder, Edit, then its conversations
-/// (New conversation, above, starts one here).
+/// One project's conversations (its header, pinned above, carries its
+/// folder; New conversation, under the header, starts one here).
 fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
     let mine = {
         let id = id.clone();
@@ -1348,50 +1419,10 @@ fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
             })
         })
     };
-    let (folder, empty) = (id.clone(), id.clone());
-    let (browse, browsing, has_folder) = (id.clone(), id.clone(), id);
+    let empty = id;
     view()
         .pt_1()
         .gap(px(1.0))
-        // Its folder, the way into its files (a page of their own, no
-        // conversation needed); without one, the way to add one.
-        .child(dynamic(move || {
-            let path = store
-                .project(&folder)
-                .and_then(|p| p.path)
-                .filter(|f| !f.trim().is_empty());
-            let (open, on, add) = (browse.clone(), browsing.clone(), has_folder.clone());
-            Some(untracked(move || match path {
-                Some(path) => sidebar_row(
-                    move || store.showing_files_of(&on),
-                    move || store.open_project_files(&open),
-                )
-                .min_h(px(ui::fit::compact_row()))
-                .accessibility_label("This project's files")
-                .child(icon(Glyph::Folder).text_color(colors::MUTED))
-                .child(
-                    text(short_path(&path))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .number_of_lines(1)
-                        .font_family(ui::theme::MONO)
-                        .text_size(px(ui::fit::small()))
-                        .text_color(colors::MUTED),
-                )
-                .child(ui::icon_inline(Glyph::Chevron).text_color(colors::FAINT)),
-                None => sidebar_row(|| false, move || store.edit_project(&add))
-                    .min_h(px(ui::fit::compact_row()))
-                    .accessibility_label("Add a folder to this project")
-                    .child(icon(Glyph::Folder).text_color(colors::FAINT))
-                    .child(
-                        text("Add a folder…")
-                            .flex_1()
-                            .number_of_lines(1)
-                            .text_size(px(ui::fit::small()))
-                            .text_color(colors::MUTED),
-                    ),
-            }))
-        }))
         .child(when(
             move || store.project_form_open(),
             move || project_form(store),
