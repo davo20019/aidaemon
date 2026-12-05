@@ -35,6 +35,8 @@ struct ScriptedAgent {
     turns: AtomicUsize,
     /// The files the last message came with.
     files: std::sync::Mutex<Vec<aidaemon_tools::semantics::MessageAttachment>>,
+    /// A background job running for every chat, when set.
+    background: std::sync::Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -135,6 +137,28 @@ impl ChannelAgentRuntime for ScriptedAgent {
     }
     async fn clear_session(&self, _: &str) -> anyhow::Result<()> {
         Ok(())
+    }
+    async fn chat_work(&self, _: &str) -> aidaemon_channels::ports::ChatWorkView {
+        let items = self
+            .background
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|title| aidaemon_channels::ports::ChatWork {
+                key: "job-1".into(),
+                kind: aidaemon_channels::ports::ChatWorkKind::BackgroundJob,
+                title,
+                started_at: chrono::Utc::now(),
+                request: None,
+                step: None,
+                run: Some("cli-agent-synthetic".into()),
+            })
+            .into_iter()
+            .collect();
+        aidaemon_channels::ports::ChatWorkView {
+            current_request: None,
+            items,
+        }
     }
 }
 
@@ -348,6 +372,7 @@ async fn fixture_on(
         risk,
         turns: AtomicUsize::new(0),
         files: std::sync::Mutex::default(),
+        background: std::sync::Mutex::default(),
     });
     let session_map = aidaemon_channels::hub::SessionMap::default();
     let hub = Arc::new(ChannelHub::new(Vec::new(), session_map.clone()));
@@ -858,6 +883,42 @@ async fn http_mode_runs_a_turn_and_long_polls_its_events() {
         matches!(&refused, ServerFrame::Error { error, .. } if error.code == ErrorCode::NotFound),
         "{refused:?}"
     );
+}
+
+/// A snapshot lists only the chat turns `task_updated` reports and ends: a
+/// background job running for the conversation is not a task there (its
+/// end comes as its run's update), or a client reset from it would show the
+/// conversation working, with Stop, after the job ended (live 2026-12-05).
+/// The glance, a one-off read, still counts it.
+#[tokio::test]
+async fn a_snapshot_lists_no_task_for_a_background_job() {
+    let f = fixture(RiskLevel::Medium).await;
+    f.post(&[], &command("b-1", send("Start the synthetic job")))
+        .await;
+    let mut since = 0;
+    f.poll_until(&[], &mut since, |e| {
+        matches!(e, Event::TurnCompleted { .. })
+    })
+    .await;
+    *f.agent.background.lock().unwrap() = Some("synthetic agent run".into());
+    let snapshot = f.post(&[], &command("b-2", Command::GetSnapshot)).await;
+    let ServerFrame::Ack {
+        result: CommandResult::Snapshot { state, .. },
+        ..
+    } = snapshot
+    else {
+        panic!("{snapshot:?}");
+    };
+    assert!(state.running_tasks.is_empty(), "{:?}", state.running_tasks);
+    let glance = f.post(&[], &command("b-3", Command::GetGlance)).await;
+    let ServerFrame::Ack {
+        result: CommandResult::Glance { glance },
+        ..
+    } = glance
+    else {
+        panic!("{glance:?}");
+    };
+    assert_eq!(glance.running_tasks.len(), 1);
 }
 
 #[tokio::test]

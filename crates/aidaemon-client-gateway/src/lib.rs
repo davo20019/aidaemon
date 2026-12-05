@@ -3331,6 +3331,17 @@ impl ClientGateway {
 
     /// Everything running for every session that ran a turn this boot.
     pub async fn running_tasks(&self) -> Vec<TaskSummary> {
+        self.running_work_tasks(false).await
+    }
+
+    /// The running work of every active conversation as tasks; with
+    /// `turns_only`, its chat turns alone: the tasks `task_updated` reports
+    /// and ends. A helper run or background command is no such task (its
+    /// end comes as its `run_updated`), so a snapshot that listed one gave
+    /// an event-driven client a task nothing ever ended: the conversation
+    /// read as working, with Stop, until the next snapshot (live
+    /// 2026-12-05).
+    async fn running_work_tasks(&self, turns_only: bool) -> Vec<TaskSummary> {
         let sessions: Vec<String> = self
             .active
             .lock()
@@ -3345,6 +3356,9 @@ impl ClientGateway {
             )
             .await;
             for entry in list.entries {
+                if turns_only && entry.work.is_some() {
+                    continue;
+                }
                 tasks.push(TaskSummary {
                     id: self.ids.task(&session_id, entry.number),
                     session_id: session_id.clone(),
@@ -3377,7 +3391,7 @@ impl ClientGateway {
             seq,
             Snapshot {
                 sessions,
-                running_tasks: self.running_tasks().await,
+                running_tasks: self.running_work_tasks(true).await,
                 pending_approvals: self.approvals.pending(),
                 live_turns: self.live_turns(),
                 surfaces: self
