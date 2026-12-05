@@ -386,9 +386,12 @@ impl CliAgentTool {
                 let gone = |id: &str| {
                     id == task_id
                         || nests_in.iter().any(|ancestor| ancestor == id)
-                        || running
-                            .get(id)
-                            .is_some_and(|agent| agent.finished.load(Ordering::Acquire))
+                        || running.get(id).is_some_and(|agent| {
+                            agent.finished.load(Ordering::Acquire)
+                                // Lent to this conversation: its holder
+                                // waits for this conversation's answer.
+                                || agent.lends_to(Some(session_id))
+                        })
                 };
                 let conflict = conflicting(&claims, dir, &writes, gone).map(|(held_dir, claim)| {
                     (

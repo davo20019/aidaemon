@@ -1213,6 +1213,24 @@ pub(super) struct RuntimePeerLauncher {
 }
 
 impl RuntimePeerLauncher {
+    /// Lend this tree's lead's folder claim to conversation `to` until the
+    /// returned guard drops ([`super::state::RunningCliAgent::lent_to`]).
+    async fn lend_folder(&self, tool: &CliAgentTool, to: &str) -> Option<FolderLoan> {
+        let run = self
+            .tree
+            .peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)?
+            .run_id?;
+        let task = super::state::cli_agent_task_id(&run)?.to_string();
+        let lent_to = tool.running.lock().await.get(&task)?.lent_to.clone();
+        *lent_to.lock().unwrap_or_else(|e| e.into_inner()) = Some(to.to_string());
+        // A run of that conversation waiting for the folder looks again.
+        tool.claims_changed.notify_waiters();
+        Some(FolderLoan {
+            lent_to,
+            claims_changed: tool.claims_changed.clone(),
+        })
+    }
+
     /// Release every worktree this tree provisioned (its root has ended).
     pub(super) async fn release_worktrees(&self) {
         let worktrees =
@@ -2138,6 +2156,10 @@ impl PeerLauncher for RuntimePeerLauncher {
             .messages
             .asked_by(&self.root.session_id, message_id)
             .ok_or("no message with that id was sent from this conversation")?;
+        // The lead writes nothing while it waits: the asked conversation's
+        // runs may start in its folder meanwhile, so the two do not wait on
+        // each other.
+        let _lent = self.lend_folder(&tool, &asked).await;
         coord
             .messages
             .answer_to(&self.root.session_id, &asked, message_id)
@@ -2155,6 +2177,20 @@ impl PeerLauncher for RuntimePeerLauncher {
             .get(caller_peer_id)
             .cloned()?;
         Some(Box::new(slot.park()))
+    }
+}
+
+/// A lead's folder claim lent while it waits for another conversation's
+/// answer ([`RuntimePeerLauncher::lend_folder`]); it is its own again on drop.
+struct FolderLoan {
+    lent_to: Arc<StdMutex<Option<String>>>,
+    claims_changed: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for FolderLoan {
+    fn drop(&mut self) {
+        *self.lent_to.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.claims_changed.notify_waiters();
     }
 }
 

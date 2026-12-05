@@ -100,6 +100,11 @@ pub(super) struct RunningCliAgent {
     /// It runs with full access (set as its process starts): nothing it
     /// does is judged.
     pub(super) unchecked: Arc<AtomicBool>,
+    /// While its lead waits for another conversation's answer, the
+    /// conversation its folder claim is lent to: that conversation's runs
+    /// may start in the folder meanwhile (the waiting lead writes nothing
+    /// while it waits), so neither waits for the other.
+    pub(super) lent_to: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// The agent a run waits on to leave its folder, while it does.
@@ -227,6 +232,17 @@ impl RunProcess {
 }
 
 impl RunningCliAgent {
+    /// Whether its folder claim is lent to conversation `session` now.
+    pub(super) fn lends_to(&self, session: Option<&str>) -> bool {
+        session.is_some()
+            && self
+                .lent_to
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+                == session
+    }
+
     /// When its process started; while it waits, when it was accepted.
     pub(super) fn running_since(&self) -> Instant {
         self.process.started_at().unwrap_or(self.accepted_at)

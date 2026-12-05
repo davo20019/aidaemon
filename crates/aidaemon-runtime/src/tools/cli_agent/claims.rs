@@ -247,8 +247,15 @@ pub(super) async fn try_take_folder(
         return FolderTurn::Waits(None);
     }
     let mut claims = lock_claims(claims_map);
+    // A claim lent to this run's conversation (its holder waits for this
+    // conversation's answer) does not hold it back.
+    let lent_here = |id: &str| {
+        running
+            .get(id)
+            .is_some_and(|agent| agent.lends_to(my_session))
+    };
     let blocker = conflicting(&claims, &wait.dir, &wait.writes, |id| {
-        id == task_id || finished(id)
+        id == task_id || finished(id) || lent_here(id)
     })
     .map(|(_, claim)| FolderHolder::of(&running, claim, my_session));
     if let Some(blocker) = blocker {

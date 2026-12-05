@@ -583,6 +583,7 @@ pub(super) fn tracked(
         max_output,
         folder_wait: shared.folder_wait.clone(),
         unchecked: shared.unchecked.clone(),
+        lent_to: Default::default(),
     }
 }
 

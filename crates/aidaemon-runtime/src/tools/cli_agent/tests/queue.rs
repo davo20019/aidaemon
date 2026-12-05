@@ -1658,3 +1658,98 @@ async fn a_projects_setup_command_runs_in_its_new_worktrees() {
         git(&root, &["worktree", "remove", "--force", path]);
     }
 }
+
+/// A lead waiting for another conversation's answer lends its folder claim
+/// to that conversation: a run of it waiting for the folder starts, while a
+/// third conversation's run still waits, and the loan ends with the wait.
+#[tokio::test]
+async fn a_lead_waiting_for_another_conversations_answer_lends_it_the_folder() {
+    use super::super::claims::{FolderTurn, FolderWait, try_take_folder};
+    let (tool, _db) = setup_bash_tool().await;
+    let call = |task: &str, session: &str| RunCall {
+        task_id: task.to_string(),
+        tool_name: "bash-agent".to_string(),
+        session_id: session.to_string(),
+        goal_id: None,
+        delegated_task_id: None,
+        label: task.to_string(),
+        short_summary: task.to_string(),
+        async_mode: true,
+        status_tx: None,
+        grant_session: session.to_string(),
+        new_folders: Vec::new(),
+        began: chrono::Utc::now(),
+        owner_follow_up: false,
+        direct_agent: true,
+        fresh_session: false,
+        is_peer_run: false,
+        continues_session: false,
+        peer_binding: None,
+        device_cap: None,
+        origin: None,
+    };
+    let dir = "/w/synthetic-shared".to_string();
+    for (task, session) in [
+        ("asker", "app:synthetic-asker"),
+        ("asked", "app:synthetic-asked"),
+        ("third", "app:synthetic-third"),
+    ] {
+        tool.running.lock().await.insert(
+            task.to_string(),
+            tracked(
+                &call(task, session),
+                &RunShared::default(),
+                Instant::now(),
+                Some(dir.clone()),
+                WriteScope::Whole,
+                4096,
+            ),
+        );
+    }
+    lock_claims(&tool.working_dir_claims)
+        .entry(dir.clone())
+        .or_default()
+        .push(WorkingDirClaim {
+            task_id: "asker".to_string(),
+            tool_name: "bash-agent".to_string(),
+            prompt_summary: "asker".to_string(),
+            writes: WriteScope::Whole,
+            state: ClaimState::Active,
+        });
+    let wait = FolderWait {
+        dir: dir.clone(),
+        writes: WriteScope::Whole,
+        prompt_summary: "wants the folder".to_string(),
+        behind: super::super::claims::FolderHolder::here("bash-agent"),
+    };
+    let take = |task: &'static str| {
+        let (running, claims, changed) = (
+            tool.running.clone(),
+            tool.working_dir_claims.clone(),
+            tool.claims_changed.clone(),
+        );
+        let wait = &wait;
+        async move { try_take_folder(&running, &claims, &changed, task, "bash-agent", wait).await }
+    };
+    assert!(matches!(take("asked").await, FolderTurn::Waits(Some(_))));
+
+    let lent_to = tool
+        .running
+        .lock()
+        .await
+        .get("asker")
+        .unwrap()
+        .lent_to
+        .clone();
+    *lent_to.lock().unwrap() = Some("app:synthetic-asked".to_string());
+    assert!(
+        matches!(take("third").await, FolderTurn::Waits(Some(_))),
+        "lent only to the conversation it asked"
+    );
+    let FolderTurn::Taken(guard) = take("asked").await else {
+        panic!("the asked conversation's run takes the lent folder");
+    };
+    drop(guard);
+    *lent_to.lock().unwrap() = None;
+    assert!(matches!(take("asked").await, FolderTurn::Waits(Some(_))));
+}
