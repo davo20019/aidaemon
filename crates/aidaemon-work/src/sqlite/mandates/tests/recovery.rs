@@ -97,6 +97,13 @@ async fn completed_root_crash_without_dispatch_retries_after_grace_and_cancels_p
         .execute(&store.pool)
         .await
         .unwrap();
+    // The review before this one was cut off too, so this one is told (a
+    // single interruption retries without a notice).
+    sqlx::query("UPDATE goals SET dispatch_failures = 1 WHERE id = ?")
+        .bind(&goal.id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     assert!(
         store
             .claim_due_mandates(1, "reconciliation-probe", 300)
@@ -372,11 +379,26 @@ async fn stale_or_version_changed_act_is_not_resumed() {
     }
 }
 
-#[tokio::test]
-async fn orphaned_review_without_decision_retries_without_reconciliation_pause() {
-    let (store, _database) = test_store().await;
+/// A review orphaned before it decided anything, after `prior_failures`
+/// consecutive review failures; returns the store, the run id and the
+/// owner notice queued for it, if any.
+async fn orphan_a_review_without_decision(
+    prior_failures: i64,
+) -> (
+    SqliteWorkStore,
+    tempfile::NamedTempFile,
+    String,
+    Option<(String, String)>,
+) {
+    let (store, database) = test_store().await;
     let (goal, mandate) = controller("owner-session", 1);
     let run = claim_and_start_run(&store, &goal, &mandate).await;
+    sqlx::query("UPDATE goals SET dispatch_failures = ? WHERE id = ?")
+        .bind(prior_failures)
+        .bind(&goal.id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     let root_attempt = store
         .claim_task_with_lease(
             run.root_task_id.as_deref().unwrap(),
@@ -425,7 +447,7 @@ async fn orphaned_review_without_decision_retries_without_reconciliation_pause()
         .into_iter()
         .find(|candidate| candidate.id == run.id)
         .unwrap();
-    assert_eq!(recovered_run.status, "failed");
+    assert_eq!(recovered_run.status, crate::goals::GOAL_RUN_INTERRUPTED);
     assert_eq!(
         recovered_run.outcome_summary.as_deref(),
         Some("mandate_review_failed:decision_missing")
@@ -437,14 +459,28 @@ async fn orphaned_review_without_decision_retries_without_reconciliation_pause()
         .unwrap()
         .unwrap();
     assert_eq!(root.status, "cancelled");
-    let notification: (String, String) = sqlx::query_as(
+    let notification: Option<(String, String)> = sqlx::query_as(
         "SELECT notification_type, message FROM notification_queue
              WHERE id = ?",
     )
     .bind(format!("mandate-run-notice:{}", run.id))
-    .fetch_one(&store.pool)
+    .fetch_optional(&store.pool)
     .await
     .unwrap();
+    (store, database, run.id, notification)
+}
+
+#[tokio::test]
+async fn orphaned_review_without_decision_retries_without_reconciliation_pause() {
+    // One interruption (a restart) retries quietly: no owner notice.
+    let (_store, _database, _run, notification) = orphan_a_review_without_decision(0).await;
+    assert!(notification.is_none(), "{notification:?}");
+}
+
+#[tokio::test]
+async fn repeated_orphaned_reviews_tell_the_owner_in_plain_words() {
+    let (_store, _database, _run, notification) = orphan_a_review_without_decision(1).await;
+    let notification = notification.expect("a second interruption in a row is told");
     assert_eq!(notification.0, "mandate_review_failed");
     assert!(notification.1.contains("before it decided anything"));
     assert!(!notification.1.contains("decision missing"));

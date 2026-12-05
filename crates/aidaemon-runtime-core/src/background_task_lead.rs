@@ -595,8 +595,12 @@ pub fn classify_trigger_finalization_loss(
 ) -> TriggerFinalizationLoss {
     let trigger_terminal =
         trigger_status.is_some_and(|status| !matches!(status, "pending" | "claimed" | "running"));
-    let run_terminal =
-        run_status.is_some_and(|status| matches!(status, "completed" | "failed" | "cancelled"));
+    let run_terminal = run_status.is_some_and(|status| {
+        matches!(
+            status,
+            "completed" | "failed" | "cancelled" | aidaemon_work::goals::GOAL_RUN_INTERRUPTED
+        )
+    });
     let no_other_owner = current_attempt_id.is_none_or(|id| id == own_attempt_id);
     if trigger_terminal && run_terminal && no_other_owner {
         TriggerFinalizationLoss::ClosedByOwnLead

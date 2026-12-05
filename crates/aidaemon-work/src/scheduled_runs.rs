@@ -40,7 +40,11 @@ pub async fn active_scheduled_root_task_id<S: SchedulerStore + ?Sized>(
         .filter(|run| {
             !matches!(
                 run.status.as_str(),
-                "completed" | "failed" | "cancelled" | crate::goals::GOAL_RUN_MISSED
+                "completed"
+                    | "failed"
+                    | "cancelled"
+                    | crate::goals::GOAL_RUN_MISSED
+                    | crate::goals::GOAL_RUN_INTERRUPTED
             )
         })
         .find_map(|run| run.root_task_id)

@@ -492,6 +492,12 @@ pub struct WorkProject {
 /// daemon came back. A closed run, but neither a success nor a failure.
 pub const GOAL_RUN_MISSED: &str = "missed";
 
+/// The status of a run cut off before it did anything outside (most often
+/// by a daemon restart) and retried on its own: a closed run, neither a
+/// success nor a failure, and outside failure counts. Today only a
+/// watching automation's review that dispatched nothing ends this way.
+pub const GOAL_RUN_INTERRUPTED: &str = "interrupted";
+
 /// One execution of a goal. Finite goals normally have one run; each scheduled
 /// firing gets a distinct run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -504,7 +510,7 @@ pub struct GoalRun {
     pub schedule_id: Option<String>,
     pub root_task_id: Option<String>,
     /// "pending", "running", "completed", "failed", "blocked", "cancelled",
-    /// or [`GOAL_RUN_MISSED`]
+    /// [`GOAL_RUN_MISSED`] or [`GOAL_RUN_INTERRUPTED`]
     pub status: String,
     pub outcome_summary: Option<String>,
     pub started_at: String,

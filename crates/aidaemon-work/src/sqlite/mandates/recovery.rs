@@ -138,12 +138,15 @@ pub(super) async fn retry_orphaned_mandate_review_without_dispatch(
     .bind(goal_run_id)
     .execute(&mut *connection)
     .await?;
+    // Nothing reached the outside and the review runs again by itself, so
+    // the run reads as interrupted, not failed.
     let run_updated = sqlx::query(
         "UPDATE goal_runs
-         SET status = 'failed', outcome_summary = ?, completed_at = ?, updated_at = ?
+         SET status = ?, outcome_summary = ?, completed_at = ?, updated_at = ?
          WHERE id = ? AND status IN ('pending', 'running', 'blocked')
            AND trigger_type = 'mandate'",
     )
+    .bind(crate::goals::GOAL_RUN_INTERRUPTED)
     .bind(format!("mandate_review_failed:{}", reason.as_str()))
     .bind(now)
     .bind(now)
@@ -183,7 +186,11 @@ pub(super) async fn retry_orphaned_mandate_review_without_dispatch(
         .execute(&mut *connection)
         .await?;
 
-    if crate::mandates::review_failure_is_notified(i64::from(next_review_failures)) {
+    // One interruption is a restart the owner need not hear about: the
+    // review is due again in minutes. Repeated ones are told as failures.
+    if next_review_failures >= 2
+        && crate::mandates::review_failure_is_notified(i64::from(next_review_failures))
+    {
         let notice = crate::traits::MandateRunNotification::new(
             mandate_id,
             mandate_version,
