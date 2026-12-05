@@ -357,6 +357,17 @@ pub(crate) async fn current(
 /// Apply `model` and `effort` (a `None` stays as it is) to `session_id`.
 /// An effort the conversation's provider does not take is refused; moving
 /// to a provider that takes none drops the effort.
+/// The conversation leaves its coding agent for AIDaemon's own model: the
+/// agent is remembered as the one whose work a coding agent set later takes
+/// over (an earlier record, of work no agent took over since, stays).
+fn left_agent(setting: &mut SessionModelSetting) {
+    if let Some(before) = setting.agent.take()
+        && setting.took_over_from.is_none()
+    {
+        setting.took_over_from = Some(before);
+    }
+}
+
 pub(crate) async fn set(
     settings: &dyn SettingsStore,
     llm: &SharedLlmRuntime,
@@ -370,8 +381,7 @@ pub(crate) async fn set(
         None => {}
         Some(ModelChoice::Auto) => {
             setting.pinned = None;
-            setting.agent = None;
-            setting.took_over_from = None;
+            left_agent(&mut setting);
         }
         // The caller checked the agent is ready and the conversation has
         // a folder; it keeps its own model and effort.
@@ -382,12 +392,14 @@ pub(crate) async fn set(
             let took_over_from = match (setting.agent.take(), setting.took_over_from.take()) {
                 // The same agent again: as it was.
                 (Some(before), pending) if before == agent => pending,
-                // The agent it was set to never took the work over (no
-                // run of it since): the work is still the earlier one's,
-                // unless that is this agent itself, back again.
-                (Some(_), Some(pending)) => Some(pending).filter(|pending| *pending != agent),
+                // No agent's run has started since the record was made
+                // (the agent it was set to never took the work over, or
+                // AIDaemon had the conversation in between): the work is
+                // still the earlier agent's, unless that is this agent
+                // itself, back again.
+                (_, Some(pending)) => Some(pending).filter(|pending| *pending != agent),
                 (Some(before), None) => Some(before),
-                (None, _) => None,
+                (None, None) => None,
             };
             // Where its worktree starts from stays: it was chosen with
             // the conversation's first message.
@@ -404,8 +416,7 @@ pub(crate) async fn set(
             return Ok(current(settings, llm, session_id).await);
         }
         Some(ModelChoice::Pinned { provider, model }) => {
-            setting.agent = None;
-            setting.took_over_from = None;
+            left_agent(&mut setting);
             let pin = PinnedModel { provider, model };
             let Some(offered) = session_model::resolve(&snapshot, &pin) else {
                 return Err(format!(
@@ -697,13 +708,27 @@ mod tests {
             session_model::get(settings, "app:s1").await.took_over_from,
             None
         );
+        // AIDaemon's own model in between: the agent set next still takes
+        // over the work of the one the conversation left.
         set(settings, &llm, "app:s1", agent("synthetic-b"), None)
             .await
             .unwrap();
         set(settings, &llm, "app:s1", Some(ModelChoice::Auto), None)
             .await
             .unwrap();
-        assert!(session_model::get(settings, "app:s1").await.is_auto());
+        let left = session_model::get(settings, "app:s1").await;
+        assert_eq!(left.agent, None);
+        assert_eq!(left.took_over_from.as_deref(), Some("synthetic-a"));
+        set(settings, &llm, "app:s1", agent("synthetic-c"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_model::get(settings, "app:s1")
+                .await
+                .took_over_from
+                .as_deref(),
+            Some("synthetic-a")
+        );
     }
 
     #[tokio::test]
