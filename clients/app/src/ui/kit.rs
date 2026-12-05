@@ -1267,6 +1267,12 @@ pub fn pane_sized(
     // now: the same while still, between none and it while sliding.
     let chosen = signal(initial);
     let shown = signal(if untracked(open) { initial } else { 0.0 });
+    // Laid out at all: from the opening until a tick after the slide out
+    // reached none. Hiding it in the same change as its last step left the
+    // page beside it where that step put it (a strip of the pane showing)
+    // until something else woke the app, so the slide ends at a width of
+    // none first and the pane leaves the layout after.
+    let present = signal(untracked(open));
     let sliding = stored(None::<Spawned<()>>);
     let last_preferred = stored(initial);
     effect(move || {
@@ -1281,16 +1287,29 @@ pub fn pane_sized(
         if let Some(timer) = sliding.replace(None) {
             timer.cancel();
         }
+        if opening {
+            present.set(true);
+        }
         if (from - to).abs() < 0.5
             || reduce_motion()
             || idiom() == nsh_core::platform::Idiom::Terminal
         {
             shown.set(to);
+            present.set(opening);
             return;
         }
         let started = nsh_core::time::now();
         let span = if opening { motion::ENTER } else { motion::BASE };
+        let arrived = stored(false);
         let timer = set_interval(std::time::Duration::from_millis(16), move || {
+            if arrived.get() {
+                // A tick after the last step: out of the layout once closed.
+                present.set(opening);
+                if let Some(timer) = sliding.replace(None) {
+                    timer.cancel();
+                }
+                return;
+            }
             let t = (started.elapsed().as_secs_f32() * 1000.0 / span).min(1.0);
             // Decelerating in, accelerating out.
             let eased = if opening {
@@ -1299,16 +1318,14 @@ pub fn pane_sized(
                 t * t * t
             };
             shown.set(from + (to - from) * eased);
-            if t >= 1.0
-                && let Some(timer) = sliding.replace(None)
-            {
-                timer.cancel();
+            if t >= 1.0 {
+                arrived.replace(true);
             }
         });
         sliding.replace(Some(timer));
     });
     resizable_panel()
-        .visible(move || shown.get() > 0.5)
+        .visible(move || present.get())
         .size(move || Some(px(shown.get())))
         .min_size(move || px(min.min(shown.get())))
         .max_size(Some(px(max)))
