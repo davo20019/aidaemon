@@ -127,6 +127,13 @@ pub(super) struct PeerCoordinator {
     leads: StdMutex<HashMap<String, TreeLead>>,
 }
 
+/// Whether a conversation's tree led by `lead_agent` is the one its owner
+/// talks to now: the conversation's chosen agent (`current`), or any when it
+/// chose none (the daemon's own agent delegates).
+pub(super) fn lead_is_current(current: Option<&str>, lead_agent: &str) -> bool {
+    current.is_none_or(|agent| agent == lead_agent)
+}
+
 /// A tree and its latest lead handler ([`PeerCoordinator::owner_to_member`]).
 type TreeLead = (Arc<PeerTree>, Arc<PeerMcpHandler>);
 
@@ -438,15 +445,15 @@ impl PeerCoordinator {
         }
     }
 
-    /// The conversations whose kept team tree holds a question to the owner
-    /// not yet answered.
-    pub(super) fn sessions_waiting_on_owner(&self) -> std::collections::HashSet<String> {
+    /// The conversation leads whose kept team tree holds a question to the
+    /// owner not yet answered.
+    pub(super) fn leads_waiting_on_owner(&self) -> Vec<ConversationLead> {
         self.conversation_trees
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|(_, tree)| tree.questions().iter().any(|q| !q.answered))
-            .map(|(lead, _)| lead.session_id.clone())
+            .map(|(lead, _)| lead.clone())
             .collect()
     }
 
@@ -1723,9 +1730,20 @@ impl PeerLauncher for RuntimePeerLauncher {
             .ok_or("this daemon does not track other conversations")?;
         let mut work = port.other_work(&self.root.session_id, &query).await?;
         // A conversation whose agent asked the owner something and has not
-        // been answered is waiting, not idle: its team tree knows.
+        // been answered is waiting, not idle: its team tree knows. Only the
+        // tree of the agent the conversation has now counts: one the owner
+        // switched away from keeps its old question, which the owner's
+        // messages no longer reach.
         if let Some(coord) = tool.peer_coord.get() {
-            let waiting = coord.sessions_waiting_on_owner();
+            let mut waiting = std::collections::HashSet::new();
+            for lead in coord.leads_waiting_on_owner() {
+                let current = crate::session_model::get(tool.state.as_ref(), &lead.session_id)
+                    .await
+                    .agent;
+                if lead_is_current(current.as_deref(), &lead.agent) {
+                    waiting.insert(lead.session_id);
+                }
+            }
             for sibling in &mut work.conversations {
                 if sibling.status == aidaemon_coding_agents::conversations::ConversationStatus::Idle
                     && waiting.contains(&sibling.conversation_id)

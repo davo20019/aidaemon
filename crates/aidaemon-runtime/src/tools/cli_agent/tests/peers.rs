@@ -1906,16 +1906,29 @@ async fn a_conversation_with_an_open_question_waits_on_the_owner() {
             run_id: "run-1".into(),
         }),
     );
-    assert!(coord.sessions_waiting_on_owner().is_empty());
+    let waiting = |coord: &peer_mod::PeerCoordinator| -> Vec<String> {
+        coord
+            .leads_waiting_on_owner()
+            .into_iter()
+            .map(|lead| lead.session_id)
+            .collect()
+    };
+    assert!(waiting(coord).is_empty());
     session
         .tree
         .ask_owner("peer-root", "Which port should the server use?", Vec::new())
         .unwrap();
-    assert!(
-        coord
-            .sessions_waiting_on_owner()
-            .contains("app:synthetic-asking")
-    );
+    assert_eq!(waiting(coord), vec!["app:synthetic-asking".to_string()]);
+    assert_eq!(coord.leads_waiting_on_owner()[0].agent, "bash-agent");
     session.tree.post_owner_message("Use 4100").unwrap();
-    assert!(coord.sessions_waiting_on_owner().is_empty());
+    assert!(waiting(coord).is_empty());
+}
+
+/// After the owner switches a conversation from one agent to another, the
+/// old agent's tree (and its unanswered question) no longer speaks for it.
+#[test]
+fn only_the_current_agents_tree_speaks_for_a_switched_conversation() {
+    assert!(peer_mod::lead_is_current(Some("claude"), "claude"));
+    assert!(!peer_mod::lead_is_current(Some("claude"), "codex"));
+    assert!(peer_mod::lead_is_current(None, "codex"));
 }
