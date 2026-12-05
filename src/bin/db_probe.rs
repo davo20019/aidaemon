@@ -3341,7 +3341,9 @@ async fn fact_fold_candidates(
     let rows = sqlx::query(
         "SELECT id, category, key, value, source, COALESCE(recall_count, 0) AS recall_count,
                 COALESCE(privacy, 'global') AS privacy, channel_id, embedding
-         FROM facts WHERE superseded_at IS NULL AND embedding IS NOT NULL ORDER BY id",
+         FROM facts
+         WHERE superseded_at IS NULL AND archived_at IS NULL AND embedding IS NOT NULL
+         ORDER BY id",
     )
     .fetch_all(pool)
     .await?;
@@ -3409,137 +3411,132 @@ async fn fact_dup_audit(pool: &SqlitePool) -> anyhow::Result<()> {
 }
 
 /// Active fact pairs that may be one attribute with two values: whole-fact
-/// similarity of at least 0.90, one scope, and values whose numbers differ.
-/// Each gets a default: the owner-stated row wins, else, when the keys name
-/// the same attribute, the one first seen later; keys that may name two
-/// attributes (`version` / `previous_version`) are listed for review and kept.
+/// similarity of at least 0.90, one visibility class, and values whose
+/// numbers differ. The plan is the daemon's own
+/// (`aidaemon_memory::sqlite::plan_numeric_conflicts`, run by every memory
+/// decay pass): the owner-stated row wins, else, when the keys name the same
+/// attribute, the closer source and then the one first seen later; two
+/// owner-stated rows and keys that may name two attributes
+/// (`version` / `previous_version`) are listed for review and kept.
 /// `behavior` rows are left to `--retire-inferred-behavior`. `--apply`
 /// retires every default loser as `replaced`, pointing at the winner;
 /// restart the daemon afterwards so recall's projections catch up.
 async fn fact_conflict_audit(pool: &SqlitePool, apply: bool) -> anyhow::Result<()> {
+    use aidaemon_memory::sqlite::{
+        ConflictCandidate, ConflictVerdict, numeric_conflict_retirements, plan_numeric_conflicts,
+    };
     let rows = sqlx::query(
-        "SELECT id, category, key, value, source, COALESCE(first_seen_at, created_at) AS seen,
+        "SELECT id, category, key, value, source, COALESCE(first_seen_at, updated_at) AS seen,
                 COALESCE(recall_count, 0) AS recall_count, COALESCE(privacy, 'global') AS privacy,
                 channel_id, source_excerpt, embedding
-         FROM facts WHERE superseded_at IS NULL AND embedding IS NOT NULL
-           AND LOWER(TRIM(category)) <> 'behavior'
+         FROM facts
+         WHERE superseded_at IS NULL AND archived_at IS NULL AND embedding IS NOT NULL
          ORDER BY id",
     )
     .fetch_all(pool)
     .await?;
-    struct Row {
-        id: i64,
-        category: String,
-        key: String,
-        value: String,
+    struct Shown {
         source: String,
         seen: String,
         recall: i64,
-        scope: (String, Option<String>),
         excerpt: Option<String>,
-        numbers: std::collections::BTreeSet<String>,
-        vector: Vec<f32>,
     }
-    let rows: Vec<Row> = rows
+    let mut shown = std::collections::HashMap::new();
+    let candidates: Vec<ConflictCandidate> = rows
         .into_iter()
         .filter_map(|row| {
-            let value: String = row.get("value");
-            let numbers = value
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|t| t.chars().any(|c| c.is_ascii_digit()))
-                .map(str::to_lowercase)
-                .collect();
-            Some(Row {
-                id: row.get("id"),
+            let id: i64 = row.get("id");
+            let source: String = row.get("source");
+            let seen: Option<String> = row.get("seen");
+            let candidate = ConflictCandidate {
+                id,
                 category: row.get("category"),
                 key: row.get("key"),
-                value,
-                source: row.get("source"),
-                seen: row.get("seen"),
-                recall: row.get("recall_count"),
-                scope: (row.get("privacy"), row.get("channel_id")),
-                excerpt: row.get("source_excerpt"),
-                numbers,
+                value: row.get("value"),
+                source_rank: aidaemon_memory::sqlite::fact_source_rank(&source),
+                seen: seen
+                    .as_deref()
+                    .and_then(aidaemon_memory::sqlite::parse_fact_timestamp),
+                privacy: row.get("privacy"),
+                channel_id: row.get("channel_id"),
                 vector: aidaemon_memory::decode_embedding(&row.get::<Vec<u8>, _>("embedding"))?,
-            })
+            };
+            shown.insert(
+                id,
+                Shown {
+                    source,
+                    seen: seen.unwrap_or_default(),
+                    recall: row.get("recall_count"),
+                    excerpt: row.get("source_excerpt"),
+                },
+            );
+            Some(candidate)
         })
         .collect();
-    let owner = |r: &Row| aidaemon_memory::sqlite::is_owner_authored_fact_source(&r.source);
-    let mut losers: Vec<(i64, i64)> = Vec::new();
-    let mut pairs = 0usize;
+    let by_id: std::collections::HashMap<i64, &ConflictCandidate> =
+        candidates.iter().map(|c| (c.id, c)).collect();
+    let conflicts = plan_numeric_conflicts(&candidates);
     println!("== fact conflict audit ==");
-    for (i, a) in rows.iter().enumerate() {
-        for b in &rows[i + 1..] {
-            if a.numbers == b.numbers || a.scope != b.scope {
-                continue;
+    for conflict in &conflicts {
+        let verdict = match conflict.verdict {
+            ConflictVerdict::Resolved { kept, retired } => {
+                format!("keep #{kept}, retire #{retired}")
             }
-            let same_attribute = aidaemon_memory::sqlite::keys_name_same_attribute(&a.key, &b.key);
-            let similarity = aidaemon_memory::cosine(&a.vector, &b.vector);
-            if similarity < 0.90 {
-                continue;
+            ConflictVerdict::BothOwnerStated => "both owner-stated: review by hand".to_string(),
+            ConflictVerdict::DistinctAttributes => {
+                "keys may name two attributes: kept, review by hand".to_string()
             }
-            pairs += 1;
-            let winner = match (owner(a), owner(b)) {
-                (true, false) => Some(a),
-                (false, true) => Some(b),
-                (true, true) => None,
-                (false, false) if same_attribute => Some(if a.seen >= b.seen { a } else { b }),
-                (false, false) => None,
-            };
-            let verdict = match winner {
-                Some(w) => {
-                    let loser = if w.id == a.id { b } else { a };
-                    losers.push((loser.id, w.id));
-                    format!("keep #{}, retire #{}", w.id, loser.id)
-                }
-                None if owner(a) && owner(b) => "both owner-stated: review by hand".to_string(),
-                None => "keys may name two attributes: kept, review by hand".to_string(),
-            };
-            println!("- {similarity:.3} {verdict}");
-            for r in [a, b] {
-                println!(
-                    "    #{} {}/{} = {} [{} seen {} recalled {}] {}",
-                    r.id,
-                    r.category,
-                    r.key,
-                    r.value.chars().take(70).collect::<String>(),
-                    r.source,
-                    r.seen.chars().take(10).collect::<String>(),
-                    r.recall,
-                    r.excerpt
-                        .as_deref()
-                        .map(|e| format!("\"{}\"", e.chars().take(60).collect::<String>()))
-                        .unwrap_or_default()
-                );
-            }
+        };
+        println!("- {:.3} {verdict}", conflict.similarity);
+        for id in [conflict.a, conflict.b] {
+            let (row, extra) = (by_id[&id], &shown[&id]);
+            println!(
+                "    #{} {}/{} = {} [{} seen {} recalled {}] {}",
+                row.id,
+                row.category,
+                row.key,
+                row.value.chars().take(70).collect::<String>(),
+                extra.source,
+                extra.seen.chars().take(10).collect::<String>(),
+                extra.recall,
+                extra
+                    .excerpt
+                    .as_deref()
+                    .map(|e| format!("\"{}\"", e.chars().take(60).collect::<String>()))
+                    .unwrap_or_default()
+            );
         }
     }
-    // One retirement per row, even when it lost to several.
-    losers.sort();
-    losers.dedup_by_key(|(loser, _)| *loser);
-    println!("== {pairs} pairs, {} rows to retire ==", losers.len());
+    let losers = numeric_conflict_retirements(&conflicts);
+    println!(
+        "== {} pairs, {} rows to retire ==",
+        conflicts.len(),
+        losers.len()
+    );
     if !apply {
         println!("Dry run. Add --apply to retire them.");
         return Ok(());
     }
     let now = chrono::Utc::now().to_rfc3339();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut retired = 0u64;
     for (loser, winner) in &losers {
-        sqlx::query(
+        retired += sqlx::query(
             "UPDATE facts SET superseded_at = ?, superseded_reason = 'replaced', folded_into = ?
-             WHERE id = ? AND superseded_at IS NULL",
+             WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL
+               AND EXISTS (SELECT 1 FROM facts w WHERE w.id = ?
+                           AND w.superseded_at IS NULL AND w.archived_at IS NULL)",
         )
         .bind(&now)
         .bind(winner)
         .bind(loser)
+        .bind(winner)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
     }
     tx.commit().await?;
-    println!(
-        "Retired {} rows. Restart the daemon so recall's projections catch up.",
-        losers.len()
-    );
+    println!("Retired {retired} rows. Restart the daemon so recall's projections catch up.");
     Ok(())
 }
 
