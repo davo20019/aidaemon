@@ -278,6 +278,39 @@ fn replies_of(
     ))
 }
 
+/// Under a running agent's row: what it last told the owner as it works
+/// (its progress line, or its answer to a note sent mid-run), when its row
+/// does not already say it. One line, in the agent's own words.
+fn said_line(store: Store, row: ReadSignal<WorkRow>, grouped: bool) -> View {
+    let said = computed(move || {
+        let now = {
+            store.tick();
+            crate::store::now_ms()
+        };
+        match row.get() {
+            WorkRow::Run { run, .. } if run.phase.is_running() && !run.queued => {
+                let shown = run.status_line(now).words;
+                run.said
+                    .as_deref()
+                    .and_then(|said| said.lines().map(str::trim).find(|line| !line.is_empty()))
+                    .filter(|line| !shown.contains(line))
+                    .map(str::to_owned)
+            }
+            _ => None,
+        }
+    });
+    view().child(dynamic(move || {
+        let said = said.get()?;
+        Some(untracked(move || {
+            text(said)
+                .number_of_lines(2)
+                .pl(px(if grouped { 36.0 } else { 28.0 }))
+                .text_size(px(ui::fit::small()))
+                .text_color(colors::FAINT)
+        }))
+    }))
+}
+
 /// Under a thread's first run: how many replies it has and when the last
 /// came, or that its agent works on one; opening the thread at its newest.
 fn replies(store: Store, root: String) -> View {
@@ -785,6 +818,7 @@ pub(super) fn run_rows(store: Store, runs: Memo<Vec<RunSummary>>) -> View {
                 WorkRow::Run { run, grouped } => view()
                     .gap_1()
                     .child(run_row(store, run.id.clone(), row, grouped))
+                    .child(said_line(store, row, grouped))
                     .child(replies(store, run.id)),
                 WorkRow::Group { .. } => view(),
             }
