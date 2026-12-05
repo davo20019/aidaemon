@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Choose how hard a coding agent thinks.** Settings → Models: under each coding agent's Model, a **Thinking** picker lists the levels its model offers (Claude Code's effort, Codex's reasoning effort, Antigravity's thinking level), with "Its default" first. The choice follows the model: a model that lists no levels shows no picker, and switching to a model that does not take the saved level drops it, so the agent runs at its own default. Kept in `config.toml` as `[cli_agents.efforts]`. Client protocol 1.77.
 
+### Fixed
+
+- **Automations no longer report "needs attention" for work that finished, or post twice.** A background job an automation starts (a build, a deploy) stays part of its run: the run waits for it to end instead of handing it to your chat, with no fixed time limit (a job that stops making progress is stopped). Its coding-agent runs stay under the automation, not in your chat's list of runs.
+- **A scheduled run a restart cut off is run again** when it had changed nothing yet. Saves to memory now count as changes for that check.
+- **Stopping the daemon lets automations stop cleanly:** a running automation is marked as stopped on request, not failed, and nobody is notified. At the next start it resumes once, told what it already changed, when every change it made has finished; otherwise it waits for you as before.
+- **A quiet background job a working run still uses (a test server) is no longer stopped** while the run works; one a cancelled run left behind is.
+
 ## [0.28.0] - 2026-12-03
 
 ### Added
