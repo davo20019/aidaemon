@@ -618,6 +618,10 @@ impl CliAgentTool {
         may_send_files: bool,
         fresh_session: bool,
         thread_wait: Option<ThreadWait>,
+        // The caller is awaited through its own reply (a delegated run): a
+        // run past its foreground timeout is waited out, never moved to the
+        // background, bounded by the watcher's idle and background limits.
+        stays_in_foreground: bool,
     ) -> anyhow::Result<String> {
         let task_id = Uuid::new_v4().to_string()[..8].to_string();
         // A background launch the owner sent directly (a direct-agent
@@ -1057,7 +1061,9 @@ impl CliAgentTool {
         let stdout_buf = shared.stdout_buf.clone();
         let working_dir_owned = shared.diff_dir.get().cloned();
         let mut result = tokio::time::timeout(timeout, &mut completion_rx).await;
-        if result.is_err() {
+        if result.is_err() && stays_in_foreground {
+            result = Ok((&mut completion_rx).await);
+        } else if result.is_err() {
             match shared.move_to_background() {
                 Some(_done) => {
                     self.start_background_run(

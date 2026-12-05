@@ -1721,3 +1721,78 @@ async fn a_run_the_owner_stops_is_on_record_as_stopped() {
         aidaemon_events::conversation::AgentRunOutcome::Stopped
     );
 }
+
+/// A delegated caller (a goal run's task lead: its grants are the goal's
+/// origin chat's) is awaited through its own reply: a run past its
+/// foreground timeout is waited out, not moved to the background with a
+/// notice that would reach no one waiting on it.
+#[tokio::test]
+async fn a_delegated_run_past_its_timeout_stays_in_the_foreground() {
+    let (tool, _db) = setup_bash_tool().await;
+    {
+        let mut tools = tool.tools.write().unwrap();
+        tools.get_mut("bash-agent").unwrap().timeout = Duration::from_millis(50);
+    }
+    let goal = Goal::new_finite(
+        "Publish the synthetic post",
+        "telegram:synthetic-goal-origin",
+    );
+    tool.state.create_goal(&goal).await.unwrap();
+    let delegated = ToolCallContext {
+        goal_id: Some(goal.id.clone()),
+        grant_session: "telegram:synthetic-goal-origin".into(),
+        ..aidaemon_tools::testing::call_facts("specialist:task_lead:synthetic-lead")
+    };
+
+    let outcome = tool
+        .outcome_with_facts(
+            r#"{"action":"run","tool":"bash-agent","prompt":"sleep 0.3; echo delegated-foreground-ok"}"#,
+            None,
+            false,
+            &delegated,
+        )
+        .await
+        .unwrap();
+
+    assert!(!outcome.metadata.background_started, "{}", outcome.output);
+    assert!(!outcome.metadata.completion_notifications_enabled);
+    assert_eq!(
+        outcome.metadata.outcome_status,
+        Some(ToolOutcomeStatus::Succeeded),
+        "{}",
+        outcome.output
+    );
+    assert!(
+        outcome.output.contains("delegated-foreground-ok"),
+        "{}",
+        outcome.output
+    );
+}
+
+/// A chat sub-agent's own `async_mode` request runs in the foreground too:
+/// its parent reads its reply, not a notice to the sub-agent's session.
+#[tokio::test]
+async fn a_delegated_async_request_runs_in_the_foreground() {
+    let (tool, _db) = setup_bash_tool().await;
+    let delegated = ToolCallContext {
+        grant_session: "telegram:synthetic-owner-chat".into(),
+        ..aidaemon_tools::testing::call_facts("sub-agent:synthetic-child")
+    };
+
+    let outcome = tool
+        .outcome_with_facts(
+            r#"{"action":"run","tool":"bash-agent","prompt":"echo sub-agent-foreground-ok","async_mode":true}"#,
+            None,
+            false,
+            &delegated,
+        )
+        .await
+        .unwrap();
+
+    assert!(!outcome.metadata.background_started, "{}", outcome.output);
+    assert!(
+        outcome.output.contains("sub-agent-foreground-ok"),
+        "{}",
+        outcome.output
+    );
+}

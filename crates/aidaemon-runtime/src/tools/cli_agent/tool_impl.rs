@@ -1189,7 +1189,15 @@ impl CliAgentTool {
                 // Goal-scoped cli_agent runs should not detach immediately:
                 // the goal/task lead is already running in the background, and
                 // returning early makes results easy to drop.
-                let async_mode = if args.call_goal_id.is_some() {
+                // A delegated caller (its grants are another session's: a
+                // sub-agent, or a goal run's task lead or executor) is awaited
+                // by its parent through its own reply, so its run stays in the
+                // foreground until it ends: a background notice would reach
+                // no one waiting on it (live 2026-12-05: a goal run handed its
+                // turn off, failed, and its recovery redid published work).
+                let delegated = !facts.grant_session.trim().is_empty()
+                    && facts.grant_session != facts.session_id;
+                let async_mode = if args.call_goal_id.is_some() || delegated {
                     false
                 } else {
                     args.async_mode.unwrap_or(false)
@@ -1423,6 +1431,7 @@ impl CliAgentTool {
                                     == Some(aidaemon_core::ChannelVisibility::Private),
                             args.fresh_session,
                             thread_wait.clone(),
+                            delegated,
                         )
                         .await
                     {
