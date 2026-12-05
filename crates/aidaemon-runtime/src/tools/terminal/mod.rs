@@ -104,6 +104,10 @@ pub struct TerminalTool {
     /// ([`Tool::set_stop_held`]), each with how many holds are open: only
     /// their non-notifying jobs may be stopped for making no progress.
     stop_holds: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    /// Tasks with a run still going ([`Tool::set_run_live`]), each with how
+    /// many: a non-notifying job of a task with none (its run was cancelled
+    /// before its task-end cleanup) is an orphan the watchdog may stop.
+    live_runs: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     completed: Arc<Mutex<HashMap<u32, CompletedProcess>>>,
     /// The trust judged for each background process when it was launched,
     /// by pid: `check` and `kill` output carries it; an unknown pid is

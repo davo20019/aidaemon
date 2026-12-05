@@ -488,18 +488,11 @@ impl crate::tools::traits::ToolSemantics for TerminalTool {
     }
 
     fn set_stop_held(&self, task_id: &str, held: bool) {
-        let mut holds = self
-            .stop_holds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if held {
-            *holds.entry(task_id.to_string()).or_default() += 1;
-        } else if let Some(open) = holds.get_mut(task_id) {
-            *open = open.saturating_sub(1);
-            if *open == 0 {
-                holds.remove(task_id);
-            }
-        }
+        count_task_mark(&self.stop_holds, task_id, held);
+    }
+
+    fn set_run_live(&self, task_id: &str, live: bool) {
+        count_task_mark(&self.live_runs, task_id, live);
     }
 
     async fn session_context_note(&self, session_id: &str) -> Option<String> {
@@ -543,5 +536,25 @@ impl crate::tools::traits::ToolSemantics for TerminalTool {
             "Read one's output with terminal action=\"check\" and its pid, and stop it with action=\"kill\". Do not launch a running one again.",
         );
         Some(note)
+    }
+}
+
+/// Open (`open`) or close one mark of a task in a nesting count, dropping the
+/// task once none is open.
+fn count_task_mark(
+    marks: &std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    task_id: &str,
+    open: bool,
+) {
+    let mut marks = marks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if open {
+        *marks.entry(task_id.to_string()).or_default() += 1;
+    } else if let Some(count) = marks.get_mut(task_id) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            marks.remove(task_id);
+        }
     }
 }

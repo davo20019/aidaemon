@@ -85,6 +85,7 @@ impl TerminalTool {
             running_by_dedupe_key: Arc::new(Mutex::new(HashMap::new())),
             task_processes: Arc::new(Mutex::new(HashMap::new())),
             stop_holds: Arc::default(),
+            live_runs: Arc::default(),
             completed: Arc::new(Mutex::new(HashMap::new())),
             launch_trust: Arc::new(std::sync::Mutex::new(HashMap::new())),
             initial_timeout: Duration::from_secs(initial_timeout_secs),

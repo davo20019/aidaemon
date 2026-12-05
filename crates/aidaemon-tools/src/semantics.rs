@@ -2880,6 +2880,14 @@ pub trait ToolSemantics: Send + Sync {
     /// run's own. Holds nest; each start is matched by one stop.
     fn set_stop_held(&self, _task_id: &str, _held: bool) {}
 
+    /// A run of task `task_id` starts (`live`) or ends, however it ends:
+    /// returning, failing, or being cancelled (its future dropped, so its
+    /// task-end cleanup never runs). A job whose task has no live run and no
+    /// hold ([`Self::set_stop_held`]) is nobody's: a tool may stop it for
+    /// making no progress. Runs of one task nest; each start is matched by
+    /// one end.
+    fn set_run_live(&self, _task_id: &str, _live: bool) {}
+
     /// Categorize this tool for role-based scoping.
     /// Default: Action (most tools are action tools).
     fn tool_role(&self) -> ToolRole {

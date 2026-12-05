@@ -95,28 +95,64 @@ pub(crate) const STOP_JUDGE_LIMIT: std::time::Duration = std::time::Duration::fr
 /// A run holding its answer until its task's jobs end
 /// ([`aidaemon_tools::Tool::set_stop_held`]), released when dropped, so a
 /// cancelled wait releases it too.
-struct StopHold {
-    tools: Vec<std::sync::Arc<dyn aidaemon_tools::OutcomeTool>>,
-    task_id: String,
+#[derive(Clone, Copy)]
+enum TaskMarkKind {
+    StopHeld,
+    RunLive,
 }
 
-impl StopHold {
-    fn begin(tools: &[std::sync::Arc<dyn aidaemon_tools::OutcomeTool>], task_id: &str) -> Self {
-        for tool in tools {
-            tool.set_stop_held(task_id, true);
-        }
-        Self {
+/// One mark of a task told to every tool, closed on drop.
+pub(super) struct TaskMark {
+    tools: Vec<std::sync::Arc<dyn aidaemon_tools::OutcomeTool>>,
+    task_id: String,
+    kind: TaskMarkKind,
+}
+
+impl TaskMark {
+    /// The run holds its answer until the task's jobs end
+    /// (`Tool::set_stop_held`).
+    fn stop_held(tools: &[std::sync::Arc<dyn aidaemon_tools::OutcomeTool>], task_id: &str) -> Self {
+        Self::open(tools, task_id, TaskMarkKind::StopHeld)
+    }
+
+    /// A run of the task, live from its start until it returns or its
+    /// future is dropped (a cancel skips its task-end cleanup)
+    /// (`Tool::set_run_live`): a job a cancelled run left behind is then
+    /// known to be nobody's.
+    pub(super) fn run_live(
+        tools: &[std::sync::Arc<dyn aidaemon_tools::OutcomeTool>],
+        task_id: &str,
+    ) -> Self {
+        Self::open(tools, task_id, TaskMarkKind::RunLive)
+    }
+
+    fn open(
+        tools: &[std::sync::Arc<dyn aidaemon_tools::OutcomeTool>],
+        task_id: &str,
+        kind: TaskMarkKind,
+    ) -> Self {
+        let mark = Self {
             tools: tools.to_vec(),
             task_id: task_id.to_string(),
+            kind,
+        };
+        mark.set(true);
+        mark
+    }
+
+    fn set(&self, open: bool) {
+        for tool in &self.tools {
+            match self.kind {
+                TaskMarkKind::StopHeld => tool.set_stop_held(&self.task_id, open),
+                TaskMarkKind::RunLive => tool.set_run_live(&self.task_id, open),
+            }
         }
     }
 }
 
-impl Drop for StopHold {
+impl Drop for TaskMark {
     fn drop(&mut self) {
-        for tool in &self.tools {
-            tool.set_stop_held(&self.task_id, false);
-        }
+        self.set(false);
     }
 }
 
@@ -300,7 +336,7 @@ impl TurnEngine<'_> {
         // Held until this wait ends, by its jobs ending or by the wait being
         // dropped (the run cancelled): only while it holds may a tool stop
         // one of these jobs for making no progress.
-        let mut _hold: Option<StopHold> = None;
+        let mut _hold: Option<TaskMark> = None;
         let _running = self
             .child_progress()
             .map(aidaemon_channels::owner_wait::ProgressClock::begin);
@@ -314,7 +350,7 @@ impl TurnEngine<'_> {
             }
             if !waited {
                 waited = true;
-                _hold = Some(StopHold::begin(self.tools(), scope.task_id));
+                _hold = Some(TaskMark::stop_held(self.tools(), scope.task_id));
                 self.emit_decision_point(
                     scope.emitter,
                     scope.task_id,

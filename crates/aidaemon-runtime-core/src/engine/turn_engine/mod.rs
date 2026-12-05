@@ -1615,6 +1615,9 @@ impl TurnEngine<'_> {
             untrusted_seen.clone(),
             can_ask_owner_untrusted,
         ));
+        // Live until this run returns or is cancelled (its future dropped):
+        // a job its task leaves behind past a cancel is then nobody's.
+        let _run_live = stop::TaskMark::run_live(self.tools(), &task_id);
         let scope = TurnScope {
             direct_agent,
             daemon_paths: self.daemon_paths(),

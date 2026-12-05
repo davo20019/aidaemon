@@ -592,6 +592,7 @@ async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
         task_id: Some("held-task".to_string()),
         ..aidaemon_tools::testing::call_facts("specialist:executor:synthetic-held")
     };
+    tool.set_run_live("held-task", true);
     let outcome = tool
         .call_with_execution_context(
             r#"{"action":"run","command":"sleep 120","background":true}"#,
@@ -631,6 +632,7 @@ async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
     assert_eq!(reaped, 1, "expected the stalled held job to be stopped");
     assert_eq!(tool.jobs_ended_by_task_end("held-task").await, 0);
     tool.set_stop_held("held-task", false);
+    tool.set_run_live("held-task", false);
 
     let checked = tool
         .call_with(
@@ -648,6 +650,70 @@ async fn a_stalled_job_a_run_holds_is_stopped_and_its_run_reads_why() {
         pending.is_empty(),
         "a held job's stop is the run's to read, not a chat's: {pending:?}"
     );
+}
+
+/// A job whose run was cancelled (its future dropped, so its task-end
+/// cleanup never ran) is nobody's once no run of its task is live: the
+/// watchdog stops it when it stalls, with no hold to wait for.
+#[tokio::test]
+async fn a_stalled_job_a_cancelled_run_left_behind_is_stopped() {
+    let db_file = tempfile::NamedTempFile::new().unwrap();
+    let db_path = db_file.path().display().to_string();
+    let state = Arc::new(work_store(&db_path).await);
+    let tool = TerminalTool::new(
+        aidaemon_tools::testing::active_execution_backend(),
+        vec!["*".to_string()],
+        30,
+        4000,
+        PermissionMode::Yolo,
+        state.pool(),
+    )
+    .await
+    .with_stores(state.clone(), state.clone());
+
+    let child = ToolCallContext {
+        grant_session: "telegram:synthetic-chat".to_string(),
+        task_id: Some("cancelled-task".to_string()),
+        ..aidaemon_tools::testing::call_facts("specialist:executor:synthetic-cancelled")
+    };
+    tool.set_run_live("cancelled-task", true);
+    let outcome = tool
+        .call_with_execution_context(
+            r#"{"action":"run","command":"sleep 120","background":true}"#,
+            None,
+            child,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.metadata.completion_notifications_enabled);
+    assert_eq!(tool.jobs_ended_by_task_end("cancelled-task").await, 1);
+    for _ in 0..3 {
+        assert_eq!(
+            tool.reap_stale_background_processes(Duration::from_millis(1))
+                .await,
+            0,
+            "a live run's quiet job is its own"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The run is cancelled: nothing holds the job or will end it.
+    tool.set_run_live("cancelled-task", false);
+    let mut reaped = 0;
+    for _ in 0..40 {
+        reaped = tool
+            .reap_stale_background_processes(Duration::from_millis(1))
+            .await;
+        if reaped > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        reaped, 1,
+        "expected the cancelled run's stalled job to be stopped"
+    );
+    assert_eq!(tool.jobs_ended_by_task_end("cancelled-task").await, 0);
 }
 
 /// A held job whose command exited while something it left still holds its

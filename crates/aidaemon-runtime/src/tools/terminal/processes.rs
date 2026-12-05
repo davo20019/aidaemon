@@ -474,11 +474,18 @@ impl TerminalTool {
                 .stop_holds
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let live = self
+                .live_runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A task's non-notifying job may be stopped while its run holds
+            // its answer until the job ends, or once no run of its task is
+            // live (cancelled before its task-end cleanup: an orphan).
             let held = |p: &RunningProcess| {
                 !p.notifier_active
                     && p.owner_task_id
                         .as_ref()
-                        .is_some_and(|task| holds.contains_key(task))
+                        .is_some_and(|task| holds.contains_key(task) || !live.contains_key(task))
             };
             running
                 .iter()
@@ -488,7 +495,9 @@ impl TerminalTool {
                 // stopped only while its run holds its answer until the job
                 // ends (`Tool::set_stop_held`): the held stop waits for it,
                 // and inactivity, not its runtime, is what ends a stalled
-                // one. While the run still works, a quiet job is its own.
+                // one. While the run still works, a quiet job is its own;
+                // once no run of its task is live (`Tool::set_run_live`),
+                // it is an orphan and may be stopped too.
                 .filter(|(_, p)| !p.detached && (p.notifier_active || p.owner_task_id.is_some()))
                 .map(|(pid, p)| Candidate {
                     pid: *pid,
@@ -740,10 +749,13 @@ impl TerminalTool {
                             .stop_holds
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if p.owner_task_id
-                            .as_ref()
-                            .is_some_and(|task| holds.contains_key(task))
-                        {
+                        let live = self
+                            .live_runs
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if p.owner_task_id.as_ref().is_some_and(|task| {
+                            holds.contains_key(task) || !live.contains_key(task)
+                        }) {
                             (
                                 true,
                                 Some((

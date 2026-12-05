@@ -66,10 +66,16 @@ pub async fn emit_call_record(record: CallRecord<'_>) -> Result<(), String> {
 }
 
 /// What the model reads when a call was refused because its record could
-/// not be stored.
+/// not be stored (the dispatcher's result; a kernel-run tool's
+/// [`sdk::ToolError`] gets the kernel's own `Error:` prefix).
 pub fn unrecorded_call_refusal(name: &str, error: &str) -> String {
+    format!("Error: {}", unrecorded_call_reason(name, error))
+}
+
+/// Why a call was refused because its record could not be stored.
+fn unrecorded_call_reason(name: &str, error: &str) -> String {
     format!(
-        "Error: `{name}` was not run: the call could not be recorded before running it \
+        "`{name}` was not run: the call could not be recorded before running it \
          ({error}), and a call that may change something runs only once it is \
          recorded. Nothing was done."
     )
@@ -211,7 +217,7 @@ impl sdk::Tool for RecordedKernelTool {
             idempotency_key: None,
         })
         .await
-        .map_err(|error| sdk::ToolError(unrecorded_call_refusal(&name, &error)))?;
+        .map_err(|error| sdk::ToolError(unrecorded_call_reason(&name, &error)))?;
         self.inner.call(arguments, ctx).await
     }
 }
