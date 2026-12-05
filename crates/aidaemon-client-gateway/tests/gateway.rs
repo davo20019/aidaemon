@@ -149,6 +149,7 @@ impl ClientHost for Host {
         Ok(vec![SessionSummary {
             archived: false,
             agent: None,
+            run_agents: Vec::new(),
             id: "telegram:synthetic-user-1".into(),
             channel: "telegram".into(),
             title: None,

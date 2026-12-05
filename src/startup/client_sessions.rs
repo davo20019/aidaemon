@@ -50,6 +50,30 @@ pub(crate) async fn agents(pool: &sqlx::SqlitePool) -> HashMap<String, String> {
     .collect()
 }
 
+/// Each conversation's coding agents, from the kept run records
+/// (`client_runs`, written by `client_runs::keep`): every agent whose runs
+/// worked there, once, in the order each first started. One query for the
+/// whole list.
+pub(crate) async fn run_agents(pool: &sqlx::SqlitePool) -> HashMap<String, Vec<String>> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT session_id, agent FROM ( \
+             SELECT session_id, json_extract(data, '$.agent') AS agent, \
+                    MIN(json_extract(data, '$.started_at_ms')) AS first \
+             FROM client_runs \
+             WHERE json_extract(data, '$.agent') IS NOT NULL \
+             GROUP BY session_id, agent) \
+         ORDER BY session_id, first",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut agents: HashMap<String, Vec<String>> = HashMap::new();
+    for (session, agent) in rows {
+        agents.entry(session).or_default().push(agent);
+    }
+    agents
+}
+
 /// Name conversation `id` (`None` or blank: back to the name taken from
 /// what was said). `Err`: there is no such conversation.
 pub(crate) async fn rename(
@@ -114,6 +138,42 @@ pub(crate) async fn latest_app_session(pool: &sqlx::SqlitePool) -> Option<String
 mod tests {
     use crate::testing::{MockProvider, setup_test_agent};
     use crate::traits::store_prelude::*;
+
+    /// A conversation's coding agents come from its kept runs: each once, in
+    /// the order each first started; a run with no agent (a sub-agent, a
+    /// command) adds none.
+    #[tokio::test]
+    async fn a_conversations_agents_are_its_runs_agents_in_first_start_order() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE client_runs (run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+             ended_at_ms INTEGER NOT NULL, data TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, session, agent, started) in [
+            ("run-1", "app:synthetic-a", Some("Codex"), 2000),
+            ("run-2", "app:synthetic-a", Some("Claude Code"), 1000),
+            ("run-3", "app:synthetic-a", Some("Codex"), 3000),
+            ("run-4", "app:synthetic-a", None, 500),
+            ("run-5", "app:synthetic-b", Some("Antigravity CLI"), 100),
+        ] {
+            let mut run = serde_json::json!({
+                "id": id, "session_id": session, "label": "Synthetic work",
+                "phase": "running", "background": true, "started_at_ms": started
+            });
+            if let Some(agent) = agent {
+                run["agent"] = agent.into();
+            }
+            let run: aidaemon_client_protocol::RunSummary = serde_json::from_value(run).unwrap();
+            super::super::client_runs::keep(&pool, &run).await.unwrap();
+        }
+        let agents = super::run_agents(&pool).await;
+        assert_eq!(agents["app:synthetic-a"], ["Claude Code", "Codex"]);
+        assert_eq!(agents["app:synthetic-b"], ["Antigravity CLI"]);
+        assert!(!agents.contains_key("app:synthetic-c"));
+    }
 
     #[tokio::test]
     async fn a_new_message_brings_an_archived_chat_back() {

@@ -152,6 +152,10 @@
         "id": "app:6c1f",
         "last_activity_ms": 1767225600000,
         "project_id": "project-acme",
+        "run_agents": [
+          "Claude Code",
+          "Codex"
+        ],
         "title": "Synthetic report for Alice Rivera",
         "writable": true
       }

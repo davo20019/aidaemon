@@ -2665,6 +2665,7 @@ impl ClientGateway {
                     project_id: None,
                     group: false,
                     agent: None,
+                    run_agents: Vec::new(),
                 },
             },
         );
@@ -3133,6 +3134,7 @@ impl ClientGateway {
                         project_id,
                         group: false,
                         agent,
+                        run_agents: Vec::new(),
                     },
                 },
             );

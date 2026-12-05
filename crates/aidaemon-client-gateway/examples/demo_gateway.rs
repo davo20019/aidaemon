@@ -542,6 +542,12 @@ impl ClientHost for Host {
             SessionSummary {
                 archived: false,
                 agent: None,
+                // Three agents worked in the team conversation.
+                run_agents: vec![
+                    "Claude Code".into(),
+                    "Codex".into(),
+                    "Antigravity CLI".into(),
+                ],
                 id: "app:team".into(),
                 channel: "app".into(),
                 title: Some("Review the synthetic memory backend".into()),
@@ -553,6 +559,7 @@ impl ClientHost for Host {
             SessionSummary {
                 archived: false,
                 agent: None,
+                run_agents: Vec::new(),
                 id: "app:plan".into(),
                 channel: "app".into(),
                 title: Some("Plan for Acme Corp".into()),
@@ -564,6 +571,7 @@ impl ClientHost for Host {
             SessionSummary {
                 archived: false,
                 agent: None,
+                run_agents: Vec::new(),
                 id: "telegram:synthetic-user-1".into(),
                 channel: "telegram:synthetic_coding_bot".into(),
                 title: Some("Fix the contact form".into()),
@@ -575,6 +583,7 @@ impl ClientHost for Host {
             SessionSummary {
                 archived: false,
                 agent: None,
+                run_agents: Vec::new(),
                 id: "telegram:synthetic-group-1".into(),
                 channel: "telegram:synthetic_coding_bot".into(),
                 title: Some("Release notes for the team".into()),
@@ -589,6 +598,7 @@ impl ClientHost for Host {
         .chain((1..=12).map(|n| SessionSummary {
             archived: false,
             agent: None,
+            run_agents: Vec::new(),
             id: format!("app:busy-{n}"),
             channel: "app".into(),
             title: Some(format!("Synthetic task {n} for Acme Corp")),
@@ -600,6 +610,7 @@ impl ClientHost for Host {
         .chain((3..=8).map(|days| SessionSummary {
             archived: false,
             agent: None,
+            run_agents: Vec::new(),
             id: format!("app:older-{days}"),
             channel: "app".into(),
             title: Some(format!("Notes from {days} days ago")),

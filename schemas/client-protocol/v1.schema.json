@@ -8300,6 +8300,13 @@
             "null"
           ]
         },
+        "run_agents": {
+          "description": "The coding agents whose sessions worked in it (protocol 1.75), each\nonce, by name as their runs record it ([`RunSummary::agent`]), in the\norder each first started: who a list shows working there, from the\ndaemon's kept run records. A run started since is in the runs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "title": {
           "type": [
             "string",

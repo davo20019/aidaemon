@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 74;
+pub const PROTOCOL_MINOR: u16 = 75;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -3451,6 +3451,12 @@ pub struct SessionSummary {
     /// as `session_updated`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The coding agents whose sessions worked in it (protocol 1.75), each
+    /// once, by name as their runs record it ([`RunSummary::agent`]), in the
+    /// order each first started: who a list shows working there, from the
+    /// daemon's kept run records. A run started since is in the runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_agents: Vec<String>,
 }
 
 /// A message waiting for its session's running work to end (protocol

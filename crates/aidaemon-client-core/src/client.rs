@@ -361,6 +361,18 @@ pub struct Context {
     pub settings_open: bool,
 }
 
+/// One who works in a Code conversation ([`Client::workers`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worker {
+    /// Its name as the owner reads it ("Claude Code", "AIDaemon").
+    pub name: String,
+    /// A coding agent's maker's mark (a provider id), when the daemon names
+    /// one.
+    pub mark: Option<String>,
+    /// AIDaemon itself, working in the folder.
+    pub aidaemon: bool,
+}
+
 /// What the UI should do after an update or a command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -941,17 +953,20 @@ impl Client {
             let run_id = id.clone();
             self.run_view_request = Some(self.send(Command::GetRun { run_id }));
         }
-        // A conversation set to a coding agent is listed by the agent's
-        // name, which the model list holds: read it once one is listed.
+        // A conversation set to a coding agent, or one agents worked in, is
+        // listed by the agents' names and marks, which the model list holds:
+        // read it once one is listed.
         let names_agent = match &frame {
             ServerFrame::Ack {
                 result: CommandResult::Sessions { sessions, .. },
                 ..
-            } => sessions.iter().any(|s| s.agent.is_some()),
+            } => sessions
+                .iter()
+                .any(|s| s.agent.is_some() || !s.run_agents.is_empty()),
             ServerFrame::Event {
                 event: Event::SessionCreated { session } | Event::SessionUpdated { session },
                 ..
-            } => session.agent.is_some(),
+            } => session.agent.is_some() || !session.run_agents.is_empty(),
             _ => false,
         };
         // Capture events we inspect for sticky composer target adoption before
@@ -2555,6 +2570,66 @@ impl Client {
         self.changes
             .ready()
             .map(|changes| changes.repos.iter().map(|r| r.files.len()).sum())
+    }
+
+    /// Who works in Code conversation `id`, as a list shows them: first
+    /// the one its messages go to by default (the coding agent it is set to,
+    /// else AIDaemon), then every other coding agent whose sessions worked
+    /// there (its kept runs, [`SessionSummary::run_agents`], and any run since),
+    /// each once, in the order each first started. Empty for a chat.
+    pub fn workers(&self, id: &str) -> Vec<Worker> {
+        if !self.is_coding(id) {
+            return Vec::new();
+        }
+        let summary = self
+            .state
+            .sessions
+            .get(id)
+            .and_then(|view| view.summary.as_ref());
+        let pinned = summary.and_then(|s| s.agent.clone());
+        let option = |name: &str| {
+            self.models.ready().and_then(|options| {
+                options
+                    .agents
+                    .iter()
+                    .find(|a| a.id == name || a.name.eq_ignore_ascii_case(name))
+            })
+        };
+        let mut workers = vec![match &pinned {
+            Some(agent) => Worker {
+                name: self.agent_display_name(agent),
+                mark: option(agent).and_then(|a| a.mark.clone()),
+                aidaemon: false,
+            },
+            None => Worker {
+                name: "AIDaemon".to_owned(),
+                mark: None,
+                aidaemon: true,
+            },
+        }];
+        let kept = summary.map(|s| s.run_agents.clone()).unwrap_or_default();
+        let live = self
+            .state
+            .runs_for(id)
+            .into_iter()
+            .filter_map(|run| run.agent.clone());
+        for name in kept.into_iter().chain(live) {
+            let same = |w: &Worker| !w.aidaemon && w.name.eq_ignore_ascii_case(&name);
+            if pinned
+                .as_deref()
+                .is_some_and(|agent| self.agent_matches(agent, &name))
+                || workers.iter().any(same)
+            {
+                continue;
+            }
+            let known = option(&name);
+            workers.push(Worker {
+                name: known.map_or(name.clone(), |a| a.name.clone()),
+                mark: known.and_then(|a| a.mark.clone()),
+                aidaemon: false,
+            });
+        }
+        workers
     }
 
     /// Whether conversation `id` is a Code conversation: it works in a
@@ -6787,6 +6862,65 @@ mod tests {
             Effort::Auto,
         );
         assert!(!client.needs_model(None));
+    }
+
+    /// A Code conversation's workers: the one it is set to first, then each
+    /// other agent that worked there once (kept runs, then runs since), by
+    /// the name and mark the daemon lists; AIDaemon leads one set to none.
+    /// A chat has none.
+    #[test]
+    fn a_code_conversations_workers_lead_with_its_default_then_each_agent_once() {
+        let mut client = Client::new();
+        let here = cx(None);
+        client.update(Update::Connected, &here);
+        client.models = Read::Ready(aidaemon_client_protocol::ModelOptions {
+            providers: Vec::new(),
+            agents: [
+                ("claude", "Claude Code", "anthropic"),
+                ("codex", "Codex", "openai_chatgpt"),
+            ]
+            .iter()
+            .map(|(id, name, mark)| {
+                serde_json::from_value(serde_json::json!({"id": id, "name": name, "mark": mark}))
+                    .unwrap()
+            })
+            .collect(),
+        });
+        client.update(
+            frame(r#"{"type":"event","seq":1,"at_ms":1,"event":{"type":"project_updated","project":{"id":"project-acme","name":"Acme site","path":"/synthetic/acme"}}}"#),
+            &here,
+        );
+        client.update(
+            frame(r#"{"type":"snapshot","seq":2,"state":{"sessions":[{"id":"app:pinned","channel":"app","writable":true,"project_id":"project-acme","agent":"claude","run_agents":["Codex","Claude Code","Codex"]},{"id":"app:own","channel":"app","writable":true,"project_id":"project-acme","run_agents":["Codex"]},{"id":"app:chat","channel":"app","writable":true,"run_agents":["Codex"]}],"running_tasks":[],"pending_approvals":[],"runs":[{"id":"run-agy","session_id":"app:pinned","label":"Review","agent":"Antigravity CLI","phase":"running","background":true,"started_at_ms":100}]}}"#),
+            &here,
+        );
+        let names = |id: &str| {
+            client
+                .workers(id)
+                .into_iter()
+                .map(|w| (w.name, w.mark, w.aidaemon))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names("app:pinned"),
+            [
+                (
+                    "Claude Code".to_owned(),
+                    Some("anthropic".to_owned()),
+                    false
+                ),
+                ("Codex".to_owned(), Some("openai_chatgpt".to_owned()), false),
+                ("Antigravity CLI".to_owned(), None, false),
+            ]
+        );
+        assert_eq!(
+            names("app:own"),
+            [
+                ("AIDaemon".to_owned(), None, true),
+                ("Codex".to_owned(), Some("openai_chatgpt".to_owned()), false),
+            ]
+        );
+        assert!(client.workers("app:chat").is_empty());
     }
 
     #[test]

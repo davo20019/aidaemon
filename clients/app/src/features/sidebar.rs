@@ -2004,35 +2004,56 @@ fn row_names(
                     .text_color(colors::MUTED),
             )
     };
-    // Who does the work in a Code conversation: the coding agent it is set
-    // to (messages there go straight to it), by its maker's mark, or
-    // AIDaemon. Named beside the mark, so a lone icon never floats; the
-    // project's name gives way before it.
-    let has_agent = move || store.session_worker(&agent_shown_id).is_some();
+    // Who works in a Code conversation: one worker by mark and name (so a
+    // lone icon never floats), several by their marks alone, the one its
+    // messages go to first, at most three and then how many more. The
+    // row's label names them all. The project's name gives way first.
+    let has_agent = move || !store.session_workers(&agent_shown_id).is_empty();
     let agent_text = move || {
         let id = agent_id.clone();
         dynamic(move || {
-            let (glyph, name) = store.session_worker(&id)?;
+            let workers = store.session_workers(&id);
+            if workers.is_empty() {
+                return None;
+            }
             Some(untracked(move || {
-                view()
+                let said = workers
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut line = view()
                     .flex_row()
                     .items_center()
-                    .flex_shrink(0.0)
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
                     .gap_1()
                     .role(AccessibilityRole::Image)
-                    .label(name.clone())
-                    .child(
-                        ui::icon_inline(glyph)
-                            .flex_shrink(0.0)
-                            .text_color(colors::FAINT),
-                    )
-                    .child(
-                        text(name)
-                            .number_of_lines(1)
-                            .text_size(px(ui::fit::meta()))
-                            .text_color(colors::MUTED)
-                            .accessibility_elements_hidden(true),
-                    )
+                    .label(said);
+                let mark = |glyph| {
+                    ui::icon_inline(glyph)
+                        .flex_shrink(0.0)
+                        .text_color(colors::FAINT)
+                };
+                let meta = |words: String| {
+                    text(words)
+                        .min_w(px(0.0))
+                        .number_of_lines(1)
+                        .text_size(px(ui::fit::meta()))
+                        .text_color(colors::MUTED)
+                        .accessibility_elements_hidden(true)
+                };
+                if let [(glyph, name)] = workers.as_slice() {
+                    return line.child(mark(*glyph)).child(meta(name.clone()));
+                }
+                for (glyph, _) in workers.iter().take(MARKS_SHOWN) {
+                    line = line.child(mark(*glyph));
+                }
+                let more = workers.len().saturating_sub(MARKS_SHOWN);
+                if more > 0 {
+                    line = line.child(meta(format!("+{more}")).flex_shrink(0.0));
+                }
+                line
             }))
         })
     };
@@ -2073,7 +2094,7 @@ fn row_names(
     let said = move || {
         !row_tag(store, &any_id).is_empty()
             || row_glyph(store, &any_id).is_some()
-            || store.session_worker(&any_id).is_some()
+            || !store.session_workers(&any_id).is_empty()
     };
     let mut top = view().flex_row().items_center().gap_2();
     if ui::touch() {
@@ -2103,12 +2124,16 @@ fn row_names(
                 .min_w(px(0.0))
                 .gap_3()
                 .child(when(has_tag, move || {
-                    tag_text().min_w(px(0.0)).flex_shrink(1.0)
+                    // Shrinks well before the workers' names do.
+                    tag_text().min_w(px(0.0)).flex_shrink(4.0)
                 }))
                 .child(when(has_agent, agent_text))
                 .child(mark())
         }))
 }
+
+/// How many workers' marks a row shows before saying how many more.
+const MARKS_SHOWN: usize = 3;
 
 /// The words a conversation row is tagged with: its project's name outside
 /// that project's page, else the chat it came from when it has no icon.

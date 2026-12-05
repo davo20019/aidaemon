@@ -12,6 +12,15 @@ stability promise.
 
 ## [Unreleased]
 
+### Added
+
+- `aidaemon-client-protocol` 1.75: `SessionSummary::run_agents`, the coding agents whose sessions worked in a conversation, from the daemon's kept run records.
+- `aidaemon-client-core`: `Client::workers`, who works in a Code conversation (the agent it is set to, else AIDaemon, then each other agent once).
+
+### Changed
+
+- `aidaemon-client-core`: `Client::is_coding` is typed, a conversation in a project with a folder; a chat that wrote files stays a chat, and `Effect::NowCoding` is gone.
+
 ## [0.28.0] - 2026-12-03
 
 ### Added

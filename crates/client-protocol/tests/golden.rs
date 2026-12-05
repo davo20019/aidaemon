@@ -65,6 +65,7 @@ fn session() -> SessionSummary {
         group: Default::default(),
         archived: false,
         agent: None,
+        run_agents: vec!["Claude Code".into(), "Codex".into()],
         id: "app:6c1f".into(),
         channel: "app".into(),
         title: Some("Synthetic report for Alice Rivera".into()),

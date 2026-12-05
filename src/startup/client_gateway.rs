@@ -649,6 +649,7 @@ impl ClientHost for DaemonClientHost {
         .collect();
         let marks = super::client_sessions::marks(&self.system.pool).await;
         let agents = super::client_sessions::agents(&self.system.pool).await;
+        let mut run_agents = super::client_sessions::run_agents(&self.system.pool).await;
         let projects: std::collections::HashMap<String, String> = self
             .state
             .session_work_projects()
@@ -686,6 +687,7 @@ impl ClientHost for DaemonClientHost {
                     group: shared.contains(&id),
                     archived,
                     agent: agents.get(&id).cloned(),
+                    run_agents: run_agents.remove(&id).unwrap_or_default(),
                     id,
                     channel,
                     title,

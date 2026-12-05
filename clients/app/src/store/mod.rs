@@ -445,8 +445,8 @@ struct RowFacts {
     agent: Option<String>,
     /// That agent's mark (a provider id), when the daemon names one.
     agent_mark: Option<String>,
-    /// A Code conversation: it works in a project's folder.
-    coding: bool,
+    /// Who works there, for a Code conversation ([`Client::workers`]).
+    workers: Vec<aidaemon_client_core::client::Worker>,
     last_activity: Option<u64>,
 }
 
@@ -483,7 +483,7 @@ impl RowFacts {
             project: c.session_project(id),
             agent: c.session_agent(id),
             agent_mark: agent_mark_of(c, id),
-            coding: c.is_coding(id),
+            workers: c.workers(id),
             last_activity: c.last_activity(id),
         }
     }
@@ -2314,19 +2314,23 @@ impl Store {
         self.row(session, |r| r.agent.clone())
     }
 
-    /// Who does the work in Code conversation `session`, by mark and name:
-    /// the coding agent it is set to (each message goes straight to it), else
-    /// AIDaemon working in its folder. `None`: a chat, which names none.
-    pub fn session_worker(&self, session: &str) -> Option<(crate::ui::Glyph, String)> {
+    /// Who works in Code conversation `session`, by mark and name: first the
+    /// one its messages go to (the coding agent it is set to, else AIDaemon
+    /// in its folder), then each other agent that worked there. Empty: a
+    /// chat, which names none.
+    pub fn session_workers(&self, session: &str) -> Vec<(crate::ui::Glyph, String)> {
         self.row(session, |r| {
-            if let Some(agent) = &r.agent {
-                return Some((
-                    crate::ui::agent_glyph(r.agent_mark.as_deref()),
-                    agent.clone(),
-                ));
-            }
-            r.coding
-                .then(|| (crate::ui::Glyph::Aidaemon, "AIDaemon".to_owned()))
+            r.workers
+                .iter()
+                .map(|w| {
+                    let glyph = if w.aidaemon {
+                        crate::ui::Glyph::Aidaemon
+                    } else {
+                        crate::ui::agent_glyph(w.mark.as_deref())
+                    };
+                    (glyph, w.name.clone())
+                })
+                .collect()
         })
     }
 

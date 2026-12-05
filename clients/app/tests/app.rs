@@ -1400,15 +1400,19 @@ fn a_file_write_in_a_code_conversation_opens_its_changes() -> Result<(), String>
             r#"{"type":"event","seq":0,"at_ms":0,"event":{"type":"project_updated","project":{"id":"project-acme","name":"Acme site","path":"/home/synthetic/acme-site"}}}"#,
         ),
         frame(
-            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-2","channel":"app","title":"Add the contact form","writable":true,"project_id":"project-acme"},{"id":"app:synthetic-chat","channel":"app","title":"Plan the trip","writable":true}]}}"#,
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-2","channel":"app","title":"Add the contact form","writable":true,"project_id":"project-acme"},{"id":"app:synthetic-team","channel":"app","title":"Review the form","writable":true,"project_id":"project-acme","run_agents":["Codex","Claude Code","Antigravity CLI","OpenCode"]},{"id":"app:synthetic-chat","channel":"app","title":"Plan the trip","writable":true}]}}"#,
         ),
     ]);
     // A chat has no details pane.
     app.wait_for("Plan the trip")?;
     app.press("Plan the trip >> nth=0")?;
     assert!(app.press("Changes and steps").is_err());
-    // A Code conversation (in a project's folder) names who works there.
+    // A Code conversation (in a project's folder) names who works there;
+    // one several worked in shows their marks (three, then how many more),
+    // its label naming them all.
     app.wait_for("label:AIDaemon")?;
+    app.wait_for("label:AIDaemon, Codex, Claude Code, Antigravity CLI, OpenCode")?;
+    app.wait_for("text:+2")?;
     app.press("Add the contact form >> nth=0")?;
     // Opening it reads its changes; the write below reads them again.
     let opened = wait_sent("get_changes").ok();
