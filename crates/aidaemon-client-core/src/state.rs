@@ -51,6 +51,9 @@ pub enum Line {
     },
     /// The owner made another coding agent this conversation's lead here.
     LeadChange {
+        /// The daemon's words for it, as history keeps them.
+        #[serde(default)]
+        text: String,
         #[serde(default, skip_serializing_if = "is_zero")]
         at_ms: u64,
         change: aidaemon_client_protocol::LeadChange,
@@ -511,22 +514,8 @@ impl State {
                     at_ms: m.at_ms,
                     attachments: m.attachments,
                 }),
-                _ if m.from_conversation.is_some() => {
-                    if let Some(from) = m.from_conversation {
-                        lines.push(Line::FromConversation {
-                            text: m.text,
-                            at_ms: m.at_ms,
-                            from,
-                        });
-                    }
-                }
-                _ if m.lead_change.is_some() => {
-                    if let Some(change) = m.lead_change {
-                        lines.push(Line::LeadChange {
-                            at_ms: m.at_ms,
-                            change,
-                        });
-                    }
+                _ if m.from_conversation.is_some() || m.lead_change.is_some() => {
+                    lines.extend(marked_line(m));
                 }
                 _ => {
                     if !m.tools.is_empty() {
@@ -869,6 +858,14 @@ impl State {
                 self.teams.insert(team.tree.clone(), team);
             }
             Event::BoardPosted { post } => self.put_post(post),
+            Event::HistoryMarked {
+                session_id,
+                message,
+            } => {
+                if let Some(line) = marked_line(message) {
+                    self.session(&session_id).lines.push(line);
+                }
+            }
             Event::AgentRenamed { thread, name, .. } => match name {
                 Some(name) => {
                     self.agent_names.insert(thread, name);
@@ -1050,16 +1047,40 @@ fn line_attachments(line: &Line) -> &[AttachmentRef] {
 fn said(line: &Line) -> Option<(bool, &str)> {
     match line {
         Line::User { text, .. } => Some((true, text)),
-        Line::Assistant { text, .. } => Some((false, text)),
+        // Another conversation's message and a change of lead come both
+        // live and from history, kept as messages are: never doubled.
+        Line::Assistant { text, .. }
+        | Line::FromConversation { text, .. }
+        | Line::LeadChange { text, .. } => Some((false, text)),
         _ => None,
     }
 }
 
 fn said_at(line: &Line) -> u64 {
     match line {
-        Line::User { at_ms, .. } | Line::Assistant { at_ms, .. } => *at_ms,
+        Line::User { at_ms, .. }
+        | Line::Assistant { at_ms, .. }
+        | Line::FromConversation { at_ms, .. }
+        | Line::LeadChange { at_ms, .. } => *at_ms,
         _ => 0,
     }
+}
+
+/// The line a message the daemon marked shows as: another conversation's
+/// message, or a change of lead; `None` for any other message.
+fn marked_line(m: HistoryMessage) -> Option<Line> {
+    if let Some(from) = m.from_conversation {
+        return Some(Line::FromConversation {
+            text: m.text,
+            at_ms: m.at_ms,
+            from,
+        });
+    }
+    m.lead_change.map(|change| Line::LeadChange {
+        text: m.text,
+        at_ms: m.at_ms,
+        change,
+    })
 }
 
 /// Whether the reply `text` of a turn that began at `began` is shown
@@ -2203,6 +2224,46 @@ mod tests {
                 Line::LeadChange { change, .. } => format!("l:{}>{}", change.from, change.to),
             })
             .collect()
+    }
+
+    /// A mark that arrives live shows at once, and a history read that
+    /// brings it again does not double it.
+    #[test]
+    fn a_mark_shown_live_is_not_doubled_by_history() {
+        let mut state = State::default();
+        let message = HistoryMessage {
+            id: "m9".into(),
+            role: "assistant".into(),
+            text: "The owner made Claude Code this conversation's lead; Codex led it before and stays in its group.".into(),
+            at_ms: 5,
+            tools: Vec::new(),
+            calls: Vec::new(),
+            attachments: Vec::new(),
+            handed_off: false,
+            served_by: None,
+            from_conversation: None,
+            lead_change: Some(aidaemon_client_protocol::LeadChange {
+                from: "Codex".into(),
+                to: "Claude Code".into(),
+            }),
+        };
+        state.set_history("app:s1", Vec::new());
+        state.apply(event(
+            Some(3),
+            Event::HistoryMarked {
+                session_id: "app:s1".into(),
+                message: message.clone(),
+            },
+        ));
+        assert_eq!(
+            words(&state.sessions["app:s1"].lines),
+            ["l:Codex>Claude Code"]
+        );
+        state.set_history("app:s1", vec![message]);
+        assert_eq!(
+            words(&state.sessions["app:s1"].lines),
+            ["l:Codex>Claude Code"]
+        );
     }
 
     /// A message from another conversation and a change of lead come from

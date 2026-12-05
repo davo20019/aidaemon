@@ -38,7 +38,6 @@ impl DaemonAgentRuntime for Agent {
         from: &str,
         to: &str,
     ) -> anyhow::Result<()> {
-        aidaemon_runtime::turn::notes::TurnNotes::record_lead_change(self, session_id, from, to)
-            .await
+        Agent::record_lead_change(self, session_id, from, to).await
     }
 }

@@ -347,9 +347,39 @@ pub trait TurnObserver: Send + Sync {
     fn team_changed(&self, _team: &TeamChange) {}
     /// A post reached a team's board.
     fn board_posted(&self, _post: &BoardPostChange) {}
+    /// The daemon kept a message in a conversation's history outside a
+    /// turn's reply: another conversation's message, or a change of lead.
+    fn history_marked(&self, _mark: &HistoryMark) {}
     /// Conversation `session_id` was erased (`/wipe`, or deleted from a
     /// client): whoever keeps a copy of what it said drops it.
     fn session_erased(&self, _session_id: &str) {}
+}
+
+/// A message kept in a conversation's history outside a turn's reply
+/// ([`TurnObserver::history_marked`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryMark {
+    pub session_id: String,
+    pub id: String,
+    /// What a client shows: the other conversation's words, or the change
+    /// of lead in words.
+    pub text: String,
+    pub at_ms: u64,
+    pub kind: HistoryMarkKind,
+}
+
+/// What a [`HistoryMark`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryMarkKind {
+    /// Another conversation's lead sent it.
+    FromConversation {
+        conversation: String,
+        label: String,
+        message: String,
+        in_reply_to: Option<String>,
+    },
+    /// The owner made `to` the lead in place of `from` (names).
+    LeadChange { from: String, to: String },
 }
 
 /// A helper run as its record stands after a change, for a

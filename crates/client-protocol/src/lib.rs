@@ -2870,6 +2870,14 @@ pub enum Event {
     BoardPosted {
         post: BoardPost,
     },
+    /// The daemon kept a message in a conversation's history outside a
+    /// turn's reply (protocol 1.82): another conversation's message
+    /// (`from_conversation`) or a change of lead (`lead_change`). A client
+    /// adds it as a history read would show it.
+    HistoryMarked {
+        session_id: String,
+        message: HistoryMessage,
+    },
     /// Ephemeral (protocol 1.46): what a running run is doing now. Sent at
     /// most every few seconds per run; its start and end are `run_updated`.
     RunStep {
@@ -3017,6 +3025,7 @@ impl Event {
             Event::RunUpdated { .. } => "run_updated",
             Event::TeamUpdated { .. } => "team_updated",
             Event::BoardPosted { .. } => "board_posted",
+            Event::HistoryMarked { .. } => "history_marked",
             Event::RunStep { .. } => "run_step",
             Event::AgentRenamed { .. } => "agent_renamed",
             Event::ProjectUpdated { .. } => "project_updated",

@@ -505,6 +505,52 @@ impl TurnObserver for GatewayObserver {
             .publish(Some(change.session_id.clone()), Event::TeamUpdated { team });
     }
 
+    fn history_marked(&self, mark: &aidaemon_channels::turns::HistoryMark) {
+        use aidaemon_channels::turns::HistoryMarkKind;
+        let (from_conversation, lead_change) = match &mark.kind {
+            HistoryMarkKind::FromConversation {
+                conversation,
+                label,
+                message,
+                in_reply_to,
+            } => (
+                Some(aidaemon_client_protocol::ConversationFrom {
+                    conversation: conversation.clone(),
+                    label: label.clone(),
+                    message: message.clone(),
+                    in_reply_to: in_reply_to.clone(),
+                }),
+                None,
+            ),
+            HistoryMarkKind::LeadChange { from, to } => (
+                None,
+                Some(aidaemon_client_protocol::LeadChange {
+                    from: from.clone(),
+                    to: to.clone(),
+                }),
+            ),
+        };
+        self.publisher.publish(
+            Some(mark.session_id.clone()),
+            Event::HistoryMarked {
+                session_id: mark.session_id.clone(),
+                message: aidaemon_client_protocol::HistoryMessage {
+                    id: mark.id.clone(),
+                    role: "assistant".into(),
+                    text: mark.text.clone(),
+                    at_ms: mark.at_ms,
+                    tools: Vec::new(),
+                    calls: Vec::new(),
+                    attachments: Vec::new(),
+                    handed_off: false,
+                    served_by: None,
+                    from_conversation,
+                    lead_change,
+                },
+            },
+        );
+    }
+
     fn board_posted(&self, post: &aidaemon_channels::turns::BoardPostChange) {
         self.publisher.publish(
             Some(post.session_id.clone()),

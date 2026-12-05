@@ -296,7 +296,21 @@ impl ConversationRuntime for Agent {
         session_id: &str,
         message: &crate::spawn::ConversationMessageRecord,
     ) -> anyhow::Result<()> {
-        crate::turn::notes::TurnNotes::record_conversation_message(self, session_id, message).await
+        crate::turn::notes::TurnNotes::record_conversation_message(self, session_id, message)
+            .await?;
+        self.mark_history(aidaemon_channels::turns::HistoryMark {
+            session_id: session_id.to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
+            text: message.body.clone(),
+            at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+            kind: aidaemon_channels::turns::HistoryMarkKind::FromConversation {
+                conversation: message.from.clone(),
+                label: message.from_label.clone(),
+                message: message.id.clone(),
+                in_reply_to: message.in_reply_to.clone(),
+            },
+        });
+        Ok(())
     }
 
     fn turn_watch(&self) -> Option<aidaemon_channels::turns::TurnWatch> {
@@ -507,6 +521,37 @@ impl AssistantNoteSink for Agent {
             self, session_id, note, caption, files,
         )
         .await
+    }
+}
+
+impl Agent {
+    /// The owner made coding agent `to` the lead of `session_id` in place of
+    /// `from` (names): a note in its history, shown live to whoever watches.
+    pub async fn record_lead_change(
+        &self,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<()> {
+        crate::turn::notes::TurnNotes::record_lead_change(self, session_id, from, to).await?;
+        self.mark_history(aidaemon_channels::turns::HistoryMark {
+            session_id: session_id.to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
+            text: crate::turn::notes::lead_change_text(from, to),
+            at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+            kind: aidaemon_channels::turns::HistoryMarkKind::LeadChange {
+                from: from.to_string(),
+                to: to.to_string(),
+            },
+        });
+        Ok(())
+    }
+
+    /// Tell whoever watches this daemon's conversations about `mark`.
+    fn mark_history(&self, mark: aidaemon_channels::turns::HistoryMark) {
+        if let Some(observer) = Agent::turn_watch(self).and_then(|watch| watch.observer()) {
+            observer.history_marked(&mark);
+        }
     }
 }
 

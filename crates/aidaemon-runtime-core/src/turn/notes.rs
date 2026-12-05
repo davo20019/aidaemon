@@ -271,9 +271,7 @@ pub trait TurnNotes: TurnHost + crate::turn::turn_context::TurnHistory {
         from: &str,
         to: &str,
     ) -> anyhow::Result<()> {
-        let content = format!(
-            "The owner made {to} this conversation's lead; {from} led it before and stays in its group."
-        );
+        let content = lead_change_text(from, to);
         let annotations = vec![
             aidaemon_events::conversation::MessageAnnotation::LeadChange {
                 from: from.to_string(),
@@ -616,6 +614,13 @@ mod tests {
 
 /// The stored text of a run's result: the daemon's header, from typed
 /// fields, then the agent's report inside the untrusted-data wrapper.
+/// The words a change of lead is kept in history with (and shown live as).
+pub fn lead_change_text(from: &str, to: &str) -> String {
+    format!(
+        "The owner made {to} this conversation's lead; {from} led it before and stays in its group."
+    )
+}
+
 pub fn agent_run_result_text(result: &crate::spawn::RunResultRecord) -> String {
     let agent = result
         .agent

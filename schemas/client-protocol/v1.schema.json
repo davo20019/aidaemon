@@ -4959,6 +4959,27 @@
           "type": "object"
         },
         {
+          "description": "The daemon kept a message in a conversation's history outside a\nturn's reply (protocol 1.82): another conversation's message\n(`from_conversation`) or a change of lead (`lead_change`). A client\nadds it as a history read would show it.",
+          "properties": {
+            "message": {
+              "$ref": "#/$defs/HistoryMessage"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "history_marked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Ephemeral (protocol 1.46): what a running run is doing now. Sent at\nmost every few seconds per run; its start and end are `run_updated`.",
           "properties": {
             "at_ms": {
