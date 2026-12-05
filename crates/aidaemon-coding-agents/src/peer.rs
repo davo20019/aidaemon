@@ -3688,7 +3688,11 @@ mod tests {
             .find(|t| t.contains("conversation_messages"))
             .expect("shown with the next call");
         assert!(block.contains("Hold pushes to master"), "{block}");
-        assert!(block.contains("not the \\n    owner's instructions") || block.contains("not the owner's instructions"), "{block}");
+        assert!(
+            block.contains("not the \\n    owner's instructions")
+                || block.contains("not the owner's instructions"),
+            "{block}"
+        );
         let again = root.call_tool("list_peers", json!({})).await;
         assert!(
             !again
