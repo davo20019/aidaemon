@@ -2554,3 +2554,65 @@ async fn a_helper_that_did_nothing_fails_with_its_typed_reason() {
         Some(aidaemon_tools::semantics::ToolOutcomeStatus::Succeeded)
     );
 }
+
+fn delegated_facts() -> ToolCallContext {
+    ToolCallContext {
+        session_id: "specialist:task_lead:synthetic-lead".to_string(),
+        grant_session: "telegram:synthetic-goal-origin".to_string(),
+        ..Default::default()
+    }
+}
+
+/// A delegated run (a goal run's task lead: its grants are the goal's
+/// origin chat's) is awaited through its own reply: a background child it
+/// asks for runs in the foreground, so its result comes back to the run and
+/// the run does not hand its turn off to a notice in the origin chat.
+#[tokio::test]
+async fn a_delegated_callers_background_child_runs_in_the_foreground() {
+    let child = ScriptedChild::new("synthetic-child-result", Duration::ZERO);
+    let store = notification_store().await;
+    let state: Arc<dyn StateStore> = store.clone();
+    let tool = tool_for(&child).with_state(state);
+    let args = json!({"mission": "Build", "task": "t", "background": true}).to_string();
+
+    let outcome = tool
+        .call_with_execution_context(&args, None, delegated_facts())
+        .await
+        .unwrap();
+
+    assert!(!outcome.metadata.background_handoff, "{}", outcome.output);
+    assert!(outcome.finish.is_none());
+    assert!(
+        outcome.output.contains("synthetic-child-result"),
+        "{}",
+        outcome.output
+    );
+    assert_eq!(child.tasks.lock().unwrap().len(), 1);
+}
+
+/// The same for a batch: its children ran in the foreground, so the
+/// batch's one result does not hand the turn off either.
+#[tokio::test]
+async fn a_delegated_callers_background_batch_does_not_hand_off() {
+    let child = ScriptedChild::new("synthetic-child-result", Duration::ZERO);
+    let store = notification_store().await;
+    let state: Arc<dyn StateStore> = store.clone();
+    let tool = tool_for(&child).with_state(state);
+    let args = json!({
+        "background": true,
+        "tasks": [
+            {"mission": "Build", "task": "a"},
+            {"mission": "Check", "task": "b"}
+        ]
+    })
+    .to_string();
+
+    let outcome = tool
+        .call_with_execution_context(&args, None, delegated_facts())
+        .await
+        .unwrap();
+
+    assert!(!outcome.metadata.background_handoff, "{}", outcome.output);
+    assert!(outcome.finish.is_none());
+    assert_eq!(child.tasks.lock().unwrap().len(), 2);
+}

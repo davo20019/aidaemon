@@ -1159,6 +1159,12 @@ impl SpawnAgentTool {
                 "Background mode requested but no hub/state notification path is available, falling back to sync"
             );
             None
+        } else if awaited_through_its_reply(&facts) {
+            info!(
+                session_id = %facts.session_id,
+                "Background mode requested by a delegated run, falling back to sync: its parent reads its reply, not a notice"
+            );
+            None
         } else if let Some(id) = approval_session_id.as_deref().filter(|id| !id.is_empty()) {
             Some(agent.background_delivery_session(id))
         } else {
@@ -1531,6 +1537,18 @@ pub fn coordination_trailer(tree: Option<&crate::authority::SpawnFamily>, sessio
         .unwrap_or_default()
 }
 
+/// Whether the call runs in a delegated run: its grants are another
+/// session's (a sub-agent, or a goal run's task lead or executor), and its
+/// parent awaits it through the run's own reply. A background child's
+/// result would go to the parent's chat, which re-engages that chat, not
+/// this run, and the run would hand its turn off to it and end without the
+/// result (live 2026-12-05: a goal run ended as "Started in the background",
+/// failed, and its recovery redid published work). Such a call's children
+/// run in the foreground.
+pub fn awaited_through_its_reply(facts: &aidaemon_tools::semantics::ToolCallContext) -> bool {
+    !facts.grant_session.trim().is_empty() && facts.grant_session != facts.session_id
+}
+
 /// A sub-agent now running in the background: the turn hands off to it, and
 /// its result reaches the parent session when it completes.
 /// What a background start returns. A run that ends on the start ships this
@@ -1641,11 +1659,14 @@ impl SpawnAgentTool {
         facts: &aidaemon_tools::semantics::ToolCallContext,
     ) -> anyhow::Result<ToolCallOutcome> {
         use futures::StreamExt as _;
+        // A delegated caller's children run in the foreground (see
+        // `execute`), so its batch does not hand the turn off either.
         let background = tasks
             .first()
             .and_then(|task| task.get("background"))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && !awaited_through_its_reply(facts);
         let runs = futures::stream::iter(tasks.into_iter().map(|task| async move {
             let mission = ["title", "mission"]
                 .iter()
