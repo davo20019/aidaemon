@@ -1748,13 +1748,27 @@ impl EventStore {
             .collect())
     }
 
-    /// Whether all dispatched calls in these tasks and their transitive spawned
-    /// children provably changed nothing. Unknown records and an oversized tree
-    /// fail closed. Task IDs are globally unique; include every goal-run task.
-    pub async fn task_tree_is_effect_free(&self, roots: &[String]) -> anyhow::Result<bool> {
+    /// Whether all dispatched calls in these tasks, the runs started in
+    /// these sessions, and their transitive spawned children provably
+    /// changed nothing. Unknown records and an oversized tree fail closed.
+    /// Task IDs are globally unique; include every goal-run task, and every
+    /// session that worked on one (a goal's task lead runs under its own
+    /// task id in its own session, with no `spawned_by` link to the work
+    /// task it works on: only its attempt's worker session names it).
+    pub async fn task_tree_is_effect_free(
+        &self,
+        roots: &[String],
+        run_sessions: &[String],
+    ) -> anyhow::Result<bool> {
         const MAX_TASKS: usize = 1024;
         const MAX_CALLS: usize = 100_000;
         let mut pending = roots.to_vec();
+        for session in run_sessions {
+            pending.extend(self.task_ids_started_in_session(session).await?);
+            if pending.len() > MAX_TASKS {
+                return Ok(false);
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         let mut calls = 0;
         while let Some(task_id) = pending.pop() {
@@ -4348,7 +4362,7 @@ mod tests {
                 "synthetic-root".to_string(),
                 "synthetic-sibling".to_string(),
             ];
-            assert!(store.task_tree_is_effect_free(&roots).await.unwrap());
+            assert!(store.task_tree_is_effect_free(&roots, &[]).await.unwrap());
             // A sibling in the goal run spawns a child in a different session,
             // which spawns another child: inspect the entire transitive tree.
             for (child, parent) in [
@@ -4385,12 +4399,54 @@ mod tests {
                 e.read_only && !e.egress && !e.destructive && e.mutation_effects.is_empty()
             });
             assert_eq!(
-                store.task_tree_is_effect_free(&roots).await.unwrap(),
+                store.task_tree_is_effect_free(&roots, &[]).await.unwrap(),
                 expected
             );
             // The root alone has no link to the sibling's tree.
-            assert!(store.task_tree_is_effect_free(&roots[..1]).await.unwrap());
+            assert!(
+                store
+                    .task_tree_is_effect_free(&roots[..1], &[])
+                    .await
+                    .unwrap()
+            );
         }
+    }
+
+    /// A goal's task lead runs under its own task id in its own session,
+    /// with no `spawned_by` link to the work task: a write it made is found
+    /// through its worker session, so the tree is not called effect-free
+    /// (live 2026-12-05: a scheduled run's task lead wrote a blog post).
+    #[tokio::test]
+    async fn restart_replay_tree_reads_a_task_leads_own_session() {
+        let (store, _file) = setup_store().await;
+        let roots = vec!["synthetic-work-task".to_string()];
+        let lead_session = "specialist:task_lead:synthetic-lead".to_string();
+        append_spawn_task_start(&store, &lead_session, "synthetic-lead-run", "turn-1", None).await;
+        let mut call = ToolCallData::from_tool_call(
+            "synthetic-write",
+            "write_file",
+            serde_json::json!({}),
+            Some("synthetic-lead-run".into()),
+        );
+        call.declared_effects = Some(crate::ToolCallDeclaredEffects {
+            mutation_effects: crate::traits::ToolMutationEffects::LOCAL_WORKSPACE_WRITE,
+            ..Default::default()
+        });
+        let mut event = Event::new(
+            &lead_session,
+            EventType::ToolCall,
+            serde_json::to_value(call).unwrap(),
+        );
+        event.task_id = Some("synthetic-lead-run".into());
+        store.append(event).await.unwrap();
+        // The work task alone shows nothing; its worker session shows the write.
+        assert!(store.task_tree_is_effect_free(&roots, &[]).await.unwrap());
+        assert!(
+            !store
+                .task_tree_is_effect_free(&roots, std::slice::from_ref(&lead_session))
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -4399,7 +4455,7 @@ mod tests {
         let roots = (0..1025)
             .map(|n| format!("synthetic-{n}"))
             .collect::<Vec<_>>();
-        assert!(!store.task_tree_is_effect_free(&roots).await.unwrap());
+        assert!(!store.task_tree_is_effect_free(&roots, &[]).await.unwrap());
     }
 
     /// Following a spawn link is an index lookup, never a parse of every

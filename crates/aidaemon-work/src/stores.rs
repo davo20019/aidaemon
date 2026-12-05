@@ -893,6 +893,13 @@ pub trait WorkCoordinationStore: Send + Sync {
         Ok(vec![])
     }
 
+    /// The sessions that worked on a goal run's attempts (each attempt's
+    /// worker instance): a task lead's run is found through them. A store
+    /// that cannot answer refuses, so no replay is proven on a partial tree.
+    async fn goal_run_worker_sessions(&self, _goal_run_id: &str) -> anyhow::Result<Vec<String>> {
+        anyhow::bail!("this store does not record attempt worker sessions")
+    }
+
     /// Replay a boot-swept scheduled root after the runtime proved its entire
     /// task tree effect-free. The caller must hold the boot single-instance
     /// boundary, before dispatch starts. Persist the replay allowance atomically.

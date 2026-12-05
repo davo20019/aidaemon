@@ -265,6 +265,7 @@ async fn a_held_review_failure_notice_is_dropped_once_a_later_review_finishes() 
 struct RestartProofHost {
     effect_free: bool,
     expected_tasks: Vec<String>,
+    expected_sessions: Vec<String>,
 }
 
 #[async_trait]
@@ -272,12 +273,19 @@ impl TaskLeadHost for RestartProofHost {
     fn available(&self) -> bool {
         true
     }
-    async fn task_tree_is_effect_free(&self, tasks: &[String]) -> anyhow::Result<bool> {
+    async fn task_tree_is_effect_free(
+        &self,
+        tasks: &[String],
+        run_sessions: &[String],
+    ) -> anyhow::Result<bool> {
         let mut actual = tasks.to_vec();
         actual.sort();
         let mut expected = self.expected_tasks.clone();
         expected.sort();
         assert_eq!(actual, expected);
+        // The worker sessions name the task lead's own run, which no task
+        // or spawn link reaches.
+        assert_eq!(run_sessions, self.expected_sessions.as_slice());
         Ok(self.effect_free)
     }
     fn spawn_task_lead(&self, _: Goal, _: String, _: String, _: Option<String>) {
@@ -338,6 +346,7 @@ async fn scheduled_restart_replay_startup_requires_tree_proof_and_preserves_chil
         cycle.set_agent(Some(Arc::new(RestartProofHost {
             effect_free,
             expected_tasks: vec![root.id.clone(), child.id.clone()],
+            expected_sessions: vec!["synthetic-worker".to_string()],
         })));
         cycle.set_booted_at((Utc::now() + chrono::Duration::seconds(1)).to_rfc3339());
         cycle.startup_recovery().await;

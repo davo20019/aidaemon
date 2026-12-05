@@ -70,9 +70,15 @@ pub trait TaskLeadHost: Send + Sync {
         true
     }
 
-    /// Prove all calls in these tasks and their spawned descendants effect-free.
-    /// Hosts without an event ledger cannot authorize a restart replay.
-    async fn task_tree_is_effect_free(&self, _task_ids: &[String]) -> anyhow::Result<bool> {
+    /// Prove all calls in these tasks, the runs started in these sessions
+    /// (the worker sessions of the goal run's attempts) and their spawned
+    /// descendants effect-free. Hosts without an event ledger cannot
+    /// authorize a restart replay.
+    async fn task_tree_is_effect_free(
+        &self,
+        _task_ids: &[String],
+        _run_sessions: &[String],
+    ) -> anyhow::Result<bool> {
         Ok(false)
     }
 
@@ -652,7 +658,8 @@ impl GoalCycle {
                 {
                     let tasks = self.state.get_tasks_for_goal_run(&run_id).await?;
                     let ids = tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
-                    if !ids.is_empty() && agent.task_tree_is_effect_free(&ids).await? {
+                    let sessions = self.state.goal_run_worker_sessions(&run_id).await?;
+                    if !ids.is_empty() && agent.task_tree_is_effect_free(&ids, &sessions).await? {
                         self.state
                             .replay_effect_free_scheduled_attempt(&attempt_id)
                             .await?;

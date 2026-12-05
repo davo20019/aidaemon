@@ -93,11 +93,18 @@ impl TaskLeadHost for AgentTaskLeads {
             .is_none_or(|agent| agent.llm_runtime().has_model())
     }
 
-    async fn task_tree_is_effect_free(&self, task_ids: &[String]) -> anyhow::Result<bool> {
+    async fn task_tree_is_effect_free(
+        &self,
+        task_ids: &[String],
+        run_sessions: &[String],
+    ) -> anyhow::Result<bool> {
         let Some(agent) = self.agent.upgrade() else {
             return Ok(false);
         };
-        agent.events().task_tree_is_effect_free(task_ids).await
+        agent
+            .events()
+            .task_tree_is_effect_free(task_ids, run_sessions)
+            .await
     }
 
     fn spawn_task_lead(

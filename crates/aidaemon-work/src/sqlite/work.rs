@@ -1701,6 +1701,17 @@ impl<S: WorkDatabase> WorkCoordinationStore for S {
             .collect())
     }
 
+    async fn goal_run_worker_sessions(&self, goal_run_id: &str) -> anyhow::Result<Vec<String>> {
+        Ok(sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT worker_instance_id FROM task_attempts \
+             WHERE goal_run_id = ? AND worker_instance_id IS NOT NULL \
+               AND trim(worker_instance_id) <> ''",
+        )
+        .bind(goal_run_id)
+        .fetch_all(self.work_pool())
+        .await?)
+    }
+
     async fn replay_effect_free_scheduled_attempt(&self, attempt_id: &str) -> anyhow::Result<bool> {
         let mut tx = self.work_pool().begin_with("BEGIN IMMEDIATE").await?;
         let row = sqlx::query(SCHEDULED_RESTART_CANDIDATES)
