@@ -1,21 +1,25 @@
 //! The typefaces, chosen per surface by the fonts research
-//! (aidaemon-brand `reports/AIDaemon font system.md`, decision table):
+//! (aidaemon-brand `reports/AIDaemon font system.md`, decision table), with
+//! the text face changed for readability on 12-04:
 //!
-//! - **Web app and desktop:** the app brings Inter, so a layout reads the
-//!   same in every browser and window: one variable file (text optical
-//!   size, weights 400–700, Latin and Latin Extended, about 56 KB) and one
-//!   real italic for Markdown emphasis (about 35 KB). Its capital I carries
-//!   serifs and its lowercase l a tail (Inter's cv08 and cv05, built into
-//!   the files), so names like AIDaemon never read AlDaemon. Windows gets
-//!   hinted static weights instead (ttfautohint), since unhinted outlines
-//!   blur at 96–160 ppi.
-//! - **iOS and Android:** the system's sans (San Francisco, Roboto), which
-//!   follows the user's text size.
+//! - **Web app, desktop and Android:** the app brings Atkinson Hyperlegible
+//!   Next, a face drawn for legibility (Braille Institute): confusable
+//!   characters are designed apart (a serifed capital I, a tailed l, open
+//!   counters), so names like
+//!   AIDaemon never read AlDaemon and "Il1" reads apart. One variable file
+//!   (weights 400–700, Latin and Latin Extended, about 23 KB) and one real
+//!   italic for Markdown emphasis (about 16 KB). Its x-height (0.496 em) is
+//!   under Inter's, so the type scale (`theme::text`, `theme::fit`) is about
+//!   a point larger than it was with Inter. Windows gets hinted static
+//!   weights instead (ttfautohint), since unhinted outlines blur at
+//!   96–160 ppi. Android's text still follows the user's text size: nsh
+//!   multiplies every size by `font_scale()`.
+//! - **iOS:** the system's sans (San Francisco).
 //! - **Code and terminals:** JetBrains Mono NL (one weight, no ligatures,
 //!   about 35 KB; `JetBrainsMono-OFL.txt`) in the browser, on Android,
 //!   Windows and Linux, rather than the device's `monospace`: Android's
 //!   Droid Sans Mono sat about 1.5 px under the line's baseline beside
-//!   Inter, and system monospace faces may lack box drawing or block
+//!   the text face, and system monospace faces may lack box drawing or block
 //!   elements, so a terminal program's frames and logos came from fallback
 //!   fonts of other widths and pushed the rest of their lines off the grid.
 //!   The cut keeps Latin, box drawing, block elements, arrows, geometric
@@ -28,28 +32,28 @@
 #[cfg(not(any(target_os = "ios", target_os = "macos")))]
 use nsh_core::prelude::*;
 
-/// Inter for the web app and Linux: the variable upright and the italic.
-#[cfg(any(target_arch = "wasm32", target_os = "linux"))]
+/// The web app, Linux and Android: the variable upright and the italic.
+#[cfg(any(target_arch = "wasm32", target_os = "linux", target_os = "android"))]
 const SANS: [&[u8]; 2] = [
-    include_bytes!("../../assets/fonts/Inter-Variable.woff2"),
-    include_bytes!("../../assets/fonts/Inter-Italic.woff2"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-Variable.woff2"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-Italic.woff2"),
 ];
 
 /// Windows: hinted static weights, and the italic.
 #[cfg(target_os = "windows")]
 const SANS: [&[u8]; 5] = [
-    include_bytes!("../../assets/fonts/Inter-400-Hinted.ttf"),
-    include_bytes!("../../assets/fonts/Inter-500-Hinted.ttf"),
-    include_bytes!("../../assets/fonts/Inter-600-Hinted.ttf"),
-    include_bytes!("../../assets/fonts/Inter-700-Hinted.ttf"),
-    include_bytes!("../../assets/fonts/Inter-Italic.woff2"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-400-Hinted.ttf"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-500-Hinted.ttf"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-600-Hinted.ttf"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-700-Hinted.ttf"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-Italic.woff2"),
 ];
 
-/// macOS: Inter as on the other desktops; code stays in SF Mono.
+/// macOS: as on the other desktops; code stays in SF Mono.
 #[cfg(target_os = "macos")]
 const SANS: [&[u8]; 2] = [
-    include_bytes!("../../assets/fonts/Inter-Variable.woff2"),
-    include_bytes!("../../assets/fonts/Inter-Italic.woff2"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-Variable.woff2"),
+    include_bytes!("../../assets/fonts/AtkinsonNext-Italic.woff2"),
 ];
 
 #[cfg(not(any(target_os = "ios", target_os = "macos")))]
@@ -58,7 +62,12 @@ const MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-400Regular.
 /// Registers the app's faces for this platform, then makes them the app's
 /// sans and mono. Until then (a moment) text is in the system's.
 pub fn load() {
-    #[cfg(any(target_arch = "wasm32", target_os = "linux", target_os = "windows"))]
+    #[cfg(any(
+        target_arch = "wasm32",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "android"
+    ))]
     spawn(async {
         let family = register(&SANS).await;
         let mono = register_font(MONO.to_vec()).await.ok();
@@ -69,15 +78,10 @@ pub fn load() {
         let family = register(&SANS).await;
         use_faces(family, None);
     });
-    #[cfg(target_os = "android")]
-    spawn(async {
-        let mono = register_font(MONO.to_vec()).await.ok();
-        use_faces(None, mono);
-    });
 }
 
 /// Registers each face of one family; its name once any registered.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(target_os = "ios"))]
 async fn register(faces: &[&[u8]]) -> Option<String> {
     let mut family = None;
     for face in faces {

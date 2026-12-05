@@ -148,22 +148,24 @@ pub mod radius {
     pub const SMALL: f32 = 4.0;
 }
 
-/// The type scale, in points.
+/// The type scale, in points: about a point over what Inter took, since
+/// the text face (`ui::face`, Atkinson Hyperlegible Next) has a smaller
+/// x-height.
 pub mod text {
     /// Labels, metadata.
-    pub const XS: f32 = 11.0;
+    pub const XS: f32 = 12.0;
     /// Secondary and dense rows.
-    pub const SM: f32 = 12.5;
+    pub const SM: f32 = 13.5;
     /// Body and controls.
-    pub const BASE: f32 = 13.5;
+    pub const BASE: f32 = 14.5;
     /// Reading text (messages, the composer): the size chat apps read at,
-    /// a step clear of the controls' 13.5.
-    pub const READ: f32 = 15.5;
+    /// a step clear of the controls' 14.5.
+    pub const READ: f32 = 16.5;
     /// Page and empty-state titles: clearly above reading text.
     pub const TITLE: f32 = 20.0;
     /// Line heights for each.
-    pub const LH_SM: f32 = 17.0;
-    pub const LH_READ: f32 = 24.0;
+    pub const LH_SM: f32 = 18.0;
+    pub const LH_READ: f32 = 26.0;
 }
 
 /// Sizes of the desktop and web family.
@@ -188,7 +190,7 @@ pub mod size {
 }
 
 /// A touch screen (a phone or a tablet, a mobile browser included): touch
-/// targets of 44 pt or more, 16 pt reading text, bigger icons.
+/// targets of 44 pt or more, 17 pt reading text, bigger icons.
 pub fn touch() -> bool {
     matches!(
         nsh_core::element::idiom(),
@@ -200,13 +202,13 @@ pub fn touch() -> bool {
 pub mod fit {
     use super::touch;
 
-    /// Reading text (messages, the composer). 16 on touch, which also keeps
-    /// mobile browsers from zooming into the composer.
+    /// Reading text (messages, the composer). 17 on touch (16 or more
+    /// also keeps mobile browsers from zooming into the composer).
     pub fn read() -> f32 {
-        if touch() { 16.0 } else { super::text::READ }
+        if touch() { 17.0 } else { super::text::READ }
     }
     pub fn read_lh() -> f32 {
-        if touch() { 25.0 } else { super::text::LH_READ }
+        if touch() { 26.0 } else { super::text::LH_READ }
     }
     /// Inline code inside reading text (`a/path`, `fn_name`): 0.875 of it,
     /// GitHub's ratio for mono in prose, so a span's background (which
@@ -223,17 +225,17 @@ pub mod fit {
         read() * 0.25
     }
     /// A page's or an empty state's title: on a phone, clearly above the
-    /// 16 pt reading text.
+    /// 17 pt reading text.
     pub fn title() -> f32 {
         if touch() { 22.0 } else { super::text::TITLE }
     }
     /// Body and control text.
     pub fn body() -> f32 {
-        if touch() { 15.0 } else { super::text::BASE }
+        if touch() { 16.0 } else { super::text::BASE }
     }
     /// Line height for body-scale reading (side-pane Markdown).
     pub fn body_lh() -> f32 {
-        if touch() { 23.0 } else { 20.0 }
+        if touch() { 24.0 } else { 21.0 }
     }
     /// Inline code inside body-scale Markdown.
     pub fn body_code() -> f32 {
@@ -245,12 +247,12 @@ pub mod fit {
     }
     /// Secondary text.
     pub fn small() -> f32 {
-        if touch() { 13.0 } else { super::text::SM }
+        if touch() { 14.0 } else { super::text::SM }
     }
-    /// Metadata, timestamps, counts, section labels: on the 13/15/16/22
-    /// touch scale; 11 on desktop.
+    /// Metadata, timestamps, counts, section labels: on the 14/16/17/22
+    /// touch scale; 12 on desktop.
     pub fn meta() -> f32 {
-        if touch() { 13.0 } else { super::text::XS }
+        if touch() { 14.0 } else { super::text::XS }
     }
     /// A bar at the top of a pane.
     pub fn bar() -> f32 {
