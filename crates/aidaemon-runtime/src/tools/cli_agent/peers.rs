@@ -2142,7 +2142,7 @@ impl PeerLauncher for RuntimePeerLauncher {
             at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
         };
         let mut sent = coord
-            .deliver_conversation_message(&tool, &to, &agent, message)
+            .deliver_conversation_message(&tool, &to, &reached.label, &agent, message)
             .await?;
         sent.label = reached.label;
         Ok(sent)

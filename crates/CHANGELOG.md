@@ -14,7 +14,7 @@ stability promise.
 
 ### Added
 
-- `aidaemon-events`: `MessageAnnotation::ConversationMessage` (a message another conversation's lead sent, recorded in its own tainted turn) and `MessageAnnotation::LeadChange`. `aidaemon-runtime-base`: `ConversationRuntime::record_conversation_message` (default no-op) and `spawn::ConversationMessageRecord`. `aidaemon-client-protocol` 1.82: `HistoryMessage::from_conversation` (`ConversationFrom`) and `HistoryMessage::lead_change` (`LeadChange`). `aidaemon-client-core`: `Line::FromConversation`, `Line::LeadChange`, `Client::continue_with`.
+- `aidaemon-events`: `MessageAnnotation::ConversationMessage` (a message another conversation's lead sent, recorded in its own tainted turn) and `MessageAnnotation::LeadChange`. `aidaemon-runtime-base`: `ConversationRuntime::record_conversation_message` (default no-op) and `spawn::ConversationMessageRecord`. `aidaemon-client-protocol` 1.82: `HistoryMessage::from_conversation` (`ConversationFrom`), `HistoryMessage::lead_change` (`LeadChange`) and the `history_marked` event; 1.83: `HistoryMessage::to_conversation`. `aidaemon-events`: `MessageAnnotation::ConversationMessageSent`. `aidaemon-channels`: `TurnObserver::history_marked`, `HistoryMark`, `HistoryMarkKind`. `aidaemon-runtime-base`: `ConversationRuntime::record_sent_conversation_message`. `aidaemon-client-core`: `Line::FromConversation`, `Line::LeadChange`, `Client::continue_with`.
 
 ## [0.29.0] - 2026-12-05
 

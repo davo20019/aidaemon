@@ -263,6 +263,48 @@ pub trait TurnNotes: TurnHost + crate::turn::turn_context::TurnHistory {
         .await
     }
 
+    /// A message this chat's lead sent conversation `to` (named
+    /// `to_label`), in this chat's history: a header, then the message
+    /// wrapped as an agent's words, in a turn of its own recorded tainted.
+    async fn record_sent_conversation_message(
+        &self,
+        session_id: &str,
+        to: &str,
+        to_label: &str,
+        message: &crate::spawn::ConversationMessageRecord,
+    ) -> anyhow::Result<()> {
+        let turn_id = Uuid::new_v4().to_string();
+        crate::untrusted::record_tainted_turn(self.settings(), session_id, &turn_id).await?;
+        let label: String = to_label.chars().take(60).collect();
+        let what = match &message.in_reply_to {
+            Some(theirs) => format!("an answer to its message `{theirs}`"),
+            None => "a message".to_string(),
+        };
+        let content = format!(
+            "This conversation's lead sent {what} (`{}`) to conversation `{to}` (\"{}\"):\n{}",
+            message.id,
+            label.replace('"', "'"),
+            aidaemon_tools::sanitize::wrap_untrusted_output("cli_agent", &message.body)
+        );
+        let annotations = vec![
+            aidaemon_events::conversation::MessageAnnotation::ConversationMessageSent {
+                id: message.id.clone(),
+                to: to.to_string(),
+                to_label: to_label.to_string(),
+                in_reply_to: message.in_reply_to.clone(),
+                body: message.body.clone(),
+            },
+        ];
+        self.record_assistant_note_with_files(
+            session_id,
+            &content,
+            Some(&turn_id),
+            Vec::new(),
+            annotations,
+        )
+        .await
+    }
+
     /// The owner made coding agent `to` this chat's lead in place of
     /// `from` (by name): a note in its history, where a client shows it.
     async fn record_lead_change(

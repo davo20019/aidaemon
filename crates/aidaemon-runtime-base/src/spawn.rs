@@ -1442,6 +1442,20 @@ pub trait ConversationRuntime: Send + Sync {
         Ok(())
     }
 
+    /// Enters a message `session_id`'s lead sent conversation `to` (named
+    /// `to_label`) in `session_id`'s own history, as it was delivered
+    /// ([`aidaemon_events::conversation::MessageAnnotation::ConversationMessageSent`]).
+    /// A no-op where this host keeps no history.
+    async fn record_sent_conversation_message(
+        &self,
+        _session_id: &str,
+        _to: &str,
+        _to_label: &str,
+        _message: &ConversationMessageRecord,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Where its continuations are shown live as turns; `None` when no one
     /// watches.
     fn turn_watch(&self) -> Option<aidaemon_channels::turns::TurnWatch> {

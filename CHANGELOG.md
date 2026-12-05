@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **See messages between conversations, and who leads.** A message another conversation's lead sent shows in the conversation that got it as "Message from <conversation>" (or "Answer from …") with its words set apart, never as this conversation's reply, and stays in its history after a restart. When another agent becomes a conversation's lead, a line across the transcript says so ("Claude Code leads from here · Codex stays in the conversation"), so the request it was sent never looks like a repeat. Client protocol 1.82.
+- **See messages between conversations, and who leads.** A message another conversation's lead sent shows in the conversation that got it as "Message from <conversation>" (or "Answer from …") with its words set apart, never as this conversation's reply, and the conversation that sent it shows what its agent sent ("Sent to <conversation>"); both stay in their history after a restart and show as they happen. When another agent becomes a conversation's lead, a line across the transcript says so ("Claude Code leads from here · Codex stays in the conversation"), so the request it was sent never looks like a repeat. Client protocol 1.82 and 1.83.
 - **Continue with another agent when the lead can't go on.** When a conversation's coding agent stops or fails (its plan ran out, its provider is down; stop a hung one first), its run offers **Continue with <Agent>** for each other ready agent beside Try again. That agent leads the conversation from then on and gets your request again, told how the earlier agent's run ended and what it changed; the earlier agent stays in the conversation's group.
 
 ## [0.29.0] - 2026-12-05

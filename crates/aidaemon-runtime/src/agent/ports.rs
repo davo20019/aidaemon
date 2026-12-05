@@ -313,6 +313,32 @@ impl ConversationRuntime for Agent {
         Ok(())
     }
 
+    async fn record_sent_conversation_message(
+        &self,
+        session_id: &str,
+        to: &str,
+        to_label: &str,
+        message: &crate::spawn::ConversationMessageRecord,
+    ) -> anyhow::Result<()> {
+        crate::turn::notes::TurnNotes::record_sent_conversation_message(
+            self, session_id, to, to_label, message,
+        )
+        .await?;
+        self.mark_history(aidaemon_channels::turns::HistoryMark {
+            session_id: session_id.to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
+            text: message.body.clone(),
+            at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+            kind: aidaemon_channels::turns::HistoryMarkKind::ToConversation {
+                conversation: to.to_string(),
+                label: to_label.to_string(),
+                message: message.id.clone(),
+                in_reply_to: message.in_reply_to.clone(),
+            },
+        });
+        Ok(())
+    }
+
     fn turn_watch(&self) -> Option<aidaemon_channels::turns::TurnWatch> {
         Agent::turn_watch(self)
     }

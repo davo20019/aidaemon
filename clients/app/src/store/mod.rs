@@ -1769,6 +1769,10 @@ impl Store {
                     out.push_str(&format!("\n**From {}:**\n\n{text}\n", from.label));
                     continue;
                 }
+                Line::ToConversation { text, to, .. } => {
+                    out.push_str(&format!("\n**Sent to {}:**\n\n{text}\n", to.label));
+                    continue;
+                }
                 Line::LeadChange { change, .. } => {
                     out.push_str(&format!(
                         "\n_{} leads from here; {} before_\n",

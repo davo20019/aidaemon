@@ -4278,10 +4278,10 @@
       "type": "object"
     },
     "ConversationFrom": {
-      "description": "Who sent a message from another conversation\n([`HistoryMessage::from_conversation`], protocol 1.82).",
+      "description": "The other conversation of a message between conversations: who sent\nit ([`HistoryMessage::from_conversation`], protocol 1.82) or where it\nwent ([`HistoryMessage::to_conversation`], protocol 1.83).",
       "properties": {
         "conversation": {
-          "description": "The conversation it came from (a session id).",
+          "description": "The other conversation (a session id).",
           "type": "string"
         },
         "in_reply_to": {
@@ -5683,6 +5683,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "to_conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A message this conversation's lead sent another conversation\n(protocol 1.83): where it went; `text` is its words, shown as data."
         },
         "tools": {
           "description": "For a reply: the tools its turn used, in order (protocol 1.3).",

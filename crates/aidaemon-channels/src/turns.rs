@@ -378,6 +378,13 @@ pub enum HistoryMarkKind {
         message: String,
         in_reply_to: Option<String>,
     },
+    /// This conversation's lead sent it to another conversation.
+    ToConversation {
+        conversation: String,
+        label: String,
+        message: String,
+        in_reply_to: Option<String>,
+    },
     /// The owner made `to` the lead in place of `from` (names).
     LeadChange { from: String, to: String },
 }

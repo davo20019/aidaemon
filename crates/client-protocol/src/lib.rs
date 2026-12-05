@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 82;
+pub const PROTOCOL_MINOR: u16 = 83;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -3593,17 +3593,22 @@ pub struct HistoryMessage {
     /// data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_conversation: Option<ConversationFrom>,
+    /// A message this conversation's lead sent another conversation
+    /// (protocol 1.83): where it went; `text` is its words, shown as data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_conversation: Option<ConversationFrom>,
     /// The owner made another coding agent this conversation's lead here
     /// (protocol 1.82); `text` says so in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_change: Option<LeadChange>,
 }
 
-/// Who sent a message from another conversation
-/// ([`HistoryMessage::from_conversation`], protocol 1.82).
+/// The other conversation of a message between conversations: who sent
+/// it ([`HistoryMessage::from_conversation`], protocol 1.82) or where it
+/// went ([`HistoryMessage::to_conversation`], protocol 1.83).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct ConversationFrom {
-    /// The conversation it came from (a session id).
+    /// The other conversation (a session id).
     pub conversation: String,
     /// That conversation's name, the owner's words.
     pub label: String,

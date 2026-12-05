@@ -42,6 +42,8 @@ enum Row {
     Note(String),
     /// A message another conversation's lead sent: its words and whose.
     FromConversation(String, u64, aidaemon_client_protocol::ConversationFrom),
+    /// A message this conversation's lead sent another: its words and where.
+    ToConversation(String, u64, aidaemon_client_protocol::ConversationFrom),
     /// Another agent leads the conversation from here.
     LeadChange(aidaemon_client_protocol::LeadChange),
     /// The reply being written and what the agent is doing.
@@ -87,7 +89,7 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
     for line in store.lines(session) {
         let at = match &line {
             Line::User { at_ms, .. } | Line::Assistant { at_ms, .. } => *at_ms,
-            Line::FromConversation { at_ms, .. } => *at_ms,
+            Line::FromConversation { at_ms, .. } | Line::ToConversation { at_ms, .. } => *at_ms,
             Line::Note { .. } | Line::Activity { .. } | Line::LeadChange { .. } => 0,
         };
         if at > 0 {
@@ -119,6 +121,7 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
             Line::FromConversation { text, at_ms, from } => {
                 Row::FromConversation(text, at_ms, from)
             }
+            Line::ToConversation { text, at_ms, to } => Row::ToConversation(text, at_ms, to),
             Line::LeadChange { change, .. } => Row::LeadChange(change),
             Line::Activity { .. } if mode == ActivityMode::Hidden => continue,
             Line::Activity { tools, secs, calls } => Row::Activity(tools, secs, calls),
@@ -2544,6 +2547,7 @@ fn transcript_list(
                         Row::Sending(..) => 11,
                         Row::FromConversation(..) => 12,
                         Row::LeadChange(_) => 13,
+                        Row::ToConversation(..) => 14,
                     })
                 })
             });
@@ -2651,6 +2655,26 @@ fn transcript_list(
                                 let words = move || {
                                     row.with(|r| match r {
                                         Some(Row::FromConversation(words, ..)) => words.clone(),
+                                        _ => String::new(),
+                                    })
+                                };
+                                column.child(ui::quoted(
+                                    whose,
+                                    markdown(move || words().into(), || false),
+                                ))
+                            }
+                            14 => {
+                                let whose = move || {
+                                    row.with(|r| match r {
+                                        Some(Row::ToConversation(_, _, to)) => {
+                                            to_conversation_line(to)
+                                        }
+                                        _ => String::new(),
+                                    })
+                                };
+                                let words = move || {
+                                    row.with(|r| match r {
+                                        Some(Row::ToConversation(words, ..)) => words.clone(),
                                         _ => String::new(),
                                     })
                                 };
@@ -3009,6 +3033,19 @@ fn message_footer(
 /// "Today", centred between hairlines.
 fn day_break(label: impl Fn() -> String + 'static) -> View {
     ui::transcript_break(label)
+}
+
+/// Where a message to another conversation went: the line above its words.
+fn to_conversation_line(to: &aidaemon_client_protocol::ConversationFrom) -> String {
+    let label = if to.label.trim().is_empty() {
+        "another conversation"
+    } else {
+        to.label.trim()
+    };
+    match to.in_reply_to {
+        Some(_) => format!("Answer sent to {label}"),
+        None => format!("Sent to {label}"),
+    }
 }
 
 /// Whose a message from another conversation is: the line above its words.

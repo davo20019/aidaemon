@@ -49,6 +49,14 @@ pub enum Line {
         at_ms: u64,
         from: aidaemon_client_protocol::ConversationFrom,
     },
+    /// A message this conversation's lead sent another conversation: its
+    /// words (data), and where they went.
+    ToConversation {
+        text: String,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at_ms: u64,
+        to: aidaemon_client_protocol::ConversationFrom,
+    },
     /// The owner made another coding agent this conversation's lead here.
     LeadChange {
         /// The daemon's words for it, as history keeps them.
@@ -514,7 +522,10 @@ impl State {
                     at_ms: m.at_ms,
                     attachments: m.attachments,
                 }),
-                _ if m.from_conversation.is_some() || m.lead_change.is_some() => {
+                _ if m.from_conversation.is_some()
+                    || m.to_conversation.is_some()
+                    || m.lead_change.is_some() =>
+                {
                     lines.extend(marked_line(m));
                 }
                 _ => {
@@ -1051,6 +1062,7 @@ fn said(line: &Line) -> Option<(bool, &str)> {
         // live and from history, kept as messages are: never doubled.
         Line::Assistant { text, .. }
         | Line::FromConversation { text, .. }
+        | Line::ToConversation { text, .. }
         | Line::LeadChange { text, .. } => Some((false, text)),
         _ => None,
     }
@@ -1061,6 +1073,7 @@ fn said_at(line: &Line) -> u64 {
         Line::User { at_ms, .. }
         | Line::Assistant { at_ms, .. }
         | Line::FromConversation { at_ms, .. }
+        | Line::ToConversation { at_ms, .. }
         | Line::LeadChange { at_ms, .. } => *at_ms,
         _ => 0,
     }
@@ -1074,6 +1087,13 @@ fn marked_line(m: HistoryMessage) -> Option<Line> {
             text: m.text,
             at_ms: m.at_ms,
             from,
+        });
+    }
+    if let Some(to) = m.to_conversation {
+        return Some(Line::ToConversation {
+            text: m.text,
+            at_ms: m.at_ms,
+            to,
         });
     }
     m.lead_change.map(|change| Line::LeadChange {
@@ -2067,6 +2087,7 @@ mod tests {
                 handed_off: false,
                 served_by: None,
                 from_conversation: None,
+                to_conversation: None,
                 lead_change: None,
             }],
         );
@@ -2221,6 +2242,7 @@ mod tests {
                 Line::Note { text, .. } => format!("n:{text}"),
                 Line::Activity { .. } => "tools".into(),
                 Line::FromConversation { text, from, .. } => format!("c:{}:{text}", from.label),
+                Line::ToConversation { text, to, .. } => format!("s:{}:{text}", to.label),
                 Line::LeadChange { change, .. } => format!("l:{}>{}", change.from, change.to),
             })
             .collect()
@@ -2242,6 +2264,7 @@ mod tests {
             handed_off: false,
             served_by: None,
             from_conversation: None,
+            to_conversation: None,
             lead_change: Some(aidaemon_client_protocol::LeadChange {
                 from: "Codex".into(),
                 to: "Claude Code".into(),
@@ -2282,6 +2305,7 @@ mod tests {
             handed_off: false,
             served_by: None,
             from_conversation: None,
+            to_conversation: None,
             lead_change: None,
         };
         let mut from = message("m1", "Please take branch heron-fix.", 1);
@@ -2300,16 +2324,24 @@ mod tests {
             from: "Codex".into(),
             to: "Claude Code".into(),
         });
+        let mut sent = message("m4", "Merged; it is in 1.2.", 4);
+        sent.to_conversation = Some(aidaemon_client_protocol::ConversationFrom {
+            conversation: "app:synthetic-build".into(),
+            label: "Fix the parser".into(),
+            message: "cmsg-2".into(),
+            in_reply_to: Some("cmsg-1".into()),
+        });
         state.set_history(
             "app:synthetic-release",
-            vec![from, lead, message("m3", "Done.", 3)],
+            vec![from, lead, message("m3", "Done.", 3), sent],
         );
         assert_eq!(
             words(&state.sessions["app:synthetic-release"].lines),
             [
                 "c:Fix the parser:Please take branch heron-fix.",
                 "l:Codex>Claude Code",
-                "a:Done."
+                "a:Done.",
+                "s:Fix the parser:Merged; it is in 1.2."
             ]
         );
     }

@@ -1199,6 +1199,24 @@ impl ClientHost for DaemonClientHost {
                 )),
                 _ => None,
             });
+            let to_conversation = m.annotations.iter().find_map(|a| match a {
+                crate::traits::MessageAnnotation::ConversationMessageSent {
+                    id,
+                    to,
+                    to_label,
+                    in_reply_to,
+                    body,
+                } => Some((
+                    aidaemon_client_protocol::ConversationFrom {
+                        conversation: to.clone(),
+                        label: to_label.clone(),
+                        message: id.clone(),
+                        in_reply_to: in_reply_to.clone(),
+                    },
+                    body.clone(),
+                )),
+                _ => None,
+            });
             let lead_change = m.annotations.iter().find_map(|a| match a {
                 crate::traits::MessageAnnotation::LeadChange { from, to } => {
                     Some(aidaemon_client_protocol::LeadChange {
@@ -1208,13 +1226,18 @@ impl ClientHost for DaemonClientHost {
                 }
                 _ => None,
             });
-            let marked = from_conversation.is_some() || lead_change.is_some();
-            let text = match (&delivered, &from_conversation) {
+            let marked =
+                from_conversation.is_some() || to_conversation.is_some() || lead_change.is_some();
+            let text = match (
+                &delivered,
+                from_conversation.as_ref().or(to_conversation.as_ref()),
+            ) {
                 (Some(caption), _) => caption.clone(),
                 (None, Some((_, body))) => body.clone(),
                 (None, None) => m.content.unwrap_or_default(),
             };
             let from_conversation = from_conversation.map(|(from, _)| from);
+            let to_conversation = to_conversation.map(|(to, _)| to);
             // A helper's result as the owner was shown it, without the
             // label that tells the model where it came from.
             let text = match aidaemon_runtime::turn::notes::parent_note_shown_text(&text) {
@@ -1275,6 +1298,7 @@ impl ClientHost for DaemonClientHost {
                 served_by,
                 handed_off,
                 from_conversation,
+                to_conversation,
                 lead_change,
                 attachments,
                 id: m.id,

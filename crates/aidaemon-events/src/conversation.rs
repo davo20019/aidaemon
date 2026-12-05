@@ -100,6 +100,19 @@ pub enum MessageAnnotation {
         in_reply_to: Option<String>,
         body: String,
     },
+    /// A message this conversation's lead sent another conversation, kept
+    /// in this one's history as the daemon delivered it (its own turn,
+    /// recorded tainted: an agent's words). `body` is the message alone.
+    ConversationMessageSent {
+        id: String,
+        /// The conversation it went to, and its name.
+        to: String,
+        to_label: String,
+        /// The message of that conversation it answers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_reply_to: Option<String>,
+        body: String,
+    },
     /// The owner made another coding agent this conversation's lead here,
     /// by name; the agent that led before stays in its group.
     LeadChange {
@@ -276,6 +289,7 @@ fn annotation_appended_marker(annotation: &MessageAnnotation) -> Option<&'static
         | MessageAnnotation::AgentReceipt { .. }
         | MessageAnnotation::AgentRunResult { .. }
         | MessageAnnotation::ConversationMessage { .. }
+        | MessageAnnotation::ConversationMessageSent { .. }
         | MessageAnnotation::LeadChange { .. } => None,
     }
 }

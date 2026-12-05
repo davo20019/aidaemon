@@ -1286,6 +1286,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     handed_off: false,
                     served_by: None,
                     from_conversation: None,
+                    to_conversation: None,
                     lead_change: None,
                 },
                 HistoryMessage {
@@ -1305,6 +1306,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     handed_off: false,
                     served_by: None,
                     from_conversation: None,
+                    to_conversation: None,
                     lead_change: None,
                 },
                 HistoryMessage {
@@ -1318,6 +1320,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     handed_off: true,
                     served_by: None,
                     from_conversation: None,
+                    to_conversation: None,
                     lead_change: None,
                 },
             ],

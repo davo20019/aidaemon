@@ -507,22 +507,32 @@ impl TurnObserver for GatewayObserver {
 
     fn history_marked(&self, mark: &aidaemon_channels::turns::HistoryMark) {
         use aidaemon_channels::turns::HistoryMarkKind;
-        let (from_conversation, lead_change) = match &mark.kind {
+        let other = |conversation: &String,
+                     label: &String,
+                     message: &String,
+                     in_reply_to: &Option<String>| {
+            Some(aidaemon_client_protocol::ConversationFrom {
+                conversation: conversation.clone(),
+                label: label.clone(),
+                message: message.clone(),
+                in_reply_to: in_reply_to.clone(),
+            })
+        };
+        let (from_conversation, to_conversation, lead_change) = match &mark.kind {
             HistoryMarkKind::FromConversation {
                 conversation,
                 label,
                 message,
                 in_reply_to,
-            } => (
-                Some(aidaemon_client_protocol::ConversationFrom {
-                    conversation: conversation.clone(),
-                    label: label.clone(),
-                    message: message.clone(),
-                    in_reply_to: in_reply_to.clone(),
-                }),
-                None,
-            ),
+            } => (other(conversation, label, message, in_reply_to), None, None),
+            HistoryMarkKind::ToConversation {
+                conversation,
+                label,
+                message,
+                in_reply_to,
+            } => (None, other(conversation, label, message, in_reply_to), None),
             HistoryMarkKind::LeadChange { from, to } => (
+                None,
                 None,
                 Some(aidaemon_client_protocol::LeadChange {
                     from: from.clone(),
@@ -545,6 +555,7 @@ impl TurnObserver for GatewayObserver {
                     handed_off: false,
                     served_by: None,
                     from_conversation,
+                    to_conversation,
                     lead_change,
                 },
             },

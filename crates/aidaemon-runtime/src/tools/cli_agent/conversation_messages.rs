@@ -184,6 +184,7 @@ impl PeerCoordinator {
         self: &Arc<Self>,
         tool: &Arc<CliAgentTool>,
         to: &str,
+        to_label: &str,
         agent: &str,
         message: ConversationMessage,
     ) -> Result<ConversationSent, String> {
@@ -201,6 +202,13 @@ impl PeerCoordinator {
             };
             if let Err(error) = runtime.record_conversation_message(to, &record).await {
                 warn!(to = %to, %error, "Could not keep another conversation's message in its history");
+            }
+            // And the sender's: its owner sees what its lead said.
+            if let Err(error) = runtime
+                .record_sent_conversation_message(&message.from, to, to_label, &record)
+                .await
+            {
+                warn!(from = %message.from, %error, "Could not keep a sent message in its conversation's history");
             }
         }
         let sent = |delivered| ConversationSent {

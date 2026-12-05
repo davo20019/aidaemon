@@ -1211,11 +1211,13 @@ fn another_conversations_message_and_a_new_lead_show_in_the_transcript() -> Resu
     app.press("Release synthetic notes >> nth=0")?;
     let id = wait_sent_new("get_history", before)?;
     feed([frame(&format!(
-        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"history","session_id":"app:synthetic-release","messages":[{{"id":"m1","role":"user","text":"Ship the notes release","at_ms":9999999900000}},{{"id":"m2","role":"assistant","text":"Please take branch heron-fix into the release.","at_ms":9999999910000,"from_conversation":{{"conversation":"app:synthetic-build","label":"Fix the parser","message":"cmsg-1"}}}},{{"id":"m3","role":"assistant","text":"The owner made Claude Code this conversation's lead.","at_ms":9999999920000,"lead_change":{{"from":"Codex","to":"Claude Code"}}}}]}}}}"#
+        r#"{{"type":"ack","request_id":"{id}","result":{{"type":"history","session_id":"app:synthetic-release","messages":[{{"id":"m1","role":"user","text":"Ship the notes release","at_ms":9999999900000}},{{"id":"m2","role":"assistant","text":"Please take branch heron-fix into the release.","at_ms":9999999910000,"from_conversation":{{"conversation":"app:synthetic-build","label":"Fix the parser","message":"cmsg-1"}}}},{{"id":"m3","role":"assistant","text":"The owner made Claude Code this conversation's lead.","at_ms":9999999920000,"lead_change":{{"from":"Codex","to":"Claude Code"}}}},{{"id":"m4","role":"assistant","text":"Merged; it is in the release.","at_ms":9999999930000,"to_conversation":{{"conversation":"app:synthetic-build","label":"Fix the parser","message":"cmsg-2","in_reply_to":"cmsg-1"}}}}]}}}}"#
     ))]);
     app.wait_for("text:Message from Fix the parser")?;
     app.wait_for("text:Please take branch heron-fix into the release.")?;
     app.wait_for("text:Claude Code leads from here · Codex stays in the conversation")?;
+    app.wait_for("text:Answer sent to Fix the parser")?;
+    app.wait_for("text:Merged; it is in the release.")?;
     Ok(())
 }
 
@@ -1265,6 +1267,7 @@ fn a_stopped_lead_offers_to_continue_with_another_agent() -> Result<(), String> 
     if app.shows("Continue with Antigravity CLI") {
         return Err("an agent out of usage is offered to continue".into());
     }
+    settle(&mut app)?;
     let before = sent("send_message");
     app.press("Continue with Claude Code")?;
     // Claude Code leads from this message on.
