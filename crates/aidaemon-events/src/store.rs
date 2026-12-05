@@ -1748,6 +1748,64 @@ impl EventStore {
             .collect())
     }
 
+    /// Whether all dispatched calls in these tasks and their transitive spawned
+    /// children provably changed nothing. Unknown records and an oversized tree
+    /// fail closed. Task IDs are globally unique; include every goal-run task.
+    pub async fn task_tree_is_effect_free(&self, roots: &[String]) -> anyhow::Result<bool> {
+        const MAX_TASKS: usize = 1024;
+        const MAX_CALLS: usize = 100_000;
+        let mut pending = roots.to_vec();
+        let mut seen = std::collections::HashSet::new();
+        let mut calls = 0;
+        while let Some(task_id) = pending.pop() {
+            if !seen.insert(task_id.clone()) {
+                continue;
+            }
+            if seen.len() > MAX_TASKS {
+                return Ok(false);
+            }
+            // Read at most the remaining count budget, plus a sentinel row.
+            let rows = sqlx::query_scalar::<_, String>(
+                "SELECT data FROM events WHERE task_id = ? AND event_type = 'tool_call' LIMIT ?",
+            )
+            .bind(&task_id)
+            .bind((MAX_CALLS - calls + 1) as i64)
+            .fetch_all(&self.pool)
+            .await?;
+            calls += rows.len();
+            if calls > MAX_CALLS {
+                return Ok(false);
+            }
+            for row in rows {
+                let call: ToolCallData = serde_json::from_str(&row)?;
+                let Some(effects) = call.declared_effects else {
+                    return Ok(false);
+                };
+                if !effects.read_only
+                    || effects.egress
+                    || effects.destructive
+                    || !effects.mutation_effects.is_empty()
+                {
+                    return Ok(false);
+                }
+                // A read-only spawn is safe only if its descendants are too.
+            }
+            let children = sqlx::query_scalar::<_, String>(
+                "SELECT task_id FROM events WHERE event_type = 'task_start' AND task_id IS NOT NULL
+                 AND json_extract(data, '$.spawned_by.task_id') = ? LIMIT ?",
+            )
+            .bind(&task_id)
+            .bind((MAX_TASKS + 1) as i64)
+            .fetch_all(&self.pool)
+            .await?;
+            if pending.len() + children.len() > MAX_TASKS {
+                return Ok(false);
+            }
+            pending.extend(children);
+        }
+        Ok(true)
+    }
+
     /// The aggregate of a run with no readable history.
     pub fn empty_run_aggregate(&self, task_id: &str) -> RunAggregate {
         RunAggregate::on_paths(task_id, self.paths.clone())
@@ -4252,6 +4310,96 @@ mod tests {
         event.task_id = Some(task.to_string());
         event.turn_id = Some(turn.to_string());
         store.append(event).await.expect("append task start");
+    }
+
+    #[tokio::test]
+    async fn restart_replay_tree_requires_known_read_only_calls() {
+        use crate::ToolCallDeclaredEffects;
+        for effects in [
+            Some(ToolCallDeclaredEffects {
+                read_only: true,
+                ..Default::default()
+            }),
+            Some(ToolCallDeclaredEffects {
+                read_only: true,
+                spawns_child_agents: true,
+                ..Default::default()
+            }),
+            Some(ToolCallDeclaredEffects {
+                read_only: true,
+                mutation_effects: crate::traits::ToolMutationEffects::EXTERNAL_DELIVERY,
+                ..Default::default()
+            }),
+            Some(ToolCallDeclaredEffects::default()),
+            None,
+            Some(ToolCallDeclaredEffects {
+                read_only: true,
+                egress: true,
+                ..Default::default()
+            }),
+            Some(ToolCallDeclaredEffects {
+                read_only: true,
+                destructive: true,
+                ..Default::default()
+            }),
+        ] {
+            let (store, _file) = setup_store().await;
+            let roots = vec![
+                "synthetic-root".to_string(),
+                "synthetic-sibling".to_string(),
+            ];
+            assert!(store.task_tree_is_effect_free(&roots).await.unwrap());
+            // A sibling in the goal run spawns a child in a different session,
+            // which spawns another child: inspect the entire transitive tree.
+            for (child, parent) in [
+                ("synthetic-child", "synthetic-sibling"),
+                ("synthetic-grandchild", "synthetic-child"),
+            ] {
+                append_spawn_task_start(
+                    &store,
+                    "synthetic-child-session",
+                    child,
+                    child,
+                    Some(crate::TaskRef {
+                        session_id: "synthetic-session".into(),
+                        task_id: parent.into(),
+                    }),
+                )
+                .await;
+            }
+            let mut call = ToolCallData::from_tool_call(
+                "synthetic-call",
+                "synthetic-tool",
+                serde_json::json!({}),
+                Some("synthetic-grandchild".into()),
+            );
+            call.declared_effects = effects;
+            let mut event = Event::new(
+                "synthetic-child-session",
+                EventType::ToolCall,
+                serde_json::to_value(call).unwrap(),
+            );
+            event.task_id = Some("synthetic-grandchild".into());
+            store.append(event).await.unwrap();
+            let expected = effects.is_some_and(|e| {
+                e.read_only && !e.egress && !e.destructive && e.mutation_effects.is_empty()
+            });
+            assert_eq!(
+                store.task_tree_is_effect_free(&roots).await.unwrap(),
+                expected
+            );
+            // The root alone has no link to the sibling's tree.
+            assert!(store.task_tree_is_effect_free(&roots[..1]).await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_replay_tree_count_bound_fails_closed() {
+        let (store, _file) = setup_store().await;
+        let roots = (0..1025)
+            .map(|n| format!("synthetic-{n}"))
+            .collect::<Vec<_>>();
+        assert!(!store.task_tree_is_effect_free(&roots).await.unwrap());
     }
 
     /// Following a spawn link is an index lookup, never a parse of every
