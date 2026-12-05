@@ -1664,12 +1664,26 @@ fn server_samples() -> Vec<ServerFrame> {
                             AgentModelOption {
                                 id: "synthetic-large".into(),
                                 name: "Synthetic Large".into(),
+                                efforts: vec![
+                                    AgentEffortOption {
+                                        id: "low".into(),
+                                        name: "Low".into(),
+                                    },
+                                    AgentEffortOption {
+                                        id: "xhigh".into(),
+                                        name: "Extra".into(),
+                                    },
+                                ],
+                                default_effort: Some("low".into()),
                             },
                             AgentModelOption {
                                 id: "synthetic-small".into(),
                                 name: "Synthetic Small".into(),
+                                efforts: Vec::new(),
+                                default_effort: None,
                             },
                         ],
+                        effort: Some("xhigh".into()),
                         sign_ins: Vec::new(),
                         sign_in: AgentSignIn::Own,
                         sign_in_key_saved: false,
@@ -1693,6 +1707,7 @@ fn server_samples() -> Vec<ServerFrame> {
                         model: None,
                         default_model: None,
                         models: Vec::new(),
+                        effort: None,
                         sign_ins: Vec::new(),
                         sign_in: AgentSignIn::Own,
                         sign_in_key_saved: false,
@@ -1716,6 +1731,7 @@ fn server_samples() -> Vec<ServerFrame> {
                         model: None,
                         default_model: None,
                         models: Vec::new(),
+                        effort: None,
                         sign_ins: vec![AgentSignIn::GeminiApiKey],
                         sign_in: AgentSignIn::Own,
                         sign_in_key_saved: true,

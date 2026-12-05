@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 76;
+pub const PROTOCOL_MINOR: u16 = 77;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -1978,6 +1978,11 @@ pub struct CodingAgent {
     /// none (any id it knows may still be typed) (protocol 1.47).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<AgentModelOption>,
+    /// The thinking level the owner chose for it; `None`: its model's own
+    /// default. A level the model it runs does not list is not given: it
+    /// thinks at its default (protocol 1.77).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The ways the owner can have it sign in besides its own saved
     /// sign-in, which is always offered; empty: only its own (protocol
     /// 1.54).
@@ -2051,6 +2056,23 @@ pub struct AgentModelOption {
     /// What selects it.
     pub id: String,
     /// Its name, as the agent gives it.
+    pub name: String,
+    /// The thinking levels it can be given, in the agent's order (lightest
+    /// first); empty: none can be chosen for it (protocol 1.77).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<AgentEffortOption>,
+    /// The level it thinks at when given none, as the agent said; `None`:
+    /// it did not say (protocol 1.77).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+/// A thinking level a coding agent's model can be given (protocol 1.77).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct AgentEffortOption {
+    /// What selects it, as the agent names it (`low`, `high`, `xhigh`).
+    pub id: String,
+    /// In plain words, as the agent gives it ("Extra"), else the id.
     pub name: String,
 }
 
@@ -2410,6 +2432,14 @@ pub enum SettingsChange {
         agent: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+    },
+    /// Set the thinking level coding agent `agent` works at; `None`: its
+    /// model's own default. It must be one of the levels its model lists
+    /// (`AgentModelOption::efforts`) (protocol 1.77).
+    SetAgentEffort {
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     /// Set how coding agent `agent` signs in (protocol 1.54). `key`: the
     /// key it signs in with, stored first (needed for a key sign-in when

@@ -16,6 +16,7 @@ stability promise.
 
 - `aidaemon-client-protocol` 1.75: `SessionSummary::run_agents`, the coding agents whose sessions worked in a conversation, from the daemon's kept run records.
 - `aidaemon-client-protocol` 1.76: `RunOutcome::Interrupted`, a run cut off before it did anything outside (a daemon restart) that tries again by itself; not a failure and not news. Older clients read it as `Unknown`.
+- `aidaemon-client-protocol` 1.77: a coding agent's thinking level. `AgentModelOption::efforts` and `default_effort` (the levels each of its models takes, as the agent lists them), `CodingAgent::effort` (the owner's choice; `None`: the model's default) and `SettingsChange::SetAgentEffort`.
 - `aidaemon-client-core`: `Client::workers`, who works in a Code conversation (the agent it is set to, else AIDaemon, then each other agent once).
 
 ### Changed
