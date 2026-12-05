@@ -95,8 +95,9 @@ fn owner_follows_up_run(
 /// without a model, the `cli_agent` call that continues that run's agent in
 /// its own session, in its folder, writing only there. When a run that
 /// continues it has started, the turn ends there too, with no model asked;
-/// a refused call goes to the model, which says why. Only the owner's own
-/// message is followed up this way.
+/// a refused call ends it with why, from the call's own result: a message
+/// to an agent never needs AIDaemon's model. Only the owner's own message is
+/// followed up this way.
 fn follow_up_script(
     channel_ctx: &ChannelContext,
     user_role: UserRole,
@@ -131,6 +132,7 @@ fn follow_up_script(
         arguments["working_dir"] = serde_json::Value::String(working_dir.to_string());
         arguments["write_paths"] = serde_json::json!([working_dir]);
     }
+    let call_id = id.clone();
     let call = sdk::ToolCall {
         id,
         name: "cli_agent".to_string(),
@@ -145,8 +147,27 @@ fn follow_up_script(
     use crate::engine::provider::ScriptedReply;
     Some(Arc::new(crate::engine::provider::ScriptedSteps::new(
         call,
-        move || {
+        move |request: &sdk::ModelRequest| {
             let chat_runs = runs.for_chat(&chat);
+            // The agent the thread is with, from its run's record.
+            let agent = chat_runs
+                .iter()
+                .find(|run| run.id == earlier)
+                .and_then(|run| run.agent.clone())
+                .unwrap_or_else(|| "The agent".to_string());
+            // Refused (or never sent): said from the call's own result,
+            // under the agent, as a coding-agent conversation's is.
+            if let Some(text) =
+                model_call::undelivered_reply(&agent, &request.messages, &call_id, None)
+            {
+                return Some(ScriptedReply {
+                    text,
+                    author: format!("{}{agent}", crate::session_model::CODING_AGENT_AUTHOR),
+                    // No run shows it: the chat keeps it.
+                    receipt: false,
+                    run: None,
+                });
+            }
             let target_thread = chat_runs
                 .iter()
                 .find(|run| run.id == earlier)
@@ -2188,5 +2209,76 @@ mod pending_reply_text_tests {
             Ok(StatusUpdate::ReplyText(text)) => assert_eq!(text, "Checking now.\n\nDone"),
             other => panic!("expected reply text, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod follow_up_script_tests {
+    use super::*;
+
+    fn owner_follow_up() -> ChannelContext {
+        let mut ctx = ChannelContext::private("app");
+        ctx.channel_id = Some("app:synthetic-owner".to_string());
+        ctx.in_run = Some(aidaemon_channels::context::RunThread {
+            run: "run-synthetic-1".to_string(),
+            working_dir: None,
+            queue_only: false,
+        });
+        ctx
+    }
+
+    /// The owner's message to an agent's thread whose call was refused ends
+    /// with why, from the call's result, under the agent: AIDaemon's model
+    /// is never asked (with none connected it could not answer).
+    #[test]
+    fn a_refused_follow_up_is_answered_without_the_model() {
+        let script = follow_up_script(
+            &owner_follow_up(),
+            UserRole::Owner,
+            "Run the tests",
+            "app:synthetic-owner",
+            Arc::new(crate::run_state::RunStates::default()),
+        )
+        .unwrap();
+        let first = script.next(&sdk::ModelRequest::default()).unwrap();
+        let call = &first.tool_calls[0];
+        assert_eq!(call.name, "cli_agent");
+        let mut refused =
+            sdk::Message::tool_result(&call.id, "Blocked: the agent's session is gone");
+        refused.is_error = true;
+        let request = sdk::ModelRequest {
+            messages: vec![refused],
+            ..Default::default()
+        };
+        let reply = script.next(&request).expect("answered without the model");
+        assert!(
+            reply.text.contains("did not get your message")
+                && reply.text.contains("the agent's session is gone"),
+            "{}",
+            reply.text
+        );
+        assert_eq!(reply.usage, sdk::Usage::default());
+        let author = script.author().unwrap();
+        assert!(!author.receipt, "the chat keeps the refusal");
+        // A call that ran but started no run of this thread is the model's.
+        let script = follow_up_script(
+            &owner_follow_up(),
+            UserRole::Owner,
+            "Run the tests",
+            "app:synthetic-owner",
+            Arc::new(crate::run_state::RunStates::default()),
+        )
+        .unwrap();
+        let call_id = script
+            .next(&sdk::ModelRequest::default())
+            .unwrap()
+            .tool_calls[0]
+            .id
+            .clone();
+        let ran = sdk::ModelRequest {
+            messages: vec![sdk::Message::tool_result(&call_id, "Started.")],
+            ..Default::default()
+        };
+        assert!(script.next(&ran).is_none());
     }
 }

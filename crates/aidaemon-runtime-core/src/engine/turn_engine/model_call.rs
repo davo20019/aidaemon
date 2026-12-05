@@ -992,7 +992,7 @@ fn direct_agent_call_id(turn_id: &str) -> String {
 /// own output (or "Sent to") is the reply. A refusal the tool itself gave
 /// is said as the tool wrote it (`latest_output`, its raw output), else as
 /// the transcript holds it.
-fn undelivered_reply(
+pub(super) fn undelivered_reply(
     agent: &str,
     messages: &[sdk::Message],
     call_id: &str,

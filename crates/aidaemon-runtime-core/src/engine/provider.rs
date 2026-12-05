@@ -26,16 +26,20 @@ pub struct HostProvider {
     pub script: Option<std::sync::Arc<ScriptedSteps>>,
 }
 
+/// The step after a scripted call: it reads the request, whose transcript
+/// holds the call's result.
+type ThenStep = dyn Fn(&sdk::ModelRequest) -> Option<ScriptedReply> + Send + Sync;
+
 /// A turn whose first step is known without asking a model: the owner's
 /// follow-up to a run (a typed `in_run`), passed to that run's agent as one
 /// tool call. The kernel runs the call as it runs any (its hooks, approvals
 /// and receipts), only no model wrote it. The step after it is known too
-/// when the call did its work (`then` says so, from typed state, with the
-/// answer); otherwise, and for every later step, the model is asked, and it
-/// sees the call and its result.
+/// when the call did its work or was refused (`then` says so, from typed
+/// state and the call's result); otherwise, and for every later step, the
+/// model is asked, and it sees the call and its result.
 pub struct ScriptedSteps {
     first: sdk::ModelResponse,
-    then: Box<dyn Fn() -> Option<ScriptedReply> + Send + Sync>,
+    then: Box<ThenStep>,
     step: std::sync::atomic::AtomicUsize,
     /// The script's own reply, while it is the latest step; cleared once
     /// the model is asked.
@@ -72,7 +76,7 @@ pub struct ScriptedReply {
 impl ScriptedSteps {
     pub fn new(
         call: sdk::ToolCall,
-        then: impl Fn() -> Option<ScriptedReply> + Send + Sync + 'static,
+        then: impl Fn(&sdk::ModelRequest) -> Option<ScriptedReply> + Send + Sync + 'static,
     ) -> Self {
         Self {
             first: scripted(String::new(), vec![call]),
@@ -95,10 +99,12 @@ impl ScriptedSteps {
     }
 
     /// The next step's response when it is known; `None`: ask the model.
-    fn next(&self) -> Option<sdk::ModelResponse> {
+    /// The step after the call reads `request`, whose transcript holds the
+    /// call's result.
+    pub(crate) fn next(&self, request: &sdk::ModelRequest) -> Option<sdk::ModelResponse> {
         let known = match self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
             0 => return Some(self.first.clone()),
-            1 => (self.then)(),
+            1 => (self.then)(request),
             _ => None,
         };
         if let Ok(mut replied) = self.replied.lock() {
@@ -134,7 +140,7 @@ impl sdk::Provider for HostProvider {
         &self,
         request: &sdk::ModelRequest,
     ) -> Result<sdk::ModelResponse, sdk::ProviderError> {
-        if let Some(known) = self.script.as_ref().and_then(|script| script.next()) {
+        if let Some(known) = self.script.as_ref().and_then(|script| script.next(request)) {
             return Ok(known);
         }
         let (reply, answer) = oneshot::channel();
@@ -159,7 +165,7 @@ impl sdk::Provider for HostProvider {
         request: &'a sdk::ModelRequest,
     ) -> BoxStream<'a, Result<sdk::StreamEvent, sdk::ProviderError>> {
         if let Some(script) = self.script.as_ref()
-            && let Some(known) = script.next()
+            && let Some(known) = script.next(request)
         {
             let mut events = Vec::new();
             // A receipt is for later turns, not the chat: nothing streams.
@@ -543,7 +549,7 @@ mod tests {
                 calls: calls_tx,
                 script: Some(std::sync::Arc::new(ScriptedSteps::new(
                     call.clone(),
-                    move || {
+                    move |_: &sdk::ModelRequest| {
                         Some(ScriptedReply {
                             text: "Sent.".to_string(),
                             author: "coding-agent:Synthetic Coder".to_string(),
@@ -584,15 +590,18 @@ mod tests {
         };
         let did = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let seen = did.clone();
-        let script = std::sync::Arc::new(ScriptedSteps::new(call.clone(), move || {
-            seen.load(std::sync::atomic::Ordering::SeqCst)
-                .then(|| ScriptedReply {
-                    text: "Passed on.".to_string(),
-                    author: "coding-agent:Synthetic Coder".to_string(),
-                    receipt: true,
-                    run: Some("cli-agent-2".to_string()),
-                })
-        }));
+        let script = std::sync::Arc::new(ScriptedSteps::new(
+            call.clone(),
+            move |_: &sdk::ModelRequest| {
+                seen.load(std::sync::atomic::Ordering::SeqCst)
+                    .then(|| ScriptedReply {
+                        text: "Passed on.".to_string(),
+                        author: "coding-agent:Synthetic Coder".to_string(),
+                        receipt: true,
+                        run: Some("cli-agent-2".to_string()),
+                    })
+            },
+        ));
         let provider = HostProvider {
             calls: calls_tx.clone(),
             script: Some(script.clone()),
@@ -634,7 +643,10 @@ mod tests {
         let (calls_tx, mut calls_rx) = mpsc::channel(4);
         let provider = HostProvider {
             calls: calls_tx,
-            script: Some(std::sync::Arc::new(ScriptedSteps::new(call, || None))),
+            script: Some(std::sync::Arc::new(ScriptedSteps::new(
+                call,
+                |_: &sdk::ModelRequest| None,
+            ))),
         };
         sdk::Provider::complete(&provider, &request).await.unwrap();
         let server = tokio::spawn(async move {

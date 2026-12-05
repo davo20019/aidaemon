@@ -3012,11 +3012,13 @@ impl ClientGateway {
         }
         // With no model connected, a send that AIDaemon's model would answer
         // is refused before anything is stored or started; one its own
-        // `model` sets to a coding agent, or to a conversation set to one,
-        // still runs.
+        // `model` sets to a coding agent, to a conversation set to one, or
+        // to an agent's thread (`in_run`, the agent's own session), still
+        // runs.
         if !self.host.model_connected() {
             let answered_by_agent = match (&model, &session_id) {
                 (Some(aidaemon_client_protocol::ModelChoice::Agent { .. }), _) => true,
+                (_, Some(id)) if in_run.is_some() && id.starts_with(APP_SESSION_PREFIX) => true,
                 (Some(_), _) | (None, None) => false,
                 (None, Some(id)) if id.starts_with(APP_SESSION_PREFIX) => {
                     self.host.session_model(id).await.is_ok_and(|current| {

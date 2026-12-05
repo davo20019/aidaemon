@@ -4785,6 +4785,43 @@ async fn send_to_agent_conversation_runs_with_no_model() {
     );
 }
 
+/// A message to an agent's thread goes to that agent's own session, never to
+/// AIDaemon's model: it runs with no model even where AIDaemon answers the
+/// conversation's other messages.
+#[tokio::test]
+async fn follow_up_in_an_agent_thread_runs_with_no_model() {
+    let (f, _host) = no_model_fixture().await;
+    let mut follow_up = send_to("Run the tests", Some("app:synthetic-auto"), None, None);
+    if let Command::SendMessage { in_run, .. } = &mut follow_up {
+        *in_run = Some("run-synthetic-1".into());
+    }
+    let reply = f.post(&[], &command("r-thread", follow_up)).await;
+    assert!(
+        matches!(
+            reply,
+            ServerFrame::Ack {
+                result: CommandResult::MessageAccepted { .. },
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    // The same conversation's message to AIDaemon is still refused.
+    let to_aidaemon = f
+        .post(
+            &[],
+            &command(
+                "r-thread-2",
+                send_to("Draw a logo", Some("app:synthetic-auto"), None, None),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&to_aidaemon, ServerFrame::Error { error, .. } if error.code == ErrorCode::NoModel),
+        "{to_aidaemon:?}"
+    );
+}
+
 /// The welcome says no model is connected, and every client hears when one
 /// is connected (or the last removed).
 #[tokio::test]
