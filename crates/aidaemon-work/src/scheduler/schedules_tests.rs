@@ -199,3 +199,65 @@ async fn scheduled_reconciliation_preserves_recurring_schedule_and_closes_run_on
     assert!(!kept.is_one_shot);
     assert_eq!(state.get_scheduled_goals().await.unwrap().len(), 1);
 }
+
+/// A watching automation's review-failure notice held for the morning is
+/// closed unsent once a later review of the same automation has finished;
+/// one with no later review stays queued.
+#[tokio::test]
+async fn a_held_review_failure_notice_is_dropped_once_a_later_review_finishes() {
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let state = Arc::new(open_for_tests(database.path().to_str().unwrap()).await);
+    let cycle = GoalCycle::new(state.clone(), Arc::new(Presenter), None);
+    let recovered = Goal::new_continuous(
+        "Synthetic watched objective",
+        "synthetic-session",
+        None,
+        None,
+    );
+    let still_failing = Goal::new_continuous(
+        "Synthetic second objective",
+        "synthetic-session",
+        None,
+        None,
+    );
+    state.create_goal(&recovered).await.unwrap();
+    state.create_goal(&still_failing).await.unwrap();
+
+    let mut stale = NotificationEntry::new(
+        &recovered.id,
+        "synthetic-session",
+        "mandate_review_failed",
+        "A review was interrupted before it decided anything.",
+    );
+    stale.created_at = (Utc::now() - chrono::Duration::hours(8)).to_rfc3339();
+    state.enqueue_notification(&stale).await.unwrap();
+    let mut current = NotificationEntry::new(
+        &still_failing.id,
+        "synthetic-session",
+        "mandate_review_failed",
+        "A review was interrupted before it decided anything.",
+    );
+    current.created_at = stale.created_at.clone();
+    state.enqueue_notification(&current).await.unwrap();
+
+    let run = state
+        .start_goal_run(&recovered.id, "mandate", None, None)
+        .await
+        .unwrap();
+    state
+        .finish_goal_run(&run.id, "completed", Some("mandate_act_satisfied"))
+        .await
+        .unwrap();
+
+    cycle.process_notification_queue().await;
+
+    let pending: Vec<String> = state
+        .get_pending_notifications(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(!pending.contains(&stale.id), "{pending:?}");
+    assert!(pending.contains(&current.id), "{pending:?}");
+}

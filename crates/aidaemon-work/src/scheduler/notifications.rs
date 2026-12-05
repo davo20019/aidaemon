@@ -287,6 +287,32 @@ impl GoalCycle {
         awake
     }
 
+    /// Whether `entry` tells of a watching automation's failed review that
+    /// a later review of the same automation has since finished: held
+    /// overnight, it would arrive as news after the automation recovered
+    /// (live 2026-12-05: a review cut off at 11:13 PM was told at 7 AM).
+    async fn review_failure_superseded(&self, entry: &crate::traits::NotificationEntry) -> bool {
+        // The notification type the mandate store writes (a daemon marker).
+        if entry.notification_type != "mandate_review_failed" {
+            return false;
+        }
+        let Ok(told_at) = chrono::DateTime::parse_from_rfc3339(&entry.created_at) else {
+            return false;
+        };
+        let Ok(runs) = self.state.get_goal_runs(&entry.goal_id).await else {
+            return false;
+        };
+        runs.iter().any(|run| {
+            run.trigger_type == "mandate"
+                && run.status == "completed"
+                && run
+                    .completed_at
+                    .as_deref()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .is_some_and(|finished| finished > told_at)
+        })
+    }
+
     /// Process the notification queue: attempt delivery, track attempts.
     pub async fn process_notification_queue(&self) {
         // Read past the normal delivery batch so quiet-hour routine entries at
@@ -302,6 +328,16 @@ impl GoalCycle {
         let mut delivery_attempts = 0usize;
         let mut awake: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
         for entry in &pending {
+            if self.review_failure_superseded(entry).await {
+                if let Err(error) = self.state.mark_notification_delivered(&entry.id).await {
+                    warn!(
+                        notification_id = %entry.id,
+                        error = %error,
+                        "Failed to close a superseded review-failure notice"
+                    );
+                }
+                continue;
+            }
             let local_hour = chrono::Timelike::hour(&chrono::Local::now());
             if !entry.should_deliver_at_local_hour(local_hour)
                 && !self.owner_awake_in(&entry.session_id, &mut awake).await
