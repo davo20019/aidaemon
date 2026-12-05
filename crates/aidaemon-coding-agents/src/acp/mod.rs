@@ -173,6 +173,8 @@ impl AcpAgent {
                 subcommands: &["acp"],
             }),
             account: "Its own OpenCode sign-ins, one per model provider (API keys or plans).",
+            // Its own mark: it runs any provider's models, so no maker's.
+            mark: Some("opencode"),
             own_delegation: crate::Delegation::Warned(OPENCODE_OWN_SIGN_INS),
             per_provider_sign_ins: true,
             reads_opencode_error_logs: true,
@@ -562,6 +564,8 @@ mod tests {
         use crate::{CodingAgent as _, Delegation, SignInMethod};
         let agent = AcpAgent::opencode();
         assert!(agent.launches("opencode"));
+        // Its own mark: it runs any provider's models.
+        assert_eq!(agent.mark(), Some("opencode"));
         assert!(matches!(
             agent.delegation(SignInMethod::Own),
             Delegation::Warned(_)

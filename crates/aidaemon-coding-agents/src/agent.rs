@@ -16,7 +16,8 @@ pub trait CodingAgent: Send + Sync {
 
     /// The mark a client shows for it: the id of its maker's model
     /// provider ("anthropic", "openai", "gemini"), which clients draw as
-    /// that provider's logo. `None`: a generic agent mark.
+    /// that provider's logo, or its own ("opencode") when it has no one
+    /// maker's models. `None`: a generic agent mark.
     fn mark(&self) -> Option<&str> {
         None
     }
