@@ -1862,3 +1862,60 @@ async fn a_member_of_a_team_kept_across_a_restart_is_found_and_its_lead_brought_
     // Kept: the next message finds the same lead.
     assert!(Arc::ptr_eq(&brought_back, &coord.lead_of(&tree, root())));
 }
+
+/// A conversation whose agent asked the owner something reads as waiting
+/// on the owner to the other conversations (`list_conversations`) until the
+/// owner writes to it.
+#[tokio::test]
+async fn a_conversation_with_an_open_question_waits_on_the_owner() {
+    let (tool, _db) = setup_bash_tool().await;
+    let tool = Arc::new(tool);
+    tool.enable_peer_coordination_with_limits("echo", vec![], PeerLimits::default())
+        .await
+        .unwrap();
+    let coord = tool.peer_coord.get().expect("peer_coord enabled");
+    let root = peer_mod::PeerRootContext {
+        lead_mode: Some(aidaemon_coding_agents::PermissionMode::FullAccess),
+        session_id: "app:synthetic-asking".into(),
+        grant_session: "app:synthetic-asking".into(),
+        working_dir: Some("/w/r".into()),
+        read_paths: vec!["/w/r".into()],
+        write_paths: Vec::new(),
+        enforce_native_access: false,
+        project: None,
+        detached_judge: None,
+        spawn_family: None,
+        status_tx: None,
+        may_send_files: false,
+        lead_task: None,
+        owner_watches: false,
+        turn: None,
+    };
+    let lead = peer_mod::ConversationLead {
+        session_id: "app:synthetic-asking".into(),
+        agent: "bash-agent".into(),
+    };
+    let session = coord.start_root_tree(
+        "bash-agent",
+        "Lead",
+        root,
+        &[],
+        Some(peer_mod::TreeContinuity {
+            lead,
+            fresh: false,
+            run_id: "run-1".into(),
+        }),
+    );
+    assert!(coord.sessions_waiting_on_owner().is_empty());
+    session
+        .tree
+        .ask_owner("peer-root", "Which port should the server use?", Vec::new())
+        .unwrap();
+    assert!(
+        coord
+            .sessions_waiting_on_owner()
+            .contains("app:synthetic-asking")
+    );
+    session.tree.post_owner_message("Use 4100").unwrap();
+    assert!(coord.sessions_waiting_on_owner().is_empty());
+}

@@ -438,6 +438,18 @@ impl PeerCoordinator {
         }
     }
 
+    /// The conversations whose kept team tree holds a question to the owner
+    /// not yet answered.
+    pub(super) fn sessions_waiting_on_owner(&self) -> std::collections::HashSet<String> {
+        self.conversation_trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, tree)| tree.questions().iter().any(|q| !q.answered))
+            .map(|(lead, _)| lead.session_id.clone())
+            .collect()
+    }
+
     /// Drop every tree kept in memory, as a restart does.
     #[cfg(test)]
     pub(super) fn forget_conversation_trees(&self) {
@@ -1709,7 +1721,21 @@ impl PeerLauncher for RuntimePeerLauncher {
             .get()
             .and_then(|coord| coord.conversations.get().cloned())
             .ok_or("this daemon does not track other conversations")?;
-        port.other_work(&self.root.session_id, &query).await
+        let mut work = port.other_work(&self.root.session_id, &query).await?;
+        // A conversation whose agent asked the owner something and has not
+        // been answered is waiting, not idle: its team tree knows.
+        if let Some(coord) = tool.peer_coord.get() {
+            let waiting = coord.sessions_waiting_on_owner();
+            for sibling in &mut work.conversations {
+                if sibling.status == aidaemon_coding_agents::conversations::ConversationStatus::Idle
+                    && waiting.contains(&sibling.conversation_id)
+                {
+                    sibling.status =
+                        aidaemon_coding_agents::conversations::ConversationStatus::WaitingOnOwner;
+                }
+            }
+        }
+        Ok(work)
     }
 
     async fn send_file(

@@ -125,6 +125,9 @@ pub enum Workspace {
 pub enum ConversationStatus {
     /// A run of it is live.
     Running,
+    /// Nothing of it is running, and it waits on the owner's answer to a
+    /// question its agent asked.
+    WaitingOnOwner,
     /// Nothing of it is running.
     Idle,
 }

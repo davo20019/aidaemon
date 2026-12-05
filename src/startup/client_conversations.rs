@@ -105,6 +105,7 @@ pub(crate) async fn shared_folder_owners(
         }
         let state = match conversation.status {
             ConversationStatus::Running => "working now",
+            ConversationStatus::WaitingOnOwner => "waiting on your answer",
             ConversationStatus::Idle => "idle",
         };
         lines.push(format!(
