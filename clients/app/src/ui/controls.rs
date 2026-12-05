@@ -1489,6 +1489,11 @@ pub fn spinner_stale(label: &'static str) -> View {
     ring(label, false)
 }
 
+/// Work lined up that has not started: the same ring, faint and still.
+pub fn spinner_waiting(label: &'static str) -> View {
+    ring(label, false)
+}
+
 fn ring(label: &'static str, live: bool) -> View {
     let tint = if live { colors::ACCENT } else { colors::FAINT };
     let ring = svg(nsh_core::element::ImageSrc::svg_markup(
@@ -1696,6 +1701,30 @@ pub fn working(label: impl IntoReactive<SharedString>) -> View {
                 .text_size(px(type_scale::SM))
                 // "· 3 tools so far", ticking: the line does not shift.
                 .tabular_nums()
+                .number_of_lines(1)
+                .text_color(colors::MUTED),
+        )
+}
+
+/// Work lined up that has not started, as [`working`]'s line: the queued
+/// clock, still, then what it waits for.
+pub fn waiting_line(label: impl IntoReactive<SharedString>) -> View {
+    let (glyph, color) = super::WorkState::Queued.mark();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_w(px(0.0))
+        .child(
+            icon_inline(glyph)
+                .text_color(color)
+                .accessibility_elements_hidden(true),
+        )
+        .child(
+            text(label)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(type_scale::SM))
                 .number_of_lines(1)
                 .text_color(colors::MUTED),
         )

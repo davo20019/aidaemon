@@ -189,6 +189,7 @@ impl PeerCoordinator {
         let sent = |delivered| ConversationSent {
             id: id.clone(),
             delivered,
+            label: String::new(),
         };
         let Some(message) = self.messages.to_waiting_sender(to, message) else {
             info!(to = %to, message = %id, "A conversation's answer went to its waiting sender");

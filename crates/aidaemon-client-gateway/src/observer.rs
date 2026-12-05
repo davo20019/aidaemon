@@ -12,8 +12,8 @@ use aidaemon_channels::turns::{
     Delivered, RunChange, TurnEnd, TurnFinish, TurnObserver, TurnStart, TurnSurface,
 };
 use aidaemon_client_protocol::{
-    Event, LiveTurnState, RunPhase, RunSummary, StepState, TaskState, TaskSummary, ToolCallInfo,
-    TurnState, TurnStatus,
+    Event, LiveTurnState, RunPhase, RunStepKind, RunSummary, StepState, TaskState, TaskSummary,
+    ToolCallInfo, TurnState, TurnStatus,
 };
 use aidaemon_tools::command_risk::{PermissionMode, RiskLevel};
 use aidaemon_tools::semantics::ApprovalResponse;
@@ -454,6 +454,11 @@ impl TurnObserver for GatewayObserver {
                     run_id: change.id.clone(),
                     session_id: change.session_id.clone(),
                     step: step_words(&change.view, change.activity.as_deref()),
+                    kind: step_kind(
+                        &change.view,
+                        change.activity.as_deref(),
+                        change.activity_kind,
+                    ),
                     at_ms: now_ms(),
                 },
             );
@@ -465,6 +470,7 @@ impl TurnObserver for GatewayObserver {
             &change.view,
             RunRecord {
                 activity: change.activity.as_deref(),
+                activity_kind: change.activity_kind,
                 agent: change.agent.as_deref(),
                 agent_mark: change.agent_mark.as_deref(),
                 group: change.group.as_deref(),
@@ -473,6 +479,7 @@ impl TurnObserver for GatewayObserver {
                 thread: change.thread.as_deref(),
                 keeps_session: change.keeps_session,
                 accepts_mid_run: change.accepts_mid_run,
+                queued: change.queued,
                 result: change.result.as_ref(),
                 asked: change.asked.as_ref(),
                 started_at: change.started_at,
@@ -563,6 +570,7 @@ impl TurnObserver for GatewayObserver {
 /// What a run's record adds to its view, for its summary.
 pub(crate) struct RunRecord<'a> {
     pub activity: Option<&'a str>,
+    pub activity_kind: Option<aidaemon_core::card::AgentStepKind>,
     pub agent: Option<&'a str>,
     pub agent_mark: Option<&'a str>,
     pub group: Option<&'a str>,
@@ -571,6 +579,7 @@ pub(crate) struct RunRecord<'a> {
     pub thread: Option<&'a str>,
     pub keeps_session: bool,
     pub accepts_mid_run: bool,
+    pub queued: bool,
     pub result: Option<&'a aidaemon_channels::turns::RunResult>,
     pub asked: Option<&'a aidaemon_channels::turns::RunAsk>,
     pub started_at: chrono::DateTime<chrono::Utc>,
@@ -589,6 +598,7 @@ pub(crate) fn run_summary(
 ) -> RunSummary {
     let RunRecord {
         activity,
+        activity_kind,
         agent,
         agent_mark,
         group,
@@ -597,6 +607,7 @@ pub(crate) fn run_summary(
         thread,
         keeps_session,
         accepts_mid_run,
+        queued,
         result,
         asked,
         started_at,
@@ -623,6 +634,7 @@ pub(crate) fn run_summary(
         phase,
         background: view.background,
         step: step_words(view, activity),
+        step_kind: step_kind(view, activity, activity_kind),
         started_at_ms: ms(started_at),
         ended_at_ms: ended_at.map(ms),
         took: view.took.clone(),
@@ -640,6 +652,7 @@ pub(crate) fn run_summary(
         // A follow-up goes on from an ended run whose agent kept its session.
         can_continue: keeps_session && ended_at.is_some(),
         accepts_mid_run: accepts_mid_run && ended_at.is_none(),
+        queued: queued && ended_at.is_none(),
         keeps_session: ended_at.is_none().then_some(keeps_session),
         result: result.map(run_result),
         asked: asked.map(|asked| aidaemon_client_protocol::RunAsked {
@@ -706,6 +719,11 @@ pub(crate) fn team_summary(
                     }
                     aidaemon_channels::turns::TeamWait::Board => {
                         aidaemon_client_protocol::TeamWait::Board
+                    }
+                    aidaemon_channels::turns::TeamWait::Conversation(label) => {
+                        aidaemon_client_protocol::TeamWait::Conversation {
+                            label: label.clone(),
+                        }
                     }
                 }),
             })
@@ -805,6 +823,53 @@ fn step_words(view: &aidaemon_core::card::HelperView, activity: Option<&str>) ->
         .filter(|step| step.is_shown())
         .map(aidaemon_core::card::Step::words)
         .unwrap_or_default()
+}
+
+/// What kind of step [`step_words`] names, from the same typed record:
+/// a coding agent's step kind (a wait while it waits), else the kind of
+/// the helper's own step. `Unknown` when it names none.
+fn step_kind(
+    view: &aidaemon_core::card::HelperView,
+    activity: Option<&str>,
+    activity_kind: Option<aidaemon_core::card::AgentStepKind>,
+) -> RunStepKind {
+    use aidaemon_core::card::{ActivityKind, AgentStepKind, Step};
+    if view.phase.is_terminal() {
+        return RunStepKind::Unknown;
+    }
+    if activity.is_some_and(|words| !words.is_empty()) {
+        return match activity_kind {
+            Some(AgentStepKind::Read) => RunStepKind::Read,
+            Some(AgentStepKind::Search) => RunStepKind::Search,
+            Some(AgentStepKind::Edit) => RunStepKind::Edit,
+            Some(AgentStepKind::Run) => RunStepKind::Run,
+            Some(AgentStepKind::Fetch) => RunStepKind::Fetch,
+            Some(AgentStepKind::Delegate) => RunStepKind::Delegate,
+            Some(AgentStepKind::Plan) => RunStepKind::Plan,
+            Some(AgentStepKind::Coordinate) => RunStepKind::Coordinate,
+            Some(AgentStepKind::HandOff) => RunStepKind::HandOff,
+            Some(AgentStepKind::Wait) => RunStepKind::Wait,
+            Some(AgentStepKind::Other) => RunStepKind::Other,
+            None => RunStepKind::Unknown,
+        };
+    }
+    let Some(step) = view.step.as_ref().filter(|step| step.is_shown()) else {
+        return RunStepKind::Unknown;
+    };
+    let kind = match step {
+        Step::Doing(kind) | Step::HandedOff(kind) => *kind,
+        Step::Output { .. } => ActivityKind::Run,
+        Step::Reporting => return RunStepKind::Other,
+    };
+    match kind {
+        ActivityKind::Read | ActivityKind::Recall => RunStepKind::Read,
+        ActivityKind::Search => RunStepKind::Search,
+        ActivityKind::Write | ActivityKind::Remember => RunStepKind::Edit,
+        ActivityKind::Run => RunStepKind::Run,
+        ActivityKind::Web => RunStepKind::Fetch,
+        ActivityKind::Delegate => RunStepKind::Delegate,
+        ActivityKind::Remind | ActivityKind::Check | ActivityKind::Change => RunStepKind::Other,
+    }
 }
 
 /// Where an app session's turns are shown: their events. The reply itself

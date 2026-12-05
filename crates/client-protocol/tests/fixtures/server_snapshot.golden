@@ -128,6 +128,7 @@
           "resets_at_ms": 1767243600000
         },
         "phase": "running",
+        "queued": true,
         "seen_checks": [
           {
             "failures": 1,
@@ -139,6 +140,7 @@
         "session_id": "app:6c1f",
         "started_at_ms": 1767225600000,
         "step": "Running a command",
+        "step_kind": "run",
         "team": {
           "lead_run": "run-3f2a",
           "peer": "peer-root",

@@ -4936,6 +4936,10 @@
               "minimum": 0,
               "type": "integer"
             },
+            "kind": {
+              "$ref": "#/$defs/RunStepKind",
+              "description": "What kind of step it is (protocol 1.80), as\n[`RunSummary::step_kind`]."
+            },
             "run_id": {
               "type": "string"
             },
@@ -7660,6 +7664,11 @@
           "type": "string"
         },
         {
+          "const": "wait",
+          "description": "Blocked until something else happens (protocol 1.80): another\nagent's or conversation's answer, a free slot or folder. Only a\nrun's current step ([`RunSummary::step_kind`]) is one.",
+          "type": "string"
+        },
+        {
           "const": "other",
           "description": "Any other tool.",
           "type": "string"
@@ -7781,6 +7790,10 @@
         "phase": {
           "$ref": "#/$defs/RunPhase"
         },
+        "queued": {
+          "description": "Running but not started yet (protocol 1.81): it waits its turn\nbehind another run of its agent's session, for its folder or for a\nfree slot, and `step` says which. It starts by itself; `false` once\nits agent started, or once it ended.",
+          "type": "boolean"
+        },
         "reason": {
           "description": "Once it failed or stopped, why, in plain words from its record.",
           "type": [
@@ -7818,6 +7831,10 @@
         "step": {
           "description": "What it is doing now, in plain words; empty when nothing worth\nshowing (or once it ended).",
           "type": "string"
+        },
+        "step_kind": {
+          "$ref": "#/$defs/RunStepKind",
+          "description": "What kind of step [`Self::step`] is (protocol 1.80), from its typed\nevent, never its words: what a client draws the run's mark by while\nit runs. `Wait` while it is blocked on another agent, another\nconversation or a free slot. `Unknown` once it ended, when it says\nnothing, or from an older daemon."
         },
         "stopped_by_owner": {
           "description": "It ended because the owner stopped it.",
@@ -10634,6 +10651,23 @@
           },
           "required": [
             "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Another conversation's lead to answer (protocol 1.80), by the\nconversation's name.",
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "on": {
+              "const": "conversation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "on",
+            "label"
           ],
           "type": "object"
         }

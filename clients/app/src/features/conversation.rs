@@ -236,16 +236,31 @@ fn threaded(rows: Vec<Row>, runs: &[RunSummary]) -> Vec<Row> {
 }
 
 /// The replies in run `root`'s thread (the runs that go on from it), and
-/// its newest run: how many, whether the newest works, when it last moved.
-fn replies_of(runs: &[RunSummary], root: &str) -> Option<(usize, bool, u64, String)> {
+/// its newest run: how many, whether its agent works on one (`Working`) or
+/// only has one lined up (`Queued`), when it last moved.
+fn replies_of(
+    runs: &[RunSummary],
+    root: &str,
+) -> Option<(usize, Option<ui::WorkState>, u64, String)> {
     let replies: Vec<&RunSummary> = runs
         .iter()
         .filter(|run| run.id != root && run.thread.as_deref() == Some(root))
         .collect();
     let newest = replies.iter().max_by_key(|run| run.started_at_ms)?;
+    let thread = || {
+        runs.iter()
+            .filter(|run| run.id == root || run.thread.as_deref() == Some(root))
+    };
+    let state = if aidaemon_client_core::participants::lined_up(thread()) {
+        Some(ui::WorkState::Queued)
+    } else if thread().any(|run| run.phase.is_running()) {
+        Some(ui::WorkState::Working)
+    } else {
+        None
+    };
     Some((
         replies.len(),
-        newest.phase.is_running(),
+        state,
         newest.ended_at_ms.unwrap_or(newest.started_at_ms),
         newest.id.clone(),
     ))
@@ -263,10 +278,9 @@ fn replies(store: Store, root: String) -> View {
             } else {
                 "follow-ups"
             };
-            let words = if working {
-                format!("{count} {noun} · working")
-            } else {
-                format!("{count} {noun} · last {}", ui::time::clock(at))
+            let words = match working {
+                Some(state) => format!("{count} {noun} · {}", state.word().to_lowercase()),
+                None => format!("{count} {noun} · last {}", ui::time::clock(at)),
             };
             button()
                 .self_start()
@@ -483,7 +497,11 @@ fn group_summary(runs: &[RunSummary]) -> String {
     let total = runs.len();
     let ended = runs.iter().filter(|r| !r.phase.is_running()).count();
     if ended < total {
-        return group_line(total, ended);
+        let queued = runs
+            .iter()
+            .filter(|r| r.phase.is_running() && r.queued)
+            .count();
+        return group_line(total, ended, queued);
     }
     let count = |phase: RunPhase, by_owner: bool| {
         runs.iter()
@@ -595,8 +613,25 @@ fn work_rows(runs: &[RunSummary]) -> Vec<WorkRow> {
 }
 
 /// The running turn's line while agents it started run: "Working with
-/// Codex", "Working with 3 agents · 1 done".
+/// Codex", "Working with 3 agents · 1 done"; "Codex waits to start" while
+/// none of those still running started.
 fn working_with(work: &crate::store::AgentWork) -> String {
+    if work.lined_up() {
+        return match (work.total, work.done) {
+            (1, _) => format!(
+                "{} waits to start",
+                work.kinds
+                    .first()
+                    .map(|(name, _, _)| name.as_str())
+                    .unwrap_or("An agent")
+            ),
+            (total, 0) => format!("{total} agents waiting to start"),
+            (total, done) => format!(
+                "{total} agents · {done} done · {} waiting to start",
+                work.queued
+            ),
+        };
+    }
     match (work.total, work.done) {
         (1, _) => format!(
             "Working with {}",
@@ -610,8 +645,17 @@ fn working_with(work: &crate::store::AgentWork) -> String {
     }
 }
 
-/// A group's heading: "2 agents working together · 1 done".
-fn group_line(total: usize, ended: usize) -> String {
+/// A group's heading: "2 agents working together · 1 done"; while none of
+/// those still running started (`queued` of them lined up), "2 agents
+/// waiting to start".
+fn group_line(total: usize, ended: usize, queued: usize) -> String {
+    if queued > 0 && queued == total - ended {
+        return if ended == 0 {
+            format!("{total} agents waiting to start")
+        } else {
+            format!("{total} agents · {ended} done · {queued} waiting to start")
+        };
+    }
     if ended == total {
         format!("{total} agents · all done")
     } else if ended == 0 {
@@ -713,11 +757,18 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
     let line = computed(move || run.with(|r| r.as_ref().map(run_line).unwrap_or_default()));
     // How it ended by its mark as well as its colour: a check, a warning,
     // or the work mark while it runs.
+    // A working run's mark says what it is doing (its step's typed kind);
+    // any other state shows the state's own mark.
     let mark = computed(move || {
         run.with(|r| {
-            r.as_ref()
-                .map_or(ui::WorkState::Working, |r| ui::WorkState::of_run(r, false))
-                .mark()
+            let state = r
+                .as_ref()
+                .map_or(ui::WorkState::Working, |r| ui::WorkState::of_run(r, false));
+            match (state, r) {
+                (ui::WorkState::Working, Some(r)) => Err(ui::Activity::of(r.step_kind)),
+                (ui::WorkState::Working, None) => Err(ui::Activity::Busy),
+                (state, _) => Ok(state.mark()),
+            }
         })
     });
     let open = id.clone();
@@ -745,8 +796,11 @@ fn run_row(store: Store, id: String, row: ReadSignal<WorkRow>, grouped: bool) ->
                         .items_center()
                         .gap_2()
                         .child(dynamic(move || {
-                            let (glyph, color) = mark.get();
-                            Some(untracked(move || ui::icon(glyph).text_color(color)))
+                            let mark = mark.get();
+                            Some(untracked(move || match mark {
+                                Ok((glyph, color)) => ui::icon(glyph).text_color(color),
+                                Err(activity) => activity.icon(),
+                            }))
                         }))
                         .child(
                             text(move || line.get())
@@ -1811,12 +1865,16 @@ fn header(store: Store, session: Option<String>) -> View {
                 // client.
                 let counts = computed(move || {
                     let list = store.participants();
-                    let working = list.iter().filter(|p| p.working() && !p.waiting).count();
+                    let working = list
+                        .iter()
+                        .filter(|p| p.working() && !p.waiting && !p.queued)
+                        .count();
+                    let lined_up = list.iter().filter(|p| p.queued && !p.waiting).count();
                     let waiting = list.iter().filter(|p| p.waiting).count();
-                    (list.len(), working, waiting)
+                    (list.len(), working, lined_up, waiting)
                 });
                 view().child(dynamic(move || {
-                    let (total, working, waiting) = counts.get();
+                    let (total, working, lined_up, waiting) = counts.get();
                     let mut label = match total {
                         1 => "1 agent".to_string(),
                         n => format!("{n} agents"),
@@ -1826,6 +1884,9 @@ fn header(store: Store, session: Option<String>) -> View {
                     }
                     if working > 0 {
                         label.push_str(&format!(" · {working} working"));
+                    }
+                    if lined_up > 0 {
+                        label.push_str(&format!(" · {lined_up} waiting to start"));
                     }
                     let tone = if waiting > 0 {
                         ui::Tone::Warning
@@ -4375,7 +4436,7 @@ mod tests {
             ]
         );
         let (count, working, _, newest) = replies_of(&runs, "first").expect("a reply");
-        assert_eq!((count, working, newest.as_str()), (1, false, "follow"));
+        assert_eq!((count, working, newest.as_str()), (1, None, "follow"));
         assert_eq!(replies_of(&runs, "follow"), None);
     }
 

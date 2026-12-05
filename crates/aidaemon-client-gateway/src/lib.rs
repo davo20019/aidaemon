@@ -3441,6 +3441,7 @@ impl ClientGateway {
                 &run.view,
                 observer::RunRecord {
                     activity: run.activity.as_deref(),
+                    activity_kind: run.activity_kind,
                     agent: run.agent.as_deref(),
                     agent_mark: run.agent_mark.as_deref(),
                     group: run.group.as_deref(),
@@ -3449,6 +3450,7 @@ impl ClientGateway {
                     thread: run.thread.as_deref(),
                     keeps_session: run.keeps_session,
                     accepts_mid_run: run.accepts_mid_run,
+                    queued: run.queued,
                     result: run.result.as_ref(),
                     asked: run.asked.as_ref(),
                     started_at: run.started_at,
@@ -3533,6 +3535,7 @@ impl ClientGateway {
                     &run.view,
                     observer::RunRecord {
                         activity: run.activity.as_deref(),
+                        activity_kind: run.activity_kind,
                         agent: run.agent.as_deref(),
                         agent_mark: run.agent_mark.as_deref(),
                         group: run.group.as_deref(),
@@ -3541,6 +3544,7 @@ impl ClientGateway {
                         thread: run.thread.as_deref(),
                         keeps_session: run.keeps_session,
                         accepts_mid_run: run.accepts_mid_run,
+                        queued: run.queued,
                         result: run.result.as_ref(),
                         asked: run.asked.as_ref(),
                         started_at: run.started_at,

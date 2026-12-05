@@ -280,6 +280,7 @@ fn run() -> RunSummary {
         phase: RunPhase::Running,
         background: true,
         step: "Running a command".into(),
+        step_kind: RunStepKind::Run,
         started_at_ms: 1_767_225_600_000,
         ended_at_ms: None,
         took: None,
@@ -295,6 +296,7 @@ fn run() -> RunSummary {
         can_continue: false,
         accepts_mid_run: false,
         keeps_session: None,
+        queued: true,
         result: None,
         asked: None,
         team: Some(RunTeam {
@@ -1158,6 +1160,7 @@ fn server_samples() -> Vec<ServerFrame> {
                 run_id: "run-3f2a".into(),
                 session_id: "app:6c1f".into(),
                 step: "Running a command".into(),
+                kind: RunStepKind::Run,
                 at_ms: 1_767_225_660_000,
             },
         ),

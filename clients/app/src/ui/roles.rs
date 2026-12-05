@@ -306,6 +306,199 @@ impl WorkState {
     }
 }
 
+/// What a working run is doing now, from its step's typed kind (never its
+/// words): the one mark for it on every run row. Each kind's glyph has a
+/// moving part that says the work (lines read in turn, a cursor blinking,
+/// typing dots), and motion stops where the system asks for less of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Read,
+    Search,
+    Write,
+    Run,
+    Web,
+    /// Talking to other agents or conversations.
+    Talk,
+    /// Handing work to another agent or a helper.
+    HandOff,
+    Plan,
+    /// Blocked on another agent, another conversation or a free slot.
+    Wait,
+    /// Working, at nothing a kind says.
+    Busy,
+}
+
+impl Activity {
+    /// The mark for a running run's step of `kind`.
+    pub fn of(kind: aidaemon_client_protocol::RunStepKind) -> Self {
+        use aidaemon_client_protocol::RunStepKind as K;
+        match kind {
+            K::Read => Self::Read,
+            K::Search => Self::Search,
+            K::Edit => Self::Write,
+            K::Run => Self::Run,
+            K::Fetch => Self::Web,
+            K::Coordinate => Self::Talk,
+            K::Delegate | K::HandOff => Self::HandOff,
+            K::Plan => Self::Plan,
+            K::Wait => Self::Wait,
+            K::Other | K::Unknown => Self::Busy,
+        }
+    }
+
+    /// Its colour: the working accent, a wait the quieter muted.
+    fn color(self) -> AdaptiveColor {
+        match self {
+            Self::Wait => colors::MUTED,
+            _ => colors::ACCENT,
+        }
+    }
+
+    /// A terminal's one-character mark for it.
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Read => "≡",
+            Self::Search => "⌕",
+            Self::Write => "✎",
+            Self::Run => "›",
+            Self::Web => "◍",
+            Self::Talk => "…",
+            Self::HandOff => "→",
+            Self::Plan => "☰",
+            Self::Wait => "◷",
+            Self::Busy => "◎",
+        }
+    }
+
+    /// Its still part and its moving parts (24-unit shapes, each with the
+    /// motion it runs and its delay in ms).
+    fn layers(self) -> (&'static str, Vec<(&'static str, KeyframeAnimation)>) {
+        let pulse = |ms: f32, delay: f32| {
+            KeyframeAnimation::new(Keyframes::Pulse)
+                .duration(ms)
+                .delay(delay)
+        };
+        let turn = |ms: f32| KeyframeAnimation::new(Keyframes::Spin).duration(ms);
+        match self {
+            // An open book whose lines brighten in turn, left page to right.
+            Self::Read => (
+                r#"<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>"#,
+                vec![
+                    (r#"<path d="M5 9h3"/>"#, pulse(1600.0, 0.0)),
+                    (r#"<path d="M5 13h3"/>"#, pulse(1600.0, 200.0)),
+                    (r#"<path d="M16 9h3"/>"#, pulse(1600.0, 400.0)),
+                    (r#"<path d="M16 13h3"/>"#, pulse(1600.0, 600.0)),
+                ],
+            ),
+            // A lens that sends out a ring: looking.
+            Self::Search => (
+                r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#,
+                vec![(
+                    r#"<circle cx="12" cy="12" r="3"/>"#,
+                    KeyframeAnimation::new(Keyframes::Ping).duration(1600.0),
+                )],
+            ),
+            // A pen tapping down on the line it writes.
+            Self::Write => (
+                r#"<path d="M4 21h10"/>"#,
+                vec![(
+                    r#"<path d="M15.5 3.5a2.1 2.1 0 0 1 3 3L8 17l-4 1 1-4Z"/>"#,
+                    KeyframeAnimation::new(Keyframes::Bounce).duration(900.0),
+                )],
+            ),
+            // A prompt with a blinking cursor.
+            Self::Run => (
+                r#"<path d="m4 17 6-6-6-6"/>"#,
+                vec![(r#"<path d="M12 19h8"/>"#, pulse(1000.0, 0.0))],
+            ),
+            // A globe whose meridian turns.
+            Self::Web => (
+                r#"<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/>"#,
+                vec![(
+                    r#"<path d="M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10z"/>"#,
+                    turn(4000.0),
+                )],
+            ),
+            // A speech bubble with typing dots.
+            Self::Talk => (
+                r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>"#,
+                vec![
+                    (r#"<path d="M8 12h.01"/>"#, pulse(1200.0, 0.0)),
+                    (r#"<path d="M12 12h.01"/>"#, pulse(1200.0, 200.0)),
+                    (r#"<path d="M16 12h.01"/>"#, pulse(1200.0, 400.0)),
+                ],
+            ),
+            // An arrow going into another's box.
+            Self::HandOff => (
+                r#"<rect x="13" y="5" width="9" height="14" rx="2"/>"#,
+                vec![(r#"<path d="M2 12h8m-3-3 3 3-3 3"/>"#, pulse(1200.0, 0.0))],
+            ),
+            // A list whose ticks come and go.
+            Self::Plan => (
+                r#"<path d="M13 6h8M13 12h8M13 18h8"/>"#,
+                vec![
+                    (r#"<path d="m3 6 2 2 4-4"/>"#, pulse(1500.0, 0.0)),
+                    (r#"<path d="m3 12 2 2 4-4"/>"#, pulse(1500.0, 250.0)),
+                    (r#"<path d="m3 18 2 2 4-4"/>"#, pulse(1500.0, 500.0)),
+                ],
+            ),
+            // A clock whose hand goes round.
+            Self::Wait => (
+                r#"<circle cx="12" cy="12" r="10"/>"#,
+                vec![(r#"<path d="M12 12V7"/>"#, turn(4000.0))],
+            ),
+            Self::Busy => (r#"<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>"#, vec![]),
+        }
+    }
+
+    /// Its mark, moving, in an icon slot. A terminal shows its symbol.
+    pub fn icon(self) -> View {
+        let slot = view()
+            .w(px(fit::icon_slot()))
+            .h(px(fit::icon_slot()))
+            .items_center()
+            .justify_center()
+            .accessibility_elements_hidden(true);
+        if idiom() == nsh_core::platform::Idiom::Terminal {
+            return slot.child(
+                text(self.symbol())
+                    .text_center()
+                    .text_size(px(fit::icon_glyph()))
+                    .line_height(px(fit::icon_slot()))
+                    .text_color(self.color()),
+            );
+        }
+        let side = px(fit::icon_glyph());
+        let shape = |shapes: &str| {
+            svg(nsh_core::element::ImageSrc::svg_markup(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#
+            )))
+            .w(side)
+            .h(side)
+            .text_color(self.color())
+        };
+        let (still, moving) = self.layers();
+        let mut glyph = view().w(side).h(side).child(shape(still));
+        if moving.is_empty() {
+            // Nothing of its own moves: the whole mark breathes.
+            glyph = glyph.animation(KeyframeAnimation::new(Keyframes::Pulse).duration(1600.0));
+        }
+        for (shapes, motion) in moving {
+            glyph = glyph.child(
+                view()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .w(side)
+                    .h(side)
+                    .animation(motion)
+                    .child(shape(shapes)),
+            );
+        }
+        slot.child(glyph)
+    }
+}
+
 impl From<aidaemon_client_core::teams::LaneState> for WorkState {
     fn from(state: aidaemon_client_core::teams::LaneState) -> Self {
         use aidaemon_client_core::teams::LaneState as L;
@@ -331,6 +524,7 @@ impl WorkState {
             return Self::NeedsYou;
         }
         match run.phase {
+            RunPhase::Running if run.queued => Self::Queued,
             RunPhase::Running => Self::Working,
             RunPhase::Succeeded => Self::Finished,
             RunPhase::Failed => Self::Failed,
@@ -344,6 +538,26 @@ impl WorkState {
 
 #[cfg(test)]
 mod tests {
+    /// A run lined up behind another reads as waiting to start, not as
+    /// working, until its agent starts.
+    #[test]
+    fn a_queued_run_reads_as_waiting_to_start() {
+        use super::WorkState;
+        let mut run: aidaemon_client_protocol::RunSummary =
+            serde_json::from_value(serde_json::json!({
+                "id": "cli-agent-q1", "session_id": "app:synthetic", "label": "Continue",
+                "agent": "Claude Code", "phase": "running", "background": true,
+                "started_at_ms": 1000, "queued": true,
+                "step": "Waiting for Claude Code to finish"
+            }))
+            .unwrap();
+        assert_eq!(WorkState::of_run(&run, false), WorkState::Queued);
+        assert_eq!(WorkState::of_run(&run, false).word(), "Waiting to start");
+        assert_eq!(WorkState::of_run(&run, true), WorkState::NeedsYou);
+        run.queued = false;
+        assert_eq!(WorkState::of_run(&run, false), WorkState::Working);
+    }
+
     #[test]
     fn a_line_joins_its_parts_and_a_fragment_follows_a_dot() {
         use super::copy::{fragment, line};

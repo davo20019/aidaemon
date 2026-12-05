@@ -841,11 +841,14 @@ impl State {
             },
             // A step for a run this client never heard start (it joined
             // late) waits for the run's own record.
-            Event::RunStep { run_id, step, .. } => {
+            Event::RunStep {
+                run_id, step, kind, ..
+            } => {
                 if let Some(run) = self.runs.get_mut(&run_id)
                     && run.phase.is_running()
                 {
                     run.step = step;
+                    run.step_kind = kind;
                     self.moved.insert(run_id, at_ms);
                 }
             }
@@ -1271,6 +1274,7 @@ mod tests {
             phase,
             background: true,
             step: String::new(),
+            step_kind: Default::default(),
             started_at_ms: at,
             ended_at_ms: (!phase.is_running()).then_some(at + 1),
             took: None,
@@ -1284,6 +1288,7 @@ mod tests {
             can_continue: false,
             accepts_mid_run: false,
             keeps_session: None,
+            queued: false,
             result: None,
             asked: None,
             team: None,
@@ -1312,10 +1317,15 @@ mod tests {
                 run_id: "r1".into(),
                 session_id: "app:s1".into(),
                 step: "Running a command".into(),
+                kind: aidaemon_client_protocol::RunStepKind::Run,
                 at_ms: 11,
             },
         ));
         assert_eq!(state.runs_for("app:s1")[0].step, "Running a command");
+        assert_eq!(
+            state.runs_for("app:s1")[0].step_kind,
+            aidaemon_client_protocol::RunStepKind::Run
+        );
         // A step for a run never heard of is not invented into one.
         state.apply(event(
             None,
@@ -1323,6 +1333,7 @@ mod tests {
                 run_id: "unknown".into(),
                 session_id: "app:s1".into(),
                 step: "Running a command".into(),
+                kind: Default::default(),
                 at_ms: 12,
             },
         ));
@@ -1344,6 +1355,7 @@ mod tests {
                 run_id: "r1".into(),
                 session_id: "app:s1".into(),
                 step: "Running a command".into(),
+                kind: Default::default(),
                 at_ms: 13,
             },
         ));

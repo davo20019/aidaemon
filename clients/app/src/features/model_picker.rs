@@ -332,10 +332,17 @@ fn recipient_choices(
             let state = if p.waiting {
                 "Needs approval".to_owned()
             } else if p.working() {
-                if !p.latest.step.is_empty() {
-                    format!("Working · {}", p.latest.step)
+                let state = if p.queued {
+                    ui::WorkState::Queued
                 } else {
-                    "Working".to_owned()
+                    ui::WorkState::Working
+                }
+                .word();
+                match (p.step.is_empty(), p.queued) {
+                    (true, _) => state.to_owned(),
+                    // Lined up, its step already says it waits and for what.
+                    (false, true) => p.step.clone(),
+                    (false, false) => format!("{state} · {}", p.step),
                 }
             } else {
                 match p.latest.phase {

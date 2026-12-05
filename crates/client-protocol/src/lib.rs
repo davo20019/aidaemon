@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 79;
+pub const PROTOCOL_MINOR: u16 = 81;
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -2878,6 +2878,10 @@ pub enum Event {
         /// The step in plain words; empty when it says nothing worth showing.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         step: String,
+        /// What kind of step it is (protocol 1.80), as
+        /// [`RunSummary::step_kind`].
+        #[serde(default, skip_serializing_if = "RunStepKind::is_unknown")]
+        kind: RunStepKind,
         at_ms: u64,
     },
     /// The owner named one of a conversation's agents (protocol 1.48,
@@ -3685,6 +3689,13 @@ pub struct RunSummary {
     /// showing (or once it ended).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub step: String,
+    /// What kind of step [`Self::step`] is (protocol 1.80), from its typed
+    /// event, never its words: what a client draws the run's mark by while
+    /// it runs. `Wait` while it is blocked on another agent, another
+    /// conversation or a free slot. `Unknown` once it ended, when it says
+    /// nothing, or from an older daemon.
+    #[serde(default, skip_serializing_if = "RunStepKind::is_unknown")]
+    pub step_kind: RunStepKind,
     pub started_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
@@ -3735,6 +3746,12 @@ pub struct RunSummary {
     /// `None` from older daemons or once ended (use `can_continue` then).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keeps_session: Option<bool>,
+    /// Running but not started yet (protocol 1.81): it waits its turn
+    /// behind another run of its agent's session, for its folder or for a
+    /// free slot, and `step` says which. It starts by itself; `false` once
+    /// its agent started, or once it ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
     /// What its coding agent ended with (protocol 1.48): its reply, its
     /// typed report and where the report disagrees with what it was seen
     /// doing. Set once it ended.
@@ -3812,6 +3829,9 @@ pub enum TeamWait {
     Member { peer: String },
     /// New posts on the board.
     Board,
+    /// Another conversation's lead to answer (protocol 1.80), by the
+    /// conversation's name.
+    Conversation { label: String },
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -4135,6 +4155,10 @@ pub enum RunStepKind {
     /// Handed work to another agent (protocol 1.57): the daemon started
     /// that agent's run ([`RunStepItem::run`]) or a follow-up of it.
     HandOff,
+    /// Blocked until something else happens (protocol 1.80): another
+    /// agent's or conversation's answer, a free slot or folder. Only a
+    /// run's current step ([`RunSummary::step_kind`]) is one.
+    Wait,
     /// Any other tool.
     Other,
     #[default]

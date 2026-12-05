@@ -120,6 +120,27 @@ pub enum PlanStatus {
 }
 
 impl StepTool {
+    /// What kind of step it is: what a client draws the run's mark by.
+    pub fn kind(&self) -> aidaemon_core::card::AgentStepKind {
+        use aidaemon_core::card::AgentStepKind as Kind;
+        match self {
+            Self::Read { .. } => Kind::Read,
+            Self::Search { .. } => Kind::Search,
+            Self::Edit { .. } => Kind::Edit,
+            Self::Run { .. } => Kind::Run,
+            Self::Fetch { .. } => Kind::Fetch,
+            Self::Delegate { .. } => Kind::Delegate,
+            Self::Plan => Kind::Plan,
+            // Messaging another agent can resume it, but what the owner
+            // sees is talk; only starting another agent's work hands off.
+            Self::Other { name } if coordination_tool(name) == Some("delegate_cli") => {
+                Kind::HandOff
+            }
+            Self::Other { name } if is_coordination_tool(name) => Kind::Coordinate,
+            Self::Other { .. } => Kind::Other,
+        }
+    }
+
     /// The step in a few plain words for the owner: "Reading state.rs",
     /// "Running cargo". A path shows its file name only.
     pub fn words(&self) -> String {
@@ -622,6 +643,18 @@ mod tests {
                 "{tool} has no words for the run's steps"
             );
         }
+    }
+
+    #[test]
+    fn a_steps_kind_comes_from_its_typed_tool() {
+        use aidaemon_core::card::AgentStepKind as Kind;
+        let other = |name: &str| StepTool::Other { name: name.into() }.kind();
+        assert_eq!(other("mcp__aidaemon_peers__message_peer"), Kind::Coordinate);
+        assert_eq!(other("aidaemon_peers.read_board"), Kind::Coordinate);
+        assert_eq!(other("mcp_aidaemon_peers_delegate_cli"), Kind::HandOff);
+        assert_eq!(other("mcp__synthetic__lookup"), Kind::Other);
+        assert_eq!(StepTool::Edit { path: None }.kind(), Kind::Edit);
+        assert_eq!(StepTool::run(Some("cargo test")).kind(), Kind::Run);
     }
 
     #[test]

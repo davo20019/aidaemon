@@ -17,6 +17,18 @@ impl aidaemon_core::card::ActivityKind
 pub fn aidaemon_core::card::ActivityKind::says_what(self) -> bool
 impl aidaemon_core::card::ActivityKind
 pub fn aidaemon_core::card::ActivityKind::words(self) -> &'static str
+pub enum aidaemon_core::card::AgentStepKind
+pub aidaemon_core::card::AgentStepKind::Coordinate
+pub aidaemon_core::card::AgentStepKind::Delegate
+pub aidaemon_core::card::AgentStepKind::Edit
+pub aidaemon_core::card::AgentStepKind::Fetch
+pub aidaemon_core::card::AgentStepKind::HandOff
+pub aidaemon_core::card::AgentStepKind::Other
+pub aidaemon_core::card::AgentStepKind::Plan
+pub aidaemon_core::card::AgentStepKind::Read
+pub aidaemon_core::card::AgentStepKind::Run
+pub aidaemon_core::card::AgentStepKind::Search
+pub aidaemon_core::card::AgentStepKind::Wait
 pub enum aidaemon_core::card::CardEnd
 pub aidaemon_core::card::CardEnd::Collapse
 pub aidaemon_core::card::CardEnd::Keep

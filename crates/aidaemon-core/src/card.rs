@@ -102,6 +102,34 @@ impl ActivityKind {
     }
 }
 
+/// What kind of step a coding agent a run launched took last, from the
+/// agent's typed event (never its words): what a client draws the run's
+/// mark by while it works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentStepKind {
+    Read,
+    Search,
+    Edit,
+    /// Ran a command.
+    Run,
+    /// Looked something up online.
+    Fetch,
+    /// Asked one of its own helpers.
+    Delegate,
+    /// Updated its plan.
+    Plan,
+    /// Talked to the other agents of its run or conversations (messaging,
+    /// checking on them, the shared board).
+    Coordinate,
+    /// Handed work to another agent.
+    HandOff,
+    /// Blocked until something else happens: another agent's answer,
+    /// another conversation's, a free slot or folder.
+    Wait,
+    /// Any other tool.
+    Other,
+}
+
 /// What a helper, or the turn itself, is doing now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
