@@ -119,6 +119,53 @@ pub enum PlanStatus {
     Done,
 }
 
+/// What a shell step looks like it does, by the programs its command
+/// line runs (machine format: program names from the tokenized command
+/// line, [`command_key`]): reading when each only shows files or state,
+/// searching when any searches and the rest only read, else running. A
+/// mark for the owner's eye only, never a source of authority: `find` can
+/// change things too.
+fn run_kind(
+    program: Option<&str>,
+    subcommand: Option<&str>,
+    also: &[(String, Option<String>)],
+) -> aidaemon_core::card::AgentStepKind {
+    use aidaemon_core::card::AgentStepKind as Kind;
+    #[derive(PartialEq)]
+    enum Does {
+        Read,
+        Search,
+        Other,
+    }
+    let does = |program: &str, subcommand: Option<&str>| match (program, subcommand) {
+        (
+            "cat" | "head" | "tail" | "less" | "more" | "bat" | "nl" | "wc" | "ls" | "tree"
+            | "stat" | "file" | "pwd",
+            _,
+        ) => Does::Read,
+        ("grep" | "egrep" | "rg" | "ag" | "ack" | "find" | "fd", _) => Does::Search,
+        ("git", Some("grep")) => Does::Search,
+        ("git", Some("log" | "show" | "diff" | "status" | "blame")) => Does::Read,
+        _ => Does::Other,
+    };
+    let Some(program) = program else {
+        return Kind::Run;
+    };
+    let all: Vec<Does> = std::iter::once(does(program, subcommand))
+        .chain(
+            also.iter()
+                .map(|(program, subcommand)| does(program, subcommand.as_deref())),
+        )
+        .collect();
+    if all.contains(&Does::Other) {
+        Kind::Run
+    } else if all.contains(&Does::Search) {
+        Kind::Search
+    } else {
+        Kind::Read
+    }
+}
+
 impl StepTool {
     /// What kind of step it is: what a client draws the run's mark by.
     pub fn kind(&self) -> aidaemon_core::card::AgentStepKind {
@@ -127,7 +174,11 @@ impl StepTool {
             Self::Read { .. } => Kind::Read,
             Self::Search { .. } => Kind::Search,
             Self::Edit { .. } => Kind::Edit,
-            Self::Run { .. } => Kind::Run,
+            Self::Run {
+                program,
+                subcommand,
+                also,
+            } => run_kind(program.as_deref(), subcommand.as_deref(), also),
             Self::Fetch { .. } => Kind::Fetch,
             Self::Delegate { .. } => Kind::Delegate,
             Self::Plan => Kind::Plan,
@@ -655,6 +706,21 @@ mod tests {
         assert_eq!(other("mcp__synthetic__lookup"), Kind::Other);
         assert_eq!(StepTool::Edit { path: None }.kind(), Kind::Edit);
         assert_eq!(StepTool::run(Some("cargo test")).kind(), Kind::Run);
+        // A shell step that only reads or searches shows as that.
+        assert_eq!(StepTool::run(Some("cat src/state.rs")).kind(), Kind::Read);
+        assert_eq!(
+            StepTool::run(Some("grep -rn TODO src")).kind(),
+            Kind::Search
+        );
+        assert_eq!(
+            StepTool::run(Some("ls src && rg area")).kind(),
+            Kind::Search
+        );
+        assert_eq!(StepTool::run(Some("git diff --stat")).kind(), Kind::Read);
+        assert_eq!(
+            StepTool::run(Some("cat a.txt && cargo test")).kind(),
+            Kind::Run
+        );
     }
 
     #[test]

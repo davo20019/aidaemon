@@ -978,7 +978,9 @@ fn direct_agent_answer(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(ui::icon(Glyph::Work).text_color(colors::ACCENT))
+                // Its reply is done: the agent's own mark, not the working
+                // pulse (typed: the mark its run records).
+                .child(ui::icon(ui::agent_glyph(r.agent_mark.as_deref())).text_color(colors::MUTED))
                 .child(
                     text(move || head.get())
                         .flex_1()
@@ -1252,6 +1254,10 @@ fn delegated_agent_card(
                 .accessibility_elements_hidden(true),
         )
     };
+    // The agent's own mark (typed: the mark its run records).
+    let mark = computed(move || {
+        run.with(|r| ui::agent_glyph(r.as_ref().and_then(|r| r.agent_mark.as_deref())))
+    });
     let reply_info = computed(move || {
         let r = run.get()?;
         let thread = r.thread.clone().unwrap_or_else(|| r.id.clone());
@@ -1295,7 +1301,12 @@ fn delegated_agent_card(
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(ui::icon(Glyph::Work).text_color(colors::ACCENT))
+                                    .child(dynamic(move || {
+                                        let glyph = mark.get();
+                                        Some(untracked(move || {
+                                            ui::icon(glyph).text_color(colors::MUTED)
+                                        }))
+                                    }))
                                     .child(
                                         text(move || head.get())
                                             .flex_1()
