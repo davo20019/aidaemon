@@ -350,24 +350,26 @@ pub async fn record_task_origin(
 /// The recorded origin a continuation of chat `session_id` runs as. The
 /// task it continues (`parent_task_id`) is matched exactly, so in a chat
 /// several people write into one person's work is never continued as
-/// another's; a task with no record (one from before origins were kept,
-/// one forgotten, one no person's request started) has none, and is never
-/// given another request's. A continuation of no task gets the chat's
-/// latest request's: as it was in a one-person chat, and in a shared chat
-/// with no sender and the least trusted role, since it was nobody's own.
+/// another's. When a chat has recorded origins but `parent_task_id` is absent
+/// or no longer in the ring (evicted past [`TURN_ORIGINS_KEPT`], or started
+/// before origins were kept), a one-person chat falls back to its latest
+/// request's origin, and a shared chat falls back to its channel with no
+/// sender and the least trusted role (`Public`), so it never falls through
+/// to `Owner + Internal`. Only a chat with no recorded origin returns `None`.
 pub async fn lookup_turn_origin(
     settings: &dyn aidaemon_tools::services::SettingsStore,
     session_id: &str,
     parent_task_id: Option<&str>,
 ) -> Option<TurnOrigin> {
     let origins = read_origins(settings, session_id).await?;
-    if let Some(parent) = parent_task_id {
-        return origins
+    if let Some(parent) = parent_task_id
+        && let Some((_, origin)) = origins
             .turns
             .into_iter()
             .rev()
             .find(|(task, _)| task == parent)
-            .map(|(_, origin)| origin);
+    {
+        return Some(origin);
     }
     let mut latest = origins.latest?;
     if latest.shared_chat() {
@@ -550,11 +552,18 @@ mod tests {
             lookup_turn_origin(&settings, chat, Some("task-owner")).await,
             Some(owner)
         );
-        // A task with no record is never given another request's origin.
+        // An unknown task in a shared chat fails closed to Public with no
+        // sender (never another person's role and never Owner + Internal).
+        let unknown = lookup_turn_origin(&settings, chat, Some("task-unknown"))
+            .await
+            .unwrap();
+        assert_eq!(unknown.user_role, UserRole::Public);
         assert_eq!(
-            lookup_turn_origin(&settings, chat, Some("task-unknown")).await,
-            None
+            unknown.channel_ctx.visibility,
+            ChannelVisibility::PrivateGroup
         );
+        assert!(unknown.channel_ctx.sender_id.is_none());
+        assert!(unknown.channel_ctx.workspace_grant.is_none());
         // No task named: the latest request's chat, as nobody's own.
         let latest = lookup_turn_origin(&settings, chat, None).await.unwrap();
         assert_eq!(latest.user_role, UserRole::Public);
@@ -575,6 +584,12 @@ mod tests {
         record_turn_origin(&settings, chat, "task-1", &origin).await;
         assert_eq!(
             lookup_turn_origin(&settings, chat, None).await,
+            Some(origin.clone())
+        );
+        // Even an older/unknown task id in the owner's one-person chat keeps
+        // Owner + Private instead of degrading to Internal.
+        assert_eq!(
+            lookup_turn_origin(&settings, chat, Some("task-before-upgrade")).await,
             Some(origin.clone())
         );
         let (role, ctx) = resolve_continuation_origin(&settings, chat, None, true)
@@ -615,19 +630,23 @@ mod tests {
     #[tokio::test]
     async fn a_chat_remembers_its_latest_turns_origins_only() {
         let settings = Settings::default();
-        let chat = "app:synthetic-owner";
-        let origin = TurnOrigin::of_turn(UserRole::Owner, &owner_app());
-        for turn in 0..=TURN_ORIGINS_KEPT {
-            record_turn_origin(&settings, chat, &format!("task-{turn}"), &origin).await;
+        let chat = "telegram:-100synthetic-evict";
+        let guest = TurnOrigin::of_turn(UserRole::Guest, &group("telegram:synthetic-guest"));
+        let owner = TurnOrigin::of_turn(UserRole::Owner, &group("telegram:synthetic-owner"));
+        record_turn_origin(&settings, chat, "task-0", &guest).await;
+        for turn in 1..=TURN_ORIGINS_KEPT {
+            record_turn_origin(&settings, chat, &format!("task-{turn}"), &owner).await;
         }
+        // Once task-0 is evicted from the ring, looking it up in a shared chat
+        // fails closed to Public (no sender) rather than returning Guest or Owner.
+        let evicted = lookup_turn_origin(&settings, chat, Some("task-0"))
+            .await
+            .unwrap();
+        assert_eq!(evicted.user_role, UserRole::Public);
+        assert!(evicted.channel_ctx.sender_id.is_none());
         assert_eq!(
-            lookup_turn_origin(&settings, chat, Some("task-0")).await,
-            None
-        );
-        assert!(
-            lookup_turn_origin(&settings, chat, Some(&format!("task-{TURN_ORIGINS_KEPT}")))
-                .await
-                .is_some()
+            lookup_turn_origin(&settings, chat, Some(&format!("task-{TURN_ORIGINS_KEPT}"))).await,
+            Some(owner)
         );
     }
 

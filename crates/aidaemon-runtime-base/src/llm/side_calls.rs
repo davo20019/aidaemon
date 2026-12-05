@@ -27,6 +27,8 @@ pub enum SideCall {
     TaskLearning,
     /// Merges and deduplicates stored facts.
     FactConsolidation,
+    /// Reviews candidate duplicate/overlap clusters in stored facts.
+    MemoryHygiene,
     /// Analyzes a finished session into an episode.
     SessionAnalysis,
     /// Improves learned procedures from consolidated events.
@@ -109,7 +111,7 @@ pub struct SideCallSpec {
 impl SideCall {
     /// Every side call, in registry order.
     #[cfg(test)]
-    pub const ALL: [SideCall; 16] = [
+    pub const ALL: [SideCall; 17] = [
         SideCall::UntrustedVerifier,
         SideCall::CommandRisk,
         SideCall::RelationshipRouter,
@@ -119,6 +121,7 @@ impl SideCall {
         SideCall::FactExtraction,
         SideCall::TaskLearning,
         SideCall::FactConsolidation,
+        SideCall::MemoryHygiene,
         SideCall::SessionAnalysis,
         SideCall::ProcedureEnhancement,
         SideCall::SkillPromotion,
@@ -155,6 +158,7 @@ impl SideCall {
             SideCall::FactExtraction => ("sdk_memory_extraction", MemoryJob, Cheap, 120, Skip),
             SideCall::TaskLearning => ("task_learning", MemoryJob, CallerSupplied, 120, Skip),
             SideCall::FactConsolidation => ("memory_consolidation", MemoryJob, Cheap, 120, Skip),
+            SideCall::MemoryHygiene => ("memory_hygiene", MemoryJob, Cheap, 120, Skip),
             SideCall::SessionAnalysis => ("episode_creation", MemoryJob, Cheap, 120, Skip),
             SideCall::ProcedureEnhancement => {
                 ("consolidation", ExecutableProducer, Primary, 180, Skip)

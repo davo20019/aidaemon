@@ -2910,6 +2910,11 @@ impl FactStore for SqliteMemory {
             &now,
         )
         .await?;
+        sqlx::query("DELETE FROM memory_overlap_reviews WHERE fact_a_id = ? OR fact_b_id = ?")
+            .bind(folded_id)
+            .bind(folded_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         if let Err(error) = self.project_fact_memory(folded_id).await {
             tracing::warn!(%error, fact_id = folded_id, "Deferred folded-fact projection");
@@ -2980,7 +2985,9 @@ impl FactStore for SqliteMemory {
         if fact_id <= 0 || new_value.is_empty() {
             return Ok(None);
         }
-        let _upsert_guard = self.fact_upsert_lock.lock().await;
+        // Read metadata and embed BEFORE acquiring the upsert lock so slow
+        // embedding never blocks concurrent writes; rank is re-verified inside
+        // the BEGIN IMMEDIATE transaction below.
         let row: Option<(String, String, String)> = sqlx::query_as(
             "SELECT category, key, source FROM facts
              WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL",
@@ -2991,25 +2998,28 @@ impl FactStore for SqliteMemory {
         let Some((category, key, source)) = row else {
             return Ok(None);
         };
-        if fact_source_rank(&source) >= 2 {
+        // Only rank-0 automated facts may be rewritten: rank-1 owner_quoted
+        // facts keep their verbatim owner-quoted wording and rank-2 facts are
+        // owner-authored.
+        if fact_source_rank(&source) > 0 {
             return Ok(None);
         }
-        // Embedded before the write lock is taken: the model may be slow.
         let embedding = self
             .embedding_service
             .embed(build_fact_embedding_text(&category, &key, new_value))
             .await
             .ok()
             .map(|vector| encode_embedding(&vector));
+        let _upsert_guard = self.fact_upsert_lock.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        // The source may have been raised to owner-stated since the read.
+        // The source may have been raised since the initial read.
         let source: Option<String> = sqlx::query_scalar(
             "SELECT source FROM facts WHERE id = ? AND superseded_at IS NULL AND archived_at IS NULL",
         )
         .bind(fact_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if source.as_deref().is_none_or(|s| fact_source_rank(s) >= 2) {
+        if source.as_deref().is_none_or(|s| fact_source_rank(s) > 0) {
             return Ok(None);
         }
         // A vector of the old value would no longer match: none is better.
@@ -3576,7 +3586,7 @@ mod hygiene_tests {
         .await;
         let inferred = insert(
             &memory,
-            Row::new("project", "api_port_number", "port 9090", tilted(0, 0.95)),
+            Row::new("project", "default_api_port", "port 9090", tilted(0, 0.95)),
         )
         .await;
         // Two automated values of one attribute: the one seen later wins.

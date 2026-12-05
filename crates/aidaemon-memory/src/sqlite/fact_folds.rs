@@ -563,12 +563,19 @@ pub fn plan_numeric_conflicts(candidates: &[ConflictCandidate]) -> Vec<NumericCo
     let mut conflicts = Vec::new();
     for members in by_scope.values() {
         for (position, &i) in members.iter().enumerate() {
+            // Both sides must actually state numbers, otherwise a numberless
+            // summary ("Uses Python") could retire a specific version ("Uses Python 3.12").
+            if numbers[i].is_empty() {
+                continue;
+            }
             for &j in &members[position + 1..] {
-                // Neither value has a number, or both have the same ones.
-                if numbers[i] == numbers[j] {
+                if numbers[j].is_empty() || numbers[i] == numbers[j] {
                     continue;
                 }
                 let (a, b) = (&candidates[i], &candidates[j]);
+                if !a.category.trim().eq_ignore_ascii_case(b.category.trim()) {
+                    continue;
+                }
                 if a.vector.len() != b.vector.len() {
                     continue;
                 }
@@ -595,6 +602,9 @@ pub fn plan_numeric_conflicts(candidates: &[ConflictCandidate]) -> Vec<NumericCo
 }
 
 fn numeric_conflict_verdict(a: &ConflictCandidate, b: &ConflictCandidate) -> ConflictVerdict {
+    if !super::facts::keys_name_same_attribute(&a.key, &b.key) {
+        return ConflictVerdict::DistinctAttributes;
+    }
     let resolved =
         |kept: &ConflictCandidate, retired: &ConflictCandidate| ConflictVerdict::Resolved {
             kept: kept.id,
@@ -605,9 +615,6 @@ fn numeric_conflict_verdict(a: &ConflictCandidate, b: &ConflictCandidate) -> Con
         (true, false) => resolved(a, b),
         (false, true) => resolved(b, a),
         (false, false) => {
-            if !super::facts::keys_name_same_attribute(&a.key, &b.key) {
-                return ConflictVerdict::DistinctAttributes;
-            }
             let a_wins = a
                 .source_rank
                 .cmp(&b.source_rank)
@@ -926,16 +933,33 @@ mod tests {
             assert_eq!(conflicts.len(), 1);
             conflicts[0].verdict
         };
-        // Owner beats inferred, however old.
+        // Owner beats inferred on the same attribute, however old.
         assert_eq!(
             pair(
                 conflict(1, "api_port", "8080", 2, 90, base.clone()),
-                conflict(2, "service_port", "9090", 0, 0, near.clone()),
+                conflict(2, "default_api_port", "9090", 0, 0, near.clone()),
             ),
             ConflictVerdict::Resolved {
                 kept: 1,
                 retired: 2
             }
+        );
+        // Owner never retires an automated fact naming a distinct attribute
+        // (e.g. two different people's birthdays or two different ports).
+        assert_eq!(
+            pair(
+                conflict(1, "mia_birthday", "2015-03-15", 2, 90, base.clone()),
+                conflict(2, "zoe_birthday", "2018-07-22", 0, 0, near.clone()),
+            ),
+            ConflictVerdict::DistinctAttributes
+        );
+        // A numberless summary never conflicts with a specific version.
+        assert!(
+            plan_numeric_conflicts(&[
+                conflict(1, "python", "Uses Python", 2, 1, base.clone()),
+                conflict(2, "current_python", "Uses Python 3.12", 0, 2, near.clone()),
+            ])
+            .is_empty()
         );
         // Same attribute: newer wins between equals, a quote beats an inference.
         assert_eq!(

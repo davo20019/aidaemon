@@ -1329,23 +1329,7 @@ impl ClientHost for DaemonClientHost {
             return Ok(false);
         };
         let memory = &self.system.memory;
-        let exists = if id < 0 {
-            memory
-                .get_canonical_memory_facts()
-                .await
-                .unwrap_or_default()
-                .iter()
-                .any(|f| f.id == id)
-        } else {
-            memory.get_facts(None).await?.iter().any(|f| f.id == id)
-                || memory
-                    .get_archived_facts(500)
-                    .await
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|f| f.id == id)
-        };
-        if !exists {
+        if !memory.fact_exists(id).await? {
             return Ok(false);
         }
         memory.delete_fact(id).await?;

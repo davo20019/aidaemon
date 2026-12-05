@@ -90,7 +90,13 @@ async fn a_replacing_memory_system_brings_its_jobs_and_goal_review_stays() {
     let mut own = coordinator();
     crate::startup::runtime::register_memory_jobs(&mut own, store.pool(), &jobs, true);
     let own = own.scheduled_names();
-    for job in ["goal_review", "consolidation", "episodes", "memory_decay"] {
+    for job in [
+        "goal_review",
+        "consolidation",
+        "episodes",
+        "memory_decay",
+        "memory_hygiene",
+    ] {
         assert!(own.iter().any(|name| name == job), "{job} in {own:?}");
     }
 
@@ -153,7 +159,7 @@ async fn insert_owner_session_events(
 #[tokio::test]
 async fn mandate_sessions_are_excluded_from_fact_consolidation_by_durable_origin() {
     let response = MockProvider::text_response(
-        r#"[{"category":"preference","key":"editor","value":"Helix","privacy":"global"}]"#,
+        r#"[{"category":"preference","key":"editor","value":"Helix","privacy":"global","stance":"asserted","evidence":"I prefer Helix as my editor"}]"#,
     );
     let (store, provider, jobs, _db_file) =
         setup_memory_manager_with_responses(vec![response]).await;

@@ -1594,7 +1594,10 @@ mod tests {
         let (facts, _, _) = consolidate_once(&history, &reply).await;
         let excerpt = facts.0.lock().unwrap()[0].excerpt.clone().unwrap();
         assert_eq!(excerpt.chars().count(), MAX_EXCERPT_CHARS);
-        assert!(words.starts_with(excerpt.trim_end_matches("...")), "{excerpt:?}");
+        assert!(
+            words.starts_with(excerpt.trim_end_matches("...")),
+            "{excerpt:?}"
+        );
     }
 
     #[tokio::test]

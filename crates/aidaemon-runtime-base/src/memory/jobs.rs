@@ -67,6 +67,7 @@ impl JobsHost for DaemonJobsHost {
     fn model(&self, call: JobCall) -> (Arc<dyn aidaemon_core::Provider>, String) {
         let side_call = match call {
             JobCall::FactConsolidation => SideCall::FactConsolidation,
+            JobCall::MemoryHygiene => SideCall::MemoryHygiene,
             JobCall::SessionAnalysis => SideCall::SessionAnalysis,
         };
         // The side-call gateway picks the model; this value is not sent.

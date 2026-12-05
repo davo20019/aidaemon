@@ -91,6 +91,7 @@ mod error;
 mod extract;
 pub mod full;
 pub mod history;
+pub mod hygiene;
 mod learning;
 mod memory;
 pub mod neighborhood;

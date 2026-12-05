@@ -318,6 +318,24 @@ index idx_memory_fact_tombstones_key on memory_fact_tombstones
 CREATE INDEX idx_memory_fact_tombstones_key
          ON memory_fact_tombstones(canonical_key)
 
+table memory_overlap_reviews on memory_overlap_reviews
+CREATE TABLE memory_overlap_reviews (
+            fact_a_id INTEGER NOT NULL,
+            fact_b_id INTEGER NOT NULL,
+            hash_a TEXT NOT NULL,
+            hash_b TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            reviewer TEXT NOT NULL,
+            PRIMARY KEY (fact_a_id, fact_b_id)
+        )
+
+table memory_job_watermarks on memory_job_watermarks
+CREATE TABLE memory_job_watermarks (
+            job_name TEXT PRIMARY KEY,
+            last_run_at TEXT NOT NULL
+        )
+
 index idx_people_name_unique on people
 CREATE UNIQUE INDEX idx_people_name_unique ON people(LOWER(name))
 
@@ -1663,6 +1681,8 @@ rows error_solutions = 0
 rows people = 0
 rows person_facts = 0
 rows memory_fact_tombstones = 0
+rows memory_overlap_reviews = 0
+rows memory_job_watermarks = 0
 rows memory_spans = 0
 rows memory_claims = 0
 rows memory_entities = 0

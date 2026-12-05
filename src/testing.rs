@@ -815,8 +815,34 @@ pub const TEST_INBOX_DIR: &str = "/tmp/aidaemon-test-attachments";
 #[cfg(windows)]
 pub const TEST_INBOX_DIR: &str = r"C:\tmp\aidaemon-test-attachments";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestWorkTools {
+    None,
+    MandatesOnly,
+    MandatesAndAutomations,
+}
+
+impl TestWorkTools {
+    fn include_mandates(self) -> bool {
+        matches!(self, Self::MandatesOnly | Self::MandatesAndAutomations)
+    }
+
+    fn include_automations(self) -> bool {
+        matches!(self, Self::MandatesAndAutomations)
+    }
+}
+
 pub async fn setup_test_agent(provider: MockProvider) -> anyhow::Result<TestHarness> {
-    setup_test_agent_internal(provider, vec![], None, true, true, false, None).await
+    setup_test_agent_internal(
+        provider,
+        vec![],
+        None,
+        true,
+        true,
+        TestWorkTools::None,
+        None,
+    )
+    .await
 }
 
 /// Like [`setup_test_agent`], with every turn on the SDK kernel and the mock
@@ -836,7 +862,7 @@ pub async fn setup_test_agent_sdk_with_llm_timeout(
         llm_call_timeout_secs,
         true,
         true,
-        false,
+        TestWorkTools::None,
         None,
     )
     .await
@@ -845,7 +871,33 @@ pub async fn setup_test_agent_sdk_with_llm_timeout(
 /// Build a chat-path harness with the real mandate management tool and a
 /// deterministic one-time owner confirmation responder.
 pub async fn setup_test_agent_with_mandates(provider: MockProvider) -> anyhow::Result<TestHarness> {
-    setup_test_agent_internal(provider, vec![], None, true, true, true, None).await
+    setup_test_agent_internal(
+        provider,
+        vec![],
+        None,
+        true,
+        true,
+        TestWorkTools::MandatesOnly,
+        None,
+    )
+    .await
+}
+
+/// Build a root-mode chat-path harness with both `manage_mandates` and
+/// `manage_automations`.
+pub async fn setup_test_agent_with_automations(
+    provider: MockProvider,
+) -> anyhow::Result<TestHarness> {
+    setup_test_agent_internal(
+        provider,
+        vec![],
+        None,
+        false,
+        true,
+        TestWorkTools::MandatesAndAutomations,
+        None,
+    )
+    .await
 }
 
 /// Build a test agent with a custom policy config (e.g. trust_tier overrides)
@@ -862,7 +914,7 @@ pub async fn setup_test_agent_with_policy(
         None,
         true,
         true,
-        false,
+        TestWorkTools::None,
         Some(policy_config),
     )
     .await
@@ -871,7 +923,16 @@ pub async fn setup_test_agent_with_policy(
 /// Build a root-mode test agent without forcing executor-mode loop behavior.
 #[allow(dead_code)]
 pub async fn setup_test_agent_root(provider: MockProvider) -> anyhow::Result<TestHarness> {
-    setup_test_agent_internal(provider, vec![], None, false, true, false, None).await
+    setup_test_agent_internal(
+        provider,
+        vec![],
+        None,
+        false,
+        true,
+        TestWorkTools::None,
+        None,
+    )
+    .await
 }
 
 /// Root-mode test agent with an explicit policy configuration.
@@ -886,7 +947,7 @@ pub async fn setup_test_agent_root_with_policy(
         None,
         false,
         true,
-        false,
+        TestWorkTools::None,
         Some(policy_config),
     )
     .await
@@ -905,7 +966,7 @@ pub async fn setup_test_agent_root_with_extra_tools_and_llm_timeout(
         llm_call_timeout_secs,
         false,
         true,
-        false,
+        TestWorkTools::None,
         None,
     )
     .await
@@ -925,7 +986,7 @@ pub async fn setup_test_agent_root_with_only_tools_and_llm_timeout(
         llm_call_timeout_secs,
         false,
         false,
-        false,
+        TestWorkTools::None,
         None,
     )
     .await
@@ -943,7 +1004,7 @@ pub async fn setup_test_agent_with_extra_tools_and_llm_timeout(
         llm_call_timeout_secs,
         true,
         true,
-        false,
+        TestWorkTools::None,
         None,
     )
     .await
@@ -955,7 +1016,7 @@ async fn setup_test_agent_internal(
     llm_call_timeout_secs: Option<u64>,
     use_test_executor_mode: bool,
     include_default_tools: bool,
-    include_manage_mandates: bool,
+    work_tools: TestWorkTools,
     policy_config: Option<crate::config::PolicyConfig>,
 ) -> anyhow::Result<TestHarness> {
     // Temp file for SQLite (pool needs a real file, not :memory:)
@@ -996,7 +1057,7 @@ async fn setup_test_agent_internal(
     } else {
         Vec::new()
     };
-    if include_manage_mandates {
+    if work_tools.include_mandates() {
         tools.push(Arc::new(
             crate::tools::ManageMandatesTool::new(
                 state.clone() as Arc<dyn crate::traits::StateStore>
@@ -1005,6 +1066,11 @@ async fn setup_test_agent_internal(
                 crate::startup::tool_config::strategy_skills_dir(skills_dir.path().to_path_buf()),
             )),
         ));
+    }
+    if work_tools.include_automations() {
+        tools.push(Arc::new(crate::tools::ManageAutomationsTool::new(
+            state.clone() as Arc<dyn crate::traits::StateStore>,
+        )));
     }
     tools.extend(extra_tools);
 
@@ -1076,7 +1142,7 @@ async fn setup_test_agent_internal(
         harness_eval_config: (&crate::config::DiagnosticsHarnessEvalConfig::default()).into(),
     });
 
-    if include_manage_mandates {
+    if work_tools.include_mandates() {
         // The owner confirms every mandate card the kernel sends (once);
         // any other card goes unanswered and is declined, as on a harness
         // with no owner.

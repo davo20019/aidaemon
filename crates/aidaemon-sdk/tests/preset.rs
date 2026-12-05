@@ -607,7 +607,7 @@ async fn the_full_memory_jobs_learn_from_runs() {
             "emotional_intensity":0.2}"#,
     ));
     script.push(text(
-        r#"[{"category":"preference","key":"editor","value":"Helix","privacy":"global"}]"#,
+        r#"[{"category":"preference","key":"editor","value":"Helix","privacy":"global","stance":"asserted","evidence":"I prefer Helix as my editor"}]"#,
     ));
     let provider = Arc::new(ScriptedProvider::new(script));
     let system = Arc::new(
@@ -630,6 +630,7 @@ async fn the_full_memory_jobs_learn_from_runs() {
             "embeddings",
             "consolidation",
             "memory_decay",
+            "memory_hygiene",
             "episodes",
             "pattern_detection"
         ]

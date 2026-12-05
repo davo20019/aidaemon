@@ -25,6 +25,8 @@ use crate::stores::MemoryStores;
 pub enum JobCall {
     /// Durable facts from owner history.
     FactConsolidation,
+    /// Model-assisted review of overlapping/duplicate stored facts.
+    MemoryHygiene,
     /// An episode's summary of a session.
     SessionAnalysis,
 }
@@ -66,18 +68,20 @@ pub struct JobSchedule {
     pub embeddings: Duration,
     pub consolidation: Duration,
     pub decay: Duration,
+    pub hygiene: Duration,
     pub episodes: Duration,
     pub pattern_detection: Duration,
 }
 
 impl Default for JobSchedule {
-    /// Embeddings every 5 s, consolidation every 6 h, decay daily, episodes
-    /// every 30 min, pattern detection every 6 h.
+    /// Embeddings every 5 s, consolidation every 6 h, decay daily, hygiene
+    /// every 12 h, episodes every 30 min, pattern detection every 6 h.
     fn default() -> Self {
         Self {
             embeddings: Duration::from_secs(5),
             consolidation: Duration::from_secs(6 * 3600),
             decay: Duration::from_secs(24 * 3600),
+            hygiene: Duration::from_secs(12 * 3600),
             episodes: Duration::from_secs(30 * 60),
             pattern_detection: Duration::from_secs(6 * 3600),
         }
@@ -199,7 +203,7 @@ impl MemoryJobs {
     }
 
     /// The jobs as services, named `embeddings`, `consolidation`,
-    /// `memory_decay`, `episodes` and `pattern_detection`.
+    /// `memory_decay`, `memory_hygiene`, `episodes` and `pattern_detection`.
     pub fn services(self: &Arc<Self>) -> Vec<Arc<dyn Service>> {
         fn every<F, Fut>(name: &str, interval: Duration, run: F) -> Arc<dyn Service>
         where
@@ -223,9 +227,19 @@ impl MemoryJobs {
             async move { jobs.consolidate(Utc::now()).await }
         });
         let jobs = self.clone();
-        let decay = every("memory_decay", schedule.decay, move || {
+        // Poll hourly (or at schedule.decay if shorter) and let the persisted
+        // watermark enforce the true cadence, so startup queue jitter or a
+        // restart right before a run is due never skips a whole 24h cycle.
+        let decay_poll = schedule.decay.min(Duration::from_secs(3600));
+        let decay = every("memory_decay", decay_poll, move || {
             let jobs = jobs.clone();
-            async move { jobs.decay().await }
+            async move { jobs.decay_if_due(Utc::now()).await.map(|_| ()) }
+        });
+        let jobs = self.clone();
+        let hygiene_poll = schedule.hygiene.min(Duration::from_secs(3600));
+        let hygiene = every("memory_hygiene", hygiene_poll, move || {
+            let jobs = jobs.clone();
+            async move { jobs.hygiene_if_due(Utc::now()).await.map(|_| ()) }
         });
         let jobs = self.clone();
         let episodes = every("episodes", schedule.episodes, move || {
@@ -237,7 +251,14 @@ impl MemoryJobs {
             let jobs = jobs.clone();
             async move { jobs.detect_patterns(Utc::now()).await }
         });
-        vec![embeddings, consolidation, decay, episodes, patterns]
+        vec![
+            embeddings,
+            consolidation,
+            decay,
+            hygiene,
+            episodes,
+            patterns,
+        ]
     }
 
     /// Embed one batch of learned records still missing an embedding.
@@ -298,12 +319,78 @@ impl MemoryJobs {
         Ok(())
     }
 
-    /// Merge restated facts, then let unrecalled memory fade.
+    /// Merge restated facts, resolve safe numeric conflicts, archive idle
+    /// low-authority facts, then let unrecalled memory fade.
     pub async fn decay(&self) -> anyhow::Result<()> {
         crate::stores::decay_memory(self.store.as_ref(), &crate::stores::DecayPolicy::default())
             .await?;
         info!("Applied memory decay");
         Ok(())
+    }
+
+    /// Run [`Self::decay`] only when at least `schedule.decay` has elapsed
+    /// since the persisted `"memory_decay"` watermark. Keeps daemon restarts
+    /// from applying extra decay steps.
+    pub async fn decay_if_due(&self, now: DateTime<Utc>) -> anyhow::Result<bool> {
+        if !self
+            .watermark_due("memory_decay", self.schedule.decay, now)
+            .await?
+        {
+            tracing::debug!("Memory decay skipped: watermark is not due yet");
+            return Ok(false);
+        }
+        self.decay().await?;
+        self.store.record_job_run_at("memory_decay", now).await?;
+        Ok(true)
+    }
+
+    /// Run one bounded model-assisted hygiene pass over unreviewed overlapping
+    /// facts ([`crate::hygiene::MemoryHygiene`]). Skips quietly when no model
+    /// is connected.
+    pub async fn hygiene(&self) -> anyhow::Result<crate::hygiene::HygieneReport> {
+        if !self.host.has_model() {
+            tracing::debug!("Memory hygiene skipped: no model is connected");
+            return Ok(crate::hygiene::HygieneReport::default());
+        }
+        let (provider, model) = self.host.model(JobCall::MemoryHygiene);
+        crate::hygiene::MemoryHygiene::new(provider, model)
+            .review_overlaps(self.store.as_ref())
+            .await
+    }
+
+    /// Run [`Self::hygiene`] only when a model is connected and at least
+    /// `schedule.hygiene` has elapsed since the persisted `"memory_hygiene"`
+    /// watermark.
+    pub async fn hygiene_if_due(&self, now: DateTime<Utc>) -> anyhow::Result<bool> {
+        if !self.host.has_model() {
+            tracing::debug!("Memory hygiene skipped: no model is connected");
+            return Ok(false);
+        }
+        if !self
+            .watermark_due("memory_hygiene", self.schedule.hygiene, now)
+            .await?
+        {
+            tracing::debug!("Memory hygiene skipped: watermark is not due yet");
+            return Ok(false);
+        }
+        let report = self.hygiene().await?;
+        if !report.model_failed {
+            self.store.record_job_run_at("memory_hygiene", now).await?;
+        }
+        Ok(!report.model_failed)
+    }
+
+    async fn watermark_due(
+        &self,
+        job_name: &str,
+        interval: Duration,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        let Some(last) = self.store.job_last_run_at(job_name).await? else {
+            return Ok(true);
+        };
+        let min_elapsed = chrono::Duration::from_std(interval).unwrap_or(chrono::Duration::MAX);
+        Ok(now.signed_duration_since(last) >= min_elapsed)
     }
 
     /// Episodes for sessions idle 30 minutes with 5+ uncaptured turns, then
@@ -540,5 +627,181 @@ mod tests {
         backoff.record(now, false);
         backoff.reset();
         assert!(backoff.due(now));
+    }
+
+    #[tokio::test]
+    async fn decay_and_hygiene_respect_persisted_watermarks_across_restarts() {
+        use aidaemon_core::testing::ScriptedProvider;
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        struct EmptyLog;
+        #[async_trait]
+        impl crate::history::ConsolidationCursors for EmptyLog {
+            async fn cursor(&self, _session_id: &str) -> i64 {
+                0
+            }
+            async fn set_cursor(&self, _session_id: &str, _turn_id: i64) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        #[async_trait]
+        impl crate::history::ConversationSource for EmptyLog {
+            async fn sessions_with_turns_before(
+                &self,
+                _cutoff: DateTime<Utc>,
+            ) -> anyhow::Result<Vec<String>> {
+                Ok(Vec::new())
+            }
+            async fn owner_only_since(
+                &self,
+                _session_id: &str,
+                _after_id: i64,
+                _before: DateTime<Utc>,
+            ) -> anyhow::Result<bool> {
+                Ok(true)
+            }
+            async fn last_turn_id(
+                &self,
+                _session_id: &str,
+                _after_id: i64,
+                _before: DateTime<Utc>,
+            ) -> anyhow::Result<Option<i64>> {
+                Ok(None)
+            }
+            async fn turns(
+                &self,
+                _session_id: &str,
+                _after_id: i64,
+                _before: DateTime<Utc>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<crate::history::HistoryTurn>> {
+                Ok(Vec::new())
+            }
+            async fn is_memory_isolated(&self, _session_id: &str) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+            async fn visibility(
+                &self,
+                _session_id: &str,
+            ) -> Option<aidaemon_core::ChannelVisibility> {
+                None
+            }
+            fn channel_id(&self, _session_id: &str) -> Option<String> {
+                None
+            }
+        }
+        #[async_trait]
+        impl ActivityLog for EmptyLog {
+            async fn uncaptured_sessions(
+                &self,
+                _episode_ends: &[(String, String)],
+                _which: UncapturedSessions,
+            ) -> anyhow::Result<Vec<String>> {
+                Ok(Vec::new())
+            }
+            async fn owner_only_after(
+                &self,
+                _session_id: &str,
+                _bound: Option<&crate::records::EpisodeBound>,
+            ) -> anyhow::Result<bool> {
+                Ok(true)
+            }
+            async fn turns_after(
+                &self,
+                _session_id: &str,
+                _bound: Option<&crate::records::EpisodeBound>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<LoggedTurn>> {
+                Ok(Vec::new())
+            }
+            async fn recent_turns(
+                &self,
+                _since: DateTime<Utc>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<LoggedTurn>> {
+                Ok(Vec::new())
+            }
+            async fn recent_owner_messages(
+                &self,
+                _since: DateTime<Utc>,
+                _limit: usize,
+            ) -> anyhow::Result<Vec<LoggedTurn>> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct TestHost {
+            has_model: bool,
+            provider: Arc<dyn Provider>,
+        }
+        #[async_trait]
+        impl JobsHost for TestHost {
+            fn model(&self, _call: JobCall) -> (Arc<dyn Provider>, String) {
+                (self.provider.clone(), "mock".to_string())
+            }
+            fn has_model(&self) -> bool {
+                self.has_model
+            }
+        }
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::sqlite::migrate(&pool).await.unwrap();
+        let embedder: Arc<dyn Embedder> = Arc::new(crate::HashEmbedder::default());
+        let store: Arc<dyn MemoryStores> =
+            Arc::new(crate::sqlite::SqliteMemory::new(pool, embedder.clone()));
+        let provider: Arc<dyn Provider> = Arc::new(ScriptedProvider::new(vec![]));
+
+        let make_jobs = |has_model: bool| {
+            MemoryJobs::new(
+                store.clone(),
+                Arc::new(EmptyLog),
+                Arc::new(TestHost {
+                    has_model,
+                    provider: provider.clone(),
+                }),
+                embedder.clone(),
+            )
+        };
+
+        let t0 = Utc::now();
+        let jobs = make_jobs(true);
+        assert!(jobs.decay_if_due(t0).await.unwrap());
+        // Simulated restart 1 hour later: watermark prevents double decay.
+        let restarted = make_jobs(true);
+        assert!(
+            !restarted
+                .decay_if_due(t0 + chrono::Duration::hours(1))
+                .await
+                .unwrap()
+        );
+        // After 24 hours, decay runs again.
+        assert!(
+            restarted
+                .decay_if_due(t0 + chrono::Duration::hours(24))
+                .await
+                .unwrap()
+        );
+
+        // Hygiene skips when no model is connected without recording a watermark.
+        let no_model = make_jobs(false);
+        assert!(!no_model.hygiene_if_due(t0).await.unwrap());
+        // With a model, hygiene runs once, then skips until 12 hours elapse.
+        assert!(restarted.hygiene_if_due(t0).await.unwrap());
+        assert!(
+            !restarted
+                .hygiene_if_due(t0 + chrono::Duration::hours(6))
+                .await
+                .unwrap()
+        );
+        assert!(
+            restarted
+                .hygiene_if_due(t0 + chrono::Duration::hours(12))
+                .await
+                .unwrap()
+        );
     }
 }

@@ -37,3 +37,4 @@ include!("integration_tests/part_28_live_surfaces.rs");
 include!("integration_tests/part_29_stop_demands.rs");
 include!("integration_tests/part_30_llm_call_reasoning.rs");
 include!("integration_tests/part_31_device_ceiling.rs");
+include!("integration_tests/part_32_continuation_origin.rs");

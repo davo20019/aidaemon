@@ -78,6 +78,10 @@ pub enum OverlapReviewVerdict {
     Distinct,
     /// One attribute with two values that only the owner can settle.
     Conflict,
+    /// Reviewed by background hygiene with no automatic action taken (e.g.
+    /// cross-scope or rank-guarded); keeps the UI hint visible while stopping
+    /// background hygiene from re-billing the unchanged pair.
+    Reviewed,
 }
 
 impl OverlapReviewVerdict {
@@ -85,6 +89,7 @@ impl OverlapReviewVerdict {
         match self {
             Self::Distinct => "distinct",
             Self::Conflict => "conflict",
+            Self::Reviewed => "reviewed",
         }
     }
 
@@ -92,6 +97,7 @@ impl OverlapReviewVerdict {
         match value.trim() {
             "distinct" => Some(Self::Distinct),
             "conflict" => Some(Self::Conflict),
+            "reviewed" => Some(Self::Reviewed),
             _ => None,
         }
     }
