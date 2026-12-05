@@ -343,6 +343,28 @@ pub(super) enum EndsBy {
 /// gave up doing so (its call was dropped): on drop, either way.
 pub(super) struct MoveDone(Arc<tokio::sync::Notify>);
 
+/// Stops a foreground run's process if its wait is dropped before the run
+/// ended or moved to the background (the caller's run was cancelled).
+struct ForegroundRunGuard {
+    process: Arc<RunProcess>,
+    finished: Arc<AtomicBool>,
+    backend: SharedExecutionBackend,
+    armed: bool,
+}
+
+impl Drop for ForegroundRunGuard {
+    fn drop(&mut self) {
+        if !self.armed || self.finished.load(Ordering::Acquire) {
+            return;
+        }
+        let process = self.process.clone();
+        let backend = self.backend.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { process.stop(&backend).await });
+        }
+    }
+}
+
 impl Drop for MoveDone {
     fn drop(&mut self) {
         self.0.notify_one();
@@ -1060,12 +1082,25 @@ impl CliAgentTool {
         let display_buf = shared.display_buf.clone();
         let stdout_buf = shared.stdout_buf.clone();
         let working_dir_owned = shared.diff_dir.get().cloned();
+        // A foreground run is its caller's: when the caller's run is
+        // cancelled (the owner stops it, or stops the automation whose task
+        // lead started it) this wait is dropped, and the agent's process is
+        // stopped with it rather than left running with nothing tracking it.
+        let mut foreground = ForegroundRunGuard {
+            process: shared.process.clone(),
+            finished: shared.finished.clone(),
+            backend: self.backend.clone(),
+            armed: true,
+        };
         let mut result = tokio::time::timeout(timeout, &mut completion_rx).await;
         if result.is_err() && stays_in_foreground {
             result = Ok((&mut completion_rx).await);
         } else if result.is_err() {
             match shared.move_to_background() {
                 Some(_done) => {
+                    // Moved to the background: its reaper and cancel paths
+                    // own the process now.
+                    foreground.armed = false;
                     self.start_background_run(
                         &shared.run_slot,
                         &task_id,
@@ -1082,6 +1117,7 @@ impl CliAgentTool {
             }
         }
 
+        foreground.armed = false;
         match result {
             Ok(Ok((exit_code, was_loop_killed, loop_count))) => {
                 // Sync completion path: release the claim eagerly.

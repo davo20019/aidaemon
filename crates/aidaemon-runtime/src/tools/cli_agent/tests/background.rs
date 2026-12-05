@@ -1769,6 +1769,37 @@ async fn a_delegated_run_past_its_timeout_stays_in_the_foreground() {
     );
 }
 
+/// A foreground run is its caller's: when the caller's run is cancelled
+/// (its wait is dropped), the agent's process is stopped with it, not left
+/// running with nothing tracking it.
+#[tokio::test]
+async fn a_cancelled_callers_foreground_run_is_stopped() {
+    let (tool, _db) = setup_bash_tool().await;
+    let marker = tempfile::tempdir().unwrap();
+    let finished = marker.path().join("finished");
+    let delegated = ToolCallContext {
+        grant_session: "telegram:synthetic-goal-origin".into(),
+        ..aidaemon_tools::testing::call_facts("specialist:task_lead:synthetic-lead")
+    };
+    let prompt = format!("sleep 2; touch {}", finished.display());
+    let call =
+        serde_json::json!({"action": "run", "tool": "bash-agent", "prompt": prompt}).to_string();
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(700),
+        tool.outcome_with_facts(&call, None, false, &delegated),
+    )
+    .await;
+    assert!(
+        dropped.is_err(),
+        "the run should still be going when cancelled"
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !finished.exists(),
+        "the cancelled caller's foreground run kept running"
+    );
+}
+
 /// A chat sub-agent's own `async_mode` request runs in the foreground too:
 /// its parent reads its reply, not a notice to the sub-agent's session.
 #[tokio::test]
