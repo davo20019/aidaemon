@@ -559,6 +559,75 @@ mod agent_runs_in_the_transcript {
         );
     }
 
+    /// A run whose state has settled is never "still working", even with
+    /// no result or invocation on record: its settled end is what shows.
+    #[tokio::test]
+    async fn a_settled_run_is_never_still_working() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        let runs = Arc::new(crate::run_state::RunStates::default());
+        tool.set_runs(runs.clone());
+        runs.begin(
+            "cli-agent-synthetic-ended",
+            "app:synthetic-chat",
+            "Codex",
+            None,
+        );
+        runs.set_agent("cli-agent-synthetic-ended", "Codex");
+        runs.owner_stopping("cli-agent-synthetic-ended");
+        runs.finish(
+            "cli-agent-synthetic-ended",
+            crate::run_state::RunEnd::Failed(crate::run_state::RunFailure::Exited { code: None }),
+            crate::run_state::RunMeasure {
+                ended_at: chrono::Utc::now(),
+                work_began: None,
+                waited: Duration::ZERO,
+            },
+            Default::default(),
+            crate::run_state::RunReport {
+                text: String::new(),
+                untrusted: true,
+            },
+        );
+        store.seed_history(vec![
+            turn("user", "IBIS-2 stop that, please"),
+            receipt(Some("cli-agent-synthetic-ended"), false),
+        ]);
+        let prompt = tool
+            .prepend_direct_conversation_context("app:synthetic-chat", "fix the README")
+            .await;
+        assert!(!prompt.contains("still working"), "{prompt}");
+        assert!(prompt.contains("stopped"), "{prompt}");
+    }
+
+    /// The history read keeps the conversation's first message across a
+    /// gap, which can cut the receipt that followed it: the receipt comes
+    /// back from the stored page by the turn they share, so the question
+    /// never reads as open.
+    #[test]
+    fn a_question_whose_receipt_was_cut_gets_it_back_by_its_turn() {
+        let with_turn = |id: &str, turn_id: &str, message: Message| Message {
+            id: id.to_string(),
+            turn_id: Some(turn_id.to_string()),
+            ..message
+        };
+        let question = with_turn("m1", "t1", turn("user", "KITE-7 is the cache warm?"));
+        let stored_receipt = with_turn("m2", "t1", receipt(Some("cli-agent-synthetic-9"), false));
+        let later = with_turn("m3", "t2", turn("user", "later question"));
+        let later_reply = with_turn("m4", "t2", turn("assistant", "later answer"));
+        let history = vec![question.clone(), later.clone(), later_reply.clone()];
+        let page = vec![question, stored_receipt, later, later_reply];
+        let window = transcript_window(&history, None, 8);
+        let window = crate::tools::cli_agent::prompt::with_cut_receipts(window, &page);
+        assert_eq!(
+            window.iter().map(|msg| msg.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m2", "m3", "m4"]
+        );
+        assert_eq!(
+            unanswered_receipt_runs(&window),
+            vec!["cli-agent-synthetic-9".to_string()]
+        );
+    }
+
     /// A run that ended with no result in the chat (a result written before
     /// they were kept, or lost) is shown from its stored invocation; one
     /// with no record at all says no answer is on record.

@@ -215,15 +215,18 @@ impl CliAgentTool {
             if context_len(&context_entries, &earlier_text) > context_budget {
                 earlier_text = None;
             }
-            let mut cut = false;
-            while context_entries.len() > 1
-                && context_len(&context_entries, &earlier_text) > context_budget
-            {
-                context_entries.remove(0);
-                cut = true;
-            }
-            if cut {
-                context_entries.insert(0, "[earlier turns cut]".to_string());
+            if context_len(&context_entries, &earlier_text) > context_budget {
+                // Room for the cut's marker too; every entry may go.
+                const CUT: &str = "[earlier turns cut]";
+                let room = context_budget.saturating_sub(CUT.len() + 1);
+                while !context_entries.is_empty()
+                    && context_len(&context_entries, &earlier_text) > room
+                {
+                    context_entries.remove(0);
+                }
+                if room > 0 {
+                    context_entries.insert(0, CUT.to_string());
+                }
             }
         }
 
@@ -536,8 +539,7 @@ impl CliAgentTool {
         fresh: bool,
     ) -> ConversationContext {
         let window = transcript_window(history, current, max_turns);
-        let pending = unanswered_receipt_runs(&window);
-        let page = if fresh {
+        let page = if fresh || has_unpaired_owner_turn(&window) {
             self.state
                 .get_stored_history(session_id, EARLIER_RESULTS_PAGE)
                 .await
@@ -545,6 +547,8 @@ impl CliAgentTool {
         } else {
             Vec::new()
         };
+        let window = with_cut_receipts(window, &page);
+        let pending = unanswered_receipt_runs(&window);
         let mut runs = TranscriptRuns::default();
         for run in pending {
             let status = self.receipt_run_status(&run, &page).await;
@@ -560,31 +564,44 @@ impl CliAgentTool {
     /// live in this daemon (running or queued), else its stored result
     /// (the chat's record in `page`, else its invocation's), else none.
     async fn receipt_run_status(&self, run: &str, page: &[Message]) -> ReceiptRunStatus {
+        use aidaemon_events::conversation::AgentRunOutcome;
         let tracked = self.runs.get().and_then(|runs| runs.get(run));
-        let live = match cli_agent_task_id(run) {
-            Some(task_id) => self
-                .running
-                .lock()
-                .await
-                .get(task_id)
-                .map(|agent| (agent.label.clone(), agent.process.is_queued())),
-            None => None,
-        };
         let tracked_agent = tracked.as_ref().and_then(|state| state.agent.clone());
-        if let Some((label, queued)) = live {
-            return ReceiptRunStatus::Working {
-                agent: tracked_agent.or(Some(label)),
-                queued,
-            };
-        }
-        if tracked
+        // How its settled state says it ended: terminal evidence wins over
+        // a running slot not yet marked finished (its end is recorded
+        // before the slot settles).
+        let settled = tracked
             .as_ref()
-            .is_some_and(|state| !state.phase.is_terminal())
-        {
-            return ReceiptRunStatus::Working {
-                agent: tracked_agent,
-                queued: false,
+            .map(|state| state.phase)
+            .filter(|phase| phase.is_terminal())
+            .map(|phase| match phase {
+                crate::run_state::RunPhase::Succeeded => AgentRunOutcome::Succeeded,
+                crate::run_state::RunPhase::Stopped => AgentRunOutcome::Stopped,
+                _ => AgentRunOutcome::Failed,
+            });
+        if settled.is_none() {
+            let live = match cli_agent_task_id(run) {
+                Some(task_id) => self
+                    .running
+                    .lock()
+                    .await
+                    .get(task_id)
+                    .filter(|agent| !agent.finished.load(std::sync::atomic::Ordering::SeqCst))
+                    .map(|agent| (agent.label.clone(), agent.process.is_queued())),
+                None => None,
             };
+            if let Some((label, queued)) = live {
+                return ReceiptRunStatus::Working {
+                    agent: tracked_agent.or(Some(label)),
+                    queued,
+                };
+            }
+            if tracked.is_some() {
+                return ReceiptRunStatus::Working {
+                    agent: tracked_agent,
+                    queued: false,
+                };
+            }
         }
         if let Some(record) = page
             .iter()
@@ -594,32 +611,34 @@ impl CliAgentTool {
         {
             return ReceiptRunStatus::Ended(record);
         }
-        match self.state.cli_agent_run(run).await {
-            Ok(Some(invocation)) => {
-                let outcome = match tracked.as_ref().map(|state| state.phase) {
-                    Some(crate::run_state::RunPhase::Stopped) => {
-                        Some(aidaemon_events::conversation::AgentRunOutcome::Stopped)
+        let invocation = self.state.cli_agent_run(run).await.ok().flatten();
+        let outcome = settled.or_else(|| {
+            invocation
+                .as_ref()
+                .and_then(|invocation| invocation.success)
+                .map(|success| {
+                    if success {
+                        AgentRunOutcome::Succeeded
+                    } else {
+                        AgentRunOutcome::Failed
                     }
-                    _ => invocation.success.map(|success| {
-                        if success {
-                            aidaemon_events::conversation::AgentRunOutcome::Succeeded
-                        } else {
-                            aidaemon_events::conversation::AgentRunOutcome::Failed
-                        }
-                    }),
-                };
-                match outcome {
-                    Some(outcome) => ReceiptRunStatus::Ended(crate::spawn::RunResultRecord {
-                        run: run.to_string(),
-                        agent: tracked_agent.or(Some(invocation.agent_name)),
-                        outcome,
-                        report: invocation.output_summary.unwrap_or_default(),
-                    }),
-                    // Logged but never ended: a restart cut it off.
-                    None => ReceiptRunStatus::NoRecord,
-                }
-            }
-            _ => ReceiptRunStatus::NoRecord,
+                })
+        });
+        match outcome {
+            Some(outcome) => ReceiptRunStatus::Ended(crate::spawn::RunResultRecord {
+                run: run.to_string(),
+                agent: tracked_agent.or_else(|| {
+                    invocation
+                        .as_ref()
+                        .map(|invocation| invocation.agent_name.clone())
+                }),
+                outcome,
+                report: invocation
+                    .and_then(|invocation| invocation.output_summary)
+                    .unwrap_or_default(),
+            }),
+            // Logged but never ended (a restart cut it off), or unknown.
+            None => ReceiptRunStatus::NoRecord,
         }
     }
 }
@@ -663,6 +682,50 @@ pub(super) fn transcript_window<'a>(
         window.remove(0);
     }
     window
+}
+
+/// Whether an owner message in `window` has nothing of its own turn after
+/// it there: its receipt (or reply) may have been cut from the history
+/// read (`get_history` keeps the conversation's first message as an
+/// anchor across a gap).
+fn has_unpaired_owner_turn(window: &[&Message]) -> bool {
+    window
+        .iter()
+        .any(|msg| msg.role == "user" && !turn_has_reply(window, msg))
+}
+
+/// Whether a message of `msg`'s turn other than it is in `window`.
+fn turn_has_reply(window: &[&Message], msg: &Message) -> bool {
+    msg.turn_id.as_deref().is_none_or(|turn| {
+        window
+            .iter()
+            .any(|other| other.id != msg.id && other.turn_id.as_deref() == Some(turn))
+    })
+}
+
+/// `window` with each owner message whose turn lost its receipt in the
+/// history read followed by that receipt again, found in `page` by the
+/// turn they share (typed: the turn id and the receipt annotation), so a
+/// question the owner sent to an agent never reads as open.
+pub(super) fn with_cut_receipts<'a>(
+    window: Vec<&'a Message>,
+    page: &'a [Message],
+) -> Vec<&'a Message> {
+    let mut out = Vec::with_capacity(window.len());
+    for msg in &window {
+        out.push(*msg);
+        if msg.role != "user" || turn_has_reply(&window, msg) {
+            continue;
+        }
+        if let Some(receipt) = page.iter().find(|stored| {
+            stored.role == "assistant"
+                && stored.turn_id == msg.turn_id
+                && receipt_run(stored).is_some()
+        }) {
+            out.push(receipt);
+        }
+    }
+    out
 }
 
 /// The runs receipts in `window` name with no result in it, in order, once

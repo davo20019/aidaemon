@@ -93,10 +93,12 @@ pub fn wrap_untrusted(tool: &str, content: &str) -> String {
     format!("{}\n{safe}\n{UNTRUSTED_SUFFIX}", header(tool))
 }
 
-/// The tool name and the content of one block exactly as [`wrap_untrusted`]
-/// wrote it, for a reader that cuts or re-frames the daemon's own wrapper
-/// (cut the content, then wrap it again, so the block stays closed).
-/// `None` for anything else, a forged or unclosed block included.
+/// The tool name and the content of one block in the form
+/// [`wrap_untrusted`] writes, for a reader that cuts or re-frames the
+/// daemon's own wrapper (cut the content, then wrap it again, so the block
+/// stays closed). It checks the form, not who wrote it: take blocks only
+/// from messages typed as daemon-written, and keep the content untrusted.
+/// `None` for anything else, an unclosed or malformed block included.
 pub fn unwrap_untrusted(block: &str) -> Option<(&str, &str)> {
     let block = block.trim();
     if !is_wrapped_block(block) {
