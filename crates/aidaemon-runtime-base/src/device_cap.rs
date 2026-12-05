@@ -351,7 +351,7 @@ pub async fn record_task_origin(
 /// task it continues (`parent_task_id`) is matched exactly, so in a chat
 /// several people write into one person's work is never continued as
 /// another's. When a chat has recorded origins but `parent_task_id` is absent
-/// or no longer in the ring (evicted past [`TURN_ORIGINS_KEPT`], or started
+/// or no longer in the ring (evicted past `TURN_ORIGINS_KEPT`, or started
 /// before origins were kept), a one-person chat falls back to its latest
 /// request's origin, and a shared chat falls back to its channel with no
 /// sender and the least trusted role (`Public`), so it never falls through
