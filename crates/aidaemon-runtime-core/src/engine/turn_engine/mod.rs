@@ -65,6 +65,7 @@ pub mod main_loop;
 pub mod model_call;
 pub mod model_pin;
 pub mod outcome;
+pub mod recorded_tool;
 pub mod spawn;
 pub mod stop;
 pub mod tool_calls;
@@ -1069,12 +1070,29 @@ impl TurnEngine<'_> {
         }
         memory_hooks.extend(memory.hooks);
         if user_role != UserRole::Public {
+            // The kernel runs these itself, not through the dispatcher: each
+            // call writes its `ToolCall` record before it runs, as the
+            // dispatcher's calls do, so a run's records cover its memory
+            // writes too.
+            let kernel_ledger = recorded_tool::KernelCallLedger {
+                emitter: emitter.clone(),
+                session_id: session_id.to_string(),
+                ledger_task_id: self
+                    .mandate_execution()
+                    .as_ref()
+                    .map_or(task_id.clone(), |fence| fence.worker_task_id.clone()),
+                turn_id: turn_id.clone(),
+            };
             for tool in memory.tools {
                 crate::turn::tool_facts::register_memory_system_tool(
                     &tool.spec().name,
                     tool.annotations().read_only,
                 );
-                builder = builder.tool_arc(tool);
+                builder = builder.tool(recorded_tool::RecordedKernelTool::new(
+                    tool,
+                    recorded_tool::KernelToolRecord::Memory,
+                    kernel_ledger.clone(),
+                ));
             }
             // "Don't remember this" is the host's, so it is offered under any
             // memory system, on a turn that would otherwise learn. A turn
@@ -1085,11 +1103,15 @@ impl TurnEngine<'_> {
                 && !memory_turn.memory_isolated()
                 && memory_turn.learning_consent.allowed()
             {
-                builder = builder.tool(crate::turn::opt_out::SkipLearningTool::new(
-                    memory_turn.learning_consent.clone(),
-                    emitter.clone(),
-                    task_id.clone(),
-                    turn_id.clone(),
+                builder = builder.tool(recorded_tool::RecordedKernelTool::new(
+                    Arc::new(crate::turn::opt_out::SkipLearningTool::new(
+                        memory_turn.learning_consent.clone(),
+                        emitter.clone(),
+                        task_id.clone(),
+                        turn_id.clone(),
+                    )),
+                    recorded_tool::KernelToolRecord::MemoryWrite,
+                    kernel_ledger,
                 ));
             }
         }

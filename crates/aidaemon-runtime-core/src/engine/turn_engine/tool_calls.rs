@@ -1853,8 +1853,8 @@ impl TurnEngine<'_> {
     /// A nested judgment (a coding agent's permission request, judged by
     /// the hook chain but run by the agent itself) is never dispatched here,
     /// so it writes no record. Tools the kernel runs itself, not through
-    /// this dispatcher (the memory system's tools, `skip_learning`), act on
-    /// the agent's own state and are not recorded here either.
+    /// this dispatcher (the memory system's tools, `skip_learning`), write
+    /// the same record through [`super::recorded_tool::RecordedKernelTool`].
     ///
     /// The store's write already waits out a busy database (`BEGIN
     /// IMMEDIATE` on a pool with a busy timeout), so a failure here is not
@@ -1869,42 +1869,22 @@ impl TurnEngine<'_> {
         self.record_unrestricted_egress(scope, &request.name, arguments)
             .await;
         let declared = self.declared_call_effects(scope, &request.name, arguments);
-        let mut call_data = aidaemon_events::payloads::ToolCallData::from_tool_call(
-            request.call_id.clone(),
-            request.name.clone(),
-            request.arguments.clone(),
-            Some(self.ledger_task_id(scope).to_string()),
-        )
-        .with_policy_metadata(idempotency_key, None, None);
-        call_data.turn_id = Some(scope.turn_id.to_string());
-        call_data.declared_effects = declared;
-        #[cfg(any(test, feature = "testing"))]
-        let recorded = if call_record_seam::fails(scope.session_id) {
-            Err(anyhow::anyhow!("injected call record failure"))
-        } else {
-            scope.emitter.emit(EventType::ToolCall, call_data).await
-        };
-        #[cfg(not(any(test, feature = "testing")))]
-        let recorded = scope.emitter.emit(EventType::ToolCall, call_data).await;
-        let Err(error) = recorded else {
+        let Err(error) = super::recorded_tool::emit_call_record(super::recorded_tool::CallRecord {
+            emitter: scope.emitter,
+            session_id: scope.session_id,
+            ledger_task_id: self.ledger_task_id(scope),
+            turn_id: scope.turn_id,
+            call_id: &request.call_id,
+            name: &request.name,
+            arguments: request.arguments.clone(),
+            declared,
+            idempotency_key,
+        })
+        .await
+        else {
             return Ok(());
         };
-        if declared.is_some_and(|effects| effects.read_only) {
-            warn!(task_id = scope.task_id, %error, "SDK engine: could not record a read-only tool call; running it");
-            return Ok(());
-        }
-        warn!(
-            task_id = scope.task_id,
-            tool = %request.name,
-            %error,
-            "SDK engine: could not record a tool call that may change something; not running it"
-        );
-        let refusal = format!(
-            "Error: `{}` was not run: the call could not be recorded before running it \
-             ({error}), and a call that may change something runs only once it is \
-             recorded. Nothing was done.",
-            request.name
-        );
+        let refusal = super::recorded_tool::unrecorded_call_refusal(&request.name, &error);
         // Best effort: the store that just failed may take this.
         let call = aidaemon_events::conversation::ToolCall {
             id: request.call_id.clone(),
