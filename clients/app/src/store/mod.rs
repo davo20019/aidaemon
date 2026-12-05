@@ -19,6 +19,8 @@ use aidaemon_client_protocol::{
 use aidaemon_client_protocol::{Pane, ViewAction};
 use nsh_core::prelude::*;
 
+use crate::ui::Room;
+
 mod shells;
 pub use shells::{ShellLink, ShellSink, TerminalTarget};
 
@@ -216,19 +218,10 @@ pub const BROWSER_TAB: usize = 4;
 pub const AGENTS_TAB: usize = 5;
 
 /// The details tabs a conversation shows, as `(index, label)`: Changes and
-/// Files only for code, Steps only on a wide window (a phone has them
-/// under each reply), Agents once a coding agent worked in it, Terminal and
-/// Browser always.
-/// From this window width the details sit beside the page; narrower (and
-/// not a phone), they are a drawer that slides in over it.
-pub const DETAILS_BESIDE_WIDTH: f32 = 1180.0;
-
-/// Whether the details are beside the page (a wide window), not a drawer.
-pub fn details_beside() -> bool {
-    window().width.0 >= DETAILS_BESIDE_WIDTH
-}
-
-pub fn detail_tabs(coding: bool, compact: bool, agents: bool) -> Vec<(usize, &'static str)> {
+/// Files only for code, Steps only beside the page (a `drawer`, the details
+/// of a window with no room for them there, leaves them under each reply),
+/// Agents once a coding agent worked in it, Terminal and Browser always.
+pub fn detail_tabs(coding: bool, drawer: bool, agents: bool) -> Vec<(usize, &'static str)> {
     // The work's tabs first (what changed, the files, who did it), then
     // the turn's steps and the shared terminal and browser.
     const ORDER: [usize; 6] = [
@@ -244,7 +237,7 @@ pub fn detail_tabs(coding: bool, compact: bool, agents: bool) -> Vec<(usize, &'s
         .map(|&index| (index, DETAIL_TABS[index]))
         .filter(|(index, _)| match *index {
             CHANGES_TAB | FILES_TAB => coding,
-            STEPS_TAB => !compact,
+            STEPS_TAB => !drawer,
             AGENTS_TAB => agents,
             _ => true,
         })
@@ -582,6 +575,9 @@ pub struct Store {
     /// The connect-a-model step is open as the page's content.
     connect_open: Signal<bool>,
     /// The side panes, which the owner and the agent's view moves open.
+    /// Each is true only while its pane is in sight, whatever the window's
+    /// room ([`Room`]): beside the page where there is room for it, a
+    /// drawer over the page where there is not.
     sidebar: Signal<bool>,
     inspector: Signal<bool>,
     /// Whether the inspector shows on a wide window: what the platform
@@ -592,12 +588,12 @@ pub struct Store {
     run_opened_details: Stored<bool>,
     /// The owner widened the right pane while reading a coding-agent thread.
     run_pane_expanded: Signal<bool>,
-    /// A medium window's details, asked for (the Agents chip): they slide
-    /// in from the right over the page, as a run's view does there.
-    details_drawer: Signal<bool>,
     /// A narrow window (a phone): the side panes open full-screen, one at a
     /// time, and picking a conversation closes them.
     compact: Signal<bool>,
+    /// The window has room for the details beside the page (a wide one).
+    /// With none they are a drawer over it, closed until asked for.
+    beside: Signal<bool>,
     /// A view move the agent asked for while the owner was typing: offered,
     /// not taken.
     suggestion: Signal<Option<ViewRequest>>,
@@ -774,8 +770,8 @@ impl Store {
             inspector_default: stored(true),
             run_opened_details: stored(false),
             run_pane_expanded: signal(false),
-            details_drawer: signal(false),
             compact: signal(false),
+            beside: signal(true),
             suggestion: signal(None),
             spotlight: signal(None),
             toast: signal(None),
@@ -2769,9 +2765,10 @@ impl Store {
     }
 
     /// Show or hide the details beside the conversation, on a wide window
-    /// of a platform that shows them by default (not the terminal).
+    /// of a platform that shows them by default (not the terminal). A
+    /// drawer never opens by itself: it would cover the conversation.
     fn show_details(&self, show: bool) {
-        if !self.compact.get_untracked() && self.inspector_default.get() {
+        if self.beside.get_untracked() && self.inspector_default.get() {
             self.inspector.set(show);
         }
     }
@@ -3244,16 +3241,15 @@ impl Store {
             self.sidebar.set(false);
         }
         self.inspector.set(true);
-        // A medium window has no details beside the page: they slide in
-        // (a changed file's chip opened nothing there otherwise).
-        self.details_drawer.set(true);
         self.refresh_changes();
     }
 
+    /// Whether the details show beside a coding conversation where the
+    /// window has room for them there (not in the terminal).
     pub fn set_inspector(&self, open: bool) {
         self.inspector_default.replace(open);
         self.inspector
-            .set(open && untracked(|| self.coding_on_screen()));
+            .set(open && self.beside.get_untracked() && untracked(|| self.coding_on_screen()));
     }
 
     pub fn is_compact(&self) -> bool {
@@ -3264,24 +3260,57 @@ impl Store {
         self.compact.get_untracked()
     }
 
-    /// Whether a pane (the sidebar or the details) is open.
-    pub fn pane_open_untracked(&self) -> bool {
-        untracked(|| self.sidebar_open() || self.details_open())
+    /// The details are beside the page (a wide window), not a drawer over
+    /// it.
+    pub fn details_beside(&self) -> bool {
+        self.beside.get()
     }
 
-    /// The window became narrow (or wide again). Narrow starts on the
-    /// conversation, with both panes closed.
-    pub fn set_compact(&self, compact: bool) {
-        if self.compact.get_untracked() != compact {
-            self.compact.set(compact);
-            if compact {
-                self.sidebar.set(false);
-                self.inspector.set(false);
-            } else {
-                self.sidebar.set(true);
-                self.inspector
-                    .set(self.inspector_default.get() && untracked(|| self.coding_on_screen()));
-            }
+    /// The window's room, as last set ([`Self::set_room`]).
+    pub fn room(&self) -> Room {
+        if self.compact.get() {
+            Room::Narrow
+        } else if self.beside.get() {
+            Room::Wide
+        } else {
+            Room::Medium
+        }
+    }
+
+    /// Whether a drawer (a pane with no room beside the page) is open over
+    /// the page.
+    pub fn drawer_open_untracked(&self) -> bool {
+        untracked(|| {
+            (self.compact.get() && self.sidebar_open())
+                || (!self.beside.get() && self.details_open())
+        })
+    }
+
+    /// The window's room changed (it was resized, a phone turned). A pane
+    /// that becomes a drawer starts closed, on the conversation: nothing
+    /// slides over the page unasked. A pane that gets room beside the page
+    /// shows there: the list always, the details if they were open or the
+    /// conversation is one that shows them.
+    pub fn set_room(&self, room: Room) {
+        let was = untracked(|| self.room());
+        if was == room {
+            return;
+        }
+        self.compact.set(!room.list_beside());
+        self.beside.set(room.details_beside());
+        if !room.list_beside() {
+            self.sidebar.set(false);
+        } else if !was.list_beside() {
+            self.sidebar.set(true);
+        }
+        if room.details_beside() {
+            // The same drawer, now with room: it stays in sight.
+            let open = was.list_beside() && self.inspector.get_untracked();
+            self.inspector.set(
+                open || (self.inspector_default.get() && untracked(|| self.coding_on_screen())),
+            );
+        } else {
+            self.inspector.set(false);
         }
     }
 
@@ -3320,10 +3349,10 @@ impl Store {
     /// the conversation on screen shows it.
     pub fn show_detail(&self, tab: usize) {
         let coding = untracked(|| self.coding_on_screen());
-        let compact = self.compact.get_untracked();
+        let drawer = !self.beside.get_untracked();
         let agents = untracked(|| self.has_participants());
         if untracked(|| self.selected.get()).is_none()
-            || !detail_tabs(coding, compact, agents)
+            || !detail_tabs(coding, drawer, agents)
                 .iter()
                 .any(|(i, _)| *i == tab)
         {
@@ -3331,12 +3360,11 @@ impl Store {
             return;
         }
         self.inspector_tab.set(tab);
-        if compact {
+        if self.compact.get_untracked() {
             self.sidebar.set(false);
         }
+        // Beside the page, or (with no room there) sliding in over it.
         self.inspector.set(true);
-        // A medium window has no details beside the page: they slide in.
-        self.details_drawer.set(true);
     }
 
     /// Open conversation `session` on its agents (the work line under its
@@ -3351,16 +3379,19 @@ impl Store {
         });
     }
 
-    /// A medium window's details drawer is open ([`Self::show_detail`]).
-    pub fn details_drawer(&self) -> bool {
-        self.details_drawer.get()
-    }
-
+    /// The details' button and key: beside the page they fold and unfold;
+    /// a drawer opens (a coding conversation's on its changes) and, open,
+    /// closes back to the conversation.
     pub fn open_inspector(&self) {
+        let drawer = !self.beside.get_untracked();
+        if drawer && untracked(|| self.details_open()) {
+            self.close_panes();
+            return;
+        }
         if !untracked(|| self.coding_on_screen()) {
             // Away from code the details are the terminal and the browser
-            // (and, on a wide window, the steps).
-            if self.compact.get_untracked() {
+            // (and, beside the page, the steps).
+            if drawer {
                 self.show_detail(TERMINAL_TAB);
             } else {
                 if !matches!(
@@ -3373,27 +3404,23 @@ impl Store {
             }
             return;
         }
-        if self.compact.get_untracked() {
-            // A phone's details are the changes alone.
-            self.inspector_tab.set(CHANGES_TAB);
-            self.sidebar.set(false);
-            self.inspector.set(true);
-        } else if !untracked(details_beside) {
-            // A medium window's details are a drawer: toggling the side
-            // pane (not shown at this width) did nothing.
-            self.show_detail(CHANGES_TAB);
+        if drawer {
+            self.show_changes();
         } else {
             self.toggle_inspector();
         }
     }
 
-    /// Back to the conversation (a narrow window's panes).
+    /// Back to the conversation: every drawer over it closes (a phone's
+    /// list and details, a medium window's details). Panes beside the page
+    /// stay.
     pub fn close_panes(&self) {
         if self.compact.get_untracked() {
             self.sidebar.set(false);
+        }
+        if !self.beside.get_untracked() {
             self.inspector.set(false);
         }
-        self.details_drawer.set(false);
         self.focus_composer();
     }
 

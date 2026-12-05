@@ -50,6 +50,58 @@ pub mod copy {
     }
 }
 
+// ----- A window's room -----------------------------------------------------
+
+/// What a window has room for beside the page, by its width. The one place
+/// that decides it: the shell lays the panes out from it, and the store
+/// opens and closes them by it, so a pane is never "open" somewhere the
+/// window does not show it. A pane with no room beside the page is a drawer
+/// over it (`kit::drawer`), opened from the page's header and closed back
+/// to the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    /// A phone: the page alone. The list and the details are drawers.
+    Narrow,
+    /// A small laptop, a tablet: the list beside the page, the details a
+    /// drawer.
+    Medium,
+    /// The list and the details beside the page.
+    Wide,
+}
+
+impl Room {
+    /// From this width the list sits beside the page.
+    pub const LIST_BESIDE: f32 = 760.0;
+    /// From this width the details sit beside the page too.
+    pub const DETAILS_BESIDE: f32 = 1180.0;
+
+    /// The room of a window `width` points wide.
+    pub fn of(width: f32) -> Self {
+        if width >= Self::DETAILS_BESIDE {
+            Self::Wide
+        } else if width >= Self::LIST_BESIDE {
+            Self::Medium
+        } else {
+            Self::Narrow
+        }
+    }
+
+    /// The room of this window now (tracked: reruns as it is resized).
+    pub fn now() -> Self {
+        Self::of(window().width.0)
+    }
+
+    /// The list (the sidebar) is beside the page, not a drawer.
+    pub fn list_beside(self) -> bool {
+        self != Self::Narrow
+    }
+
+    /// The details are beside the page, not a drawer.
+    pub fn details_beside(self) -> bool {
+        self == Self::Wide
+    }
+}
+
 // ----- Buttons -------------------------------------------------------------
 
 /// A lone action in content: framed by a line, so on touch (no hover) it
@@ -302,6 +354,37 @@ mod tests {
         assert_eq!(line(&["Finished", "", "Codex"]), "Finished · Codex");
     }
 
+    /// Each width has one room, and the panes beside the page at their
+    /// first widths leave the page room to read in: a pane never pushes
+    /// the page (or itself) out of the window.
+    #[test]
+    fn a_window_s_room_follows_its_width_and_leaves_the_page_its_own() {
+        use super::Room;
+        use crate::ui::size;
+        for (width, room) in [
+            (320.0, Room::Narrow),
+            (375.0, Room::Narrow),
+            (759.0, Room::Narrow),
+            (760.0, Room::Medium),
+            (768.0, Room::Medium),
+            (1024.0, Room::Medium),
+            (1179.0, Room::Medium),
+            (1180.0, Room::Wide),
+            (1280.0, Room::Wide),
+        ] {
+            assert_eq!(Room::of(width), room, "at {width} pt");
+        }
+        assert!(!Room::Narrow.list_beside() && !Room::Narrow.details_beside());
+        assert!(Room::Medium.list_beside() && !Room::Medium.details_beside());
+        assert!(Room::Wide.list_beside() && Room::Wide.details_beside());
+        // The narrowest window of each room, with its panes as they start.
+        const PAGE: f32 = 440.0;
+        const {
+            assert!(Room::LIST_BESIDE - size::SIDEBAR >= PAGE);
+            assert!(Room::DETAILS_BESIDE - size::SIDEBAR - size::INSPECTOR >= PAGE);
+        }
+    }
+
     /// Screens use the roles above instead of styling by hand: a rule a
     /// screen can break is a rule that drifts (the 12-03 audit found 140
     /// places). Each kept exception says why next to it, with this marker:
@@ -323,6 +406,10 @@ mod tests {
             ),
             ("open_url(", "ui::web_link or links::open_https"),
             ("\"Retry\"", "ui::copy::TRY_AGAIN"),
+            (
+                "window().width",
+                "ui::Room, through the store (is_compact, details_beside)",
+            ),
             ("\"Skip for now\"", "ui::copy::NOT_NOW"),
         ];
         let mut found = Vec::new();

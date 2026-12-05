@@ -34,9 +34,9 @@ pub fn inspector(store: Store, shown: impl Fn() -> bool + 'static) -> View {
 fn tabs(store: Store, shown: Memo<bool>) -> View {
     let coding = computed(move || store.coding_on_screen());
     let agents = computed(move || store.has_participants());
-    // A medium window's drawer (narrower than the page's side pane): a
-    // phone's room, so a phone's tabs and its Close.
-    let drawer = computed(move || store.details_drawer() && !crate::store::details_beside());
+    // A drawer over the page (a window with no room for the details
+    // beside it): a phone's room, so a phone's tabs and its Close.
+    let drawer = computed(move || !store.details_beside());
     view()
         .w_full()
         .flex_1()
@@ -58,19 +58,15 @@ fn tabs(store: Store, shown: Memo<bool>) -> View {
                     // beside the chat (a phone has them under each reply);
                     // every conversation has its terminal and browser.
                     view().flex_1().child(dynamic(move || {
-                        let tabs = detail_tabs(
-                            coding.get(),
-                            store.is_compact() || drawer.get(),
-                            agents.get(),
-                        );
+                        let tabs = detail_tabs(coding.get(), drawer.get(), agents.get());
                         Some(untracked(move || {
                             ui::bar_tabs_of(store.inspector_tab(), &tabs)
                         }))
                     })),
                 )
                 .child(when(
-                    // A phone's, or a medium window's drawer.
-                    move || store.is_compact() || drawer.get(),
+                    // The way back to the conversation under a drawer.
+                    move || drawer.get(),
                     move || {
                         view().self_center().child(ui::icon_btn(
                             ui::Glyph::Close,
@@ -83,11 +79,7 @@ fn tabs(store: Store, shown: Memo<bool>) -> View {
         )
         .child(dynamic(move || {
             // A tab this conversation does not show falls back to its first.
-            let tabs = detail_tabs(
-                coding.get(),
-                store.is_compact() || drawer.get(),
-                agents.get(),
-            );
+            let tabs = detail_tabs(coding.get(), drawer.get(), agents.get());
             let picked = store.inspector_tab().get();
             let tab = if tabs.iter().any(|(i, _)| *i == picked) {
                 picked
