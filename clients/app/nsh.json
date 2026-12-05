@@ -1,7 +1,7 @@
 {
   "name": "AIDaemon",
   "id": "ai.aidaemon.app",
-  "version": "0.25.1",
+  "version": "0.28.0",
   "build": 1,
   "rust": ".",
   "root": "App",
