@@ -249,9 +249,9 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
                 }
                 card.child(hint(
                     "Point your phone's camera at this code and tap the link it \
-                     shows. It opens AIDaemon: in the app when it is installed, \
-                     else in the browser. No camera? Send the link to your phone \
-                     in a message or mail and tap it there.",
+                     shows. The browser asks whether to open the AIDaemon app \
+                     or pair the browser itself. No camera? Send the link to \
+                     your phone in a message or mail and tap it there.",
                 ))
                 .child(hint(format!(
                     "Code {} · valid 10 minutes · daemon {}",

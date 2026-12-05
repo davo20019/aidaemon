@@ -4600,8 +4600,9 @@ impl PairingOffer {
 
     /// The link a phone opens, for a QR code: the web app on its own site
     /// ([`PairingOffer::web_app`]) with this offer and the daemon's iroh
-    /// address, which pairs the browser there, or opens the AIDaemon app
-    /// when the phone has it (the site names the app). Else, with no iroh
+    /// address, which pairs the browser there; on a phone the page first
+    /// offers to hand the offer to the AIDaemon app instead (no site link
+    /// opens the app on its own). Else, with no iroh
     /// address or no web app, [`PairingOffer::page_link`].
     pub fn phone_link(&self) -> String {
         match self.web_app.as_deref().map(str::trim) {

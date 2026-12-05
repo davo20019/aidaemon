@@ -118,6 +118,43 @@ export function pairingLink() {
   return [hash.get("offer") ?? "", hash.get("code") ?? "", hash.get("fp") ?? "", hash.get("remote") ?? ""];
 }
 
+/**
+ * On a phone (Android, iOS), the link that opens this pairing offer in the
+ * AIDaemon app (`aidaemon-pair:`, the form the app reads), or "" when the
+ * page holds no offer, is no phone's, or the owner chose the browser
+ * (`web=1`, which the app link's fallback adds). Rebuilt from the offer's
+ * own parameters, as the gateway's pairing page does, so nothing else
+ * reaches the app. The user agent is read only to pick the link's form
+ * (a machine format, as the pairing page reads it).
+ */
+export function appHandoff() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const [offer, code, fp, remote] = pairingLink();
+  if (!offer || !code || hash.get("web") === "1") return "";
+  const ua = navigator.userAgent;
+  const android = /Android/i.test(ua);
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  if (!android && !ios) return "";
+  const query =
+    "gateway=" + encodeURIComponent(location.origin) +
+    "&offer=" + encodeURIComponent(offer) +
+    "&code=" + encodeURIComponent(code) +
+    (fp ? "&fp=" + encodeURIComponent(fp) : "") +
+    (remote ? "&remote=" + encodeURIComponent(remote) : "");
+  if (ios) return "aidaemon-pair:?" + query;
+  // Without the app, Chrome comes back here and pairs this browser.
+  const fallback = location.href + "&web=1";
+  return (
+    "intent:?" + query + "#Intent;scheme=aidaemon-pair;package=ai.aidaemon.app;" +
+    "S.browser_fallback_url=" + encodeURIComponent(fallback) + ";end"
+  );
+}
+
+/** Opens `url` (an app link from appHandoff) in place of this page. */
+export function openApp(url) {
+  location.href = url;
+}
+
 /** The `iroh://` address a link in this page's address names, or "". */
 function offeredRemote() {
   const offered = new URLSearchParams(location.hash.slice(1)).get("remote") ?? "";

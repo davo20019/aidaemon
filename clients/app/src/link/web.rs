@@ -37,6 +37,10 @@ extern "C" {
     fn pairing_link() -> Vec<String>;
     #[wasm_bindgen(js_name = forgetPairingLink)]
     fn forget_pairing_link();
+    #[wasm_bindgen(js_name = appHandoff)]
+    fn app_handoff() -> String;
+    #[wasm_bindgen(js_name = openApp)]
+    fn open_app(url: &str);
     #[wasm_bindgen(js_name = remoteAddress)]
     fn remote_address() -> String;
     #[wasm_bindgen(js_name = keepRemoteGateway)]
@@ -530,6 +534,39 @@ pub async fn unpair() {
 }
 
 pub fn start(store: Store) {
+    // A pairing link opened in a phone's browser (the desktop's QR code
+    // names the web app's site) asks first whether the AIDaemon app should
+    // take it: no site link opens the app on its own. Until the owner
+    // answers, this page neither pairs nor connects, so the offer is
+    // redeemed once, by whichever the owner picked.
+    let handoff = app_handoff();
+    if handoff.is_empty() {
+        begin(store);
+        return;
+    }
+    let answer = nsh_base::alert_dialog()
+        .title("Open in the AIDaemon app?")
+        .description("If it isn't installed, this browser pairs instead.")
+        .cancel("web", "Continue in browser")
+        .action("app", "Open the app")
+        .show();
+    spawn(async move {
+        let app = answer
+            .await
+            .ok()
+            .and_then(|r| r.action)
+            .is_some_and(|action| action.as_ref() == "app");
+        if app {
+            // The app redeems the offer: this page keeps its own pairing,
+            // or shows an empty pairing screen, and never redeems it too.
+            forget_pairing_link();
+            open_app(&handoff);
+        }
+        begin(store);
+    });
+}
+
+fn begin(store: Store) {
     confirm_link_daemon();
     // Files' links are on this page's own origin; opening one needs it
     // whole.

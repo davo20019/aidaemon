@@ -108,11 +108,10 @@ pub fn where_page(store: Store) -> View {
                 "Where should your agent run?"
             }))
             .child(lead(if link::MOBILE {
-                "AIDaemon is an agent that works for you around the clock. It runs on a computer \
-                 or server you own; this app is how you talk to it from your phone."
+                "AIDaemon runs on a computer or server you own. This app is how you reach it \
+                 from your phone."
             } else {
-                "AIDaemon is an agent that works for you around the clock. It runs on a computer \
-                 you choose; this app is how you talk to it."
+                "AIDaemon runs on a computer you choose. This app is how you talk to it."
             }))
             .child(when(link::RUNS_DAEMON, move || run_here(store, auto)))
             .child(when(
@@ -242,17 +241,16 @@ fn pair_elsewhere(store: Store) -> View {
             "On another machine"
         }))
         .child(lead(if link::MOBILE {
-            "On the computer AIDaemon runs on, open the AIDaemon app, go to Settings → Paired \
-             devices → Pair a phone and scan the code with this phone's camera. Or send \
-             /pair_device to your agent in Telegram, Slack or Discord and tap the link it \
-             replies with. You can also paste the link here."
+            "On your computer, open AIDaemon → Settings → Paired devices → Pair a phone and \
+             scan the code with your camera. Or paste a pairing link here (/pair_device sends \
+             one in Telegram, Slack or Discord)."
         } else {
             "A server or another computer that stays on. Start `aidaemon` there; it prints a link \
              and a code. Paste the link here."
         }))
         .child(ui::labeled(
             "Pairing link",
-            field("https://…/client/v1/pair#…", link_text),
+            field("Paste a pairing link", link_text),
         ))
         .child(ui::labeled(
             "This device's name",
