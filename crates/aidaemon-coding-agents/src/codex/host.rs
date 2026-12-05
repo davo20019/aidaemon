@@ -121,6 +121,9 @@ pub enum Asks {
     /// Before every command and file change but its short list of
     /// read-only commands: every-command mode.
     EveryCommand,
+    /// Never: full access (no sandbox). Hosted only so the owner's messages
+    /// reach it mid-run (`turn/steer`) and Stop interrupts its turn.
+    Never,
 }
 
 impl Asks {
@@ -132,6 +135,7 @@ impl Asks {
         match self {
             Self::BeyondSandbox => "on-request",
             Self::EveryCommand => "untrusted",
+            Self::Never => "never",
         }
     }
 }
@@ -206,6 +210,11 @@ pub fn app_server_args(args: &[String], start: usize, asks: Asks) -> Result<Vec<
             "-c".to_string(),
             "features.network_proxy.enabled=true".to_string(),
         ]);
+    }
+    if asks == Asks::Never {
+        // Full access: nothing to ask, nothing to keep inside a sandbox.
+        out.extend(["-c".to_string(), "approval_policy=\"never\"".to_string()]);
+        return Ok(out);
     }
     out.extend([
         "-c".to_string(),
@@ -539,11 +548,11 @@ impl CodexHost {
 
     /// `thread/start`, or `thread/resume` for a thread to continue.
     fn thread_line(&self) -> String {
-        let mut params = json!({
-            "approvalPolicy": self.asks.policy(),
-            "approvalsReviewer": "user",
-            "developerInstructions": HOST_INSTRUCTIONS,
-        });
+        let mut params = json!({"approvalPolicy": self.asks.policy()});
+        if self.asks != Asks::Never {
+            params["approvalsReviewer"] = json!("user");
+            params["developerInstructions"] = json!(HOST_INSTRUCTIONS);
+        }
         if let Some(dir) = self.working_dir.as_deref() {
             params["cwd"] = json!(dir);
         }
@@ -1663,6 +1672,29 @@ mod tests {
         assert_eq!(cancel["params"]["turnId"], "turn_synthetic");
         host.close().await;
         let _ = child.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_full_access_thread_asks_nothing_and_is_told_of_no_approvals() {
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let stdin = child.stdin.take().unwrap();
+        let host = CodexHost::new(
+            stdin,
+            Arc::new(crate::AllowAll),
+            Some("/w".into()),
+            "do work",
+            Asks::Never,
+        );
+        let line: Value = serde_json::from_str(host.thread_line().trim()).unwrap();
+        assert_eq!(line["params"]["approvalPolicy"], "never");
+        assert!(line["params"].get("developerInstructions").is_none());
+        assert!(line["params"].get("approvalsReviewer").is_none());
+        drop(host);
+        let _ = child.kill().await;
     }
 
     #[cfg(unix)]
