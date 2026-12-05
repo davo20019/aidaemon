@@ -1213,6 +1213,121 @@ async fn print_cache_reuse(pool: &SqlitePool, hours: i64) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Whether a coding agent's command step (program, subcommand) reaches past
+/// its own changes: integrating or rewriting shared history, publishing,
+/// deploying, restarting a service. Exact command words (machine format:
+/// the step records' `program`/`subcommand`).
+fn shared_action(program: &str, subcommand: Option<&str>) -> Option<&'static str> {
+    match (program, subcommand.unwrap_or_default()) {
+        ("git", "merge" | "rebase" | "cherry-pick" | "pull") => Some("integrate"),
+        ("git", "push") => Some("push"),
+        ("git", "reset" | "revert" | "stash" | "restore" | "checkout" | "clean") => {
+            Some("remove or rewrite")
+        }
+        ("cargo" | "npm" | "pnpm" | "yarn", "publish") => Some("publish"),
+        ("wrangler" | "vercel" | "netlify" | "fly" | "flyctl", _) => Some("deploy"),
+        ("launchctl" | "systemctl" | "pkill" | "killall", _) => Some("restart a service"),
+        _ => None,
+    }
+}
+
+/// How often coding agents looked at the project's other conversations
+/// (`list_conversations`) before a shared action, per agent: the measure of
+/// whether the voluntary check is used.
+async fn print_coordination(pool: &SqlitePool, hours: i64) -> anyhow::Result<()> {
+    println!("== Cross-Conversation Checks (Last {} Hours) ==", hours);
+    println!(
+        "(coding-agent runs; a shared action counts as checked when a list_conversations step came earlier in the same run)\n"
+    );
+    let rows = sqlx::query(
+        "SELECT i.id AS invocation, i.agent_name AS agent, e.data AS data
+         FROM cli_agent_invocations i
+         JOIN cli_agent_events e ON e.invocation_id = i.id
+         WHERE i.started_at >= datetime('now', ?)
+         ORDER BY i.id, e.seq",
+    )
+    .bind(format!("-{hours} hours"))
+    .fetch_all(pool)
+    .await?;
+    #[derive(Default)]
+    struct Tally {
+        runs: std::collections::BTreeSet<i64>,
+        checking: std::collections::BTreeSet<i64>,
+        actions: usize,
+        checked: usize,
+        by_kind: std::collections::BTreeMap<&'static str, (usize, usize)>,
+    }
+    let mut tallies: std::collections::BTreeMap<String, Tally> = Default::default();
+    let mut checked_runs: std::collections::HashSet<i64> = Default::default();
+    for row in rows {
+        let invocation: i64 = row.try_get("invocation").unwrap_or(0);
+        let agent: String = row.try_get("agent").unwrap_or_default();
+        let data: String = row.try_get("data").unwrap_or_default();
+        let tally = tallies.entry(agent).or_default();
+        tally.runs.insert(invocation);
+        let Ok(step) = serde_json::from_str::<serde_json::Value>(&data) else {
+            continue;
+        };
+        let Some(tool) = step.get("tool") else {
+            continue;
+        };
+        // The step record's own fields (a format the daemon writes); the
+        // tool's name as the agent spells an MCP tool ends in its name.
+        if tool.get("kind").and_then(|k| k.as_str()) == Some("other")
+            && tool
+                .get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|name| name.ends_with("list_conversations"))
+        {
+            checked_runs.insert(invocation);
+            tally.checking.insert(invocation);
+            continue;
+        }
+        if tool.get("kind").and_then(|k| k.as_str()) != Some("run") {
+            continue;
+        }
+        let commands = std::iter::once(tool).chain(
+            tool.get("also")
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten(),
+        );
+        for command in commands {
+            let program = command
+                .get("program")
+                .and_then(|p| p.as_str())
+                .unwrap_or("");
+            let subcommand = command.get("subcommand").and_then(|s| s.as_str());
+            if let Some(kind) = shared_action(program, subcommand) {
+                let was_checked = checked_runs.contains(&invocation);
+                tally.actions += 1;
+                tally.checked += usize::from(was_checked);
+                let entry = tally.by_kind.entry(kind).or_default();
+                entry.0 += 1;
+                entry.1 += usize::from(was_checked);
+            }
+        }
+    }
+    println!(
+        "{:<20} {:>6} {:>9} {:>9} {:>9}",
+        "agent", "runs", "checking", "shared", "checked"
+    );
+    for (agent, tally) in &tallies {
+        println!(
+            "{:<20} {:>6} {:>9} {:>9} {:>9}",
+            agent,
+            tally.runs.len(),
+            tally.checking.len(),
+            tally.actions,
+            tally.checked
+        );
+        for (kind, (actions, checked)) in &tally.by_kind {
+            println!("    {kind:<24} {checked} of {actions} checked first");
+        }
+    }
+    Ok(())
+}
+
 async fn print_gate_outcomes(pool: &SqlitePool, hours: i64) -> anyhow::Result<()> {
     let cutoff = events_cutoff_rfc3339(chrono::Utc::now(), hours);
     println!("== Gate Outcomes (Last {} Hours) ==", hours);
@@ -1616,6 +1731,7 @@ async fn main() -> anyhow::Result<()> {
     let gate_outcomes = args.iter().any(|arg| arg == "--gate-outcomes");
     let cache_reuse = args.iter().any(|arg| arg == "--cache-reuse");
     let decisions = args.iter().any(|arg| arg == "--decisions");
+    let coordination = args.iter().any(|arg| arg == "--coordination");
     let eval_hours = args
         .windows(2)
         .find(|w| w[0] == "--eval-hours")
@@ -1957,6 +2073,10 @@ async fn main() -> anyhow::Result<()> {
     }
     if gate_outcomes {
         print_gate_outcomes(&pool, eval_hours).await?;
+        return Ok(());
+    }
+    if coordination {
+        print_coordination(&pool, eval_hours).await?;
         return Ok(());
     }
     if let Some(session_id) = record_fixture_session.as_deref() {

@@ -1457,6 +1457,156 @@ fn a_medium_window_opens_a_run_over_the_page() -> Result<(), String> {
     Ok(())
 }
 
+/// Where the details drawer (the right one) is laid out while it is in
+/// sight, as `(x, width)`: a window with no room for the details beside the
+/// page slides them in over it.
+fn details_drawer(app: &Headless, window: f32) -> Option<(f32, f32)> {
+    app.screen()
+        .layout_nodes()
+        .iter()
+        .filter(|n| n.test_id.as_deref() == Some("drawer") && !n.hidden)
+        .map(|n| (n.bounds.origin.x.0, n.bounds.size.width.0))
+        // The right one ends at the window's right edge; the list's starts
+        // at its left.
+        .find(|(x, w)| *x > 0.0 && (x + w - window).abs() < 1.0)
+}
+
+fn wait_details_drawer(app: &mut Headless, window: f32, open: bool) -> Result<(), String> {
+    for _ in 0..100 {
+        if details_drawer(app, window).is_some() == open {
+            return Ok(());
+        }
+        app.next_change(std::time::Duration::from_millis(20))?;
+    }
+    Err(format!(
+        "the details drawer of a {window} pt window never {}",
+        if open { "opened" } else { "closed" }
+    ))
+}
+
+/// A window with no room for the details beside the page (a small laptop,
+/// a tablet, a phone) reaches them from the conversation's header: they
+/// open whole inside the window, their tabs work, and Close, Esc and the
+/// same key go back to the conversation, where the button waits again.
+#[test]
+fn the_details_open_inside_a_window_of_any_width() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    for (width, height) in [(1024.0, 768.0), (768.0, 1024.0), (375.0, 812.0)] {
+        let phone = width < 760.0;
+        let mut app = start_at(width, height);
+        app.wait_for("What can I help you with?")?;
+        feed([
+            Update::Connected,
+            frame(
+                r#"{"type":"ack","request_id":"rp","result":{"type":"projects","projects":[{"id":"p-acme","name":"Acme site","path":"/home/synthetic/acme-site"}]}}"#,
+            ),
+            frame(
+                r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-width","channel":"app","title":"Tidy the synthetic forms","writable":true,"project_id":"p-acme"}]}}"#,
+            ),
+        ]);
+        settle(&mut app)?;
+        if phone {
+            app.press("Conversations")?;
+        }
+        app.wait_for("Tidy the synthetic forms")?;
+        app.press("Tidy the synthetic forms >> nth=0")?;
+        settle(&mut app)?;
+        // The conversation first: nothing over it until asked.
+        if phone {
+            wait_details_drawer(&mut app, width, false)?;
+        }
+        if let Some(at) = details_drawer(&app, width) {
+            return Err(format!("the details cover a {width} pt window at {at:?}"));
+        }
+        let open = if phone {
+            "label:Changes"
+        } else {
+            "label:Changes and steps"
+        };
+        for round in 0..2 {
+            app.press(open)
+                .map_err(|e| format!("no way to the details at {width} pt: {e}"))?;
+            wait_details_drawer(&mut app, width, true)?;
+            let (x, w) = details_drawer(&app, width).ok_or("no drawer")?;
+            if x < 0.0 || x + w > width + 0.5 || w < 300.0 {
+                return Err(format!(
+                    "the details of a {width} pt window are {w} pt wide at x {x}"
+                ));
+            }
+            // Its tabs work: Files reads the project's folder (once; it
+            // keeps what it read).
+            let before = sent("list_project_files");
+            app.press("label:Files")?;
+            if round == 0 {
+                wait_sent_new("list_project_files", before)
+                    .map_err(|e| format!("at {width} pt: {e}"))?;
+            }
+            // Back to the conversation: its Close, then Esc.
+            if round == 0 {
+                app.press("label:Close")?;
+            } else {
+                app.press_key("escape")?;
+            }
+            wait_details_drawer(&mut app, width, false)?;
+        }
+        // The details' key opens and closes them too.
+        if !phone {
+            app.press_key("mod+i")?;
+            wait_details_drawer(&mut app, width, true)?;
+            app.press_key("mod+i")?;
+            wait_details_drawer(&mut app, width, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Dragged narrower, a window's details leave the page's side (they do not
+/// cover it), and the header's button brings them back as a drawer; wide
+/// again, they are beside the page as before.
+#[test]
+fn a_window_dragged_narrower_keeps_the_details_in_reach() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"ack","request_id":"rp","result":{"type":"projects","projects":[{"id":"p-acme","name":"Acme site","path":"/home/synthetic/acme-site"}]}}"#,
+        ),
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-drag","channel":"app","title":"Tidy the synthetic forms","writable":true,"project_id":"p-acme"}]}}"#,
+        ),
+    ]);
+    app.wait_for("Tidy the synthetic forms")?;
+    app.press("Tidy the synthetic forms >> nth=0")?;
+    // Wide: the details are beside the page, with nothing to open.
+    app.wait_for("label:Files")?;
+    assert!(app.press("label:Changes and steps").is_err());
+    let beside = conversation_width(&app);
+    app.set_viewport(Size::new(Points(1024.0), Points(768.0)))?;
+    settle(&mut app)?;
+    if let Some(at) = details_drawer(&app, 1024.0) {
+        return Err(format!("the details cover the narrowed window at {at:?}"));
+    }
+    let alone = conversation_width(&app);
+    if alone < 600.0 || alone > 1024.0 {
+        return Err(format!("the page is {alone} pt wide in a 1024 pt window"));
+    }
+    app.press("label:Changes and steps")?;
+    wait_details_drawer(&mut app, 1024.0, true)?;
+    app.press("label:Close")?;
+    wait_details_drawer(&mut app, 1024.0, false)?;
+    // Wide again: beside the page.
+    app.set_viewport(Size::new(Points(1280.0), Points(820.0)))?;
+    settle(&mut app)?;
+    app.wait_for("label:Files")?;
+    let again = conversation_width(&app);
+    if (again - beside).abs() > 1.0 {
+        return Err(format!("the page was {beside} pt wide, now {again}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn a_file_write_in_a_code_conversation_opens_its_changes() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());

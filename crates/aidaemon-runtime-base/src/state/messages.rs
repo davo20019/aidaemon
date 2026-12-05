@@ -348,6 +348,22 @@ impl crate::state::types::MessageStore for SqliteStateStore {
         .execute(&mut *tx)
         .await?;
 
+        // A coding agent's run steps hang off its invocation, which goes
+        // below: erased first, or they would be left with no session.
+        let steps_exist: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='cli_agent_events'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if steps_exist > 0 {
+            sqlx::query(
+                "DELETE FROM cli_agent_events WHERE invocation_id IN \
+                 (SELECT id FROM cli_agent_invocations WHERE session_id = ?)",
+            )
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        }
         for table in [
             "memory_spans",
             "episodes",
@@ -358,6 +374,8 @@ impl crate::state::types::MessageStore for SqliteStateStore {
             "task_plans",
             "notification_queue",
             "cli_agent_invocations",
+            // Each run's record: what it was asked and the files it changed.
+            "client_runs",
             "session_channels",
             "pending_oauth_flows",
         ] {

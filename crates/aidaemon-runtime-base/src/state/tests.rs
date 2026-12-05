@@ -348,7 +348,53 @@ async fn clear_session_erases_exact_active_artifacts_and_detaches_claims() {
     .await
     .unwrap();
 
+    // A coding agent's run in the conversation: its invocation, a step
+    // naming a file, and the run's record; and another conversation's run.
+    for (who, run) in [(session, "run-wiped"), ("slack:C-KEEP", "run-kept")] {
+        let invocation = sqlx::query(
+            "INSERT INTO cli_agent_invocations (session_id, agent_name, prompt_summary)
+             VALUES (?, 'claude', 'verbatim secret evidence')",
+        )
+        .bind(who)
+        .execute(&store.pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        sqlx::query(
+            "INSERT INTO cli_agent_events (invocation_id, seq, kind, data)
+             VALUES (?, 1, 'step_started', '{\"tool\":{\"kind\":\"edit\",\"path\":\"/w/secret.rs\"}}')",
+        )
+        .bind(invocation)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO client_runs (run_id, session_id, ended_at_ms, data)
+             VALUES (?, ?, 0, '{\"edited\":[\"/w/secret.rs\"]}')",
+        )
+        .bind(run)
+        .bind(who)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+
     store.clear_session(session).await.unwrap();
+    for (table, left) in [
+        ("cli_agent_invocations", 1),
+        ("cli_agent_events", 1),
+        ("client_runs", 1),
+    ] {
+        let query = format!("SELECT COUNT(*) FROM {table}");
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(&*query))
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            count, left,
+            "{table}: only the other conversation's run is kept"
+        );
+    }
     for table in [
         "events",
         "history_message_index",
@@ -5787,4 +5833,35 @@ async fn a_team_is_kept_as_it_changes_and_erased_with_its_conversation() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+/// Run steps a conversation's erase left behind (their invocation gone) are
+/// erased at the next start; a kept run's steps stay.
+#[tokio::test]
+async fn orphaned_run_steps_are_erased_at_start() {
+    let (store, _db) = setup_test_store().await;
+    let kept = sqlx::query(
+        "INSERT INTO cli_agent_invocations (session_id, agent_name, prompt_summary)
+         VALUES ('app:synthetic-kept', 'claude', 'kept run')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+    for invocation in [kept, kept + 1000] {
+        sqlx::query(
+            "INSERT INTO cli_agent_events (invocation_id, seq, kind, data)
+             VALUES (?, 1, 'step_started', '{}')",
+        )
+        .bind(invocation)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+    super::migrations::migrate_state(&store.pool).await.unwrap();
+    let left: Vec<i64> = sqlx::query_scalar("SELECT invocation_id FROM cli_agent_events")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, vec![kept]);
 }

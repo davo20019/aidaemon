@@ -15,13 +15,15 @@ use crate::ui::{self, colors, radius, size, type_scale};
 
 pub fn shell(store: Store) -> View {
     let terminal = idiom() == Idiom::Terminal;
-    let wide = computed(crate::store::details_beside);
-    let roomy = computed(move || window().width.0 >= 760.0);
+    // What the window has room for beside the page. The store hears of it
+    // and every layout below reads the store, so what is laid out and what
+    // is open never disagree.
+    let room = computed(ui::Room::now);
     store.set_inspector(!terminal);
     if terminal {
         store.set_sidebar(false);
     }
-    effect(move || store.set_compact(!roomy.get()));
+    effect(move || store.set_room(room.get()));
     listen_for_pairing_links(store);
     crate::features::notify::approvals(store);
     crate::features::notify::replies(store);
@@ -87,9 +89,10 @@ pub fn shell(store: Store) -> View {
                 palette.set(false);
                 return;
             }
-            // A narrow window's drawer is what is open over the page.
-            if store.is_compact_untracked() && store.pane_open_untracked() {
-                store.close_panes();
+            // A drawer (a pane of a window with no room for it beside the
+            // page) is what is open over the page.
+            if store.drawer_open_untracked() {
+                close_drawer(store);
                 return;
             }
             if let Some(id) = store.selected()
@@ -193,23 +196,18 @@ pub fn shell(store: Store) -> View {
             },
         ))
         // A window too narrow for the details beside the page but not a
-        // phone: a run's view, opened from its row, or the details asked
-        // for (the Agents chip) slide in from the right over the page, as
-        // on a phone.
+        // phone: the details (asked for from the header, a key, the Agents
+        // chip) and a run's view, opened from its row, slide in from the
+        // right over the page, as on a phone.
         .child(when(
-            move || !store.is_compact() && !wide.get(),
+            move || !store.is_compact() && !store.details_beside(),
             move || {
                 ui::drawer(
                     Placement::Right,
-                    move || store.open_run_id().is_some() || store.details_drawer(),
-                    move || {
-                        store.close_run();
-                        store.close_panes();
-                    },
+                    move || store.details_open(),
+                    move || close_drawer(store),
                     move || store.drawer_gone(),
-                    inspector(store, move || {
-                        store.open_run_id().is_some() || store.details_drawer()
-                    }),
+                    inspector(store, move || store.details_open()),
                 )
             },
         ))
@@ -232,7 +230,7 @@ pub fn shell(store: Store) -> View {
                             if terminal { 340.0 } else { ui::size::SIDEBAR },
                             200.0,
                             420.0,
-                            move || store.sidebar_open() && roomy.get(),
+                            move || store.sidebar_open() && !store.is_compact(),
                             sidebar(store),
                         ))
                         .child(ui::pane_rest(page(store, in_setup)))
@@ -257,8 +255,10 @@ pub fn shell(store: Store) -> View {
                             260.0,
                             // Room for a terminal, a wide run thread, or the agent's browser.
                             1100.0,
-                            move || store.details_open() && wide.get(),
-                            inspector(store, move || store.details_open() && wide.get()),
+                            move || store.details_open() && store.details_beside(),
+                            inspector(store, move || {
+                                store.details_open() && store.details_beside()
+                            }),
                         )),
                 )
             }))
@@ -281,6 +281,16 @@ pub fn shell(store: Store) -> View {
     } else {
         main
     }
+}
+
+/// Close the drawer over the page (Esc, a press beside it): back to the
+/// conversation. A medium window's details drawer holding a run's view
+/// closes the run with it, as its Back does.
+fn close_drawer(store: Store) {
+    if !store.is_compact_untracked() {
+        store.close_run();
+    }
+    store.close_panes();
 }
 
 /// The app's notes, wherever they are shown.

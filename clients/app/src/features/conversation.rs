@@ -1851,10 +1851,13 @@ fn header(store: Store, session: Option<String>) -> View {
                 // Only a coding conversation has details: a chat's steps
                 // are under each reply.
                 let started = session.is_some();
+                // Beside the page the details fold away and this unfolds
+                // them; a drawer (no room beside the page) is always
+                // opened from here.
                 move || {
                     started
                         && store.coding_on_screen()
-                        && (store.is_compact() || !store.inspector_open())
+                        && (!store.details_beside() || !store.inspector_open())
                 }
             },
             move || {

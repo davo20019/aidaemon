@@ -28,6 +28,7 @@ mod action;
 mod agent;
 pub mod claude;
 pub mod codex;
+pub mod conversations;
 mod events;
 mod jsonrpc;
 mod mode;

@@ -828,6 +828,19 @@ impl CliAgentTool {
             } else {
                 prompt.to_string()
             };
+            // The owner's own conversation hears, once at the run's start,
+            // when other conversations of its project are working or hold
+            // changes not yet integrated: one factual line, their details
+            // only when it asks (`list_conversations`).
+            let augmented = match coord.conversations.get() {
+                Some(port) if has_known_agent && may_send_files && direct_agent => {
+                    match port.start_line(session_id).await {
+                        Some(line) => format!("{augmented}\n\n{line}"),
+                        None => augmented,
+                    }
+                }
+                _ => augmented,
+            };
             (
                 vec![root_session.endpoint],
                 Some(Box::new(root_session.scoped) as Box<dyn std::any::Any + Send>),

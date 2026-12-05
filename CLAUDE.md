@@ -311,6 +311,9 @@ to synthetic equivalents before writing tests or docs.
 - `--decisions`: decision-layer calls per decision and backend (latency,
   outcomes, answers over threshold and acted on), and the turn digest's
   relationship against the committed one by confidence band.
+- `--coordination`: per coding agent, how many runs called
+  `list_conversations` and how many shared actions (merge, push, reset,
+  publish, deploy, service restart) came after such a check in the same run.
 
 When using browser inspection tools, prefer screenshots over full accessibility
 snapshots unless element IDs are needed for interaction.

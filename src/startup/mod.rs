@@ -1,5 +1,6 @@
 pub mod channels;
 pub(crate) mod client_changes;
+pub(crate) mod client_conversations;
 pub mod client_gateway;
 pub(crate) mod client_models;
 pub(crate) mod client_projects;

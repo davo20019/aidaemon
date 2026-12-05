@@ -260,7 +260,7 @@ fn header(
                 .map(|r| r.id.clone())
         })
     });
-    let resizable_desktop = computed(move || !store.is_compact() && crate::store::details_beside());
+    let resizable_desktop = computed(move || store.details_beside());
     view()
         .h(px(ui::fit::bar()))
         .flex_row()

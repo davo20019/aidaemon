@@ -166,6 +166,9 @@ pub async fn setup_tools(
             tracing::warn!(%error, "Could not start MCP peer-coordination server for CLI agents");
         }
         cli.enable_peer_file_delivery(inbox_dir.clone());
+        cli.enable_conversation_awareness(Arc::new(
+            crate::startup::client_conversations::ProjectConversationsPort::new(pool.clone()),
+        ));
     }
 
     let mcp_registry = crate::startup::mcp::setup_mcp_registry(

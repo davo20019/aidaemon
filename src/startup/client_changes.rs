@@ -309,7 +309,7 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
 }
 
 /// `path` with its existing part resolved, so it compares with git's root.
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     for dir in path.ancestors() {
         // dunce: std's canonicalize, without Windows' `\\?\` prefix.
         if let Ok(real) = dunce::canonicalize(dir) {
@@ -326,7 +326,7 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// The top of the git work tree holding `dir`.
-async fn repo_root(dir: &Path) -> Option<PathBuf> {
+pub(crate) async fn repo_root(dir: &Path) -> Option<PathBuf> {
     let out = git(dir, &["rev-parse", "--show-toplevel"]).await?;
     let top = String::from_utf8_lossy(&out).trim().to_string();
     (!top.is_empty()).then(|| canonical(Path::new(&top)))
@@ -631,7 +631,7 @@ pub(crate) async fn revert_file(
 
 /// Where conversation `session_id`'s own worktree of checkout `folder` is
 /// checked out, if it has one.
-async fn conversation_worktree_dir(folder: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) async fn conversation_worktree_dir(folder: &Path, session_id: &str) -> Option<PathBuf> {
     let prefix = aidaemon_runtime::tools::cli_agent::conversation_branch_prefix(session_id)?;
     let listing = git(folder, &["worktree", "list", "--porcelain"]).await?;
     worktree_for_branch(&String::from_utf8_lossy(&listing), |branch| {
@@ -693,7 +693,7 @@ async fn checkout_of(dir: &Path) -> Option<PathBuf> {
 /// Whether `branch` had work and all of it is in `checkout`'s `HEAD`
 /// (merged, squashed or fast-forwarded): as the runtime decides a
 /// conversation is done with its worktree.
-async fn merged_into(checkout: &Path, branch: &str) -> bool {
+pub(crate) async fn merged_into(checkout: &Path, branch: &str) -> bool {
     let reflog = git(
         checkout,
         &[
@@ -779,10 +779,37 @@ async fn commit_leftovers(dir: &Path, why: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a merge into the checkout did not happen ([`merge_into_checkout`]).
+#[derive(Debug)]
+struct MergeRefused {
+    message: String,
+    /// The checkout's own uncommitted changes were in the way.
+    checkout_changes: bool,
+}
+
+impl From<String> for MergeRefused {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            checkout_changes: false,
+        }
+    }
+}
+
+impl From<&str> for MergeRefused {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
 /// Merge `branch` of worktree `root` into its checkout ([`merge_worktree`]).
-async fn merge_into_checkout(root: &str, branch: &str, of: &WorktreeOf) -> Result<(), String> {
+async fn merge_into_checkout(
+    root: &str,
+    branch: &str,
+    of: &WorktreeOf,
+) -> Result<(), MergeRefused> {
     if of.merged {
-        return Err(format!("{branch} is already merged"));
+        return Err(format!("{branch} is already merged").into());
     }
     commit_leftovers(
         Path::new(root),
@@ -801,17 +828,21 @@ async fn merge_into_checkout(root: &str, branch: &str, of: &WorktreeOf) -> Resul
             .unwrap_or_default();
         let _ = git(checkout, &["merge", "--abort"]).await;
         return Err(if conflicted.is_empty() {
-            format!(
-                "Could not merge {branch} into {into}: the checkout has changes the merge would \
-                 overwrite. Commit or stash them in {} and try again.",
-                of.checkout
-            )
+            MergeRefused {
+                message: format!(
+                    "Could not merge {branch} into {into}: the checkout has changes the merge \
+                     would overwrite. Commit or stash them in {} and try again.",
+                    of.checkout
+                ),
+                checkout_changes: true,
+            }
         } else {
             format!(
                 "Merging {branch} into {into} conflicts in {}. Nothing was merged: ask the \
                  agent to merge {into} into its branch and resolve them, then merge again.",
                 conflicted.lines().collect::<Vec<_>>().join(", ")
             )
+            .into()
         });
     }
     Ok(())
@@ -950,7 +981,18 @@ pub(crate) async fn merge_worktree(
     root: &str,
 ) -> Result<SessionChanges, String> {
     let (branch, of) = session_worktree(pool, session_id, root).await?;
-    merge_into_checkout(root, &branch, &of).await?;
+    if let Err(refused) = merge_into_checkout(root, &branch, &of).await {
+        // Whose changes are in the way: the owner decides, so they are told.
+        let whose = if refused.checkout_changes {
+            super::client_conversations::shared_folder_owners(pool, session_id).await
+        } else {
+            None
+        };
+        return Err(match whose {
+            Some(whose) => format!("{} {whose}", refused.message),
+            None => refused.message,
+        });
+    }
     session_changes(pool, session_id)
         .await
         .map_err(|e| format!("Merged, but the changes could not be read again: {e}"))
@@ -1027,7 +1069,7 @@ pub(crate) async fn branches(
 
 /// A guarded git command in an agent-written repository
 /// (`aidaemon_client_gateway::git::git`), off the async threads.
-async fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) async fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let dir = dir.to_path_buf();
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     tokio::task::spawn_blocking(move || {
@@ -1323,7 +1365,27 @@ mod tests {
         let again = merge_into_checkout(worktree.to_str().unwrap(), &branch, &after)
             .await
             .unwrap_err();
-        assert!(again.contains("already merged"), "{again}");
+        assert!(again.message.contains("already merged"), "{again:?}");
+        assert!(!again.checkout_changes);
+    }
+
+    #[tokio::test]
+    async fn a_merge_the_checkouts_own_changes_block_says_so() {
+        let (_dir, checkout, worktree, branch) = repo_with_conversation_worktree();
+        std::fs::write(worktree.join("README.md"), "from the conversation\n").unwrap();
+        run(&worktree, &["commit", "-q", "-am", "Edit the readme"]);
+        // Another conversation's edit, uncommitted in the shared checkout.
+        std::fs::write(checkout.join("README.md"), "uncommitted elsewhere\n").unwrap();
+        let of = worktree_of(&worktree, Some(&branch)).await.unwrap();
+        let refused = merge_into_checkout(worktree.to_str().unwrap(), &branch, &of)
+            .await
+            .unwrap_err();
+        assert!(refused.checkout_changes, "{refused:?}");
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("README.md")).unwrap(),
+            "uncommitted elsewhere\n",
+            "the checkout's own change is left alone"
+        );
     }
 
     #[tokio::test]
@@ -1337,7 +1399,8 @@ mod tests {
         let refused = merge_into_checkout(worktree.to_str().unwrap(), &branch, &of)
             .await
             .unwrap_err();
-        assert!(refused.contains("README.md"), "{refused}");
+        assert!(refused.message.contains("README.md"), "{refused:?}");
+        assert!(!refused.checkout_changes);
         assert_eq!(
             std::fs::read_to_string(checkout.join("README.md")).unwrap(),
             "from the owner\n",

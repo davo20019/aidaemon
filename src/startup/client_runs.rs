@@ -243,7 +243,7 @@ pub(crate) async fn keep(
 }
 
 /// Why a run kept as running at startup ended: the daemon stopped.
-const CUT_OFF_REASON: &str = "A daemon restart stopped it before it finished";
+pub(crate) const CUT_OFF_REASON: &str = "A daemon restart stopped it before it finished";
 
 /// `run`, kept as running, as a stop at `now` left it; `agent` is its
 /// coding agent's invocation and the events kept as it ran, when it was

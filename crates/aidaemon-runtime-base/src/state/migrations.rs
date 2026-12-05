@@ -579,6 +579,16 @@ pub(crate) async fn migrate_state(pool: &SqlitePool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    // Steps of runs whose invocation is gone: erasing a conversation left
+    // them before it erased them too, with no session to find or show them
+    // by. Erased at every start (cheap, and a step is always written after
+    // its invocation, so a live run's steps are never among them).
+    sqlx::query(
+        "DELETE FROM cli_agent_events
+         WHERE invocation_id NOT IN (SELECT id FROM cli_agent_invocations)",
+    )
+    .execute(pool)
+    .await?;
 
     // --- OAuth connections table ---
     sqlx::query(

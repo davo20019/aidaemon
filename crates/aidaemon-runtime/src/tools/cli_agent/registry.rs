@@ -482,6 +482,18 @@ impl CliAgentTool {
         }
     }
 
+    /// Let coordinated CLI runs see what the other conversations of their
+    /// project are doing (`list_conversations`), as `port` answers it. Call
+    /// after [`Self::enable_peer_coordination`].
+    pub fn enable_conversation_awareness(
+        &self,
+        port: Arc<dyn aidaemon_coding_agents::conversations::ProjectConversations>,
+    ) {
+        if let Some(coord) = self.peer_coord.get() {
+            let _ = coord.conversations.set(port);
+        }
+    }
+
     /// Release the peer worktrees an earlier daemon left behind: no tree
     /// outlives the daemon that ran it. Their work is committed to their
     /// branches, which are kept. Call once at daemon startup.
