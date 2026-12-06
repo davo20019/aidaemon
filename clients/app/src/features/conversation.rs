@@ -288,12 +288,15 @@ fn said_line(store: Store, row: ReadSignal<WorkRow>, grouped: bool) -> View {
             crate::store::now_ms()
         };
         match row.get() {
-            WorkRow::Run { run, .. } if run.phase.is_running() && !run.queued => {
-                let shown = run.status_line(now).words;
+            // Between steps (and not quiet) its row already reads its words.
+            WorkRow::Run { run, .. }
+                if run.phase.is_running()
+                    && !run.queued
+                    && !(run.between_steps && !run.status_line(now).quiet) =>
+            {
                 run.said
                     .as_deref()
                     .and_then(|said| said.lines().map(str::trim).find(|line| !line.is_empty()))
-                    .filter(|line| !shown.contains(line))
                     .map(str::to_owned)
             }
             _ => None,
