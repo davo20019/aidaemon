@@ -239,15 +239,20 @@ pub async fn resume_cut_off_turns(
         stopped_on_request,
     }) = previous
     else {
+        let mut notices = Notices::default();
         for job in &jobs {
-            notify_job(&deps, job, JobFate::Lost).await;
+            notices.add(job, JobFate::Lost);
         }
+        notices.send(&deps).await;
         return Vec::new();
     };
     let (agent_jobs, jobs): (Vec<_>, Vec<_>) = jobs
         .into_iter()
         .partition(|job| aidaemon_runtime::tools::cli_agent::is_cli_agent_run(&job.id));
-    let mut job_notes = plan_jobs(&deps, jobs, &since, &restarted_jobs).await;
+    // What became of each job, told once per chat after every job is
+    // planned (one restart, one notice).
+    let mut notices = Notices::default();
+    let mut job_notes = plan_jobs(&deps, jobs, &since, &restarted_jobs, &mut notices).await;
     // The chats whose sub-agent jobs this boot starts again (a coding
     // agent's restart is recorded on its own).
     let restarted_job_chats: Vec<String> = job_notes.keys().cloned().collect();
@@ -261,8 +266,10 @@ pub async fn resume_cut_off_turns(
         &restarted_agents,
         &resumed_agents,
         stopped_on_request,
+        &mut notices,
     )
     .await;
+    notices.send(&deps).await;
     for (chat, note) in agent_notes {
         job_notes
             .entry(chat)
@@ -482,52 +489,155 @@ enum JobFate {
     AgentUnverified(String),
 }
 
-/// Tell the job's chat what became of it, through the notification queue
-/// (held through quiet hours unless the owner was just there).
-async fn notify_job(deps: &ResumeDeps, job: &crate::traits::BackgroundSpawn, fate: JobFate) {
+/// What the boot tells each chat about its cut-off jobs: one notice per
+/// chat, however many of its jobs the restart cut off.
+#[derive(Default)]
+struct Notices {
+    /// Per chat in the order first told: each job's line, and whether
+    /// every one of them goes on (an update, not a stalled job).
+    chats: Vec<ChatNotice>,
+}
+
+/// One chat's cut-off jobs: each job's name with what became of it, and
+/// whether every one of them goes on.
+struct ChatNotice {
+    chat: String,
+    jobs: Vec<(String, JobNotice)>,
+    all_go_on: bool,
+}
+
+impl Notices {
+    /// Note what became of `job`.
+    fn add(&mut self, job: &crate::traits::BackgroundSpawn, fate: JobFate) {
+        // An update for a job that goes on, a paused job for one the owner
+        // has to pick up: never "Run failed".
+        let goes_on = matches!(
+            fate,
+            JobFate::Restarted | JobFate::AgentNeverStarted | JobFate::AgentResumed
+        );
+        let line = (job.mission.trim().to_string(), job_notice(job, &fate));
+        match self
+            .chats
+            .iter_mut()
+            .find(|told| told.chat == job.session_id)
+        {
+            Some(told) => {
+                told.jobs.push(line);
+                told.all_go_on &= goes_on;
+            }
+            None => self.chats.push(ChatNotice {
+                chat: job.session_id.clone(),
+                jobs: vec![line],
+                all_go_on: goes_on,
+            }),
+        }
+    }
+
+    /// Tell each chat, through the notification queue (held through quiet
+    /// hours unless the owner was just there): one job as its own notice,
+    /// several as one list.
+    async fn send(self, deps: &ResumeDeps) {
+        let queue = deps.state.clone() as Arc<dyn crate::traits::NotificationStore>;
+        for ChatNotice {
+            chat,
+            jobs: lines,
+            all_go_on,
+        } in self.chats
+        {
+            let message = match lines.as_slice() {
+                [(_, one)] => format!("\u{26a0}\u{fe0f} {}\n\n{}", one.what, one.now),
+                _ => format!(
+                    "\u{26a0}\u{fe0f} A restart cut off {} jobs in this conversation:\n\n{}",
+                    lines.len(),
+                    lines
+                        .iter()
+                        .map(|(mission, notice)| format!("- {mission}: {}", notice.now))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            };
+            let kind = if all_go_on { "progress" } else { "stalled" };
+            aidaemon_runtime::helper_run::delivery::enqueue_background_notification(
+                Some(&queue),
+                "global",
+                &chat,
+                kind,
+                &message,
+                "interrupted background sub-agent notifier",
+                true,
+            )
+            .await;
+        }
+    }
+}
+
+/// What became of one cut-off job: what happened to it (naming it) and
+/// what happens now. A chat with one such job reads both; a list of several
+/// names each job with what happens now.
+struct JobNotice {
+    what: String,
+    now: String,
+}
+
+fn job_notice(job: &crate::traits::BackgroundSpawn, fate: &JobFate) -> JobNotice {
     let mission = job.mission.trim();
-    let message = match &fate {
-        JobFate::Restarted => format!(
-            "\u{26a0}\u{fe0f} A restart stopped this background job before it finished: \
-             {mission}\n\nStarting it again from where it stopped."
+    let notice = |what: String, now: &str| JobNotice {
+        what,
+        now: now.to_string(),
+    };
+    match fate {
+        JobFate::Restarted => notice(
+            format!("A restart stopped this background job before it finished: {mission}"),
+            "It is picked up again in this conversation, from where it stopped.",
         ),
-        JobFate::RiskyToRepeat(calls) => format!(
-            "\u{26a0}\u{fe0f} A restart stopped this background job while it was running {}: \
-             {mission}\n\nThat step may have gone through, so I did not start the job again. \
-             Check what it did, then say continue to pick it up.",
-            calls.join(", ")
+        JobFate::RiskyToRepeat(calls) => notice(
+            format!(
+                "A restart stopped this background job while it was running {}: {mission}",
+                calls.join(", ")
+            ),
+            "That step may have gone through, so I did not start the job again. Check what \
+             it did, then say continue to pick it up.",
         ),
-        JobFate::CutOffAgain => format!(
-            "\u{26a0}\u{fe0f} The daemon restarted again while this background job was running \
-             after its restart, so I stopped restarting it: {mission}\n\nSay continue to \
-             pick it up."
+        JobFate::CutOffAgain => notice(
+            format!(
+                "The daemon restarted again while this background job was running after its \
+                 restart, so I stopped restarting it: {mission}"
+            ),
+            "Say continue to pick it up.",
         ),
-        JobFate::Lost => format!(
-            "\u{26a0}\u{fe0f} A restart stopped this background job before it finished: \
-             {mission}\n\nIt may have done part of the work. Check before running it again."
+        JobFate::Lost => notice(
+            format!("A restart stopped this background job before it finished: {mission}"),
+            "It may have done part of the work. Check before running it again.",
         ),
-        JobFate::AgentNeverStarted => format!(
-            "\u{26a0}\u{fe0f} A restart dropped this coding agent while it was waiting for a \
-             free slot: {mission}\n\nNothing of it had run. Starting it again."
+        JobFate::AgentNeverStarted => notice(
+            format!(
+                "A restart dropped this coding agent while it was waiting for a free slot: \
+                 {mission}"
+            ),
+            "Nothing of it had run, so it is picked up again in this conversation.",
         ),
-        JobFate::AgentNeverStartedAgain => format!(
-            "\u{26a0}\u{fe0f} The daemon restarted again before this coding agent, started \
-             again after the last restart, got a free slot: {mission}\n\nNothing of it ran. \
-             I stopped starting it again; say continue to start it."
+        JobFate::AgentNeverStartedAgain => notice(
+            format!(
+                "The daemon restarted again before this coding agent, started again after the \
+                 last restart, got a free slot: {mission}"
+            ),
+            "Nothing of it ran. I stopped starting it again; say continue to start it.",
         ),
-        JobFate::AgentStopped => format!(
-            "\u{26a0}\u{fe0f} A restart stopped this coding agent while it was working: \
-             {mission}\n\nIt may have changed files before it stopped, so I did not start it \
-             again. Check what it did, then say continue to pick it up."
+        JobFate::AgentStopped => notice(
+            format!("A restart stopped this coding agent while it was working: {mission}"),
+            "It may have changed files before it stopped, so I did not start it again. Check \
+             what it did, then say continue to pick it up.",
         ),
-        JobFate::AgentResumed => format!(
-            "\u{26a0}\u{fe0f} A restart interrupted this coding agent while it was working: \
-             {mission}\n\nIt saved its session, so it is resuming from where it left off."
+        JobFate::AgentResumed => notice(
+            format!("A restart interrupted this coding agent while it was working: {mission}"),
+            "It saved its session, so it is resuming from where it left off.",
         ),
-        JobFate::AgentResumedAgain => format!(
-            "\u{26a0}\u{fe0f} The daemon restarted again while this coding agent, resumed \
-             after the last restart, was working: {mission}\n\nI stopped resuming it. Check \
-             what it did, then say continue to pick it up."
+        JobFate::AgentResumedAgain => notice(
+            format!(
+                "The daemon restarted again while this coding agent, resumed after the last \
+                 restart, was working: {mission}"
+            ),
+            "I stopped resuming it. Check what it did, then say continue to pick it up.",
         ),
         JobFate::AgentStillRunning(left) => {
             let processes: Vec<String> = left
@@ -542,43 +652,28 @@ async fn notify_job(deps: &ResumeDeps, job: &crate::traits::BackgroundSpawn, fat
             } else {
                 String::new()
             };
-            format!(
-                "\u{26a0}\u{fe0f} The daemon restarted while this coding agent was working, \
-                 and its processes are still running: {mission}\n\nStill running: {}{more}. \
-                 They did not stop when asked, so I did not start it again: two copies would \
-                 work in the same folder. Let them finish or stop them (`kill <pid>`), then \
-                 say continue to pick it up.",
-                processes.join(", ")
-            )
+            JobNotice {
+                what: format!(
+                    "The daemon restarted while this coding agent was working, and its \
+                     processes are still running: {mission}"
+                ),
+                now: format!(
+                    "Still running: {}{more}. They did not stop when asked, so I did not start \
+                     it again: two copies would work in the same folder. Let them finish or \
+                     stop them (`kill <pid>`), then say continue to pick it up.",
+                    processes.join(", ")
+                ),
+            }
         }
-        JobFate::AgentUnverified(why) => format!(
-            "\u{26a0}\u{fe0f} A restart stopped this coding agent while it was working: \
-             {mission}\n\nI could not check whether its processes are still running ({why}), \
-             so I did not start it again. Check that it stopped and what it did, then say \
-             continue to pick it up."
-        ),
-    };
-    // An update for a job started again, a paused job for one the owner
-    // has to pick up: never "Run failed".
-    let kind = if matches!(
-        fate,
-        JobFate::Restarted | JobFate::AgentNeverStarted | JobFate::AgentResumed
-    ) {
-        "progress"
-    } else {
-        "stalled"
-    };
-    let queue = deps.state.clone() as Arc<dyn crate::traits::NotificationStore>;
-    aidaemon_runtime::helper_run::delivery::enqueue_background_notification(
-        Some(&queue),
-        "global",
-        &job.session_id,
-        kind,
-        &message,
-        "interrupted background sub-agent notifier",
-        true,
-    )
-    .await;
+        JobFate::AgentUnverified(why) => JobNotice {
+            what: format!("A restart stopped this coding agent while it was working: {mission}"),
+            now: format!(
+                "I could not check whether its processes are still running ({why}), so I did \
+                 not start it again. Check that it stopped and what it did, then say continue \
+                 to pick it up."
+            ),
+        },
+    }
 }
 
 /// The calls a cut-off run was in the middle of that are not safe to run
@@ -631,6 +726,7 @@ async fn plan_jobs(
     mut jobs: Vec<crate::traits::BackgroundSpawn>,
     since: &str,
     restarted_last_boot: &[String],
+    notices: &mut Notices,
 ) -> std::collections::HashMap<String, String> {
     let mut notes: std::collections::HashMap<String, String> = Default::default();
     if jobs.is_empty() {
@@ -682,7 +778,7 @@ async fn plan_jobs(
                 })
                 .or_insert(note);
         }
-        notify_job(deps, &job, fate).await;
+        notices.add(&job, fate);
     }
     notes
 }
@@ -708,6 +804,7 @@ async fn plan_agent_jobs(
     restarted_last_boot: &[(String, String)],
     resumed_last_boot: &[(String, String)],
     stopped_on_request: bool,
+    notices: &mut Notices,
 ) -> AgentPlan {
     use aidaemon_runtime::tools::cli_agent::OrphanCleanup;
     let mut plan = AgentPlan {
@@ -829,7 +926,7 @@ async fn plan_agent_jobs(
                 })
                 .or_insert(note);
         }
-        notify_job(deps, &job, fate).await;
+        notices.add(&job, fate);
     }
     plan
 }
@@ -1453,7 +1550,7 @@ mod tests {
                 .unwrap_or_default()
         };
         assert!(
-            notice(safe).contains("Starting it again"),
+            notice(safe).contains("picked up again in this conversation"),
             "{}",
             notice(safe)
         );
@@ -1494,6 +1591,64 @@ mod tests {
     /// A coding agent the stop cut off is started again once through its
     /// chat only if it was still waiting for a free slot (it never ran);
     /// one whose process had started is not repeated: its chat is told and
+    /// One restart cutting off several jobs of one conversation tells it
+    /// once: a list naming each job with what happens to it now.
+    #[tokio::test]
+    async fn a_conversation_is_told_once_about_every_job_a_restart_cut_off() {
+        let store = SqliteStore::open_in_memory().await.unwrap();
+        let state = settings().await;
+        let chat = "app:synthetic-chat-9";
+        let sessions: SessionMap = Arc::new(tokio::sync::RwLock::new(HashMap::from([(
+            chat.to_string(),
+            "app".to_string(),
+        )])));
+        let agent = Arc::new(Answers::default());
+        let hub = Arc::new(Sent::default());
+        boot(&store, &state, &sessions, &agent, &hub).await;
+        let invocation = state
+            .log_cli_agent_start(Some("w9"), chat, "codex", "Fix the synthetic tests", None)
+            .await
+            .unwrap();
+        state
+            .note_cli_agent_run(invocation, "cli-agent-w9", Some("checked"))
+            .await
+            .unwrap();
+        let agent_job = |id: &str, mission: &str, minute: u32| crate::traits::BackgroundSpawn {
+            id: id.to_string(),
+            ..job(chat, mission, minute)
+        };
+        boot_with_jobs(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![
+                agent_job("cli-agent-q9", "Review the synthetic notes", 1),
+                agent_job("cli-agent-w9", "Fix the synthetic tests", 2),
+            ],
+        )
+        .await;
+        let notices: Vec<_> = state
+            .get_pending_notifications(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.session_id == chat)
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let message = &notices[0].message;
+        assert!(message.contains("cut off 2 jobs"), "{message}");
+        assert!(
+            message.contains("- Review the synthetic notes: Nothing of it had run"),
+            "{message}"
+        );
+        assert!(
+            message.contains("- Fix the synthetic tests: It may have changed files"),
+            "{message}"
+        );
+    }
+
     /// its open invocation is closed.
     #[tokio::test]
     async fn a_cut_off_coding_agent_is_started_again_only_if_it_never_ran() {
@@ -1565,7 +1720,7 @@ mod tests {
                 .unwrap_or_default()
         };
         assert!(
-            notice(waiting).contains("Starting it again"),
+            notice(waiting).contains("picked up again in this conversation"),
             "{}",
             notice(waiting)
         );
