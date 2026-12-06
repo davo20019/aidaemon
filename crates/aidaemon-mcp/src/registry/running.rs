@@ -494,19 +494,7 @@ impl McpRegistry {
         let triggers: Vec<String> = vec![name.to_lowercase()];
 
         let db_id = if persist {
-            let stored = config
-                .to_stored_remote()
-                .ok_or_else(|| anyhow::anyhow!("Remote MCP server '{name}' missing url"))?;
-            let server_record = DynamicMcpServer {
-                id: 0,
-                name: name.to_string(),
-                command: REMOTE_HTTP_COMMAND_SENTINEL.to_string(),
-                args_json: serde_json::to_string(&stored)?,
-                env_keys_json: "[]".to_string(),
-                triggers_json: serde_json::to_string(&triggers)?,
-                enabled: true,
-                created_at: String::new(),
-            };
+            let server_record = Self::remote_server_record(name, &config)?;
             let id = self.state.save_dynamic_mcp_server(&server_record).await?;
             Some(id)
         } else {
@@ -525,6 +513,42 @@ impl McpRegistry {
 
         self.servers.write().await.insert(name.to_string(), entry);
         Ok(tool_names)
+    }
+
+    /// The database row of a remote server: what `load_from_db` connects again.
+    #[cfg(feature = "http")]
+    fn remote_server_record(
+        name: &str,
+        config: &McpServerConfig,
+    ) -> anyhow::Result<DynamicMcpServer> {
+        let stored = config
+            .to_stored_remote()
+            .ok_or_else(|| anyhow::anyhow!("Remote MCP server '{name}' missing url"))?;
+        Ok(DynamicMcpServer {
+            id: 0,
+            name: name.to_string(),
+            command: REMOTE_HTTP_COMMAND_SENTINEL.to_string(),
+            args_json: serde_json::to_string(&stored)?,
+            env_keys_json: "[]".to_string(),
+            triggers_json: serde_json::to_string(&[name.to_lowercase()])?,
+            enabled: true,
+            created_at: String::new(),
+        })
+    }
+
+    /// Keep a remote server the owner asked for whose connection failed, so the
+    /// next `load_from_db` (a daemon start) or `enable_server` connects it
+    /// again instead of the request being forgotten. Nothing is registered now.
+    #[cfg(feature = "http")]
+    pub async fn remember_remote_server(
+        &self,
+        name: &str,
+        config: &McpServerConfig,
+    ) -> anyhow::Result<()> {
+        Self::validate_server_name(name)?;
+        let record = Self::remote_server_record(name, config)?;
+        self.state.save_dynamic_mcp_server(&record).await?;
+        Ok(())
     }
 
     /// Record a stdio server that is running: its tools, and its database row
@@ -1550,6 +1574,53 @@ mod tests {
                 }
             });
             format!("http://{addr}/mcp/v1")
+        }
+
+        #[tokio::test]
+        async fn remembered_remote_server_that_failed_to_connect_is_retried_from_the_database() {
+            // A port nothing listens on: the connection fails.
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/mcp/v1", listener.local_addr().unwrap());
+            drop(listener);
+
+            let store = Arc::new(MemoryDynamicStore::new());
+            let secrets = Arc::new(aidaemon_secrets::MemorySecretStore::new());
+            let registry = McpRegistry::new(store.clone(), secrets);
+            let config = McpServerConfig {
+                url: Some(url.clone()),
+                origin_tag: Some("google:personal".to_string()),
+                ..Default::default()
+            };
+
+            assert!(
+                registry
+                    .add_remote_server("personal_calendar", config.clone(), true)
+                    .await
+                    .is_err()
+            );
+            assert!(store.list_dynamic_mcp_servers().await.unwrap().is_empty());
+
+            registry
+                .remember_remote_server("personal_calendar", &config)
+                .await
+                .unwrap();
+            let rows = store.list_dynamic_mcp_servers().await.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].name, "personal_calendar");
+            assert_eq!(rows[0].command, REMOTE_HTTP_COMMAND_SENTINEL);
+            assert!(rows[0].enabled);
+            let stored: StoredRemoteMcpConfig = serde_json::from_str(&rows[0].args_json).unwrap();
+            assert_eq!(stored.url, url);
+
+            // A start tries it again and keeps the row while it still fails.
+            registry.load_from_db().await.unwrap();
+            assert!(
+                registry
+                    .find_tool("personal_calendar__list_events")
+                    .await
+                    .is_none()
+            );
+            assert_eq!(store.list_dynamic_mcp_servers().await.unwrap().len(), 1);
         }
 
         #[tokio::test]

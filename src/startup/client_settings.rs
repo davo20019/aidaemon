@@ -691,7 +691,22 @@ async fn enable_google_workspace_preset(mcp: &crate::mcp::McpRegistry, profile: 
     let results = futures::future::join_all(configs.into_iter().map(|(server_name, config)| {
         let mcp = mcp.clone();
         async move {
-            let outcome = mcp.add_remote_server(&server_name, config, true).await;
+            let outcome = mcp
+                .add_remote_server(&server_name, config.clone(), true)
+                .await;
+            if outcome.is_err() {
+                // Kept so a daemon start connects it again: a server that
+                // failed here (a protocol fix not yet deployed, an outage) was
+                // otherwise forgotten until the owner signed in again.
+                if let Err(error) = mcp.remember_remote_server(&server_name, &config).await {
+                    tracing::warn!(
+                        profile = %profile,
+                        server = %server_name,
+                        %error,
+                        "Could not keep a Google Workspace MCP server to retry"
+                    );
+                }
+            }
             (server_name, outcome)
         }
     }))
@@ -723,7 +738,7 @@ async fn enable_google_workspace_preset(mcp: &crate::mcp::McpRegistry, profile: 
     } else if enabled > 0 {
         format!(
             "Connected {profile} and enabled {enabled} of {total} Google Workspace services \
-             (unavailable: {}).",
+             (unavailable: {}; they connect again when the daemon restarts).",
             failed_names.join(", ")
         )
     } else {
