@@ -49,7 +49,7 @@ impl ModelFailure {
             ProviderErrorKind::QuotaExhausted => "usage limit reached",
             ProviderErrorKind::RateLimit => "rate limited",
             ProviderErrorKind::NotFound => "model not found",
-            ProviderErrorKind::Timeout => "timed out",
+            ProviderErrorKind::Timeout => "no answer in time",
             ProviderErrorKind::Network => "could not be reached",
             ProviderErrorKind::ServerError => "provider error",
             ProviderErrorKind::NotConfigured => "no model connected",
@@ -195,29 +195,38 @@ impl ProviderError {
         if self.fallback_failures.is_empty() {
             return None;
         }
-        let mut grouped: Vec<(String, Vec<&str>)> = Vec::new();
-        for failure in &self.fallback_failures {
-            let reason = failure.reason();
-            match grouped.iter_mut().find(|(known, _)| *known == reason) {
-                Some((_, models)) => models.push(&failure.model),
-                None => grouped.push((reason, vec![&failure.model])),
-            }
+        Some(format!(
+            "Other models also failed:\n{}",
+            failure_lines(&self.fallback_failures)
+        ))
+    }
+
+    /// What the owner is told when every model of a call's chain failed:
+    /// each model tried and why, in the order they were tried (the main
+    /// model first), grouped by reason, and when a used-up plan resets
+    /// (`resets_at`). `None` when fewer than two models were tried: the
+    /// single model's own message says it.
+    pub fn chain_failed_message(
+        failures: &[ModelFailure],
+        resets_at: Option<std::time::SystemTime>,
+    ) -> Option<String> {
+        if failures.len() < 2 {
+            return None;
         }
-        let lines = grouped
+        let mut message = format!("No model could answer:\n{}", failure_lines(failures));
+        if failures
             .iter()
-            .map(|(reason, models)| format!("- {}: {reason}", models.join(", ")))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let hint = if self
-            .fallback_failures
-            .iter()
-            .any(|failure| failure.kind == ProviderErrorKind::Auth)
+            .any(|failure| failure.kind == ProviderErrorKind::QuotaExhausted)
         {
-            "\nOn Telegram, /setkey replaces a rejected key."
-        } else {
-            ""
-        };
-        Some(format!("Other models also failed:\n{lines}{hint}"))
+            message.push_str(&match resets_at {
+                Some(at) => format!(
+                    "\nThe usage limit resets {}.",
+                    describe_reset(at, std::time::SystemTime::now())
+                ),
+                None => "\nThe provider did not say when the usage limit resets.".to_string(),
+            });
+        }
+        Some(message)
     }
 
     /// User-facing summary suitable for sending back via Telegram.
@@ -307,6 +316,33 @@ impl ProviderError {
                 | ProviderErrorKind::ServerError
         )
     }
+}
+
+/// One line per reason, naming the models that failed for it, in the order
+/// they were first tried; with the `/setkey` hint when a key was rejected.
+fn failure_lines(failures: &[ModelFailure]) -> String {
+    let mut grouped: Vec<(String, Vec<&str>)> = Vec::new();
+    for failure in failures {
+        let reason = failure.reason();
+        match grouped.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, models)) => models.push(&failure.model),
+            None => grouped.push((reason, vec![&failure.model])),
+        }
+    }
+    let lines = grouped
+        .iter()
+        .map(|(reason, models)| format!("- {}: {reason}", models.join(", ")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let hint = if failures
+        .iter()
+        .any(|failure| failure.kind == ProviderErrorKind::Auth)
+    {
+        "\nOn Telegram, /setkey replaces a rejected key."
+    } else {
+        ""
+    };
+    format!("{lines}{hint}")
 }
 
 impl fmt::Display for ProviderError {

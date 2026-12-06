@@ -282,6 +282,12 @@ mod tests {
         );
     }
 
+    fn plan_cap_without_reset() -> ProviderError {
+        let mut error = ProviderError::from_status(429, "The usage limit has been reached");
+        error.kind = crate::providers::ProviderErrorKind::QuotaExhausted;
+        error
+    }
+
     fn plan_cap(resets_at: std::time::SystemTime) -> ProviderError {
         let mut error = ProviderError::from_status(429, "The usage limit has been reached");
         error.kind = crate::providers::ProviderErrorKind::QuotaExhausted;
@@ -417,16 +423,101 @@ mod tests {
         );
         assert_eq!(typed.resets_at, Some(reset));
         let message = error.to_string();
+        // Each model and why it failed, then when the plan resets ("resets
+        // at 14:00" or, past midnight, "resets on Nov 8 at 00:00").
+        assert!(message.starts_with("No model could answer:"), "{message}");
         assert!(
-            // "resets at 14:00" or, past midnight, "resets on Nov 8 at 00:00".
-            message.contains("usage limit has been reached; it resets "),
+            message.contains("- plan-model, mock-model: usage limit reached (429)"),
             "{message}"
         );
         assert!(
-            message.contains("fallback providers also failed"),
+            message.contains("- broke-model: out of credits (402)"),
             "{message}"
         );
-        assert!(message.contains("billing"), "{message}");
+        assert!(message.contains("The usage limit resets "), "{message}");
+    }
+
+    /// Live 2026-12-06: the main model gave no answer within its attempt's
+    /// deadline, every fallback was out of plan or credits, and the reply
+    /// named only the fallbacks' used-up plan, as if the main model had run
+    /// out. The model that hung is a failure of the chain like the others.
+    #[tokio::test]
+    async fn a_main_model_that_hung_is_named_when_every_fallback_fails() {
+        struct Hanging;
+
+        #[async_trait::async_trait]
+        impl aidaemon_core::Provider for Hanging {
+            fn name(&self) -> &str {
+                "hanging"
+            }
+
+            async fn complete(
+                &self,
+                _: &aidaemon_core::ModelRequest,
+            ) -> Result<aidaemon_core::ModelResponse, aidaemon_core::ProviderError> {
+                std::future::pending().await
+            }
+        }
+
+        let harness = setup_test_agent(MockProvider::new())
+            .await
+            .expect("build test harness");
+        let capped: crate::llm_runtime::ModelBackend =
+            Arc::new(aidaemon_core::QuotaGuard::from_arc(Arc::new(
+                ScriptedProvider::with_results(vec![Err(plan_cap_without_reset().into())]),
+            )));
+        let hanging: crate::llm_runtime::ModelBackend = Arc::new(Hanging);
+        harness.agent.llm_runtime().swap(
+            hanging.clone(),
+            None,
+            crate::config::ProviderKind::OpenaiCompatible,
+            "main-model".to_string(),
+            vec![ProviderRuntimeTarget::new(
+                capped,
+                None,
+                crate::config::ProviderKind::OpenaiChatgpt,
+                "plan-model".to_string(),
+            )],
+            (
+                crate::providers::sdk_backed::ModelList::Fixed(Vec::new()),
+                Vec::new(),
+            ),
+        );
+        *harness.agent.fallback_model_lock().write().await = "main-model".to_string();
+
+        let mut telemetry = super::LlmCallTelemetry::default();
+        let error = super::call_llm_with_recovery(
+            &harness.agent,
+            hanging,
+            None,
+            "main-model",
+            &[],
+            &[],
+            &ChatOptions::default(),
+            &mut telemetry,
+            None,
+            std::time::Duration::from_millis(200),
+        )
+        .await
+        .expect_err("no model answers");
+        let message = error.to_string();
+        assert!(message.starts_with("No model could answer:"), "{message}");
+        assert!(
+            message.contains("- main-model: no answer in time"),
+            "{message}"
+        );
+        assert!(
+            message.contains("- plan-model: usage limit reached"),
+            "{message}"
+        );
+        assert!(
+            message.find("main-model") < message.find("plan-model"),
+            "the model asked first is listed first: {message}"
+        );
+        assert!(
+            message.contains("did not say when the usage limit resets"),
+            "{message}"
+        );
     }
 
     #[tokio::test]

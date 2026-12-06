@@ -138,6 +138,11 @@ pub trait FailoverPolicy: Send + Sync {
         Ok(())
     }
 
+    /// The step sending `request` gave no answer within its `deadline` and
+    /// the chain moves to the next step (a hung step is not retried). For
+    /// the app to record it as that model's failure. Default: nothing.
+    fn step_timed_out(&self, _request: &ModelRequest, _deadline: Duration) {}
+
     /// `request` is what the failed attempt sent; `attempt` counts from 1;
     /// `attempts` is the step's limit.
     fn after_error(
@@ -311,10 +316,13 @@ impl Provider for Failover {
                         // A step that hung is not retried: the next step
                         // gets the time instead (a single-attempt request
                         // stops below).
-                        Err(_) if !step_request.options.single_attempt => {
-                            break timed_out(step.deadline);
+                        Err(_) => {
+                            self.policy.step_timed_out(&step_request, step.deadline);
+                            if !step_request.options.single_attempt {
+                                break timed_out(step.deadline);
+                            }
+                            timed_out(step.deadline)
                         }
-                        Err(_) => timed_out(step.deadline),
                     },
                 };
                 match self.next_move(&step_request, step, attempt, dispatched, error.clone())? {
@@ -375,10 +383,13 @@ impl Provider for Failover {
                                 // A step that hung is not retried: the next
                                 // step gets the time instead (a single-attempt
                                 // request stops below).
-                                Err(_) if !step_request.options.single_attempt => {
-                                    break timed_out(step.deadline);
+                                Err(_) => {
+                                    self.policy.step_timed_out(&step_request, step.deadline);
+                                    if !step_request.options.single_attempt {
+                                        break timed_out(step.deadline);
+                                    }
+                                    timed_out(step.deadline)
                                 }
-                                Err(_) => timed_out(step.deadline),
                             }
                         }
                     };

@@ -133,6 +133,19 @@ struct DaemonRecovery {
 }
 
 impl DaemonRecovery {
+    /// Note `model`'s latest failure, in first-attempt order.
+    fn record_failure(&self, failure: crate::chat_bridge::ModelFailure) {
+        if let Ok(mut failures) = self.failures.lock() {
+            match failures
+                .iter_mut()
+                .find(|known| known.model == failure.model)
+            {
+                Some(known) => *known = failure,
+                None => failures.push(failure),
+            }
+        }
+    }
+
     fn failures(&self) -> Vec<crate::chat_bridge::ModelFailure> {
         self.failures
             .lock()
@@ -219,6 +232,24 @@ impl aidaemon_core::FailoverPolicy for DaemonRecovery {
         Ok(())
     }
 
+    /// A model that gave no answer in time failed like any other: it is
+    /// logged and listed with the chain's failures, so a reply about the
+    /// whole chain failing never leaves out the model that was asked first
+    /// (live 2026-12-06: the main model hung, and the reply named only the
+    /// fallbacks' used-up plans).
+    fn step_timed_out(&self, request: &aidaemon_core::ModelRequest, deadline: Duration) {
+        warn!(
+            model = %request.model,
+            deadline_secs = deadline.as_secs(),
+            "LLM call failed: no answer started within the attempt's deadline"
+        );
+        self.record_failure(crate::chat_bridge::ModelFailure {
+            model: request.model.clone(),
+            kind: ProviderErrorKind::Timeout,
+            status: None,
+        });
+    }
+
     fn after_error(
         &self,
         request: &aidaemon_core::ModelRequest,
@@ -237,17 +268,11 @@ impl aidaemon_core::FailoverPolicy for DaemonRecovery {
             "LLM call failed: {}",
             daemon_error
         );
-        if let Ok(mut failures) = self.failures.lock() {
-            let failure = crate::chat_bridge::ModelFailure {
-                model: model.to_string(),
-                kind: daemon_error.kind,
-                status: daemon_error.status,
-            };
-            match failures.iter_mut().find(|known| known.model == model) {
-                Some(known) => *known = failure,
-                None => failures.push(failure),
-            }
-        }
+        self.record_failure(crate::chat_bridge::ModelFailure {
+            model: model.to_string(),
+            kind: daemon_error.kind,
+            status: daemon_error.status,
+        });
         if matches!(error, aidaemon_core::ProviderError::QuotaExhausted { .. })
             && let Ok(mut quota) = self.quota.lock()
         {
@@ -560,8 +585,9 @@ pub async fn call_llm_with_recovery(
                 if let Some(quota) = quota {
                     return Err(quota_failure(quota, provider_err, recovery.failures()));
                 }
+                let failures = recovery.failures();
                 if telemetry.fell_back {
-                    provider_err.fallback_failures = recovery.failures();
+                    provider_err.fallback_failures = failures.clone();
                 }
                 let terminal = matches!(
                     provider_err.kind,
@@ -572,7 +598,8 @@ pub async fn call_llm_with_recovery(
                     return Err(provider_err.into());
                 }
                 let message = if telemetry.fell_back {
-                    provider_err.recovery_failed_message()
+                    ProviderError::chain_failed_message(&failures, None)
+                        .unwrap_or_else(|| provider_err.recovery_failed_message())
                 } else {
                     provider_err.user_message()
                 };
@@ -594,17 +621,23 @@ fn quota_failure(
     let mut quota = crate::chat_bridge::sdk_backed::to_daemon_error(quota);
     // The call spent nothing only if its last attempt did too.
     quota.spent_nothing &= last.spent_nothing;
+    // Each model and why it failed, the one asked first included: a used-up
+    // plan behind a main model that hung is not why nothing answered.
+    let message =
+        ProviderError::chain_failed_message(&failures, quota.resets_at).unwrap_or_else(|| {
+            let mut message = quota.user_message();
+            if last.kind != ProviderErrorKind::QuotaExhausted {
+                message.push_str(&format!(
+                    " The fallback providers also failed: {}",
+                    last.recovery_failed_message()
+                ));
+            }
+            message
+        });
     quota.fallback_failures = failures
         .into_iter()
         .filter(|failure| failure.kind != ProviderErrorKind::QuotaExhausted)
         .collect();
-    let mut message = quota.user_message();
-    if last.kind != ProviderErrorKind::QuotaExhausted {
-        message.push_str(&format!(
-            " The fallback providers also failed: {}",
-            last.recovery_failed_message()
-        ));
-    }
     anyhow::Error::new(quota).context(message)
 }
 
@@ -622,6 +655,10 @@ impl aidaemon_core::FailoverPolicy for RecoveryHandle {
         request: &aidaemon_core::ModelRequest,
     ) -> Result<(), aidaemon_core::ProviderError> {
         self.0.before_attempt(request)
+    }
+
+    fn step_timed_out(&self, request: &aidaemon_core::ModelRequest, deadline: Duration) {
+        self.0.step_timed_out(request, deadline);
     }
 
     fn after_error(
