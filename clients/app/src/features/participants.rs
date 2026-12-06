@@ -210,10 +210,19 @@ fn rename_field(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>)
 }
 
 fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> View {
+    // A working agent's mark says what its run is doing (its step's typed
+    // kind), as its lane on the team card does; any other state shows the
+    // state's own mark.
     let mark = computed(move || {
         store.tick();
         let now = crate::store::now_ms();
-        p.with(|p| work_state_of(p, now).mark())
+        p.with(|p| match work_state_of(p, now) {
+            WorkState::Working if p.latest.phase.is_running() => {
+                Err(ui::Activity::of(p.latest.step_kind))
+            }
+            WorkState::Working => Err(ui::Activity::Busy),
+            state => Ok(state.mark()),
+        })
     });
     let title = computed(move || p.with(Participant::title));
     let detail = computed(move || {
@@ -298,9 +307,13 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
                             .rounded(px(ui::radius::CONTROL)),
                     )
                     .child(dynamic(move || {
-                        let (glyph, color) = mark.get();
+                        let mark = mark.get();
                         Some(untracked(move || {
-                            ui::icon(glyph).text_color(color).mt(px(2.0))
+                            match mark {
+                                Ok((glyph, color)) => ui::icon(glyph).text_color(color),
+                                Err(activity) => activity.icon(),
+                            }
+                            .mt(px(2.0))
                         }))
                     }))
                     .child(
