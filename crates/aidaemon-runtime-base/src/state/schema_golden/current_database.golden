@@ -329,6 +329,24 @@ CREATE TABLE memory_job_watermarks (
             last_run_at TEXT NOT NULL
         )
 
+table memory_origin_tags on memory_origin_tags
+CREATE TABLE memory_origin_tags (
+            record_kind TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT,
+            PRIMARY KEY (record_kind, record_id, origin)
+        )
+
+index idx_memory_origin_tags_origin on memory_origin_tags
+CREATE INDEX idx_memory_origin_tags_origin
+         ON memory_origin_tags(origin)
+
+index idx_memory_origin_tags_expires_at on memory_origin_tags
+CREATE INDEX idx_memory_origin_tags_expires_at
+         ON memory_origin_tags(expires_at)
+
 index idx_people_name_unique on people
 CREATE UNIQUE INDEX idx_people_name_unique ON people(LOWER(name))
 
@@ -1645,6 +1663,18 @@ CREATE TABLE history_projection_state (
             value INTEGER NOT NULL
         )
 
+table history_origin_tags on history_origin_tags
+CREATE TABLE history_origin_tags (
+            message_id TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (message_id, origin)
+        )
+
+index idx_history_origin_tags_origin on history_origin_tags
+CREATE INDEX idx_history_origin_tags_origin
+         ON history_origin_tags(origin)
+
 table state_schema_versions on state_schema_versions
 CREATE TABLE state_schema_versions (
             version INTEGER PRIMARY KEY,
@@ -1675,6 +1705,7 @@ rows person_facts = 0
 rows memory_fact_tombstones = 0
 rows memory_overlap_reviews = 0
 rows memory_job_watermarks = 0
+rows memory_origin_tags = 0
 rows memory_spans = 0
 rows memory_claims = 0
 rows memory_entities = 0
@@ -1748,6 +1779,7 @@ rows background_spawns = 0
 rows task_dependencies = 0
 rows history_message_index = 0
 rows history_projection_state = 0
+rows history_origin_tags = 0
 rows state_schema_versions = 2
 version 1 unversioned_baseline
 version 3 work_backfills_done

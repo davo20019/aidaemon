@@ -90,6 +90,26 @@ ALTER TABLE memory_episodes ADD COLUMN privacy TEXT NOT NULL DEFAULT 'private';
 ALTER TABLE memory_episodes ADD COLUMN channel_id TEXT;
 "#,
     },
+    Migration {
+        version: 3,
+        name: "memory_origin_tags",
+        sql: r#"
+CREATE TABLE IF NOT EXISTS memory_origin_tags (
+    record_kind TEXT NOT NULL,
+    record_id   TEXT NOT NULL,
+    origin      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT,
+    PRIMARY KEY (record_kind, record_id, origin)
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_origin_tags_origin
+    ON memory_origin_tags (origin);
+
+CREATE INDEX IF NOT EXISTS idx_memory_origin_tags_expires_at
+    ON memory_origin_tags (expires_at);
+"#,
+    },
 ];
 
 /// The newest schema version this build understands.

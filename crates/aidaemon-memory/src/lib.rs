@@ -95,6 +95,7 @@ pub mod hygiene;
 mod learning;
 mod memory;
 pub mod neighborhood;
+pub mod origin;
 pub mod people_intelligence;
 pub mod policy;
 pub mod profile;
@@ -139,12 +140,17 @@ pub use learning::{
 pub use memory::{
     AudienceResolver, IngestReport, MAX_REEMBED_BATCH, Memory, MemoryBuilder, ScopeResolver,
 };
+pub use origin::{
+    GOOGLE_DERIVED_TTL_DAYS, OriginPurgeReport, OriginRecordKind, OriginStore, OriginTag,
+    REDACTED_EXTERNAL_CONNECTOR_PLACEHOLDER, origin_tag_for_google_derived,
+};
 pub use recall::MemoryRecall;
 pub use records::FactPrivacy;
 pub use scoring::{
     HybridScorer, HybridWeights, Scorer, ScoringConfig, episode_importance, episode_recall_boost,
     term_overlap, text_similarity, tokens, turn_importance, word_overlap,
 };
+pub use sqlite::SqliteOriginStore;
 pub use store::{
     InMemoryMemoryStore, MIGRATIONS, MemoryStore, Migration, SqliteMemoryStore, latest_version,
     related_fact_scores,

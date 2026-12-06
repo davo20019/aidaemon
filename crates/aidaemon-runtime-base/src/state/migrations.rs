@@ -734,6 +734,26 @@ pub(crate) async fn migrate_state(pool: &SqlitePool) -> anyhow::Result<()> {
         tracing::warn!(%error, "SQLite FTS5 unavailable; exact history search disabled");
     }
 
+    // Normalized connector-origin tags for conversation history messages so
+    // disconnecting an external connector can redact its rows in place without
+    // breaking conversation structure.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS history_origin_tags (
+            message_id TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (message_id, origin)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_history_origin_tags_origin
+         ON history_origin_tags(origin)",
+    )
+    .execute(pool)
+    .await?;
+
     // Written last, so a start that failed above records nothing.
     record_state_version(pool, STATE_BASELINE_VERSION, "unversioned_baseline").await?;
     // The import above has run: anything retention removes later stays removed.

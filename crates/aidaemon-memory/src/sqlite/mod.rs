@@ -27,6 +27,7 @@ mod export;
 mod fact_folds;
 mod facts;
 mod learning;
+mod origin;
 mod people;
 mod retention;
 mod rows;
@@ -50,6 +51,7 @@ pub use facts::{
     OWNER_QUOTED_SOURCE, build_fact_embedding_text, fact_category_is_personal, fact_source_rank,
     facts_are_restatements, is_owner_authored_fact_source, keys_name_same_attribute,
 };
+pub use origin::SqliteOriginStore;
 pub use retention::{MemoryRetention, MemoryRetentionPolicy, MemoryRetentionStats};
 pub use schema::{migrate, rebuild_memory_fts_projections};
 

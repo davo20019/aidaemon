@@ -412,6 +412,33 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
+    // Normalized connector-origin tags and optional TTLs for derived memory
+    // records (facts, episodes, profiles, people facts).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS memory_origin_tags (
+            record_kind TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT,
+            PRIMARY KEY (record_kind, record_id, origin)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_memory_origin_tags_origin
+         ON memory_origin_tags(origin)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_memory_origin_tags_expires_at
+         ON memory_origin_tags(expires_at)",
+    )
+    .execute(pool)
+    .await?;
+
     // Migration: deduplicate people entries and add unique index on LOWER(name).
     // Keeps the row with the lowest id for each name, merging interaction counts.
     let _ = sqlx::query(
