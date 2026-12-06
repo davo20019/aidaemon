@@ -1968,6 +1968,18 @@ impl Tool for ManageAutomationsTool {
         })
     }
 
+    /// A schedule edit's card offers the session for every schedule edit
+    /// ([`schedule_edit_grant`]); new instructions and a workspace binding
+    /// change what unattended runs do, so each asks on its own.
+    async fn approval_grant(
+        &self,
+        call: &crate::tools::traits::ApprovalCall<'_>,
+        _facts: &ToolCallContext,
+    ) -> Option<aidaemon_tools::semantics::GrantOffer> {
+        let args = serde_json::from_value::<Args>(call.arguments.clone()).ok()?;
+        schedule_edit_grant(&args)
+    }
+
     async fn execute(
         &self,
         arguments: &str,
@@ -1975,6 +1987,21 @@ impl Tool for ManageAutomationsTool {
     ) -> anyhow::Result<ToolCallOutcome> {
         self.run(arguments, facts).await
     }
+}
+
+/// What a session approval of a change covers: for an `edit` (a new
+/// schedule, with any rename, snooze or report setting), every automation's
+/// edit for the rest of the conversation, so moving several automations to
+/// a new time asks once. Anything else covers only that exact change.
+fn schedule_edit_grant(args: &Args) -> Option<aidaemon_tools::semantics::GrantOffer> {
+    (args.action == "edit").then(|| {
+        aidaemon_tools::semantics::GrantOffer::session(
+            aidaemon_tools::semantics::GrantScope::Custom {
+                class: "manage_automations".to_string(),
+                target: "edit".to_string(),
+            },
+        )
+    })
 }
 
 #[async_trait::async_trait]
@@ -2237,6 +2264,32 @@ mod tests {
             change_approval_request(&other, "goal-1", "x").subject,
             request.subject
         );
+    }
+
+    /// One session approval of a schedule edit covers editing another
+    /// automation's schedule; new instructions and a workspace binding
+    /// offer nothing beyond the exact change.
+    #[test]
+    fn only_a_schedule_edit_offers_the_session() {
+        let edit = |id: &str, when: &str| Args {
+            action: "edit".to_string(),
+            id: Some(id.to_string()),
+            when: Some(when.to_string()),
+            ..Default::default()
+        };
+        let first = schedule_edit_grant(&edit("goal-1", "daily at 9am")).expect("offered");
+        assert_eq!(
+            Some(first),
+            schedule_edit_grant(&edit("goal-2", "weekdays at 8am"))
+        );
+        for action in ["update_instructions", "bind_workspace"] {
+            let args = Args {
+                action: action.to_string(),
+                id: Some("goal-1".to_string()),
+                ..Default::default()
+            };
+            assert_eq!(schedule_edit_grant(&args), None, "{action}");
+        }
     }
 
     fn recovery(last_failed_run_id: Option<&str>) -> ScheduledRecoveryState {

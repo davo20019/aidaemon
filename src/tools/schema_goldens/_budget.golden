@@ -8,7 +8,7 @@ generate_image 921 231
 goal_trace 812 203
 hand_over 995 249
 health_probe 1233 309
-http_request 2463 616
+http_request 2578 645
 list_checkpoints 500 125
 manage_api 1342 336
 manage_auth 1980 495
@@ -47,5 +47,5 @@ use_skill 483 121
 web_fetch 647 162
 web_search 1326 332
 write_file 1068 267
-TOTAL 84099 21025 (48 tools)
+TOTAL 84214 21054 (48 tools)
 PER_CALL 35775 8944 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)
