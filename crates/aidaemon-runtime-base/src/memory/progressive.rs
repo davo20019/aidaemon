@@ -37,6 +37,7 @@ pub fn spawn_progressive_extraction(
         Arc<aidaemon_memory::project::ProjectNotes>,
         aidaemon_core::ProjectRef,
     )>,
+    connector_origins: Vec<String>,
 ) {
     tokio::spawn(async move {
         if !aidaemon_memory::progressive::may_extract(user_role, visibility) {
@@ -47,6 +48,7 @@ pub fn spawn_progressive_extraction(
             return;
         }
         let provider = side_calls.provider(SideCall::ProgressiveExtraction);
+        let pool = event_store.pool();
         // The side-call gateway picks the model; `fast_model` is not sent.
         aidaemon_memory::full::writer::extract_progressive(
             provider,
@@ -65,7 +67,75 @@ pub fn spawn_progressive_extraction(
             },
         )
         .await;
+        if !connector_origins.is_empty() {
+            tag_extracted_facts_with_origins(&pool, &connector_origins, run_started_at).await;
+        }
     });
+}
+
+async fn tag_extracted_facts_with_origins(
+    pool: &sqlx::SqlitePool,
+    origins: &[String],
+    since: chrono::DateTime<chrono::Utc>,
+) {
+    use aidaemon_memory::origin::{
+        GOOGLE_DERIVED_TTL_DAYS, OriginRecordKind, OriginStore, OriginTag,
+    };
+    let has_table: bool = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'memory_origin_tags'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0)
+        > 0;
+    if !has_table {
+        return;
+    }
+    let since_rfc = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let since_sqlite = since.format("%Y-%m-%d %H:%M:%S").to_string();
+    let fact_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM facts WHERE created_at >= ?1 OR created_at >= ?2 OR updated_at >= ?1 OR updated_at >= ?2",
+    )
+    .bind(&since_rfc)
+    .bind(&since_sqlite)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    if fact_ids.is_empty() {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let origin_store = aidaemon_memory::SqliteOriginStore::new(pool.clone());
+    for origin in origins {
+        let trimmed = origin.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for id in &fact_ids {
+            let tag = if trimmed == "google" || trimmed.starts_with("google:") {
+                aidaemon_memory::origin::origin_tag_for_google_derived(
+                    OriginRecordKind::Fact,
+                    id.to_string(),
+                    trimmed,
+                    now,
+                )
+            } else {
+                let created_at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                let expires_at = (now + chrono::Duration::days(GOOGLE_DERIVED_TTL_DAYS))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                OriginTag::new(
+                    OriginRecordKind::Fact,
+                    id.to_string(),
+                    trimmed,
+                    created_at,
+                    Some(expires_at),
+                )
+            };
+            if let Err(error) = origin_store.tag_origin(tag).await {
+                tracing::warn!(origin = trimmed, fact_id = id, %error, "Failed to tag extracted fact origin");
+            }
+        }
+    }
 }
 
 /// The event log as extraction provenance: the task's user message is

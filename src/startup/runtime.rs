@@ -116,6 +116,32 @@ pub(crate) fn register_memory_jobs(
     info!("Memory background tasks registered with heartbeat");
 }
 
+/// Sweep derived memory rows whose connector-origin TTL (e.g. 30-day cap on
+/// derived Google Technical Information) has expired.
+pub async fn sweep_expired_origins_once(
+    pool: &SqlitePool,
+) -> anyhow::Result<aidaemon_memory::origin::OriginPurgeReport> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let store = aidaemon_memory::SqliteOriginStore::new(pool.clone());
+    let report = aidaemon_memory::origin::OriginStore::sweep_expired_origins(&store, &now)
+        .await
+        .map_err(|err| anyhow::anyhow!("origin TTL sweep failed: {err}"))?;
+    if report.facts_deleted > 0
+        || report.episodes_deleted > 0
+        || report.people_facts_deleted > 0
+        || report.tags_deleted > 0
+    {
+        info!(
+            facts = report.facts_deleted,
+            episodes = report.episodes_deleted,
+            people_facts = report.people_facts_deleted,
+            tags = report.tags_deleted,
+            "Expired connector-derived memory swept"
+        );
+    }
+    Ok(report)
+}
+
 pub(crate) async fn init_heartbeat_coordinator(
     config: &AppConfig,
     dependencies: HeartbeatDependencies,
@@ -143,6 +169,12 @@ pub(crate) async fn init_heartbeat_coordinator(
     let mut heartbeat_opt: Option<crate::heartbeat::HeartbeatCoordinator> = None;
     let mut heartbeat_telemetry: Option<Arc<crate::heartbeat::HeartbeatTelemetry>> = None;
 
+    // Run one immediate connector-origin 30-day TTL sweep on startup so stale
+    // derived rows do not wait up to 24 hours after a restart.
+    if let Err(error) = sweep_expired_origins_once(&pool).await {
+        tracing::warn!(%error, "Startup connector-origin TTL sweep failed");
+    }
+
     if config.heartbeat.enabled {
         let telemetry = Arc::new(crate::heartbeat::HeartbeatTelemetry::new());
         heartbeat_telemetry = Some(telemetry.clone());
@@ -162,6 +194,20 @@ pub(crate) async fn init_heartbeat_coordinator(
         for service in memory_services {
             heartbeat.add_service(service);
         }
+
+        // Daily connector-origin TTL sweep (30-day cap on derived external data).
+        let origin_sweep_pool = pool.clone();
+        heartbeat.register_job(
+            "origin_ttl_sweep",
+            Duration::from_secs(24 * 3600),
+            move || {
+                let pool = origin_sweep_pool.clone();
+                async move {
+                    sweep_expired_origins_once(&pool).await?;
+                    Ok(())
+                }
+            },
+        );
 
         if config.nodes.monitoring.enabled {
             let monitoring = crate::nodes::monitoring::NodeMonitoringService::new(

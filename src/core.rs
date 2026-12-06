@@ -167,6 +167,7 @@ pub async fn run(
         tools,
         approval_tx,
         approval_rx,
+        elicitation_rx,
         media_rx,
         terminal_tool,
         spawn_tool,
@@ -525,6 +526,15 @@ pub async fn run(
     let hub_for_approvals = hub.clone();
     tokio::spawn(async move {
         hub_for_approvals.approval_listener(approval_rx).await;
+    });
+
+    // Start elicitation listener (routes dynamic multi-choice MCP form
+    // elicitations to the right channel)
+    let hub_for_elicitations = hub.clone();
+    tokio::spawn(async move {
+        hub_for_elicitations
+            .elicitation_listener(elicitation_rx)
+            .await;
     });
 
     // Start media listener (routes screenshots/photos/files to the right channel)

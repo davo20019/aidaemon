@@ -1,8 +1,8 @@
 {
-  "description": "Manage MCP servers at runtime. set_env binds an env var to `mcp_<server>_<KEY>`, which the owner stores with `aidaemon keychain set`; values are never args. In a project conversation, project_list shows the servers its .mcp.json declares and project_start/project_stop run one for this project only.",
+  "description": "Manage stdio and remote HTTP MCP servers at runtime (including presets via list_presets/add_preset). set_env binds an env var to `mcp_<server>_<KEY>`, which the owner stores with `aidaemon keychain set`; values are never args. In a project conversation, project_list/project_start/project_stop manage servers declared in .mcp.json.",
   "name": "manage_mcp",
   "schema": {
-    "description": "Manage MCP servers at runtime. set_env binds an env var to `mcp_<server>_<KEY>`, which the owner stores with `aidaemon keychain set`; values are never args. In a project conversation, project_list shows the servers its .mcp.json declares and project_start/project_stop run one for this project only.",
+    "description": "Manage stdio and remote HTTP MCP servers at runtime (including presets via list_presets/add_preset). set_env binds an env var to `mcp_<server>_<KEY>`, which the owner stores with `aidaemon keychain set`; values are never args. In a project conversation, project_list/project_start/project_stop manage servers declared in .mcp.json.",
     "name": "manage_mcp",
     "parameters": {
       "additionalProperties": false,
@@ -16,6 +16,8 @@
             "restart",
             "enable",
             "disable",
+            "list_presets",
+            "add_preset",
             "project_list",
             "project_start",
             "project_stop"
@@ -30,7 +32,7 @@
           "type": "array"
         },
         "command": {
-          "description": "Spawn command (add). Allowed: npx, uvx, node, python, python3",
+          "description": "Local spawn command (add). Allowed: npx, uvx, node, python, python3",
           "type": "string"
         },
         "key": {
@@ -38,7 +40,30 @@
           "type": "string"
         },
         "name": {
-          "description": "Server name (for project_start/project_stop, its name in .mcp.json)",
+          "description": "Server name (for project_start/project_stop, its name in .mcp.json; optional prefix for add_preset)",
+          "type": "string"
+        },
+        "oauth_service": {
+          "description": "OAuth service/profile for bearer auth (add, add_preset), e.g. google:personal",
+          "type": "string"
+        },
+        "personal_mode": {
+          "description": "Use Personal Mode (/mcp/v1self) endpoints when available (add_preset)",
+          "type": "boolean"
+        },
+        "preset": {
+          "description": "Preset id (add_preset), e.g. google-workspace",
+          "type": "string"
+        },
+        "services": {
+          "description": "Subset of preset service ids (add_preset); omit for all",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "Remote Streamable HTTP endpoint (add)",
           "type": "string"
         }
       },

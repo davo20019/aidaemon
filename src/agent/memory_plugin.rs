@@ -299,6 +299,7 @@ impl MemoryWrites for DaemonMemoryInner {
             turn.user_role,
             run_started_at,
             self.project_notes.clone().zip(turn.project.clone()),
+            turn.verdict.connector_origins(),
         );
     }
 

@@ -734,6 +734,21 @@ impl AppApprovalRules {
         let approval_call = ApprovalCall::as_sent(&call.arguments);
         let facts = self.call_facts(None);
         let need = tool.owner_approval_request(&approval_call, &facts).await;
+        // `#avoid-duplicate-prompts`: an opaque tool (MCP server) that skips
+        // generic pre-call approval via verified HITL elicitation delegation
+        // may do so ONLY when the turn is untainted and owner-authorized.
+        let need = if matches!(need, OwnerApprovalNeed::NotNeeded)
+            && tool.dispatch_facts().opaque_execution
+            && !tool.capabilities().read_only
+            && !should_skip_generic_precall_approval(
+                true,
+                ctx.untrusted_seen || self.untrusted_trigger_session,
+                matches!(self.user_role, Some(UserRole::Owner)),
+            ) {
+            OwnerApprovalNeed::Unjudged
+        } else {
+            need
+        };
         self.capture_offer(
             tool.as_ref(),
             ctx.run_id,

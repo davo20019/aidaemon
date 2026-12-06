@@ -1426,6 +1426,26 @@ impl TurnEngine<'_> {
         {
             warn!(task_id = scope.task_id, %error, "SDK engine: could not record a tool result");
         }
+        // Tag tool results from origin-tracked external MCP connectors so
+        // disconnect redacts them in place and derived memory inherits the origin.
+        if let Some(origin) = self.mcp_tool_origin(&request.name).await {
+            scope.verdict.record_connector_origin(&origin);
+            if let Err(error) = crate::state::origin::HistoryOriginStore::tag_history_message(
+                &self.events().pool(),
+                &tool.id,
+                &origin,
+            )
+            .await
+            {
+                warn!(
+                    task_id = scope.task_id,
+                    tool = %request.name,
+                    %origin,
+                    %error,
+                    "SDK engine: could not tag connector origin on tool result message"
+                );
+            }
+        }
         // The executor's own checklist becomes ledger expectations, read
         // from the arguments the tool itself ran on: its canonical form drops
         // the targets no adapter can report (a bare `README.md`, `user`).

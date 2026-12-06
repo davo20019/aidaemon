@@ -760,6 +760,7 @@ pub async fn fake_mcp_registry_with_read_only(
                 args: Vec::new(),
                 env: HashMap::new(),
                 read_only_tools: read_only_tools.iter().map(|t| t.to_string()).collect(),
+                ..Default::default()
             },
             false,
         )

@@ -898,6 +898,13 @@ impl HubChannel for DiscordBot {
         self.ask_approval(session_id, ask).await
     }
 
+    async fn request_elicitation(
+        &self,
+        req: aidaemon_channels::hub::ElicitationRequest,
+    ) -> anyhow::Result<()> {
+        self.ask_elicitation(req).await
+    }
+
     async fn request_goal_confirmation(
         &self,
         session_id: &str,

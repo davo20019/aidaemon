@@ -27,7 +27,7 @@ aidaemon-store-sqlite = { path = "../../crates/aidaemon-store-sqlite", default-f
 aidaemon-tools = { path = "../../crates/aidaemon-tools", default-features = false, features = ["checkpoints", "docker", "oauth", "testing"] }
 aidaemon-decisions = { path = "../../crates/aidaemon-decisions", default-features = false, features = ["gemini", "testing", "typesafe"] }
 aidaemon-exposure = { path = "../../crates/aidaemon-exposure", default-features = false, features = ["testing"] }
-aidaemon-mcp = { path = "../../crates/aidaemon-mcp", default-features = false, features = ["registry", "test-server"] }
+aidaemon-mcp = { path = "../../crates/aidaemon-mcp", default-features = false, features = ["http", "presets", "registry", "test-server"] }
 aidaemon-runtime = { path = "../../crates/aidaemon-runtime", default-features = false, features = ["encryption", "testing"] }
 aidaemon-shells = { path = "../../crates/aidaemon-shells", default-features = false, features = ["tool"] }
 aidaemon-surfaces = { path = "../../crates/aidaemon-surfaces", default-features = false, features = ["testing", "tool"] }

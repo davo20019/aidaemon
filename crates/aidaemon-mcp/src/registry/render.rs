@@ -64,9 +64,21 @@ fn render_mcp_content_block(block: &Value) -> Option<String> {
 }
 
 pub(super) fn format_tool_call_result(result: &Value) -> anyhow::Result<String> {
+    // Stateless 2026-07-28 responses can wrap the payload inside `result` when
+    // `resultType == "complete"`. Unwrap when there is no top-level content.
+    let effective = if result.get("resultType").and_then(Value::as_str) == Some("complete")
+        && result.get("content").is_none()
+        && result.get("structuredContent").is_none()
+        && result.get("result").is_some_and(Value::is_object)
+    {
+        result.get("result").unwrap_or(result)
+    } else {
+        result
+    };
+
     let mut rendered_blocks = Vec::new();
 
-    if let Some(content) = result.get("content").and_then(Value::as_array) {
+    if let Some(content) = effective.get("content").and_then(Value::as_array) {
         for block in content {
             if let Some(rendered) = render_mcp_content_block(block)
                 && !rendered.trim().is_empty()
@@ -77,21 +89,23 @@ pub(super) fn format_tool_call_result(result: &Value) -> anyhow::Result<String> 
     }
 
     if rendered_blocks.is_empty()
-        && let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null())
+        && let Some(structured) = effective.get("structuredContent").filter(|v| !v.is_null())
     {
         rendered_blocks.push(format!("[MCP structured content]\n{}", structured));
     }
 
     let rendered = rendered_blocks.join("\n");
-    let is_error = result
+    let is_error = effective
         .get("isError")
+        .or_else(|| effective.get("is_error"))
+        .or_else(|| result.get("isError"))
         .or_else(|| result.get("is_error"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
     if is_error {
         let err_msg = if rendered.trim().is_empty() {
-            result.to_string()
+            effective.to_string()
         } else {
             rendered
         };
@@ -99,7 +113,7 @@ pub(super) fn format_tool_call_result(result: &Value) -> anyhow::Result<String> 
     }
 
     if rendered.trim().is_empty() {
-        Ok(result.to_string())
+        Ok(effective.to_string())
     } else {
         Ok(rendered)
     }

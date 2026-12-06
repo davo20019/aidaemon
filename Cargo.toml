@@ -159,7 +159,7 @@ aidaemon-surfaces = { version = "=0.29.1", path = "crates/aidaemon-surfaces", fe
 aidaemon-shells = { version = "=0.29.1", path = "crates/aidaemon-shells", features = ["tool"] }
 aidaemon-providers = { version = "=0.29.1", path = "crates/aidaemon-providers", features = ["chatgpt-login"] }
 # The MCP transport; the daemon keeps its registry and result rendering.
-aidaemon-mcp = { version = "=0.29.1", path = "crates/aidaemon-mcp", features = ["registry"] }
+aidaemon-mcp = { version = "=0.29.1", path = "crates/aidaemon-mcp", features = ["registry", "http", "presets"] }
 # Channel contract and platform adapters (formatting today; transport next).
 aidaemon-channels = { version = "=0.29.1", path = "crates/aidaemon-channels", features = ["http", "checkpoints"] }
 aidaemon-channel-telegram = { version = "=0.29.1", path = "crates/aidaemon-channel-telegram", features = ["bot", "terminal"] }
@@ -267,7 +267,7 @@ p256 = { version = "0.14", features = ["ecdsa"] }
 # libsqlite3-sys is never named in code: the `encryption` feature turns on its
 # bundled SQLCipher build under sqlx.
 aidaemon-exposure = { path = "crates/aidaemon-exposure", default-features = false, features = ["testing"] }
-aidaemon-mcp = { path = "crates/aidaemon-mcp", default-features = false, features = ["registry", "test-server"] }
+aidaemon-mcp = { path = "crates/aidaemon-mcp", default-features = false, features = ["http", "presets", "registry", "test-server"] }
 aidaemon-sdk = { path = "crates/aidaemon-sdk", features = ["agents", "channels", "macros", "memory", "policies", "providers", "runtime", "secrets", "sqlite", "testing", "tools"] }
 aidaemon-client-core = { path = "crates/aidaemon-client-core", features = ["dial", "native", "remote"] }
 [package.metadata.cargo-machete]

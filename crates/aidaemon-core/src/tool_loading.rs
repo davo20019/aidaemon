@@ -126,7 +126,7 @@ impl LoadToolsTool {
                 let name = entry.name.to_lowercase();
                 fragments.iter().any(|f| name.contains(f.as_str()))
             })
-            .take(5)
+            .take(32)
             .collect()
     }
 }
@@ -308,5 +308,40 @@ mod tests {
         assert_eq!(one_line("Fetch a page. Then more."), "Fetch a page.");
         assert_eq!(one_line("No period"), "No period");
         assert!(one_line(&"x".repeat(300)).ends_with("..."));
+    }
+
+    #[tokio::test]
+    async fn query_loads_up_to_32_matching_tools() {
+        let loaded = LoadedTools::new();
+        let entries: Vec<DeferredEntry> = (0..30)
+            .map(|i| DeferredEntry {
+                name: format!("gmail__tool_{i:02}"),
+                summary: format!("Gmail action {i}."),
+            })
+            .collect();
+        let tool = LoadToolsTool::new(entries, loaded.clone());
+        let ctx = ToolContext::new("test:synthetic-session", "call-gmail");
+        let out = tool.call(json!({"query": "gmail"}), &ctx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(loaded.names().len(), 30);
+        for i in 0..30 {
+            assert!(loaded.contains(&format!("gmail__tool_{i:02}")));
+        }
+
+        // Verify the cap stays bounded at 32 when more than 32 match.
+        let loaded_capped = LoadedTools::new();
+        let many: Vec<DeferredEntry> = (0..40)
+            .map(|i| DeferredEntry {
+                name: format!("drive__tool_{i:02}"),
+                summary: format!("Drive action {i}."),
+            })
+            .collect();
+        let tool_capped = LoadToolsTool::new(many, loaded_capped.clone());
+        let out = tool_capped
+            .call(json!({"query": "drive"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(loaded_capped.names().len(), 32);
     }
 }

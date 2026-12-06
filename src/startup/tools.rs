@@ -43,6 +43,7 @@ pub struct ToolSetup {
     pub tools: Vec<Arc<dyn Tool>>,
     pub approval_tx: ApprovalBroker,
     pub approval_rx: mpsc::Receiver<ApprovalRequest>,
+    pub elicitation_rx: mpsc::Receiver<aidaemon_channels::hub::ElicitationRequest>,
     pub media_rx: mpsc::Receiver<MediaMessage>,
     pub terminal_tool: Option<Arc<TerminalTool>>,
     pub spawn_tool: Option<Arc<SpawnAgentTool>>,
@@ -112,6 +113,7 @@ pub async fn setup_tools(
         mut tools,
         approval_tx,
         approval_rx,
+        elicitation_rx,
         media_tx,
         media_rx,
         terminal_tool,
@@ -171,13 +173,34 @@ pub async fn setup_tools(
         ));
     }
 
+    let http_profiles: crate::oauth::SharedHttpProfiles =
+        Arc::new(tokio::sync::RwLock::new(config.http_auth.clone()));
+
+    // Build the OAuth gateway (with origin disconnect hook + restored
+    // connections) before MCP startup so persisted remote HTTP MCP servers
+    // sharing OAuth bearer tokens can connect immediately at boot.
+    let prebuilt_oauth_gateway = if config.oauth.enabled {
+        Some(
+            crate::startup::oauth::build_configured_gateway(
+                config,
+                state.clone() as Arc<dyn crate::traits::OAuthGatewayStore>,
+                http_profiles.clone(),
+                pool.clone(),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+
     let mcp_registry = crate::startup::mcp::setup_mcp_registry(
         config,
         state.clone() as Arc<dyn crate::traits::McpRegistryStore>,
+        pool.clone(),
+        approval_tx.clone(),
+        prebuilt_oauth_gateway.as_ref(),
     )
     .await?;
-    let http_profiles: crate::oauth::SharedHttpProfiles =
-        Arc::new(tokio::sync::RwLock::new(config.http_auth.clone()));
 
     let skills_dir = crate::startup::skills::register_skills_tools(
         config,
@@ -191,7 +214,7 @@ pub async fn setup_tools(
     let RuntimeToolsOutcome {
         spawn_tool,
         oauth_gateway,
-    } = register_runtime_tools(
+    } = register_runtime_tools_with_oauth(
         &mut tools,
         config,
         config_path,
@@ -199,6 +222,7 @@ pub async fn setup_tools(
         state,
         memory.clone(),
         mcp_registry.clone(),
+        prebuilt_oauth_gateway,
     )
     .await?;
 
@@ -218,6 +242,7 @@ pub async fn setup_tools(
         tools,
         approval_tx,
         approval_rx,
+        elicitation_rx,
         media_rx,
         terminal_tool,
         spawn_tool,
@@ -233,6 +258,7 @@ pub struct BaseToolsBundle {
     pub tools: Vec<Arc<dyn Tool>>,
     pub approval_tx: ApprovalBroker,
     pub approval_rx: mpsc::Receiver<ApprovalRequest>,
+    pub elicitation_rx: mpsc::Receiver<aidaemon_channels::hub::ElicitationRequest>,
     pub media_tx: mpsc::Sender<MediaMessage>,
     pub media_rx: mpsc::Receiver<MediaMessage>,
     pub terminal_tool: Option<Arc<TerminalTool>>,
@@ -681,7 +707,10 @@ pub async fn build_base_tools(
     .await?;
 
     let (approval_tx, approval_rx) = mpsc::channel(approval_queue_capacity);
-    let approval_tx = ApprovalBroker::new(approval_tx).with_event_store(event_store.clone());
+    let (elicitation_tx, elicitation_rx) = mpsc::channel(approval_queue_capacity);
+    let approval_tx = ApprovalBroker::new(approval_tx)
+        .with_event_store(event_store.clone())
+        .with_elicitation_tx(elicitation_tx);
     let (media_tx, media_rx) = mpsc::channel::<MediaMessage>(media_queue_capacity);
 
     let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(BASE_TOOL_REGISTRY.len());
@@ -726,6 +755,7 @@ pub async fn build_base_tools(
         tools,
         approval_tx,
         approval_rx,
+        elicitation_rx,
         media_tx,
         media_rx,
         terminal_tool,
@@ -1028,6 +1058,7 @@ pub async fn register_optional_tools(
     })
 }
 
+#[cfg(test)]
 pub async fn register_runtime_tools(
     tools: &mut Vec<Arc<dyn Tool>>,
     config: &AppConfig,
@@ -1037,9 +1068,33 @@ pub async fn register_runtime_tools(
     memory: ToolMemoryAccess,
     mcp_registry: McpRegistry,
 ) -> anyhow::Result<RuntimeToolsOutcome> {
+    register_runtime_tools_with_oauth(
+        tools,
+        config,
+        config_path,
+        http_profiles,
+        state,
+        memory,
+        mcp_registry,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn register_runtime_tools_with_oauth(
+    tools: &mut Vec<Arc<dyn Tool>>,
+    config: &AppConfig,
+    config_path: &Path,
+    http_profiles: crate::oauth::SharedHttpProfiles,
+    state: Arc<dyn StateStore>,
+    memory: ToolMemoryAccess,
+    mcp_registry: McpRegistry,
+    prebuilt_oauth_gateway: Option<crate::oauth::OAuthGateway>,
+) -> anyhow::Result<RuntimeToolsOutcome> {
     validate_runtime_manifest(RUNTIME_TOOL_MANIFEST)?;
 
-    let mut oauth_gateway: Option<crate::oauth::OAuthGateway> = None;
+    let mut oauth_gateway: Option<crate::oauth::OAuthGateway> = prebuilt_oauth_gateway;
     let mut spawn_tool: Option<Arc<SpawnAgentTool>> = None;
     let mut http_request_tool: Option<Arc<HttpRequestTool>> = None;
     let mut registered_runtime_tools: std::collections::HashSet<RuntimeToolId> =
@@ -1121,7 +1176,20 @@ async fn register_runtime_tool_by_id(
 ) -> anyhow::Result<()> {
     match tool_id {
         RuntimeToolId::ManageMcp => {
-            let manage_mcp = ManageMcpTool::new(mcp_registry);
+            let is_loopback = oauth_gateway
+                .as_ref()
+                .map(|g| g.is_loopback_callback())
+                .unwrap_or_else(|| {
+                    let callback = config
+                        .oauth
+                        .callback_url
+                        .as_deref()
+                        .unwrap_or("http://localhost");
+                    callback.starts_with("http://localhost")
+                        || callback.starts_with("http://127.0.0.1")
+                        || callback.starts_with("http://[::1]")
+                });
+            let manage_mcp = ManageMcpTool::new(mcp_registry).with_loopback_callback(is_loopback);
             tools.push(Arc::new(manage_mcp));
         }
         RuntimeToolId::ManagePeople => {
@@ -1155,33 +1223,38 @@ async fn register_runtime_tool_by_id(
                 state.clone() as Arc<dyn crate::traits::StateStore>,
                 crate::config::shared_secret_store(),
             );
-            let callback_url = config
-                .oauth
-                .callback_url
-                .clone()
-                .unwrap_or_else(|| format!("http://localhost:{}", config.daemon.health_port));
-            let gateway = crate::startup::oauth::daemon_gateway(
-                state.clone() as Arc<dyn crate::traits::OAuthGatewayStore>,
-                http_profiles,
-                callback_url,
-            );
+            let gateway = match oauth_gateway.clone() {
+                Some(existing) => existing,
+                None => {
+                    let callback_url = config.oauth.callback_url.clone().unwrap_or_else(|| {
+                        format!("http://localhost:{}", config.daemon.health_port)
+                    });
+                    let gateway = crate::startup::oauth::daemon_gateway(
+                        state.clone() as Arc<dyn crate::traits::OAuthGatewayStore>,
+                        http_profiles,
+                        callback_url,
+                    );
 
-            // Register built-in providers.
-            for name in crate::oauth::providers::builtin_provider_names() {
-                if let Some(provider) = crate::oauth::providers::get_builtin_provider(name) {
-                    gateway.register_provider(provider).await;
+                    // Register built-in providers.
+                    for name in crate::oauth::providers::builtin_provider_names() {
+                        if let Some(provider) = crate::oauth::providers::get_builtin_provider(name)
+                        {
+                            gateway.register_provider(provider).await;
+                        }
+                    }
+
+                    // Register custom providers from config.
+                    for (name, provider_config) in &config.oauth.providers {
+                        gateway
+                            .register_config_provider(name, provider_config)
+                            .await;
+                    }
+
+                    // Restore existing connections from DB + keychain.
+                    gateway.restore_connections().await;
+                    gateway
                 }
-            }
-
-            // Register custom providers from config.
-            for (name, provider_config) in &config.oauth.providers {
-                gateway
-                    .register_config_provider(name, provider_config)
-                    .await;
-            }
-
-            // Restore existing connections from DB + keychain.
-            gateway.restore_connections().await;
+            };
 
             if let Some(http_tool) = http_request_tool.as_ref() {
                 http_tool.set_oauth_gateway(gateway.clone()).await;

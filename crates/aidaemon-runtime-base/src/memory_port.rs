@@ -205,6 +205,10 @@ pub struct TurnVerdict {
     /// the agent's run returned, as it is (no reply checks, no activity
     /// summary in its place).
     pub direct_agent: std::sync::atomic::AtomicBool,
+    /// Connector origins (e.g. `"google:personal"`) touched by MCP tools during
+    /// this turn, used to tag derived memory records and history messages for
+    /// 30-day TTL sweeps and disconnect purges.
+    pub connector_origins: std::sync::Mutex<Vec<String>>,
 }
 
 /// What a compaction reads and writes besides the turns: the summary table,
@@ -319,5 +323,26 @@ impl TurnVerdict {
             .lock()
             .ok()
             .and_then(|failure| failure.clone())
+    }
+
+    /// Record an external connector origin touched during this turn (deduped).
+    pub fn record_connector_origin(&self, origin: &str) {
+        let origin = origin.trim();
+        if origin.is_empty() {
+            return;
+        }
+        if let Ok(mut origins) = self.connector_origins.lock()
+            && !origins.iter().any(|existing| existing == origin)
+        {
+            origins.push(origin.to_string());
+        }
+    }
+
+    /// Every distinct external connector origin touched during this turn.
+    pub fn connector_origins(&self) -> Vec<String> {
+        self.connector_origins
+            .lock()
+            .map(|origins| origins.clone())
+            .unwrap_or_default()
     }
 }

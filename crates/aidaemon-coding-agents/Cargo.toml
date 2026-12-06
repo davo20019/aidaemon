@@ -36,7 +36,7 @@ uuid = { version = "1", features = ["v4"] }
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]
-aidaemon-mcp = { path = "../aidaemon-mcp", features = ["registry", "test-server"]}
+aidaemon-mcp = { path = "../aidaemon-mcp", features = ["http", "presets", "registry", "test-server"]}
 tokio = { version = "1", features = ["full"] }
 aidaemon-coding-agents = { path = ".", default-features = false, features = ["mcp"] }
 aidaemon-core = { path = "../aidaemon-core", default-features = false, features = ["testing"] }

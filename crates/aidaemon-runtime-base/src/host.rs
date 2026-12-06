@@ -120,6 +120,11 @@ pub trait TurnServices: Send + Sync {
     ) -> Vec<std::sync::Arc<dyn aidaemon_tools::OutcomeTool>>;
     /// The names of every tool the MCP servers serve.
     async fn mcp_tool_names(&self) -> Vec<String>;
+    /// Connector origin tag (e.g. `"google:personal"`) for the MCP server that
+    /// owns `name`, when configured.
+    async fn mcp_tool_origin(&self, _name: &str) -> Option<String> {
+        None
+    }
     /// Where a turn's memory side effects go (extraction, summaries,
     /// learning).
     fn transcript_writes(&self) -> std::sync::Arc<dyn crate::memory_port::MemoryWrites>;

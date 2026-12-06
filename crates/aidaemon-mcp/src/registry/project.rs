@@ -56,6 +56,7 @@ impl ProjectServer {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect::<HashMap<_, _>>(),
             read_only_tools: Vec::new(),
+            ..Default::default()
         }
     }
 }

@@ -325,6 +325,7 @@ mod project_memory {
                     args: Vec::new(),
                     env: std::collections::HashMap::new(),
                     read_only_tools: Vec::new(),
+                    ..Default::default()
                 },
                 false,
             )

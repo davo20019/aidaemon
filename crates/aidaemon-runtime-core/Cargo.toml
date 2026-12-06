@@ -80,7 +80,7 @@ proptest = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 aidaemon-exposure = { path = "../aidaemon-exposure", default-features = false, features = ["testing"] }
-aidaemon-mcp = { path = "../aidaemon-mcp", default-features = false, features = ["registry", "test-server"] }
+aidaemon-mcp = { path = "../aidaemon-mcp", default-features = false, features = ["http", "presets", "registry", "test-server"] }
 aidaemon-policies = { path = "../aidaemon-policies", default-features = false, features = ["otel"] }
 aidaemon-runtime-core = { path = ".", default-features = false, features = ["encryption", "testing"] }
 aidaemon-secrets = { path = "../aidaemon-secrets", features = ["keychain"] }

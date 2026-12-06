@@ -15,9 +15,16 @@ mod render;
 mod running;
 
 #[cfg(feature = "registry")]
-pub use proxied::{RegisteredMcpTool, mcp_tool_capabilities, server_options};
+pub use proxied::{
+    RegisteredMcpTool, current_elicitation_session, mcp_tool_capabilities, server_options,
+};
+#[cfg(all(feature = "registry", feature = "http"))]
+pub use running::OAuthBearerFactory;
 #[cfg(feature = "registry")]
-pub use running::{McpRegistry, McpServerConfig, McpServerEntry, ServerInfo};
+pub use running::{
+    McpRegistry, McpServerConfig, McpServerEntry, McpServerHandle, REMOTE_HTTP_COMMAND_SENTINEL,
+    ServerInfo,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

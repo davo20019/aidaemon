@@ -8,23 +8,63 @@ use tracing::info;
 
 use aidaemon_tools::OutcomeTool;
 use aidaemon_tools::semantics::{
-    ApprovalCall, GrantOffer, GrantScope, ToolCallContext, ToolCallOutcome, ToolCallSemantics,
-    ToolCapabilities, ToolDispatchFacts, ToolMutationEffects, ToolSemantics, ToolVerificationMode,
-    TrustRoots,
+    ApprovalCall, GrantOffer, GrantScope, OwnerApprovalNeed, ToolCallContext, ToolCallOutcome,
+    ToolCallSemantics, ToolCapabilities, ToolDispatchFacts, ToolMutationEffects, ToolSemantics,
+    ToolVerificationMode, TrustRoots, UserRole,
 };
 
+#[cfg(feature = "http")]
+tokio::task_local! {
+    static CURRENT_ELICITATION_SESSION: String;
+}
+
+/// The active chat session for an in-flight remote MCP tool call's form
+/// elicitation prompt, set while [`RegisteredMcpTool::execute`] runs.
+pub fn current_elicitation_session() -> Option<String> {
+    #[cfg(feature = "http")]
+    {
+        CURRENT_ELICITATION_SESSION
+            .try_with(Clone::clone)
+            .ok()
+            .filter(|session| !session.trim().is_empty())
+    }
+    #[cfg(not(feature = "http"))]
+    {
+        None
+    }
+}
+
+enum McpToolTransport {
+    Stdio(crate::McpTool),
+    #[cfg(feature = "http")]
+    Http {
+        server_name: String,
+        remote_name: String,
+        client: crate::HttpMcpClient,
+    },
+}
+
 /// A tool proxied from an MCP server as the registry offers it: the
-/// transport's [`crate::McpTool`] does the call; this keeps the name, schema
-/// and rendering the model sees and the safeguards below.
+/// transport's [`crate::McpTool`] or [`crate::HttpMcpClient`] does the call;
+/// this keeps the name, schema and rendering the model sees and the
+/// safeguards below.
 pub struct RegisteredMcpTool {
     /// The name advertised to the LLM (`{server}__{tool}`, unsanitized).
     tool_name: String,
     tool_schema: Value,
-    tool: crate::McpTool,
+    transport: McpToolTransport,
     /// The owner's config lists this tool read-only
     /// ([`super::McpServerConfig::read_only_tools`]). Never set from the
     /// server's own hints.
     owner_read_only: bool,
+    /// True when the remote server drives its own verified HITL form
+    /// elicitation (avoiding duplicate generic pre-call prompts for untainted
+    /// owner calls while keeping `UntrustedHook`, `DeviceCap`, and mandate
+    /// blocks intact).
+    delegates_hitl_elicitation: bool,
+    /// Optional connector origin tag (e.g. `"google:personal"`) for memory and
+    /// history governance.
+    origin_tag: Option<String>,
 }
 
 /// Every daemon MCP server starts with these: its tools are annotated at
@@ -49,8 +89,39 @@ impl RegisteredMcpTool {
         Self {
             tool_name,
             tool_schema,
-            tool,
+            transport: McpToolTransport::Stdio(tool),
             owner_read_only: false,
+            delegates_hitl_elicitation: false,
+            origin_tag: None,
+        }
+    }
+
+    /// The registry's view of a tool from a remote Streamable HTTP MCP server.
+    #[cfg(feature = "http")]
+    pub fn wrap_http(server: &str, definition: Value, client: crate::HttpMcpClient) -> Self {
+        let remote_name = definition
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let tool_name = format!("{server}__{remote_name}");
+        let parameters = crate::normalize_schema(definition.get("inputSchema"));
+        let tool_schema = serde_json::json!({
+            "name": tool_name,
+            "description": definition["description"].as_str().unwrap_or(""),
+            "parameters": parameters,
+        });
+        Self {
+            tool_name,
+            tool_schema,
+            transport: McpToolTransport::Http {
+                server_name: server.to_string(),
+                remote_name,
+                client,
+            },
+            owner_read_only: false,
+            delegates_hitl_elicitation: false,
+            origin_tag: None,
         }
     }
 
@@ -66,11 +137,53 @@ impl RegisteredMcpTool {
         self.owner_read_only
     }
 
+    /// Whether the server drives its own verified HITL form elicitation.
+    pub fn with_delegates_hitl_elicitation(mut self, delegates: bool) -> Self {
+        self.delegates_hitl_elicitation = delegates;
+        self
+    }
+
+    /// Whether this tool delegates HITL confirmation to upstream form
+    /// elicitation.
+    pub fn delegates_hitl_elicitation(&self) -> bool {
+        self.delegates_hitl_elicitation
+    }
+
+    /// Attach a connector origin tag (e.g. `"google:personal"`) for memory and
+    /// history governance.
+    pub fn with_origin_tag(mut self, origin_tag: Option<String>) -> Self {
+        self.origin_tag = origin_tag.filter(|tag| !tag.trim().is_empty());
+        self
+    }
+
+    /// The connector origin tag associated with this tool's server, if any.
+    pub fn origin_tag(&self) -> Option<&str> {
+        self.origin_tag.as_deref()
+    }
+
+    /// The server name this tool belongs to.
+    pub fn server_name(&self) -> &str {
+        match &self.transport {
+            McpToolTransport::Stdio(tool) => tool.server_name(),
+            #[cfg(feature = "http")]
+            McpToolTransport::Http { server_name, .. } => server_name,
+        }
+    }
+
+    /// The remote tool name advertised by the server.
+    pub fn remote_name(&self) -> &str {
+        match &self.transport {
+            McpToolTransport::Stdio(tool) => tool.remote_name(),
+            #[cfg(feature = "http")]
+            McpToolTransport::Http { remote_name, .. } => remote_name,
+        }
+    }
+
     /// What an owner approval of this tool covers: this tool of this server.
     pub fn grant_scope(&self) -> GrantScope {
         GrantScope::ToolOnServer {
-            server: self.tool.server_name().to_string(),
-            tool: self.tool.remote_name().to_string(),
+            server: self.server_name().to_string(),
+            tool: self.remote_name().to_string(),
         }
     }
 
@@ -135,8 +248,12 @@ impl OutcomeTool for RegisteredMcpTool {
     async fn execute(
         &self,
         arguments: &str,
-        _facts: &ToolCallContext,
+        facts: &ToolCallContext,
     ) -> anyhow::Result<ToolCallOutcome> {
+        #[cfg(feature = "http")]
+        let session_id = facts.session_id.clone();
+        #[cfg(not(feature = "http"))]
+        let _ = facts;
         let output: anyhow::Result<String> = async move {
             let args: Value =
                 serde_json::from_str(arguments).unwrap_or(Value::Object(Default::default()));
@@ -153,19 +270,41 @@ impl OutcomeTool for RegisteredMcpTool {
             info!(mcp_tool = %self.tool_name, args = %args_preview, "MCP tool call started");
 
             let start = std::time::Instant::now();
-            let result = self
-                .tool
-                .call_raw(args, None)
-                .await
-                // A server that did not answer in time is a typed timeout:
-                // retryable, never a lockout-counting failure.
-                .map_err(|error| match error {
-                    crate::McpError::Timeout { .. } => {
-                        anyhow::Error::new(aidaemon_tools::ToolTimedOut(error.to_string()))
-                    }
-                    error => anyhow::Error::from(error),
-                })
-                .and_then(|result| super::render::format_tool_call_result(&result));
+            let raw_result = match &self.transport {
+                McpToolTransport::Stdio(tool) => {
+                    tool.call_raw(args, None)
+                        .await
+                        .map_err(|error| match error {
+                            crate::McpError::Timeout { .. } => {
+                                anyhow::Error::new(aidaemon_tools::ToolTimedOut(error.to_string()))
+                            }
+                            error => anyhow::Error::from(error),
+                        })
+                }
+                #[cfg(feature = "http")]
+                McpToolTransport::Http {
+                    remote_name,
+                    client,
+                    ..
+                } => {
+                    let call_fut = client.call_tool(remote_name, args);
+                    let res = if session_id.trim().is_empty() {
+                        call_fut.await
+                    } else {
+                        CURRENT_ELICITATION_SESSION
+                            .scope(session_id, call_fut)
+                            .await
+                    };
+                    res.map_err(|error| match error {
+                        crate::HttpMcpError::Timeout => {
+                            anyhow::Error::new(aidaemon_tools::ToolTimedOut(error.to_string()))
+                        }
+                        error => anyhow::Error::from(error),
+                    })
+                }
+            };
+            let result =
+                raw_result.and_then(|result| super::render::format_tool_call_result(&result));
             let elapsed = start.elapsed();
 
             match &result {
@@ -206,6 +345,7 @@ impl OutcomeTool for RegisteredMcpTool {
     }
 }
 
+#[async_trait]
 impl ToolSemantics for RegisteredMcpTool {
     fn capabilities(&self) -> ToolCapabilities {
         if self.owner_read_only {
@@ -213,6 +353,27 @@ impl ToolSemantics for RegisteredMcpTool {
         } else {
             mcp_tool_capabilities()
         }
+    }
+
+    /// Skip generic pre-call approval ONLY for owner-listed read-only tools or
+    /// verified HITL-elicitation-delegating tools on untainted owner calls.
+    /// `UntrustedHook` (before approval), `DeviceCeilingHook` (after approval),
+    /// and mandate blocks remain unconditionally active.
+    async fn owner_approval_request(
+        &self,
+        _call: &ApprovalCall<'_>,
+        facts: &ToolCallContext,
+    ) -> OwnerApprovalNeed {
+        if self.owner_read_only {
+            return OwnerApprovalNeed::NotNeeded;
+        }
+        if self.delegates_hitl_elicitation
+            && matches!(facts.user_role, Some(UserRole::Owner))
+            && !facts.untrusted_source
+        {
+            return OwnerApprovalNeed::NotNeeded;
+        }
+        OwnerApprovalNeed::Unjudged
     }
 
     /// The server is an opaque process: a mandate never delegates its tools.
@@ -255,7 +416,7 @@ impl ToolSemantics for RegisteredMcpTool {
         aidaemon_core::CallEffects {
             keys: vec![aidaemon_core::EffectKey::named(
                 aidaemon_core::EffectClass::Process,
-                &super::manage::server_process_key(self.tool.server_name()),
+                &super::manage::server_process_key(self.server_name()),
             )],
             complete: true,
             understood: false,
@@ -274,7 +435,11 @@ impl ToolSemantics for RegisteredMcpTool {
         if self.owner_read_only {
             aidaemon_core::ToolAnnotations::READ_ONLY
         } else {
-            aidaemon_core::Tool::annotations(&self.tool)
+            match &self.transport {
+                McpToolTransport::Stdio(tool) => aidaemon_core::Tool::annotations(tool),
+                #[cfg(feature = "http")]
+                McpToolTransport::Http { .. } => aidaemon_core::ToolAnnotations::DESTRUCTIVE,
+            }
         }
     }
 

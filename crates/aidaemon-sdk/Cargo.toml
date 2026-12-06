@@ -100,7 +100,7 @@ aidaemon-channels = { path = "../aidaemon-channels", default-features = false, f
 aidaemon-decisions = { path = "../aidaemon-decisions", default-features = false, features = ["gemini", "testing", "typesafe"] }
 aidaemon-events = { path = "../aidaemon-events", default-features = false, features = ["testing"] }
 aidaemon-exposure = { path = "../aidaemon-exposure", default-features = false, features = ["testing"] }
-aidaemon-mcp = { path = "../aidaemon-mcp", default-features = false, features = ["registry", "test-server"] }
+aidaemon-mcp = { path = "../aidaemon-mcp", default-features = false, features = ["http", "presets", "registry", "test-server"] }
 aidaemon-runtime = { path = "../aidaemon-runtime", default-features = false, features = ["encryption", "testing"] }
 aidaemon-shells = { path = "../aidaemon-shells", default-features = false, features = ["tool"] }
 aidaemon-surfaces = { path = "../aidaemon-surfaces", default-features = false, features = ["testing", "tool"] }

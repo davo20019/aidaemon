@@ -168,6 +168,10 @@ impl TurnServices for Agent {
             .collect()
     }
 
+    async fn mcp_tool_origin(&self, name: &str) -> Option<String> {
+        self.mcp_registry.as_ref()?.origin_tag_for_tool(name).await
+    }
+
     fn transcript_writes(&self) -> std::sync::Arc<dyn crate::turn::memory_writer::MemoryWrites> {
         self.transcript_writes.clone()
     }

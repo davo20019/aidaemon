@@ -843,6 +843,7 @@ impl TurnEngine<'_> {
                 ..sdk::Limits::default()
             });
         let memory_persistence_allowed = learning_ctx.memory_persistence_allowed;
+        let turn_started_utc = chrono::Utc::now();
         let learning = Arc::new(std::sync::Mutex::new(learning_ctx));
         let verdict = Arc::new(TurnVerdict::default());
         let direct_agent = self
@@ -1212,7 +1213,12 @@ impl TurnEngine<'_> {
             untrusted_trigger_session: crate::turn::loop_utils::is_trigger_session(session_id),
             project: memory_turn.project.clone(),
             terminal: terminal_approvals,
-            tools: crate::approvals::ApprovalTools::new(self.tools().iter().cloned()),
+            tools: crate::approvals::ApprovalTools::new(
+                self.tools()
+                    .iter()
+                    .cloned()
+                    .chain(mcp_tools.iter().cloned()),
+            ),
             run_declines: run_declines.clone(),
             device_cap: spawn_family.device_cap().clone(),
             offers: Default::default(),
@@ -2098,6 +2104,24 @@ impl TurnEngine<'_> {
                         output_tokens,
                     )
                     .await?;
+                }
+                let connector_origins = scope.verdict.connector_origins();
+                if !connector_origins.is_empty()
+                    && let Err(error) = crate::turn::memory_writer::tag_turn_origin_records(
+                        &self.events().pool(),
+                        &connector_origins,
+                        session_id,
+                        turn_started_utc,
+                        std::slice::from_ref(&assistant.id),
+                    )
+                    .await
+                {
+                    warn!(
+                        session_id,
+                        origins = ?connector_origins,
+                        %error,
+                        "Failed to tag connector-origin records for turn"
+                    );
                 }
                 let error = match &outcome.status {
                     sdk::RunStatus::ProviderFailed { error } => Some(error.clone()),
