@@ -1407,6 +1407,16 @@ impl RunStates {
         }
     }
 
+    /// The coding agent run `id` launched took a message written to its
+    /// input (its task, the owner's note): what it says next answers it.
+    pub fn input_taken(&self, id: &str) {
+        if let Some(entry) = self.lock().get_mut(id)
+            && entry.state.phase == RunPhase::Running
+        {
+            entry.state.pulse.input_taken_at = Some(Utc::now());
+        }
+    }
+
     /// Run `id`'s program printed something: a client tells a working
     /// agent from a quiet one by when. Reported at most every
     /// `HEARD_EVERY` (any other report carries it too).
@@ -2011,6 +2021,45 @@ mod tests {
         assert!(between.pulse.between_steps(between.shown_activity().1));
         runs.heard("cli-agent-p");
         assert!(get(&runs).pulse.output_at.is_some());
+    }
+
+    /// A note's answer is what the agent said after it took the note, for
+    /// an agent that says when it takes one; else after delivery.
+    #[test]
+    fn a_notes_answer_is_said_after_the_agent_took_the_note() {
+        let runs = RunStates::default();
+        runs.begin("cli-agent-t", "app:synthetic-taken", "Synthetic run", None);
+        let get = |runs: &RunStates| runs.get("cli-agent-t").unwrap();
+        // It took its task: it says when it takes a message.
+        runs.input_taken("cli-agent-t");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let delivered = Utc::now();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        runs.said("cli-agent-t", "Still on the build step.".into());
+        assert_eq!(
+            get(&runs).pulse.answer_after(delivered),
+            None,
+            "said before it read the note"
+        );
+        runs.input_taken("cli-agent-t");
+        assert_eq!(get(&runs).pulse.answer_after(delivered), None);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        runs.said("cli-agent-t", "Got it, adding that now.".into());
+        assert_eq!(
+            get(&runs).pulse.answer_after(delivered),
+            Some("Got it, adding that now.")
+        );
+        // An agent that never says when it takes a message: after delivery.
+        runs.begin("cli-agent-u", "app:synthetic-taken", "Other run", None);
+        let delivered = Utc::now();
+        runs.said("cli-agent-u", "On it.".into());
+        assert_eq!(
+            runs.get("cli-agent-u")
+                .unwrap()
+                .pulse
+                .answer_after(delivered),
+            Some("On it.")
+        );
     }
 
     /// An erased conversation's run records go, another's stay, and a late

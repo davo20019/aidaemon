@@ -62,12 +62,29 @@ pub fn read_events(line: &str) -> Vec<AgentEvent> {
                     .filter_map(|task| {
                         Some(BackgroundWork {
                             id: text(task, "/task_id")?,
-                            what: text(task, "/description"),
+                            // A background shell command's description is
+                            // its command line when the agent gave none:
+                            // never kept (it can carry a credential).
+                            what: text(task, "/description").filter(|_| {
+                                text(task, "/task_type").as_deref() != Some("local_bash")
+                            }),
                             since_ms: task.get("start_time").and_then(Value::as_u64),
                         })
                     })
                     .collect(),
             )]
+        }
+        // Which of its steps started a piece of background work.
+        Some("system") if text(&message, "/subtype").as_deref() == Some("task_started") => {
+            match (text(&message, "/task_id"), text(&message, "/tool_use_id")) {
+                (Some(work), Some(step)) => vec![AgentEvent::BackgroundStep { work, step }],
+                _ => Vec::new(),
+            }
+        }
+        // Its echo of a message it took from its input (with
+        // `--replay-user-messages`).
+        Some("user") if message.get("isReplay").and_then(Value::as_bool) == Some(true) => {
+            vec![AgentEvent::InputTaken]
         }
         Some("user") => blocks(&message)
             .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
@@ -381,9 +398,36 @@ mod tests {
             ),
             vec![AgentEvent::Background(vec![BackgroundWork {
                 id: "b1".into(),
-                what: Some("Wait for CI".into()),
+                // A shell command's description may be its command line.
+                what: None,
                 since_ms: Some(1_796_510_446_521),
             }])]
+        );
+        assert_eq!(
+            read_events(
+                r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"m1","task_type":"monitor","description":"Watch the CI run","start_time":5}]}"#
+            ),
+            vec![AgentEvent::Background(vec![BackgroundWork {
+                id: "m1".into(),
+                what: Some("Watch the CI run".into()),
+                since_ms: Some(5),
+            }])]
+        );
+        assert_eq!(
+            read_events(
+                r#"{"type":"system","subtype":"task_started","task_id":"b1","run_id":"r","tool_use_id":"toolu_1","description":"sleep 20","is_backgrounded":true,"task_type":"local_bash"}"#
+            ),
+            vec![AgentEvent::BackgroundStep {
+                work: "b1".into(),
+                step: "toolu_1".into()
+            }]
+        );
+        // Live shape (2.1.337, --replay-user-messages).
+        assert_eq!(
+            read_events(
+                r#"{"type":"user","message":{"role":"user","content":"Note"},"parent_tool_use_id":null,"uuid":"u","isReplay":true}"#
+            ),
+            vec![AgentEvent::InputTaken]
         );
         assert_eq!(
             read_events(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#),

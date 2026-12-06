@@ -472,9 +472,28 @@ pub struct RunPulse {
     pub background: Vec<RunBackground>,
     /// When it last printed anything (any output line, typed or not).
     pub output_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When it last took a message written to its input (its task, the
+    /// owner's note), for an agent that says so; `None`: it never said.
+    pub input_taken_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl RunPulse {
+    /// What it said in answer to a message written to its input at
+    /// `delivered`: words said after it took that message, for an agent
+    /// that says when it takes one ([`Self::input_taken_at`]), else after
+    /// the message reached it. `None` until it said something then.
+    pub fn answer_after(&self, delivered: chrono::DateTime<chrono::Utc>) -> Option<&str> {
+        let from = match self.input_taken_at {
+            Some(taken) if taken > delivered => taken,
+            // It says when it takes a message, and has not taken this one.
+            Some(_) => return None,
+            None => delivered,
+        };
+        self.said
+            .as_deref()
+            .filter(|_| self.said_at.is_some_and(|at| at >= from))
+    }
+
     /// It waits for the work it left running: its latest step ended and
     /// some of that work is open.
     pub fn waiting_on_background(&self) -> bool {

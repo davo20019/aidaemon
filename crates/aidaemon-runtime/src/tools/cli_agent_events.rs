@@ -81,6 +81,13 @@ pub(super) struct AgentEventRecorder {
     /// The agent's id for the step its row shows ([`RunStates::activity`]):
     /// that step's end puts it between steps.
     shown_step: Option<String>,
+    /// Each step's words by the agent's id for it: what names a piece of
+    /// background work that step started ([`AgentEvent::BackgroundStep`]).
+    step_words: std::collections::HashMap<String, String>,
+    /// The step that started each piece of background work, by its id.
+    work_steps: std::collections::HashMap<String, String>,
+    /// The background work it last listed.
+    background: Vec<aidaemon_coding_agents::BackgroundWork>,
 }
 
 impl AgentEventRecorder {
@@ -105,6 +112,9 @@ impl AgentEventRecorder {
             on_write: None,
             waiting: Default::default(),
             shown_step: None,
+            step_words: Default::default(),
+            work_steps: Default::default(),
+            background: Vec::new(),
         }
     }
 
@@ -180,6 +190,31 @@ impl AgentEventRecorder {
         self.structured || self.agent.reports_steps()
     }
 
+    /// The background work it last listed, on its run: each named as the
+    /// agent described it, else by the step that started it.
+    fn show_background(&self) {
+        self.runs.background(
+            &self.run_id,
+            self.background
+                .iter()
+                .map(|work| {
+                    let what = work.what.clone().or_else(|| {
+                        self.work_steps
+                            .get(&work.id)
+                            .and_then(|step| self.step_words.get(step))
+                            .cloned()
+                    });
+                    aidaemon_channels::turns::RunBackground::new(
+                        what,
+                        work.since_ms
+                            .and_then(|ms| i64::try_from(ms).ok())
+                            .and_then(chrono::DateTime::from_timestamp_millis),
+                    )
+                })
+                .collect(),
+        );
+    }
+
     async fn record(&mut self, event: AgentEvent) -> Option<String> {
         self.waiting.see(&event);
         let mut step_words = None;
@@ -194,6 +229,9 @@ impl AgentEventRecorder {
                 self.runs
                     .activity(&self.run_id, step.tool.kind(), words.clone());
                 self.shown_step = step.id.clone();
+                if let Some(id) = step.id.clone() {
+                    self.step_words.insert(id, words.clone());
+                }
                 step_words = Some(words);
                 match &step.tool {
                     aidaemon_coding_agents::StepTool::Edit { path: Some(path) } => {
@@ -266,20 +304,14 @@ impl AgentEventRecorder {
                 self.reported = Some((text.clone(), report.clone()));
             }
             AgentEvent::Background(open) => {
-                self.runs.background(
-                    &self.run_id,
-                    open.iter()
-                        .map(|work| {
-                            aidaemon_channels::turns::RunBackground::new(
-                                work.what.clone(),
-                                work.since_ms
-                                    .and_then(|ms| i64::try_from(ms).ok())
-                                    .and_then(chrono::DateTime::from_timestamp_millis),
-                            )
-                        })
-                        .collect(),
-                );
+                self.background = open.clone();
+                self.show_background();
             }
+            AgentEvent::BackgroundStep { work, step } => {
+                self.work_steps.insert(work.clone(), step.clone());
+                self.show_background();
+            }
+            AgentEvent::InputTaken => self.runs.input_taken(&self.run_id),
             AgentEvent::Said { text } => self.runs.said(&self.run_id, text.clone()),
             AgentEvent::Session { id, resumable, .. } if self.invocation != 0 => {
                 if let Err(error) = self.store.set_cli_agent_session(self.invocation, id).await {

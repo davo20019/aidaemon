@@ -57,6 +57,15 @@ pub enum AgentEvent {
     /// changes; empty once none is open. Its turn can end while the list
     /// is not empty: it goes on when that work reports back.
     Background(Vec<BackgroundWork>),
+    /// Work it left running ([`Self::Background`]'s `work` id) was started
+    /// by its step `step` (the tool call that launched it): the row names
+    /// that work by the step, never by a description that may be the
+    /// command line itself.
+    BackgroundStep { work: String, step: String },
+    /// It took one of the messages written to its input (its task, the
+    /// owner's note), as its protocol says (Claude Code's `isReplay` echo).
+    /// What it says after this answers that message.
+    InputTaken,
     /// Its turn is over.
     TurnEnded { failed: bool },
     /// What it ended its run with: its final message as its protocol gives
@@ -73,7 +82,10 @@ pub enum AgentEvent {
 pub struct BackgroundWork {
     /// The agent's own id for it.
     pub id: String,
-    /// What it is, as the agent described it ("Wait for CI on e506ebc0").
+    /// What it is, as the agent described it ("Wait for CI on e506ebc0");
+    /// `None` where that description may be the command line itself (a
+    /// background shell command): its step names it instead
+    /// ([`AgentEvent::BackgroundStep`]).
     pub what: Option<String>,
     /// When it started (Unix ms), when the agent says.
     pub since_ms: Option<u64>,
@@ -347,6 +359,10 @@ impl AgentEvent {
                         .collect::<Vec<_>>()
                 ),
             ),
+            Self::BackgroundStep { work, step } => {
+                ("background_step", json!({"work": work, "step": step}))
+            }
+            Self::InputTaken => ("input_taken", json!({})),
             Self::TurnEnded { failed } => ("turn_ended", json!({"failed": failed})),
             Self::Reported { text, report } => (
                 "reported",

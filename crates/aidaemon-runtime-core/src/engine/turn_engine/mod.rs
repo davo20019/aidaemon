@@ -186,11 +186,7 @@ fn follow_up_script(
                 // it (its own words, shown as written); else whether it is
                 // still in a step and reads the note when that step ends.
                 let delivered = run.last_note_at.unwrap_or(since);
-                let answer = run
-                    .pulse
-                    .said
-                    .clone()
-                    .filter(|_| run.pulse.said_at.is_some_and(|at| at >= delivered));
+                let answer = run.pulse.answer_after(delivered).map(str::to_owned);
                 let text = match answer {
                     Some(answer) => answer,
                     None if run.pulse.step_open => match run.activity.as_deref() {

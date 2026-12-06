@@ -1693,7 +1693,7 @@ async fn wait_for_note_answer(
         let Some(state) = runs.get(id) else {
             return;
         };
-        let answered = state.pulse.said_at.is_some_and(|at| at >= delivered);
+        let answered = state.pulse.answer_after(delivered).is_some();
         let last_heard = state
             .pulse
             .output_at
