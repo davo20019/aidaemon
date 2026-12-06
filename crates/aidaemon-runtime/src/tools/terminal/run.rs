@@ -814,8 +814,8 @@ impl TerminalTool {
                             // The run ends now, the moment its process did:
                             // its card settles to its final header at once,
                             // before any result is worked out or delivered.
-                            // A continuation turn waits for its slot behind
-                            // other continuations and runs a whole turn, so an
+                            // A continuation turn waits for its session's
+                            // turn and runs a whole turn, so an
                             // end recorded after it left the card on the last
                             // output line for minutes (live 2026-11-13: "last
                             // output: 8" after the loop had ended).

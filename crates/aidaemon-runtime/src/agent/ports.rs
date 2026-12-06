@@ -151,8 +151,9 @@ impl crate::helper_run::delivery::RunResultSink for Agent {
     }
 
     /// The runs one chat turn started all ended: the chat's request is
-    /// continued once (an internal continuation of that turn's task, under
-    /// the same serializer and budget as every background continuation),
+    /// continued once (an internal continuation of that turn's task, a turn
+    /// of the chat with the same idle budget as every background
+    /// continuation),
     /// and its reply is sent to the chat with its delivery recorded.
     async fn answer_after_runs(&self, answer: crate::spawn::RunsAnswer) -> anyhow::Result<bool> {
         let Some(hub) = answer.hub.as_ref().and_then(std::sync::Weak::upgrade) else {

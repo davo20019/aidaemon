@@ -150,6 +150,34 @@ pub enum QueueOutcome {
     NoRunningTask,
 }
 
+/// The right to run a session's turn. A session has at most one at a time,
+/// whoever runs the turn: a chat message, a background follow-up, a
+/// conversation woken by another's message, a deferred retry. Its task is
+/// in the registry, so the turn shows in `/tasks`, `/cancel` stops it and a
+/// message sent meanwhile queues behind it (or is read by it mid-run).
+#[derive(Debug, Clone)]
+pub struct TurnClaim {
+    pub task_id: u64,
+    pub cancel: CancellationToken,
+}
+
+/// Runs a waiting message on the turn handed to it when the turn that
+/// ended was not a channel's: a channel's turn runs what waits behind it
+/// itself, anything else cannot. Must not block (it starts the turn).
+pub type QueueRunner = Arc<dyn Fn(String, QueuedMessage, TurnClaim) + Send + Sync>;
+
+/// A turn waiting for its session's turn to end
+/// ([`TaskRegistry::claim_when_free`]).
+struct TurnWaiter {
+    description: String,
+    handed: tokio::sync::oneshot::Sender<TurnClaim>,
+}
+
+/// How a session's turn is described in `/tasks` and cancel replies.
+fn turn_description(text: &str) -> String {
+    crate::presentation::word_preview(text, 80)
+}
+
 #[derive(Clone, Debug)]
 pub enum TaskStatus {
     Running,
@@ -221,6 +249,12 @@ pub struct TaskRegistry {
     /// Where each change to the queues is published, latest first wins
     /// ([`Self::journal_to`]); unset, the queues live in memory only.
     journal: std::sync::OnceLock<tokio::sync::watch::Sender<QueueSnapshot>>,
+    /// Per session, the turns waiting for its running turn to end, first
+    /// come first served. Taken last, after `tasks` and `queues`.
+    waiters: std::sync::Mutex<HashMap<String, VecDeque<TurnWaiter>>>,
+    /// What runs a message left waiting when a turn that was not a
+    /// channel's ends ([`Self::run_waiting_with`]).
+    queue_runner: std::sync::OnceLock<QueueRunner>,
 }
 
 /// How long a `/wipe` waits for the second `/wipe` that confirms it.
@@ -250,6 +284,8 @@ impl TaskRegistry {
             work_numbers: std::sync::Mutex::new(HashMap::new()),
             wipe_requests: std::sync::Mutex::new(HashMap::new()),
             journal: std::sync::OnceLock::new(),
+            waiters: std::sync::Mutex::new(HashMap::new()),
+            queue_runner: std::sync::OnceLock::new(),
         }
     }
 
@@ -328,29 +364,256 @@ impl TaskRegistry {
     }
 
     /// Register a new task. Returns the task ID and a cancellation token.
+    ///
+    /// It does not check the session's turn: a turn starts through
+    /// [`Self::claim_or_queue`], [`Self::claim_when_free`] or the claim a
+    /// finished turn hands on ([`Self::finalize_and_hand_off`]).
     pub async fn register(&self, session_id: &str, description: &str) -> (u64, CancellationToken) {
+        let mut tasks = self.tasks.write().await;
+        let claim = self.register_locked(&mut tasks, session_id, description);
+        (claim.task_id, claim.cancel)
+    }
+
+    fn register_locked(
+        &self,
+        tasks: &mut HashMap<u64, TaskHandle>,
+        session_id: &str,
+        description: &str,
+    ) -> TurnClaim {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let cancel_token = CancellationToken::new();
-        let handle = TaskHandle {
-            entry: TaskEntry {
-                id,
-                session_id: session_id.to_string(),
-                description: description.to_string(),
-                status: TaskStatus::Running,
-                started_at: Utc::now(),
-                finished_at: None,
+        tasks.insert(
+            id,
+            TaskHandle {
+                entry: TaskEntry {
+                    id,
+                    session_id: session_id.to_string(),
+                    description: description.to_string(),
+                    status: TaskStatus::Running,
+                    started_at: Utc::now(),
+                    finished_at: None,
+                },
+                cancel_token: cancel_token.clone(),
+                typing_cancel: None,
+                heartbeat: None,
             },
-            cancel_token: cancel_token.clone(),
-            typing_cancel: None,
-            heartbeat: None,
-        };
+        );
+        TurnClaim {
+            task_id: id,
+            cancel: cancel_token,
+        }
+    }
+
+    fn session_busy(tasks: &HashMap<u64, TaskHandle>, session_id: &str) -> bool {
+        tasks
+            .values()
+            .any(|h| h.entry.session_id == session_id && Self::is_active(&h.entry.status))
+    }
+
+    /// Set what runs a message left waiting when a turn that was not a
+    /// channel's ends (a follow-up, a woken conversation): without it such
+    /// a message waits for the session's next channel turn. Set once.
+    pub fn run_waiting_with(&self, runner: QueueRunner) {
+        let _ = self.queue_runner.set(runner);
+    }
+
+    /// Start a turn in `session_id` for `message` if none is running, or
+    /// queue the message behind the one that is, in one step: two turns
+    /// never start side by side in a session, whatever started them.
+    pub async fn claim_or_queue(
+        &self,
+        session_id: &str,
+        message: QueuedMessage,
+    ) -> Option<TurnClaim> {
         let mut tasks = self.tasks.write().await;
-        tasks.insert(id, handle);
-        (id, cancel_token)
+        self.reap_and_hand_off_locked(&mut tasks).await;
+        if !Self::session_busy(&tasks, session_id) {
+            return Some(self.register_locked(
+                &mut tasks,
+                session_id,
+                &turn_description(&message.text),
+            ));
+        }
+        let mut queues = self.queues.write().await;
+        queues
+            .entry(session_id.to_string())
+            .or_default()
+            .push_back(message);
+        self.journal(&queues);
+        None
+    }
+
+    /// The first message waiting in `session_id`, with the turn to run it
+    /// on, when no turn is running there: what a restart left waiting.
+    /// `None` when a turn is running (it hands the messages on when it
+    /// ends) or nothing waits.
+    pub async fn claim_waiting(&self, session_id: &str) -> Option<(QueuedMessage, TurnClaim)> {
+        let mut tasks = self.tasks.write().await;
+        if Self::session_busy(&tasks, session_id) {
+            return None;
+        }
+        let mut queues = self.queues.write().await;
+        let next = Self::drain_and_coalesce(queues.get_mut(session_id)?)?;
+        self.journal(&queues);
+        let claim = self.register_locked(&mut tasks, session_id, &turn_description(&next.text));
+        Some((next, claim))
+    }
+
+    /// Wait for `session_id`'s turn, for as long as the turns before it
+    /// run: no time limit. Each running turn is bounded by its own
+    /// inactivity (the channel's stale watchdog, a follow-up's idle limit,
+    /// and the reaping of a turn whose heartbeat stopped,
+    /// [`MAX_RUNNING_TASK_AGE_SECS`]), so a wait behind live work goes on
+    /// while that work makes progress and ends when it ends. Messages the
+    /// owner sent run before a waiting turn; waiting turns go in order.
+    pub async fn claim_when_free(
+        self: &Arc<Self>,
+        session_id: &str,
+        description: &str,
+    ) -> TurnLease {
+        let handed = {
+            let mut tasks = self.tasks.write().await;
+            self.reap_and_hand_off_locked(&mut tasks).await;
+            if !Self::session_busy(&tasks, session_id) {
+                let mut queues = self.queues.write().await;
+                // Messages a restart left waiting, with no turn to drain
+                // them, go first when something can run them.
+                let waiting = self.queue_runner.get().and_then(|runner| {
+                    let next = Self::drain_and_coalesce(queues.get_mut(session_id)?)?;
+                    Some((runner.clone(), next))
+                });
+                match waiting {
+                    Some((runner, next)) => {
+                        self.journal(&queues);
+                        let claim = self.register_locked(
+                            &mut tasks,
+                            session_id,
+                            &turn_description(&next.text),
+                        );
+                        runner(session_id.to_string(), next, claim);
+                    }
+                    None => {
+                        let claim = self.register_locked(&mut tasks, session_id, description);
+                        return TurnLease::new(self.clone(), session_id, claim);
+                    }
+                }
+            }
+            let (handed, receive) = tokio::sync::oneshot::channel();
+            self.waiters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(session_id.to_string())
+                .or_default()
+                .push_back(TurnWaiter {
+                    description: description.to_string(),
+                    handed,
+                });
+            WaitingTurn {
+                registry: self.clone(),
+                session_id: session_id.to_string(),
+                receive: Some(receive),
+            }
+        };
+        handed.claimed().await
+    }
+
+    /// Hand `session_id`'s turn on now that none runs there: to the next
+    /// waiting message when `run_messages` (taken off the queue, with its
+    /// claim, for the caller to run), else to the first turn still
+    /// waiting for it ([`Self::claim_when_free`]). `queues` is the locked
+    /// queue map.
+    fn hand_off_locked(
+        &self,
+        tasks: &mut HashMap<u64, TaskHandle>,
+        queues: &mut HashMap<String, VecDeque<QueuedMessage>>,
+        session_id: &str,
+        run_messages: bool,
+    ) -> Option<(QueuedMessage, TurnClaim)> {
+        if Self::session_busy(tasks, session_id) {
+            return None;
+        }
+        if run_messages
+            && let Some(next) = queues
+                .get_mut(session_id)
+                .and_then(Self::drain_and_coalesce)
+        {
+            self.journal(queues);
+            let claim = self.register_locked(tasks, session_id, &turn_description(&next.text));
+            return Some((next, claim));
+        }
+        let mut waiters = self
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(waiting) = waiters.get_mut(session_id) {
+            while let Some(waiter) = waiting.pop_front() {
+                let claim = self.register_locked(tasks, session_id, &waiter.description);
+                match waiter.handed.send(claim) {
+                    Ok(()) => break,
+                    // It stopped waiting: the next one gets the turn.
+                    Err(claim) => {
+                        tasks.remove(&claim.task_id);
+                    }
+                }
+            }
+            if waiting.is_empty() {
+                waiters.remove(session_id);
+            }
+        }
+        None
+    }
+
+    /// Reap leaked running tasks and hand each freed session's turn on.
+    async fn reap_and_hand_off_locked(&self, tasks: &mut HashMap<u64, TaskHandle>) {
+        let reaped = Self::reap_stale_running_locked(tasks);
+        if reaped.is_empty() {
+            return;
+        }
+        tracing::warn!(
+            ?reaped,
+            "Reaped stale running task(s) that were never finalized"
+        );
+        let sessions: Vec<String> = reaped
+            .iter()
+            .filter_map(|id| tasks.get(id).map(|h| h.entry.session_id.clone()))
+            .collect();
+        let mut queues = self.queues.write().await;
+        for session_id in sessions {
+            self.hand_off_and_run_locked(tasks, &mut queues, &session_id);
+        }
+    }
+
+    /// Hand a freed session's turn on when no channel runner is there to
+    /// do it: a waiting message goes to the queue runner, if one is set.
+    fn hand_off_and_run_locked(
+        &self,
+        tasks: &mut HashMap<u64, TaskHandle>,
+        queues: &mut HashMap<String, VecDeque<QueuedMessage>>,
+        session_id: &str,
+    ) {
+        let runner = self.queue_runner.get();
+        if let Some((message, claim)) =
+            self.hand_off_locked(tasks, queues, session_id, runner.is_some())
+            && let Some(runner) = runner
+        {
+            runner(session_id.to_string(), message, claim);
+        }
+    }
+
+    /// End a turn that is not a channel's (`task_id`, from
+    /// [`Self::claim_when_free`]) and hand its session's turn on: the
+    /// messages sent meanwhile run next (through the queue runner), then
+    /// the turns waiting for it.
+    pub async fn finish_claim(&self, task_id: u64, session_id: &str, error: Option<&str>) {
+        let mut tasks = self.tasks.write().await;
+        Self::finalize_locked(&mut tasks, task_id, error);
+        Self::cleanup_locked(&mut tasks, self.max_completed);
+        let mut queues = self.queues.write().await;
+        self.hand_off_and_run_locked(&mut tasks, &mut queues, session_id);
     }
 
     /// Mark a task as completed.
-    /// Channel loops now use [`Self::finalize_and_drain`]; retained for
+    /// Channel loops now use [`Self::finalize_and_hand_off`]; retained for
     /// callers that finalize without a session queue (and for tests).
     pub async fn complete(&self, task_id: u64) {
         let mut tasks = self.tasks.write().await;
@@ -523,17 +786,8 @@ impl TaskRegistry {
     /// session's queue.
     pub async fn has_running_task(&self, session_id: &str) -> bool {
         let mut tasks = self.tasks.write().await;
-        let reaped = Self::reap_stale_running_locked(&mut tasks);
-        if !reaped.is_empty() {
-            tracing::warn!(
-                ?reaped,
-                session_id,
-                "Reaped stale running task(s) that were never finalized"
-            );
-        }
-        tasks
-            .values()
-            .any(|h| h.entry.session_id == session_id && Self::is_active(&h.entry.status))
+        self.reap_and_hand_off_locked(&mut tasks).await;
+        Self::session_busy(&tasks, session_id)
     }
 
     /// Atomically mark a message as "seen" for dedup purposes.
@@ -660,7 +914,7 @@ impl TaskRegistry {
 
     /// Pop the next same-principal cohort for a session and coalesce its
     /// adjacent fragments. Different security contexts remain queued.
-    /// Channel loops now use [`Self::finalize_and_drain`]; retained for
+    /// Channel loops now use [`Self::finalize_and_hand_off`]; retained for
     /// drain-only callers and tests.
     pub async fn pop_all_queued_messages(&self, session_id: &str) -> Option<QueuedMessage> {
         let mut queues = self.queues.write().await;
@@ -718,7 +972,7 @@ impl TaskRegistry {
     /// never answered back at the front of the session's queue, in their
     /// original order, so the channel runs them as their own turn once the
     /// current one ends. The turn calls this before it returns, so the
-    /// channel's `finalize_and_drain` still finds them.
+    /// channel's `finalize_and_hand_off` still finds them.
     pub async fn return_steering_messages(&self, session_id: &str, messages: Vec<QueuedMessage>) {
         if messages.is_empty() {
             return;
@@ -801,12 +1055,12 @@ impl TaskRegistry {
     ///
     /// Closes the race where a session task finishes between the caller's
     /// `has_running_task()` check and `queue_message()`: a message queued
-    /// after the drain in `finalize_and_drain` would otherwise sit in the
+    /// after the drain in `finalize_and_hand_off` would otherwise sit in the
     /// queue with nothing left to drain it (observed in the 2026-06-06
     /// attribution run, where a queued message was silently stranded).
     ///
     /// Lock order: `tasks` → `recently_seen` → `queues` (same as
-    /// `finalize_and_drain`), so the two operations serialize and the
+    /// `finalize_and_hand_off`), so the two operations serialize and the
     /// caller can trust the [`QueueOutcome`].
     pub async fn queue_message_if_running(
         &self,
@@ -817,23 +1071,13 @@ impl TaskRegistry {
         let mut tasks = self.tasks.write().await;
         // Reap leaked running tasks first: a phantom that was never finalized
         // must not strand this message in a queue nobody will drain.
-        let reaped = Self::reap_stale_running_locked(&mut tasks);
-        if !reaped.is_empty() {
-            tracing::warn!(
-                ?reaped,
-                session_id,
-                "Reaped stale running task(s) before queue decision"
-            );
-        }
-        let running = tasks
-            .values()
-            .any(|h| h.entry.session_id == session_id && Self::is_active(&h.entry.status));
-        if !running {
+        self.reap_and_hand_off_locked(&mut tasks).await;
+        if !Self::session_busy(&tasks, session_id) {
             return QueueOutcome::NoRunningTask;
         }
 
         // Keep holding the task-map write lock while queueing so
-        // finalize_and_drain (which also takes the write lock first) cannot
+        // finalize_and_hand_off (which also takes the write lock first) cannot
         // finalize-and-drain between our check and our push.
         let now = Utc::now();
         let hash = Self::text_hash(dedup_key.unwrap_or(&message.text));
@@ -856,15 +1100,34 @@ impl TaskRegistry {
         QueueOutcome::Queued(position)
     }
 
-    /// Atomically finalize a task (complete, or fail with `error`) and drain
-    /// the session's message queue in one critical section.
+    /// End a channel's turn (complete, or fail with `error`) and hand its
+    /// session's turn on in one critical section: to the next waiting
+    /// message, returned with the claim it runs on (the session never
+    /// looks free in between, so nothing else starts a turn there), or,
+    /// when nothing waits, to the first turn waiting for it
+    /// ([`Self::claim_when_free`]).
     ///
     /// Holding the task-map write lock across both steps means no concurrent
     /// `queue_message_if_running` can observe the task as running after the
-    /// drain — so a message is either drained here or rejected with
-    /// `NoRunningTask` (and processed directly by its own handler). Replaces
-    /// the racy `complete()`/`fail()` → gap → `pop_all_queued_messages()`
-    /// sequence in the channel loops.
+    /// drain, so a message is either drained here or rejected with
+    /// `NoRunningTask` (and processed directly by its own handler).
+    pub async fn finalize_and_hand_off(
+        &self,
+        task_id: u64,
+        session_id: &str,
+        error: Option<&str>,
+    ) -> Option<(QueuedMessage, TurnClaim)> {
+        let mut tasks = self.tasks.write().await;
+        Self::finalize_locked(&mut tasks, task_id, error);
+        Self::cleanup_locked(&mut tasks, self.max_completed);
+        let mut queues = self.queues.write().await;
+        self.hand_off_locked(&mut tasks, &mut queues, session_id, true)
+    }
+
+    /// End a turn and take the next waiting message off the queue, without
+    /// a turn for it: the session looks free until the caller starts one.
+    /// Kept for callers outside the daemon; a turn runner uses
+    /// [`Self::finalize_and_hand_off`], which never leaves that gap.
     pub async fn finalize_and_drain(
         &self,
         task_id: u64,
@@ -872,6 +1135,24 @@ impl TaskRegistry {
         error: Option<&str>,
     ) -> Option<QueuedMessage> {
         let mut tasks = self.tasks.write().await;
+        Self::finalize_locked(&mut tasks, task_id, error);
+        Self::cleanup_locked(&mut tasks, self.max_completed);
+        let mut queues = self.queues.write().await;
+        let next = queues
+            .get_mut(session_id)
+            .and_then(Self::drain_and_coalesce);
+        match next {
+            Some(_) => self.journal(&queues),
+            // Nothing for the caller to run: a turn waiting for the
+            // session gets it.
+            None => {
+                self.hand_off_locked(&mut tasks, &mut queues, session_id, false);
+            }
+        }
+        next
+    }
+
+    fn finalize_locked(tasks: &mut HashMap<u64, TaskHandle>, task_id: u64, error: Option<&str>) {
         if let Some(handle) = tasks.get_mut(&task_id) {
             // `cancel()` records the authoritative terminal cause before the
             // running future observes its cancellation token. Preserve that
@@ -886,12 +1167,6 @@ impl TaskRegistry {
             }
             handle.entry.finished_at = Some(Utc::now());
         }
-        Self::cleanup_locked(&mut tasks, self.max_completed);
-
-        let mut queues = self.queues.write().await;
-        let next = Self::drain_and_coalesce(queues.get_mut(session_id)?);
-        self.journal(&queues);
-        next
     }
 
     /// Get the number of queued messages for a session.
@@ -907,6 +1182,114 @@ impl TaskRegistry {
             queue.clear();
         }
         self.journal(&queues);
+    }
+}
+
+/// A turn waiting for its session ([`TaskRegistry::claim_when_free`]).
+/// Dropped while it waits (its caller went away), it gives back a turn
+/// handed to it in the meantime, so the session does not stay taken.
+struct WaitingTurn {
+    registry: Arc<TaskRegistry>,
+    session_id: String,
+    receive: Option<tokio::sync::oneshot::Receiver<TurnClaim>>,
+}
+
+impl WaitingTurn {
+    async fn claimed(mut self) -> TurnLease {
+        let receive = self.receive.as_mut().expect("present until claimed");
+        let claim = match receive.await {
+            Ok(claim) => claim,
+            // The registry let the waiter go without handing it a turn
+            // (only when it is torn down): take one directly.
+            Err(_) => {
+                let mut tasks = self.registry.tasks.write().await;
+                self.registry
+                    .register_locked(&mut tasks, &self.session_id, "turn")
+            }
+        };
+        self.receive = None;
+        TurnLease::new(self.registry.clone(), &self.session_id, claim)
+    }
+}
+
+impl Drop for WaitingTurn {
+    fn drop(&mut self) {
+        let Some(mut receive) = self.receive.take() else {
+            return;
+        };
+        receive.close();
+        if let Ok(claim) = receive.try_recv() {
+            // Ended (dropped unfinished) at once: the session goes on.
+            drop(TurnLease::new(
+                self.registry.clone(),
+                &self.session_id,
+                claim,
+            ));
+        }
+    }
+}
+
+/// A session's turn held by something that is not a channel's turn runner
+/// (a follow-up, a woken conversation, a deferred retry). Finish it with
+/// [`Self::finish`]; dropped unfinished, it ends the turn in the background,
+/// so a session is never left taken by a turn that is gone.
+pub struct TurnLease {
+    registry: Arc<TaskRegistry>,
+    session_id: String,
+    claim: TurnClaim,
+    finished: bool,
+}
+
+impl TurnLease {
+    fn new(registry: Arc<TaskRegistry>, session_id: &str, claim: TurnClaim) -> Self {
+        Self {
+            registry,
+            session_id: session_id.to_string(),
+            claim,
+            finished: false,
+        }
+    }
+
+    pub fn task_id(&self) -> u64 {
+        self.claim.task_id
+    }
+
+    /// Cancelled when the owner stops the turn (`/cancel`, an app's stop).
+    pub fn cancel_token(&self) -> &CancellationToken {
+        &self.claim.cancel
+    }
+
+    /// End the turn (`error` when it failed) and hand the session on.
+    pub async fn finish(mut self, error: Option<&str>) {
+        self.finished = true;
+        self.registry
+            .finish_claim(self.claim.task_id, &self.session_id, error)
+            .await;
+    }
+}
+
+impl Drop for TurnLease {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            // No runtime left (shutdown): the task is reaped once its
+            // heartbeat is stale.
+            return;
+        };
+        let registry = self.registry.clone();
+        let session_id = std::mem::take(&mut self.session_id);
+        let task_id = self.claim.task_id;
+        runtime.spawn(async move {
+            registry
+                .finish_claim(
+                    task_id,
+                    &session_id,
+                    Some("the turn ended before it finished"),
+                )
+                .await;
+        });
     }
 }
 
@@ -1049,7 +1432,7 @@ mod tests {
         );
 
         // Draining publishes the empty queue: nothing comes back next boot.
-        registry.finalize_and_drain(task, "app:s1", None).await;
+        registry.finalize_and_hand_off(task, "app:s1", None).await;
         registry.pop_all_queued_messages("app:s1").await;
         assert!(saved.borrow_and_update().is_empty());
     }
@@ -1386,7 +1769,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_finalize_and_drain_completes_and_returns_queued_work() {
+    async fn test_finalize_and_hand_off_completes_and_returns_queued_work() {
         let registry = TaskRegistry::new(10);
         let session = "test-session";
         let (task_id, _token) = registry.register(session, "task").await;
@@ -1397,10 +1780,22 @@ mod tests {
             .queue_message_if_running(session, queued("queued B"), None)
             .await;
 
-        let drained = registry.finalize_and_drain(task_id, session, None).await;
-        assert_eq!(drained.unwrap().text, "queued A\nqueued B");
-        assert!(!registry.has_running_task(session).await);
+        let (drained, next) = registry
+            .finalize_and_hand_off(task_id, session, None)
+            .await
+            .unwrap();
+        assert_eq!(drained.text, "queued A\nqueued B");
+        // The session's turn passes straight to the drained message: it
+        // never looks free in between.
+        assert!(registry.has_running_task(session).await);
         assert_eq!(registry.queue_len(session).await, 0);
+        assert!(
+            registry
+                .finalize_and_hand_off(next.task_id, session, None)
+                .await
+                .is_none()
+        );
+        assert!(!registry.has_running_task(session).await);
     }
 
     #[tokio::test]
@@ -1435,8 +1830,8 @@ mod tests {
             .queue_message_if_running(session, guest_b, Some("guest-message-b"))
             .await;
 
-        let owner_turn = registry
-            .finalize_and_drain(initial_task_id, session, None)
+        let (owner_turn, owner_claim) = registry
+            .finalize_and_hand_off(initial_task_id, session, None)
             .await
             .expect("owner turn");
         assert_eq!(owner_turn.user_role, UserRole::Owner);
@@ -1448,9 +1843,8 @@ mod tests {
         assert_eq!(owner_turn.attachments[0].filename, "owner.txt");
         assert_eq!(registry.queue_len(session).await, 2);
 
-        let (owner_task_id, _token) = registry.register(session, "owner turn").await;
-        let guest_turn = registry
-            .finalize_and_drain(owner_task_id, session, None)
+        let (guest_turn, _) = registry
+            .finalize_and_hand_off(owner_claim.task_id, session, None)
             .await
             .expect("guest turn");
         assert_eq!(guest_turn.user_role, UserRole::Guest);
@@ -1471,13 +1865,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_finalize_and_drain_with_error_marks_failed() {
+    async fn test_finalize_and_hand_off_with_error_marks_failed() {
         let registry = TaskRegistry::new(10);
         let session = "test-session";
         let (task_id, _token) = registry.register(session, "task").await;
 
         let drained = registry
-            .finalize_and_drain(task_id, session, Some("boom"))
+            .finalize_and_hand_off(task_id, session, Some("boom"))
             .await;
         assert!(drained.is_none());
         assert!(!registry.has_running_task(session).await);
@@ -1495,8 +1889,8 @@ mod tests {
             .await;
 
         assert!(registry.cancel(task_id).await);
-        let drained = registry
-            .finalize_and_drain(task_id, session, Some("Task cancelled"))
+        let (drained, _) = registry
+            .finalize_and_hand_off(task_id, session, Some("Task cancelled"))
             .await
             .expect("queued work must be handed off after cancellation");
 
@@ -1521,8 +1915,8 @@ mod tests {
             .queue_message_if_running(session, queued("arrived during cancellation"), Some("m-2"))
             .await;
         assert!(matches!(outcome, QueueOutcome::Queued(1)));
-        let drained = registry
-            .finalize_and_drain(task_id, session, Some("Task cancelled"))
+        let (drained, _) = registry
+            .finalize_and_hand_off(task_id, session, Some("Task cancelled"))
             .await
             .expect("cancelling worker retains FIFO ownership");
         assert_eq!(drained.text, "arrived during cancellation");
@@ -1638,18 +2032,225 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_finalize_and_drain_empty_queue_returns_none() {
+    async fn test_finalize_and_hand_off_empty_queue_returns_none() {
         let registry = TaskRegistry::new(10);
         let session = "test-session";
         let (task_id, _token) = registry.register(session, "task").await;
 
         assert!(
             registry
-                .finalize_and_drain(task_id, session, None)
+                .finalize_and_hand_off(task_id, session, None)
                 .await
                 .is_none()
         );
         assert!(!registry.has_running_task(session).await);
+    }
+}
+
+#[cfg(test)]
+mod turn_slot_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn owner_message(text: &str) -> QueuedMessage {
+        QueuedMessage::new(
+            text,
+            UserRole::Owner,
+            ChannelContext::private("app"),
+            Vec::new(),
+        )
+    }
+
+    /// Whether `future` is still waiting after the runtime had a chance to
+    /// run everything ready.
+    async fn still_waiting<F: std::future::Future>(future: &mut std::pin::Pin<&mut F>) -> bool {
+        tokio::time::timeout(Duration::from_millis(50), future.as_mut())
+            .await
+            .is_err()
+    }
+
+    /// Live 2026-12-06: a chat's follow-up waited behind another chat's
+    /// follow-up on one daemon-wide lock and was dropped after ten minutes.
+    /// Turns in different sessions never wait on each other.
+    #[tokio::test]
+    async fn turns_in_different_sessions_run_side_by_side() {
+        let registry = Arc::new(TaskRegistry::new(10));
+        let a = registry.claim_when_free("app:a", "follow-up a").await;
+        let b = tokio::time::timeout(
+            Duration::from_secs(1),
+            registry.claim_when_free("app:b", "follow-up b"),
+        )
+        .await
+        .expect("another session's turn does not wait");
+        assert!(registry.has_running_task("app:a").await);
+        assert!(registry.has_running_task("app:b").await);
+        a.finish(None).await;
+        b.finish(None).await;
+        assert!(!registry.has_running_task("app:a").await);
+    }
+
+    /// A follow-up waits for the session's running turn with no time limit
+    /// and starts when that turn ends; two waiting follow-ups go in order,
+    /// one at a time (live 2026-07-12: two racing loops in one chat).
+    #[tokio::test]
+    async fn waiting_turns_wait_without_a_limit_and_go_in_order() {
+        let registry = Arc::new(TaskRegistry::new(10));
+        let (running, _) = registry.register("app:s", "owner turn").await;
+        let first = registry.claim_when_free("app:s", "first");
+        let second = registry.claim_when_free("app:s", "second");
+        tokio::pin!(first);
+        tokio::pin!(second);
+        assert!(still_waiting(&mut first).await);
+        assert!(still_waiting(&mut second).await);
+
+        assert!(
+            registry
+                .finalize_and_hand_off(running, "app:s", None)
+                .await
+                .is_none()
+        );
+        let first = first.await;
+        assert!(still_waiting(&mut second).await, "one turn at a time");
+        let described: Vec<String> = registry
+            .list_for_session("app:s")
+            .await
+            .into_iter()
+            .filter(|entry| matches!(entry.status, TaskStatus::Running))
+            .map(|entry| entry.description)
+            .collect();
+        assert_eq!(described, ["first"]);
+        first.finish(None).await;
+        let second = second.await;
+        second.finish(None).await;
+        assert!(!registry.has_running_task("app:s").await);
+    }
+
+    /// The owner's messages run before a waiting follow-up, and the session
+    /// passes from one to the next without looking free in between.
+    #[tokio::test]
+    async fn queued_messages_run_before_a_waiting_turn() {
+        let registry = Arc::new(TaskRegistry::new(10));
+        let (running, _) = registry.register("app:s", "owner turn").await;
+        let waiting = registry.claim_when_free("app:s", "follow-up");
+        tokio::pin!(waiting);
+        assert!(still_waiting(&mut waiting).await);
+        assert!(
+            registry
+                .claim_or_queue("app:s", owner_message("and also this"))
+                .await
+                .is_none(),
+            "a message sent meanwhile queues"
+        );
+
+        let (message, next) = registry
+            .finalize_and_hand_off(running, "app:s", None)
+            .await
+            .expect("the queued message runs next");
+        assert_eq!(message.text, "and also this");
+        assert!(still_waiting(&mut waiting).await);
+        assert!(
+            registry
+                .finalize_and_hand_off(next.task_id, "app:s", None)
+                .await
+                .is_none()
+        );
+        waiting.await.finish(None).await;
+    }
+
+    /// A message sent while a follow-up runs queues behind it and, when the
+    /// follow-up ends, runs on the session's turn through the queue runner.
+    #[tokio::test]
+    async fn a_message_behind_a_follow_up_runs_when_it_ends() {
+        let registry = Arc::new(TaskRegistry::new(10));
+        let ran: Arc<std::sync::Mutex<Vec<(String, String, u64)>>> = Arc::default();
+        {
+            let ran = ran.clone();
+            registry.run_waiting_with(Arc::new(move |session, message, claim| {
+                ran.lock()
+                    .unwrap()
+                    .push((session, message.text, claim.task_id));
+            }));
+        }
+        let follow_up = registry.claim_when_free("app:s", "follow-up").await;
+        assert!(matches!(
+            registry
+                .queue_message_if_running("app:s", owner_message("stop after this"), Some("m1"))
+                .await,
+            QueueOutcome::Queued(1)
+        ));
+        follow_up.finish(None).await;
+        let ran = ran.lock().unwrap().clone();
+        assert_eq!(ran.len(), 1);
+        assert_eq!(ran[0].0, "app:s");
+        assert_eq!(ran[0].1, "stop after this");
+        assert!(
+            registry.has_running_task("app:s").await,
+            "the message's turn holds the session"
+        );
+    }
+
+    /// A message that arrives after the caller saw no running turn, but
+    /// after something else took the session, queues instead of starting a
+    /// second turn beside it.
+    #[tokio::test]
+    async fn claim_or_queue_never_starts_a_second_turn() {
+        let registry = Arc::new(TaskRegistry::new(10));
+        let first = registry
+            .claim_or_queue("app:s", owner_message("one"))
+            .await
+            .expect("free");
+        assert!(
+            registry
+                .claim_or_queue("app:s", owner_message("two"))
+                .await
+                .is_none()
+        );
+        assert_eq!(registry.queue_len("app:s").await, 1);
+        let (next, _) = registry
+            .finalize_and_hand_off(first.task_id, "app:s", None)
+            .await
+            .unwrap();
+        assert_eq!(next.text, "two");
+    }
+
+    /// A waiting turn whose caller went away, or a lease dropped without
+    /// finishing, never leaves the session taken.
+    #[tokio::test]
+    async fn a_dropped_waiter_or_lease_frees_the_session() {
+        let registry = Arc::new(TaskRegistry::new(10));
+        let (running, _) = registry.register("app:s", "owner turn").await;
+        {
+            let gone = registry.claim_when_free("app:s", "gone");
+            tokio::pin!(gone);
+            assert!(still_waiting(&mut gone).await);
+        }
+        registry.finalize_and_hand_off(running, "app:s", None).await;
+        assert!(!registry.has_running_task("app:s").await);
+
+        let lease = registry.claim_when_free("app:s", "dropped").await;
+        drop(lease);
+        for _ in 0..100 {
+            if !registry.has_running_task("app:s").await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!registry.has_running_task("app:s").await);
+    }
+
+    /// `/cancel` reaches a follow-up: its turn is in the registry.
+    #[tokio::test]
+    async fn a_follow_up_can_be_cancelled() {
+        let registry = Arc::new(TaskRegistry::new(10));
+        let lease = registry.claim_when_free("app:s", "follow-up").await;
+        let cancelled = registry.cancel_running_for_session("app:s").await;
+        assert_eq!(cancelled.len(), 1);
+        assert!(lease.cancel_token().is_cancelled());
+        lease.finish(Some("Task cancelled")).await;
+        assert!(matches!(
+            registry.list_for_session("app:s").await[0].status,
+            TaskStatus::Cancelled
+        ));
     }
 }
 

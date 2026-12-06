@@ -29,16 +29,6 @@ pub(super) fn format_background_continuation_failure(unchecked: &[String]) -> St
     message.trim_end().to_string()
 }
 
-/// Serializes background-notifier re-engagements of the agent loop. A
-/// completion arriving while another re-engagement turn is still running must
-/// wait, not spawn a CONCURRENT loop on the same daemon: two racing loops each
-/// launched their own duplicate `find` sweeps and posted their own "Done"
-/// pings (live 2026-07-12). The guard is held across the whole re-engaged
-/// `handle_message` call; later completions then see the earlier turn's
-/// results in history instead of redoing the work.
-pub(super) static REENGAGE_SERIALIZER: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
-
 /// A command as INFO and WARN logs show it: its program and a fingerprint,
 /// never the full text. The agent reads the daemon's own log when it
 /// troubleshoots, and a full command line there (`grep trigger_pattern …`)
@@ -96,14 +86,16 @@ impl std::fmt::Display for LoggedCommand<'_> {
     }
 }
 
-#[cfg(test)]
-pub async fn acquire_reengagement_slot() -> tokio::sync::MutexGuard<'static, ()> {
-    REENGAGE_SERIALIZER.lock().await
-}
-
-/// Run one background completion continuation under the shared serializer and
-/// a single wall-clock budget that includes waiting for the serializer. This is
-/// the authoritative boundary for terminal and delegated CLI completions.
+/// Run one background completion continuation: a turn of its session,
+/// which waits for that session's running turn without a time limit
+/// (`TurnEngine::handle_message_impl` takes the session's turn), so two
+/// completions in one conversation never race (live 2026-07-12: two
+/// concurrent loops each launched duplicate `find` sweeps and posted their
+/// own "Done" pings) and completions in different conversations never wait
+/// on each other (live 2026-12-06: one chat's follow-up, waiting ten minutes
+/// behind another chat's, was dropped). Once running it is bounded by
+/// inactivity. This is the authoritative boundary for terminal and
+/// delegated CLI completions.
 ///
 /// The [`FollowupEnd`] tells watchers the turn ended when it is dropped:
 /// keep it until the answer is delivered.
@@ -225,22 +217,15 @@ pub(super) async fn run_continuation_turn(
     timeout: Duration,
 ) -> anyhow::Result<aidaemon_channels::ports::AgentResponseEnvelope> {
     let session_id = request.session_id.clone();
-    let deadline = tokio::time::Instant::now() + timeout;
-    let _slot = tokio::time::timeout_at(deadline, REENGAGE_SERIALIZER.lock())
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Background continuation for session {session_id} timed out waiting for its execution slot after {}s",
-                timeout.as_secs()
-            )
-        })?;
     let clock = request.clock;
     // Bounded by inactivity, never by the clock: a continuation still
     // making progress (model calls, tools) runs as long as its work takes,
     // and its token budget bounds its cost; one that goes quiet for
     // `timeout` is stopped (live 2026-11-15: a coding
     // follow-up that fixed, rebuilt and re-ran its tests was cut off at
-    // ten minutes and its raw test output posted instead).
+    // ten minutes and its raw test output posted instead). Waiting for the
+    // session's turn stamps the heartbeat too: the turn it waits behind is
+    // bounded by its own inactivity.
     let unix_now = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

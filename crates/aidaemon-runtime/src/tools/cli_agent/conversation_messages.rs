@@ -295,8 +295,9 @@ fn wake(tool: &Arc<CliAgentTool>, to: &str, messages: Vec<ConversationMessage>) 
     info!(to = %to, messages = messages.len(), "A conversation is woken by another conversation's message");
     tokio::spawn(async move {
         // It only hands the message to the conversation's coding agent
-        // (no model loop runs), so it does not wait behind the daemon's
-        // other continuations.
+        // (no model loop runs); it is still a turn of that conversation, so
+        // it waits for a turn running there to end, never for another
+        // conversation's.
         let continued = crate::engine::turn_engine::for_coding_agent(agent.continue_conversation(
             crate::spawn::ConversationRequest {
                 session_id: to.clone(),

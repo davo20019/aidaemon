@@ -482,6 +482,12 @@ pub fn relationship_conversation_context(
     )
 }
 
+/// How an internal continuation's turn is named in `/tasks` and cancel
+/// replies.
+const CONTINUATION_DESCRIPTION: &str = "Following up on earlier work";
+/// The error a continuation the owner stopped ends with.
+const CONTINUATION_CANCELLED: &str = "Task cancelled";
+
 // impl-Agent justification: handle_message_impl drives the turn lifecycle and owns TurnState construction.
 impl TurnEngine<'_> {
     /// Run the agentic loop for a user message in the given session.
@@ -489,8 +495,117 @@ impl TurnEngine<'_> {
     /// `heartbeat` is an optional atomic timestamp updated on each activity point.
     /// Channels pass `Some(heartbeat)` so the typing indicator can detect stalls;
     /// sub-agents, triggers, and tests pass `None`.
+    ///
+    /// An internal continuation (a background follow-up, a conversation
+    /// woken by another's message, a deferred retry) is a turn of its
+    /// session like a chat message's: it takes the session's turn first
+    /// ([`TaskRegistry::claim_when_free`]), waiting for as long as the turn
+    /// before it runs, so two turns never run side by side in one
+    /// conversation; while it runs, a message sent there queues behind it
+    /// (or is read by it mid-run), and `/cancel` stops it. A chat
+    /// message's turn was taken by the channel's runner before it got here.
+    ///
+    /// [`TaskRegistry::claim_when_free`]: aidaemon_channels::tasks::TaskRegistry::claim_when_free
     #[allow(clippy::too_many_arguments)]
     pub async fn handle_message_impl(
+        &self,
+        session_id: &str,
+        user_text: &str,
+        attachments: &[aidaemon_events::conversation::MessageAttachment],
+        status_tx: Option<mpsc::Sender<StatusUpdate>>,
+        user_role: UserRole,
+        channel_ctx: ChannelContext,
+        heartbeat: Option<Arc<AtomicU64>>,
+        ingress_timing: Option<aidaemon_channels::ports::InboundMessageTiming>,
+        internal_continuation: bool,
+        continuation_parent_task_id: Option<&str>,
+        continuation_parent_tool_call_id: Option<&str>,
+        continuation_parent_result_id: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let registry = if internal_continuation {
+            self.task_registry().cloned()
+        } else {
+            None
+        };
+        let Some(registry) = registry else {
+            return self
+                .run_message_turn(
+                    session_id,
+                    user_text,
+                    attachments,
+                    status_tx,
+                    user_role,
+                    channel_ctx,
+                    heartbeat,
+                    ingress_timing,
+                    internal_continuation,
+                    continuation_parent_task_id,
+                    continuation_parent_tool_call_id,
+                    continuation_parent_result_id,
+                )
+                .await;
+        };
+        let heartbeat = heartbeat.unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
+        touch_heartbeat(&Some(heartbeat.clone()));
+        // Waiting behind the session's running turn is not this turn going
+        // quiet: that turn is bounded by its own inactivity, so the wait
+        // ends when it does. The heartbeat says this one is alive.
+        let lease = {
+            let claim = registry.claim_when_free(session_id, CONTINUATION_DESCRIPTION);
+            tokio::pin!(claim);
+            loop {
+                tokio::select! {
+                    lease = &mut claim => break lease,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+                        touch_heartbeat(&Some(heartbeat.clone()));
+                    }
+                }
+            }
+        };
+        touch_heartbeat(&Some(heartbeat.clone()));
+        registry
+            .set_heartbeat(lease.task_id(), heartbeat.clone())
+            .await;
+        let cancel = lease.cancel_token().clone();
+        let result = tokio::select! {
+            result = self.run_message_turn(
+                session_id,
+                user_text,
+                attachments,
+                status_tx,
+                user_role,
+                channel_ctx,
+                Some(heartbeat),
+                ingress_timing,
+                internal_continuation,
+                continuation_parent_task_id,
+                continuation_parent_tool_call_id,
+                continuation_parent_result_id,
+            ) => result,
+            _ = cancel.cancelled() => {
+                if let Err(error) = self
+                    .events()
+                    .terminalize_active_task(
+                        session_id,
+                        aidaemon_events::TaskStatus::Cancelled,
+                        Some(CONTINUATION_CANCELLED.to_string()),
+                        Some("The owner stopped the follow-up".to_string()),
+                    )
+                    .await
+                {
+                    warn!(%error, session_id, "Could not end a stopped follow-up's task");
+                }
+                Err(anyhow::anyhow!(CONTINUATION_CANCELLED))
+            }
+        };
+        let error = result.as_ref().err().map(|error| error.to_string());
+        lease.finish(error.as_deref()).await;
+        result
+    }
+
+    /// One turn of the session, run by whoever holds the session's turn.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_message_turn(
         &self,
         session_id: &str,
         user_text: &str,

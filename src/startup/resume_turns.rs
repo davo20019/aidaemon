@@ -2,8 +2,9 @@
 //!
 //! A chat turn the daemon was answering when it stopped (a deploy, a crash,
 //! a restart) never replied: the owner saw "Thinking…" and then nothing.
-//! At boot each such turn gets one internal continuation in its chat, under
-//! the same serializer and delivery as every background continuation. Its
+//! At boot each such turn gets one internal continuation in its chat, a
+//! turn of that chat with the same delivery as every background
+//! continuation (chats are continued side by side). Its
 //! message says, from the run's own record, which calls were running and
 //! may or may not have taken effect; the turn start settles the old run
 //! without running any of them again (`recovery::settle`).

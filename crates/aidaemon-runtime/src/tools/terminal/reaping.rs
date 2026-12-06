@@ -6,13 +6,12 @@ use super::*;
 /// Max bytes per stream buffer (1 MB) to prevent unbounded memory growth.
 pub(super) const BUFFER_CAP: usize = 1_048_576;
 
-/// Maximum wall time for a background completion to re-enter the agent loop.
-/// The raw command/worker result is always delivered when this budget expires,
-/// so a slow model or a wedged continuation can never strand the user's final
-/// answer or monopolize the global re-engagement serializer indefinitely.
-/// It is how long a continuation may go without progress (and how long it
-/// may wait for its slot), never how long it may work: ten minutes quiet
-/// means wedged; real work (fix, rebuild, re-test) keeps beating.
+/// How long a background completion's continuation may go without progress
+/// before the raw command/worker result is delivered instead, so a wedged
+/// continuation can never strand the user's final answer. Never how long it
+/// may work or wait: real work (fix, rebuild, re-test) keeps beating, and
+/// waiting for its session's turn behind live work counts as alive (that
+/// work is bounded by its own inactivity). Ten minutes quiet means wedged.
 pub(super) const BACKGROUND_CONTINUATION_TIMEOUT: Duration = Duration::from_secs(600);
 /// `detach=true` is a launch-and-return contract: the process is given this
 /// brief startup window so an immediate failure (bad binary, usage error) is

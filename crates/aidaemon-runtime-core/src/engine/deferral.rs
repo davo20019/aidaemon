@@ -319,8 +319,9 @@ impl crate::engine::turn_engine::TurnEngine<'_> {
             tracing::warn!(%error, "Failed to dequeue deferred provider retries");
             return 0;
         }
-        let mut dispatched = 0;
-        for request in due {
+        // Side by side: each is a turn of its own chat and waits for that
+        // chat's running turn, never for another chat's.
+        let reruns = due.into_iter().map(|request| async move {
             tracing::info!(
                 session_id = %request.session_id,
                 attempt = request.attempts + 1,
@@ -345,24 +346,28 @@ impl crate::engine::turn_engine::TurnEngine<'_> {
                 .await;
             match rerun {
                 Ok(reply) => {
-                    dispatched += 1;
                     let reply = aidaemon_tools::sanitize::sanitize_user_facing_reply(&reply);
-                    if reply.trim().is_empty() {
-                        continue;
+                    if !reply.trim().is_empty() {
+                        let hub = self.hub().read().await.clone();
+                        if let Some(hub) = hub.and_then(|weak| weak.upgrade())
+                            && let Err(error) = hub.send_text(&request.session_id, &reply).await
+                        {
+                            tracing::warn!(%error, session_id = %request.session_id, "Failed to deliver deferred retry reply");
+                        }
                     }
-                    let hub = self.hub().read().await.clone();
-                    if let Some(hub) = hub.and_then(|weak| weak.upgrade())
-                        && let Err(error) = hub.send_text(&request.session_id, &reply).await
-                    {
-                        tracing::warn!(%error, session_id = %request.session_id, "Failed to deliver deferred retry reply");
-                    }
+                    true
                 }
                 Err(error) => {
                     tracing::warn!(%error, session_id = %request.session_id, "Deferred provider retry errored");
+                    false
                 }
             }
-        }
-        dispatched
+        });
+        futures::future::join_all(reruns)
+            .await
+            .into_iter()
+            .filter(|ran| *ran)
+            .count()
     }
 }
 

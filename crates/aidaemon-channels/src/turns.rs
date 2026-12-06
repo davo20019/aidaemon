@@ -3,7 +3,7 @@
 //! A platform hands the runner an authorized [`Turn`] and a [`TurnSurface`]
 //! (where the turn's output goes). The runner owns everything that follows:
 //! session registration, cancel words, queueing and deduplication, task
-//! tracking, the inactivity watchdog and wall-clock limit, the working
+//! tracking, the inactivity watchdog, the working
 //! indicator and status updates, reply delivery and its receipts, and
 //! draining the session's queue in order. Platforms differ only in how the
 //! surface shows things.
@@ -1269,9 +1269,21 @@ impl TurnRunner {
         }
     }
 
-    /// Run `turn` and then each turn queued behind it.
     /// Run `first`, then every turn queued behind it, in order.
     pub async fn run(self, surface: Arc<dyn TurnSurface>, first: Turn) {
+        self.run_claimed(surface, first, None).await;
+    }
+
+    /// Run `first` on `claim`, the session's turn already taken for it
+    /// (`None`: take it now, or queue `first` behind a turn that started
+    /// since the caller looked, which then runs it), then every turn
+    /// queued behind it, in order.
+    pub async fn run_claimed(
+        self,
+        surface: Arc<dyn TurnSurface>,
+        first: Turn,
+        claim: Option<crate::tasks::TurnClaim>,
+    ) {
         let registry = Arc::clone(&self.deps.task_registry);
         let agent = Arc::clone(&self.deps.agent);
         let stale_secs = self.deps.watchdog_stale_threshold_secs;
@@ -1281,6 +1293,30 @@ impl TurnRunner {
         let mut role = first.user_role;
         let mut channel_ctx = first.channel_ctx;
         let mut timing = first.ingress_timing;
+        let mut claim = match claim {
+            Some(claim) => claim,
+            None => {
+                let mut waiting = QueuedMessage::new(
+                    text.clone(),
+                    role,
+                    channel_ctx.clone(),
+                    attachments.clone(),
+                );
+                if let Some(timing) = timing.clone() {
+                    waiting = waiting.with_ingress_timing(timing);
+                }
+                match registry.claim_or_queue(&session_id, waiting).await {
+                    Some(claim) => claim,
+                    None => {
+                        info!(
+                            session_id,
+                            "Another turn started first; the message waits behind it"
+                        );
+                        return;
+                    }
+                }
+            }
+        };
         // Stops the working indicator even if this task panics.
         let indicator = Arc::new(std::sync::Mutex::new(CancellationToken::new()));
         let _indicator_guard = CancelOnDrop(indicator.clone());
@@ -1291,7 +1327,7 @@ impl TurnRunner {
             let owner_wait = OwnerWaitClock::default();
             // Shown in "current task (…)" notices and cancel replies.
             let description = crate::presentation::word_preview(&text, 80);
-            let (task_id, cancel) = registry.register(&session_id, &description).await;
+            let crate::tasks::TurnClaim { task_id, cancel } = claim;
             let observer = self.deps.watch.observer();
             if let Some(observer) = observer.as_ref() {
                 observer.turn_started(&TurnStart {
@@ -1542,10 +1578,11 @@ impl TurnRunner {
                 }
             }
 
-            // Finalize and drain together, so a message arriving meanwhile is
-            // either drained here or runs directly, never stranded.
-            let Some(queued) = registry
-                .finalize_and_drain(
+            // Finalize and hand the turn on together, so a message arriving
+            // meanwhile is either drained here or runs directly, never
+            // stranded, and nothing else starts a turn in between.
+            let Some((queued, next)) = registry
+                .finalize_and_hand_off(
                     task_id,
                     &session_id,
                     error.as_ref().map(|(message, _)| message.as_str()),
@@ -1555,6 +1592,7 @@ impl TurnRunner {
                 self.forget_queued_notices(&session_id);
                 break;
             };
+            claim = next;
             // Let the finished turn's messages commit first.
             tokio::time::sleep(Duration::from_millis(100)).await;
             let notice = self.take_queued_notice(&session_id, &queued.text);

@@ -194,34 +194,6 @@ async fn background_continuation_has_a_wall_clock_bound() {
     assert!(error.to_string().contains("timed out"), "{error}");
 }
 
-#[tokio::test]
-async fn reengagement_slots_serialize_concurrent_completions() {
-    // Live 2026-07-12: two background completions re-engaged the agent
-    // loop concurrently — two racing loops on the same session, duplicate
-    // find sweeps, duplicate "Done" pings. Slots must serialize.
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-    static MAX_ACTIVE: AtomicUsize = AtomicUsize::new(0);
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        handles.push(tokio::spawn(async {
-            let _slot = acquire_reengagement_slot().await;
-            let now = ACTIVE.fetch_add(1, Ordering::SeqCst) + 1;
-            MAX_ACTIVE.fetch_max(now, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            ACTIVE.fetch_sub(1, Ordering::SeqCst);
-        }));
-    }
-    for handle in handles {
-        handle.await.unwrap();
-    }
-    assert_eq!(
-        MAX_ACTIVE.load(Ordering::SeqCst),
-        1,
-        "re-engagements must not run concurrently"
-    );
-}
-
 #[test]
 fn deliverable_caption_has_no_command() {
     let cap = build_deliverable_caption("netprobe_results3.txt", None);

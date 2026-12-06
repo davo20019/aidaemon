@@ -466,6 +466,15 @@ pub async fn run(
             .with_queue_policy(queue_policy.clone()),
     );
 
+    // A message sent while a turn that is not a channel's runs (a
+    // background follow-up, a woken conversation, a deferred retry) waits
+    // behind it; when that turn ends, it runs through the hub.
+    {
+        let router: Arc<dyn aidaemon_channels::ports::OutboundRouter> = hub.clone();
+        aidaemon_channels::turns::TurnRunner::new(channel_deps.turn_deps())
+            .run_waiting_through(Arc::downgrade(&router));
+    }
+
     // Close the deferred tools/agent ↔ ChannelHub cycles now that the hub exists.
     crate::startup::wiring::wire_hub_cycles(
         &agent,

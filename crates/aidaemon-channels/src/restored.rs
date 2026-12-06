@@ -72,30 +72,59 @@ impl TurnSurface for RouterSurface {
 impl TurnRunner {
     /// Run `session_id`'s waiting messages, restored after a restart: the
     /// first starts a turn, and each after it runs when the one before
-    /// ends, as messages queued behind any turn do. Nothing when they were
-    /// already taken (a turn the owner started since drained them).
+    /// ends, as messages queued behind any turn do. Nothing when a turn is
+    /// running there (it hands them on when it ends) or they were already
+    /// taken.
     pub async fn run_restored(self, surface: Arc<dyn TurnSurface>, session_id: &str) {
         let registry = self.deps.task_registry.clone();
-        if registry.has_running_task(session_id).await {
-            // The running turn drains them when it ends.
-            return;
-        }
-        let Some(first) = registry.pop_all_queued_messages(session_id).await else {
+        let Some((first, claim)) = registry.claim_waiting(session_id).await else {
             return;
         };
         tracing::info!(session_id, "Running a message a restart left waiting");
-        self.run(
-            surface,
-            Turn {
-                session_id: session_id.to_string(),
-                text: first.text,
-                attachments: first.attachments,
-                user_role: first.user_role,
-                channel_ctx: first.channel_ctx,
-                dedup_key: None,
-                ingress_timing: None,
-            },
-        )
-        .await;
+        self.run_claimed(surface, waiting_turn(session_id, first), Some(claim))
+            .await;
+    }
+
+    /// Have the registry run, through `router`, a message left waiting
+    /// behind a turn that is not a channel's (a background follow-up, a
+    /// conversation woken by another's message, a deferred retry): such a
+    /// turn has no runner to take its session's queue on when it ends.
+    pub fn run_waiting_through(&self, router: std::sync::Weak<dyn OutboundRouter>) {
+        let runner = self.clone();
+        self.deps
+            .task_registry
+            .run_waiting_with(Arc::new(move |session_id, message, claim| {
+                let Some(router) = router.upgrade() else {
+                    // Shutting down: the claim is reaped once its turn
+                    // shows no life.
+                    tracing::warn!(%session_id, "No router left to run a waiting message");
+                    return;
+                };
+                let surface = Arc::new(RouterSurface::new(
+                    router,
+                    session_id.clone(),
+                    &message.channel_ctx.platform,
+                ));
+                let runner = runner.clone();
+                tokio::spawn(async move {
+                    tracing::info!(%session_id, "Running a message that waited behind a follow-up");
+                    runner
+                        .run_claimed(surface, waiting_turn(&session_id, message), Some(claim))
+                        .await;
+                });
+            }));
+    }
+}
+
+/// A waiting message as the turn it runs as.
+fn waiting_turn(session_id: &str, message: crate::tasks::QueuedMessage) -> Turn {
+    Turn {
+        session_id: session_id.to_string(),
+        text: message.text,
+        attachments: message.attachments,
+        user_role: message.user_role,
+        channel_ctx: message.channel_ctx,
+        dedup_key: None,
+        ingress_timing: message.ingress_timing,
     }
 }
