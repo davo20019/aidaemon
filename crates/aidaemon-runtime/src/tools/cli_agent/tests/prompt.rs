@@ -1110,4 +1110,255 @@ mod agent_runs_in_the_transcript {
         assert!(!resumed.contains("OLD-RESULT-KITE"), "{resumed}");
         assert!(resumed.contains("question 11"), "{resumed}");
     }
+
+    /// The owner writes to the conversation's own agent in its run's
+    /// thread (the follow-up names only that run, no agent), and the
+    /// conversation works in its own worktree since that run: the agent's
+    /// session, kept for the checkout it ran in, can't go on, so a new one
+    /// starts. It is given the conversation so far, as any new session of
+    /// the conversation's own agent is, not the owner's message alone.
+    #[tokio::test]
+    async fn an_owner_follow_up_moved_into_its_worktree_gets_the_conversation_so_far() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        let repo = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(repo.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let git = |dir: &str, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Alice Rivera")
+                .env("GIT_AUTHOR_EMAIL", "alice@example.com")
+                .env("GIT_COMMITTER_NAME", "Alice Rivera")
+                .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        git(&root, &["init"]);
+        std::fs::write(repo.path().join("README.md"), "synthetic repo\n").unwrap();
+        git(&root, &["add", "README.md"]);
+        git(&root, &["commit", "-m", "initial"]);
+        let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        let chat = format!("app:synthetic-moved{unique}");
+        // The conversation is set to its agent, and works in its own
+        // worktree from its next run on.
+        crate::session_model::set(
+            tool.state.as_ref(),
+            &chat,
+            &crate::session_model::SessionModelSetting {
+                agent: Some("echo".to_string()),
+                worktree: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        // The run the owner follows up ended in the checkout, its agent's
+        // session kept.
+        let run = cli_run_id("earlier01");
+        let id = tool
+            .state
+            .log_cli_agent_start(
+                Some("earlier01"),
+                &chat,
+                "echo",
+                "look at the setup",
+                Some(&root),
+            )
+            .await
+            .unwrap();
+        tool.state.note_cli_agent_run(id, &run, None).await.unwrap();
+        tool.state
+            .set_cli_agent_session(id, "session-earlier01")
+            .await
+            .unwrap();
+        tool.state
+            .set_cli_agent_keeps_session(id, true)
+            .await
+            .unwrap();
+        tool.state
+            .log_cli_agent_complete(id, Some(0), "setup reviewed", true, 1.0)
+            .await
+            .unwrap();
+        store.seed_history(vec![
+            turn("user", "HERON-9 make the connector setup simpler"),
+            turn("assistant", "Done: it is down to three steps"),
+        ]);
+
+        let call_id = format!("follow-up-synthetic-{unique}");
+        crate::helper_run::mark_owner_follow_up(&call_id);
+        let facts = ToolCallContext {
+            session_id: chat.clone(),
+            tool_call_id: Some(call_id),
+            ..Default::default()
+        };
+        let result = tool
+            .call_with_status_under_contract(
+                &json!({
+                    "action": "run",
+                    "continue_run": run,
+                    "prompt": "now harden this for everyone",
+                    "working_dir": root,
+                    "workspace_mode": "read_write",
+                })
+                .to_string(),
+                None,
+                false,
+                false,
+                &facts,
+            )
+            .await
+            .unwrap();
+        let worktree = git(&root, &["worktree", "list", "--porcelain"]);
+        let moved = worktree
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .find(|path| *path != root)
+            .map(str::to_string);
+        if let Some(path) = &moved {
+            git(&root, &["worktree", "remove", "--force", path]);
+        }
+        assert!(moved.is_some(), "the run moved into its worktree: {result}");
+        assert!(
+            result.contains("HERON-9 make the connector setup simpler"),
+            "{result}"
+        );
+        assert!(result.contains("now harden this for everyone"), "{result}");
+    }
+
+    /// Another session of the conversation's own agent worked here since
+    /// this session's last turn (a session started in another folder, a
+    /// thread the owner replied in, "New <Agent>"): going on in the older
+    /// session, the agent is caught up on those turns, though the
+    /// conversation was never switched to another agent.
+    #[tokio::test]
+    async fn an_older_session_is_caught_up_on_a_newer_session_of_its_agent() {
+        let (tool, store, _db) = setup_echo_tool_with_store().await;
+        kept_run(&store, "echo", "cli-agent-synthetic-older", "first", true).await;
+        kept_run(&store, "echo", "cli-agent-synthetic-newer", "second", true).await;
+        crate::session_model::set(
+            store.as_ref(),
+            "app:synthetic-chat",
+            &crate::session_model::SessionModelSetting {
+                agent: Some("echo".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        store.seed_history(vec![
+            turn("user", "CURLEW-1 first question"),
+            receipt(Some("cli-agent-synthetic-older"), false),
+            result("cli-agent-synthetic-older", "ANSWER-OLDER"),
+            turn("user", "CURLEW-2 second question"),
+            receipt(Some("cli-agent-synthetic-newer"), false),
+            result("cli-agent-synthetic-newer", "ANSWER-NEWER"),
+            turn("user", "carry on"),
+        ]);
+        let continues = crate::helper_run::Continues {
+            run: "cli-agent-synthetic-older".to_string(),
+            agent_session: "synthetic-older-session".to_string(),
+            thread: "cli-agent-synthetic-older".to_string(),
+        };
+        let prompt = tool
+            .catch_up_direct_session("app:synthetic-chat", "echo", &continues, "carry on")
+            .await;
+        assert!(
+            prompt.contains("## What happened in this conversation since your last turn in it"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("user: CURLEW-2 second question"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("ANSWER-NEWER"), "{prompt}");
+        // What its own session holds is not repeated, and no one handed
+        // it work.
+        assert!(!prompt.contains("CURLEW-1"), "{prompt}");
+        assert!(!prompt.contains("[New lead; before you:"), "{prompt}");
+        assert!(prompt.ends_with("## Current request\ncarry on"), "{prompt}");
+        assert!(closed_blocks(&prompt), "{prompt}");
+
+        // The newer session going on missed nothing.
+        let newer = crate::helper_run::Continues {
+            run: "cli-agent-synthetic-newer".to_string(),
+            agent_session: "synthetic-newer-session".to_string(),
+            thread: "cli-agent-synthetic-newer".to_string(),
+        };
+        let prompt = tool
+            .catch_up_direct_session("app:synthetic-chat", "echo", &newer, "carry on")
+            .await;
+        assert_eq!(prompt, "carry on");
+    }
+
+    /// A run starting takes the switch handover off the conversation's
+    /// record only when it was told it: the owner's follow-up in one thread
+    /// going on in that thread's session is not caught up, so the record
+    /// stays for the conversation's next message to its agent.
+    #[test]
+    fn only_a_run_told_the_handover_takes_it() {
+        use crate::tools::cli_agent::prompt::told_handover;
+        // The conversation's next message (a new session, or its session
+        // caught up).
+        assert!(told_handover(false, false, false));
+        assert!(told_handover(false, false, true));
+        // The owner's follow-up that starts a new session is briefed.
+        assert!(told_handover(false, true, false));
+        // The owner's follow-up going on in its thread's session is not.
+        assert!(!told_handover(false, true, true));
+        // A team member's run never is.
+        assert!(!told_handover(true, false, false));
+    }
+
+    /// A follow-up goes on from its thread's latest run, and when that run
+    /// ended without keeping its agent's session, from the thread's latest
+    /// run that kept one (newer than the run the owner answered), by one
+    /// rule for the follow-up sent now and the one that waited.
+    #[tokio::test]
+    async fn a_thread_goes_on_from_its_latest_run_that_kept_its_session() {
+        let (_tool, store, _db) = setup_echo_tool_with_store().await;
+        let chat = "app:synthetic-chat";
+        let add = async |run: &str, thread: Option<&str>, session: Option<&str>| {
+            let id = store
+                .log_cli_agent_start(Some(run), chat, "echo", "asked", None)
+                .await
+                .unwrap();
+            store.note_cli_agent_run(id, run, None).await.unwrap();
+            if let Some(thread) = thread {
+                store.set_cli_agent_thread(id, thread).await.unwrap();
+            }
+            if let Some(session) = session {
+                store.set_cli_agent_session(id, session).await.unwrap();
+                store.set_cli_agent_keeps_session(id, true).await.unwrap();
+            }
+            store
+                .log_cli_agent_complete(id, Some(0), "done", session.is_some(), 1.0)
+                .await
+                .unwrap();
+        };
+        let thread = "cli-agent-synthetic-first";
+        add(thread, None, Some("session-first")).await;
+        let thread_session = async || {
+            crate::tools::cli_agent::state::thread_session_run(store.as_ref(), chat, thread)
+                .await
+                .unwrap()
+        };
+        assert_eq!(thread_session().await, thread);
+        add(
+            "cli-agent-synthetic-second",
+            Some(thread),
+            Some("session-second"),
+        )
+        .await;
+        assert_eq!(thread_session().await, "cli-agent-synthetic-second");
+        // The latest failed before its agent started: the second run's
+        // session, not the first one the owner may have answered.
+        add("cli-agent-synthetic-third", Some(thread), None).await;
+        assert_eq!(thread_session().await, "cli-agent-synthetic-second");
+    }
 }

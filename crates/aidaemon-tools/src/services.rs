@@ -422,6 +422,28 @@ pub trait DynamicCliAgentStore: Send + Sync {
         Ok(None)
     }
 
+    /// The latest run in conversation `session_id` belonging to `thread`
+    /// that kept its agent's session (a follow-up can go on from it). The
+    /// default reads the thread's latest run and keeps it when it kept its
+    /// session; a store that can look further back overrides it.
+    async fn latest_kept_cli_agent_run_in_thread(
+        &self,
+        session_id: &str,
+        thread: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(run) = self
+            .latest_cli_agent_run_in_thread(session_id, thread)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .cli_agent_run(&run)
+            .await?
+            .filter(|found| found.keeps_session && found.agent_session.is_some())
+            .map(|_| run))
+    }
+
     /// The latest run of conversation `session_id` by agent `agent_name`
     /// that kept its agent's session (a follow-up can go on from it).
     async fn latest_kept_cli_agent_run(

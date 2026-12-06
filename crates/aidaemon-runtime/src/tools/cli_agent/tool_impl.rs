@@ -283,6 +283,33 @@ impl CliAgentTool {
         info!(%session_id, %agent, member_run = %run, own_run = ?own, "Coding agent conversation: its agent's latest session here is a team member's, not its own");
         Ok(own)
     }
+
+    /// Whether `continues` goes on in a member of one of conversation
+    /// `session_id`'s teams (typed: the kept teams' records, read back after
+    /// a restart), by the lookup the owner's follow-up is routed with
+    /// ([`super::peers::PeerCoordinator::member_in_conversation`]).
+    pub(super) async fn continues_team_member(
+        &self,
+        session_id: &str,
+        continues: &crate::helper_run::Continues,
+    ) -> bool {
+        let Some(coord) = self.peer_coord.get() else {
+            return false;
+        };
+        let agents: Vec<String> = self
+            .tool_names
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        coord
+            .member_in_conversation(
+                session_id,
+                &agents,
+                &[continues.run.as_str(), continues.thread.as_str()],
+            )
+            .await
+            .is_some()
+    }
 }
 
 /// Direct calls from tests, without the dispatcher's native-access checks.
@@ -1047,17 +1074,26 @@ impl CliAgentTool {
                                         .is_some_and(|s| s.ended_at.is_none());
                                 if still_active {
                                     args.tool = Some(live_tool.clone());
-                                    if args.working_dir.is_none() {
-                                        if let Ok(Some(rec)) =
+                                    // It goes on in the thread's session, in
+                                    // the folder that session works in (the
+                                    // owner's follow-up names the folder of
+                                    // the run it answers).
+                                    if args.working_dir.is_none() || owner_follow_up_call {
+                                        let session_dir = if let Ok(Some(rec)) =
                                             self.state.cli_agent_run(&live.id).await
                                             && rec.session_id == session_id
                                         {
-                                            args.working_dir = rec.working_dir;
+                                            rec.working_dir
                                         } else if let Ok(Some(rec)) =
                                             self.state.cli_agent_run(&canonical_thread).await
                                             && rec.session_id == session_id
                                         {
-                                            args.working_dir = rec.working_dir;
+                                            rec.working_dir
+                                        } else {
+                                            None
+                                        };
+                                        if session_dir.is_some() {
+                                            args.working_dir = session_dir;
                                         }
                                     }
                                     let behind_agent = live.agent.unwrap_or(live_tool);
@@ -1090,39 +1126,26 @@ impl CliAgentTool {
                         if resolved_as_wait {
                             None
                         } else {
-                            let latest_run = self
-                                .state
-                                .latest_cli_agent_run_in_thread(&session_id, &canonical_thread)
-                                .await
-                                .ok()
-                                .flatten()
-                                .unwrap_or_else(|| target.to_string());
-                            // A latest run that ended without keeping its
-                            // agent's session (it failed before the agent
-                            // started) can't be gone on from; the run the
-                            // owner addressed can, when its session is kept.
-                            let kept = |run: &Option<aidaemon_tools::services::CliAgentRun>| {
-                                run.as_ref().is_some_and(|run| {
-                                    run.keeps_session && run.agent_session.is_some()
-                                })
-                            };
-                            let latest_run = if latest_run != target
-                                && let Ok(latest) = self.state.cli_agent_run(&latest_run).await
-                                && latest.as_ref().is_some_and(|run| run.success.is_some())
-                                && !kept(&latest)
-                                && let Ok(addressed) = self.state.cli_agent_run(target).await
-                                && kept(&addressed)
-                            {
-                                info!(%session_id, skipped = %latest_run, run = %target, "A follow-up goes on from the run it addressed: the thread's latest kept no session");
-                                target.to_string()
-                            } else {
-                                latest_run
-                            };
+                            // The thread's session, by the one rule a
+                            // follow-up that waited uses too.
+                            let latest_run = super::state::thread_session_run(
+                                self.state.as_ref(),
+                                &session_id,
+                                &canonical_thread,
+                            )
+                            .await
+                            .unwrap_or_else(|_| target.to_string());
                             match self.earlier_run(&latest_run, &session_id).await {
                                 Ok(earlier) => {
                                     args.tool = Some(earlier.agent);
                                     continued_in.clone_from(&earlier.working_dir);
-                                    if args.working_dir.is_none() {
+                                    // The owner's follow-up names the folder of
+                                    // the run it answers; the session it goes
+                                    // on in ran in its own (the thread's
+                                    // latest), and works there.
+                                    if args.working_dir.is_none()
+                                        || (owner_follow_up_call && earlier.working_dir.is_some())
+                                    {
                                         args.working_dir = earlier.working_dir;
                                     }
                                     unfinished = earlier.progress;
@@ -1136,6 +1159,11 @@ impl CliAgentTool {
                         }
                     }
                 };
+                // The owner's message goes on in a thread of this
+                // conversation (its session, or behind its working run):
+                // read now, before a move to another folder below drops the
+                // session. It stays the owner's follow-up when that happens.
+                let follows_up_thread = continues.is_some() || thread_wait.is_some();
                 // An agent asked for by name runs when its owner-set mode
                 // lets it run this run here (`agent_mode`).
                 let can_host = self.can_host(facts);
@@ -1283,8 +1311,18 @@ impl CliAgentTool {
                     crate::session_model::get(self.state.as_ref(), &session_id)
                         .await
                         .agent;
+                // The conversation's own agent's run, not a member of one of
+                // its teams of the same agent (typed: the kept teams'
+                // records): a member's thread goes on in the member's session
+                // and folder, through its team.
                 let in_agent_conversation = conversation_agent.is_some()
-                    && conversation_agent.as_deref() == args.tool.as_deref();
+                    && conversation_agent.as_deref() == args.tool.as_deref()
+                    && match continues.as_ref() {
+                        Some(continues) => {
+                            !self.continues_team_member(&session_id, continues).await
+                        }
+                        None => true,
+                    };
                 // A follow-up goes on in its earlier run's folder; when that
                 // folder is gone (its worktree checked out into the checkout,
                 // or removed), it works in the conversation's project folder.
@@ -1319,19 +1357,22 @@ impl CliAgentTool {
                     args.working_dir = Some(place.dir.clone());
                     args.write_paths = args.write_paths.iter().map(|p| place.rebase(p)).collect();
                     args.read_paths = args.read_paths.iter().map(|p| place.rebase(p)).collect();
-                    // An agent's session is kept for the folder it ran in: a
-                    // run in another folder now (into or out of its worktree)
-                    // starts a new one, with the conversation so far before
-                    // its prompt.
-                    if continues.is_some()
-                        && continued_in
-                            .as_deref()
-                            .is_some_and(|before| before != place.dir)
-                    {
-                        info!(%session_id, dir = %place.dir, "Coding agent conversation: a new session (it works in another folder now)");
-                        continues = None;
-                        unfinished = None;
-                    }
+                }
+                // An agent's session is kept for the folder it ran in: a run
+                // of the conversation's own agent in another folder now (into
+                // or out of its worktree, its earlier folder gone, another
+                // folder asked for) starts a new one, with the conversation
+                // so far before its prompt (no brief exists for any other
+                // agent's run, so it goes on as asked).
+                if in_agent_conversation
+                    && continues.is_some()
+                    && let (Some(before), Some(now)) =
+                        (continued_in.as_deref(), args.working_dir.as_deref())
+                    && !super::conversation_worktree::same_folder(before, now)
+                {
+                    info!(%session_id, dir = %now, ran_in = %before, "Coding agent conversation: a new session (it works in another folder now)");
+                    continues = None;
+                    unfinished = None;
                 }
                 let conversation_worktree = place.and_then(|place| place.worktree);
                 let spec = crate::helper_run::HelperSpec {
@@ -1343,8 +1384,7 @@ impl CliAgentTool {
                     mission: String::new(),
                     new_folders: made_folders.clone(),
                     scope: args.scope.clone(),
-                    owner_follow_up: (continues.is_some() || thread_wait.is_some())
-                        && owner_follow_up_call,
+                    owner_follow_up: follows_up_thread && owner_follow_up_call,
                     continues,
                     prior_context: None,
                 };
@@ -1374,38 +1414,42 @@ impl CliAgentTool {
                 // task so the UI displays what was actually asked.
                 let raw_task = prompt.trim().to_string();
                 let mut spec = spec;
-                let prompt = if direct_agent_conversation
-                    && spec.continues.is_none()
-                    && thread_wait.is_none()
-                {
-                    let with_context = self
-                        .prepend_direct_conversation_context(&session_id, &tool, &prompt)
-                        .await;
-                    spec.prior_context = with_context
-                        .strip_suffix(prompt.as_str())
-                        .filter(|prefix| !prefix.is_empty())
-                        .map(str::to_string);
-                    with_context
-                } else if direct_agent_conversation
-                    && !spec.owner_follow_up
-                    && thread_wait.is_none()
-                    && let Some(continues) = spec.continues.clone()
-                {
-                    // The conversation's own agent going on in its earlier
-                    // session (not a follow-up the owner addressed to one
-                    // thread): after a switch the conversation went on with
-                    // another agent, and its session has none of that.
-                    let with_context = self
-                        .catch_up_direct_session(&session_id, &tool, &continues, &prompt)
-                        .await;
-                    spec.prior_context = with_context
-                        .strip_suffix(prompt.as_str())
-                        .filter(|prefix| !prefix.is_empty())
-                        .map(str::to_string);
-                    with_context
-                } else {
-                    prompt
-                };
+                // The conversation's own agent, by the agent the run resolved
+                // to: an owner's follow-up names only the run it continues
+                // (`continue_run`, no `tool`), so `direct_agent_conversation`,
+                // read before that run was found, is false for it. A follow-up
+                // whose session was dropped above (it works in another folder
+                // now) still gets the conversation so far.
+                let prompt =
+                    if in_agent_conversation && spec.continues.is_none() && thread_wait.is_none() {
+                        let with_context = self
+                            .prepend_direct_conversation_context(&session_id, &tool, &prompt)
+                            .await;
+                        spec.prior_context = with_context
+                            .strip_suffix(prompt.as_str())
+                            .filter(|prefix| !prefix.is_empty())
+                            .map(str::to_string);
+                        with_context
+                    } else if in_agent_conversation
+                        && !spec.owner_follow_up
+                        && thread_wait.is_none()
+                        && let Some(continues) = spec.continues.clone()
+                    {
+                        // The conversation's own agent going on in its earlier
+                        // session (not a follow-up the owner addressed to one
+                        // thread): after a switch the conversation went on with
+                        // another agent, and its session has none of that.
+                        let with_context = self
+                            .catch_up_direct_session(&session_id, &tool, &continues, &prompt)
+                            .await;
+                        spec.prior_context = with_context
+                            .strip_suffix(prompt.as_str())
+                            .filter(|prefix| !prefix.is_empty())
+                            .map(str::to_string);
+                        with_context
+                    } else {
+                        prompt
+                    };
                 // Going on from a run that never finished: the agent is told
                 // where it stopped, from the daemon's record, whatever its
                 // own session kept.

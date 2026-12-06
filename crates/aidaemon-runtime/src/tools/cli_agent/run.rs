@@ -280,6 +280,11 @@ pub(super) struct RunCall {
     pub(super) owner_follow_up: bool,
     /// Conversation pinned directly to a coding agent (no model reads the tool output).
     pub(super) direct_agent: bool,
+    /// Its agent is the conversation's own (the agent it is set to), not
+    /// another agent run in it: only that agent's sessions go on from one
+    /// message to the next, and only it is briefed or handed the work of an
+    /// agent the conversation was switched from.
+    pub(super) own_agent: bool,
     /// Explicitly started as a brand-new coding-agent session (`"New <Agent>"`):
     /// never folded into an earlier session after waiting for its folder.
     pub(super) fresh_session: bool,
@@ -676,11 +681,15 @@ impl CliAgentTool {
         // A background launch the owner sent directly (a direct-agent
         // conversation, an explicit session follow-up, or "New <Agent>") waits
         // for its folder rather than being refused.
-        let direct_agent = !session_id.trim().is_empty()
-            && crate::session_model::get(self.state.as_ref(), session_id)
+        let conversation_agent = if session_id.trim().is_empty() {
+            None
+        } else {
+            crate::session_model::get(self.state.as_ref(), session_id)
                 .await
                 .agent
-                .is_some();
+        };
+        let direct_agent = conversation_agent.is_some();
+        let own_agent = conversation_agent.as_deref() == Some(tool_name);
         let waits_for_folder =
             async_mode && (direct_agent || spec.owner_follow_up || fresh_session);
 
@@ -811,7 +820,7 @@ impl CliAgentTool {
             // the peers of the runs before it.
             // The owner switched the conversation to this agent: the team
             // of the agent it was switched from becomes this lead's.
-            let took_over_from = if direct_agent && !fresh_session {
+            let took_over_from = if own_agent && !fresh_session {
                 crate::session_model::get(self.state.as_ref(), session_id)
                     .await
                     .took_over_from
@@ -957,6 +966,7 @@ impl CliAgentTool {
             began: chrono::Utc::now(),
             owner_follow_up: spec.owner_follow_up,
             direct_agent,
+            own_agent,
             fresh_session,
             is_peer_run: false,
             continues_session: spec.continues.is_some(),
@@ -1510,6 +1520,7 @@ impl CliAgentTool {
             began: chrono::Utc::now(),
             owner_follow_up: false,
             direct_agent: false,
+            own_agent: false,
             fresh_session: false,
             is_peer_run: true,
             continues_session: spec.spec.continues.is_some(),
@@ -1969,9 +1980,13 @@ impl RunHandles {
             }
             return Err(anyhow::anyhow!(error));
         };
-        // The conversation's own agent runs (never a team member's run):
-        // whose work it took over has been told, or no longer applies.
-        if !call.is_peer_run {
+        // Whose work the conversation's agent took over has been told to
+        // this run, or no longer applies ([`super::prompt::told_handover`]).
+        if super::prompt::told_handover(
+            call.is_peer_run,
+            call.owner_follow_up,
+            prep.continues.is_some(),
+        ) {
             super::prompt::clear_handover(self.state.as_ref(), &call.session_id, tool_name).await;
         }
         Ok(StartedRun {

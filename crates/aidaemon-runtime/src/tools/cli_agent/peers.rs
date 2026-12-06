@@ -223,9 +223,12 @@ impl PeerCoordinator {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&c.lead)
                 .cloned()?;
-            let same_folder = kept
-                .peer("peer-root")
-                .is_some_and(|root| root.working_dir == root_ctx.working_dir);
+            let same_folder = kept.peer("peer-root").is_some_and(|root| {
+                super::conversation_worktree::same_folder_of(
+                    root.working_dir.as_deref(),
+                    root_ctx.working_dir.as_deref(),
+                )
+            });
             (same_folder && kept.continue_root_as(root_agent, c.run_id.clone())).then_some(kept)
         });
         let continued_any = continued.is_some();
@@ -949,9 +952,12 @@ impl ActivePeerBinding {
             info!(tree_id = %kept.id(), "The running lead took the owner's message; its queued run is not needed");
             return Adoption::LeadTookMessage;
         }
-        let same_folder = kept
-            .peer("peer-root")
-            .is_some_and(|root| root.working_dir == plan.root_ctx.working_dir);
+        let same_folder = kept.peer("peer-root").is_some_and(|root| {
+            super::conversation_worktree::same_folder_of(
+                root.working_dir.as_deref(),
+                plan.root_ctx.working_dir.as_deref(),
+            )
+        });
         if !same_folder
             || !kept.continue_root_as(&plan.continuity.lead.agent, plan.continuity.run_id.clone())
         {

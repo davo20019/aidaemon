@@ -610,6 +610,7 @@ async fn folder_waiter_blocks_subfolder_waiter_but_allows_disjoint_write_paths()
         began: chrono::Utc::now(),
         owner_follow_up: false,
         direct_agent: true,
+        own_agent: true,
         fresh_session: false,
         is_peer_run: false,
         continues_session: false,
@@ -847,6 +848,106 @@ async fn folder_queued_direct_run_refreshes_session_before_ended_at_is_stamped()
     );
 }
 
+/// A direct-agent run that waited for its folder never goes on in a
+/// session its agent kept in another folder (the conversation moved into
+/// its own worktree, or out of it): it keeps its new session and the
+/// conversation brief it was prepared with, as the send path decides.
+#[tokio::test]
+async fn folder_queued_direct_run_never_resumes_a_session_from_another_folder() {
+    let (tool, _runs, _watcher, _db) = one_slot_tool().await;
+    let chat = "app:synthetic-direct-moved";
+    set_direct(&tool, chat).await;
+    let checkout = tempfile::TempDir::new().unwrap();
+    let worktree = tempfile::TempDir::new().unwrap();
+    let checkout_path = checkout.path().to_string_lossy().to_string();
+    let worktree_path = worktree.path().to_string_lossy().to_string();
+    {
+        let mut tools = tool.tools.write().unwrap();
+        tools.insert(
+            "claude".to_string(),
+            CliToolEntry {
+                command: "claude".to_string(),
+                args: vec!["-p".to_string()],
+                description: "Synthetic Claude".to_string(),
+                timeout: Duration::from_secs(10),
+                max_output_chars: 10_000,
+                is_dynamic: false,
+            },
+        );
+    }
+    // The agent's latest kept session ran in the checkout.
+    let inv_id = tool
+        .state
+        .log_cli_agent_start(
+            Some("ranthere1"),
+            chat,
+            "claude",
+            "first turn",
+            Some(&checkout_path),
+        )
+        .await
+        .unwrap();
+    tool.state
+        .note_cli_agent_run(inv_id, &cli_run_id("ranthere1"), Some("checked"))
+        .await
+        .unwrap();
+    tool.state
+        .set_cli_agent_keeps_session(inv_id, true)
+        .await
+        .unwrap();
+    tool.state
+        .set_cli_agent_session(inv_id, "sess-synthetic-checkout")
+        .await
+        .unwrap();
+    tool.state
+        .log_cli_agent_complete(inv_id, Some(0), "first turn done", true, 1.0)
+        .await
+        .unwrap();
+
+    // This run works in the conversation's worktree now, briefed.
+    let mut prep = prepared_claude_run(&tool, &worktree_path, "second turn");
+    let call = direct_claude_call(chat, "movedrun2", "second turn");
+    let prefix = "## Prior conversation\nuser: first turn\n\n## Current request\n";
+    prep.prior_context = Some(prefix.to_string());
+    prep.final_prompt = format!("{prefix}second turn");
+
+    super::super::queue::refresh_direct_session(
+        &tool.run_handles(),
+        &tool.running,
+        &call,
+        &mut prep,
+        Some(&tool),
+    )
+    .await;
+    assert!(prep.continues.is_none(), "{:?}", prep.continues);
+    assert_eq!(prep.prior_context.as_deref(), Some(prefix));
+    assert!(
+        prep.final_prompt.starts_with(prefix),
+        "{}",
+        prep.final_prompt
+    );
+    assert!(
+        !prep.args.iter().any(|arg| arg == "sess-synthetic-checkout"),
+        "{:?}",
+        prep.args
+    );
+
+    // The same folder, named another way: its session goes on.
+    let mut again = prepared_claude_run(&tool, &format!("{checkout_path}/"), "third turn");
+    super::super::queue::refresh_direct_session(
+        &tool.run_handles(),
+        &tool.running,
+        &direct_claude_call(chat, "samedir3", "third turn"),
+        &mut again,
+        Some(&tool),
+    )
+    .await;
+    assert_eq!(
+        again.continues.map(|continued| continued.agent_session),
+        Some("sess-synthetic-checkout".to_string())
+    );
+}
+
 /// A launch of the synthetic `claude` prepared for `text` in `dir`, as a
 /// queued run holds it.
 fn prepared_claude_run(tool: &CliAgentTool, dir: &str, text: &str) -> PreparedRun {
@@ -915,6 +1016,7 @@ fn direct_claude_call(chat: &str, task_id: &str, text: &str) -> RunCall {
         began: chrono::Utc::now(),
         owner_follow_up: false,
         direct_agent: true,
+        own_agent: true,
         fresh_session: false,
         is_peer_run: false,
         continues_session: false,
@@ -1108,6 +1210,7 @@ async fn continue_run_steers_live_host_that_accepts_mid_run_notes() {
         began: chrono::Utc::now(),
         owner_follow_up: false,
         direct_agent: false,
+        own_agent: false,
         fresh_session: false,
         is_peer_run: false,
         continues_session: false,
@@ -1221,6 +1324,7 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
         began: chrono::Utc::now(),
         owner_follow_up: false,
         direct_agent: true,
+        own_agent: true,
         fresh_session: false,
         is_peer_run: false,
         continues_session: false,
@@ -1369,6 +1473,7 @@ async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
         began: chrono::Utc::now(),
         owner_follow_up: false,
         direct_agent: true,
+        own_agent: true,
         fresh_session: false,
         is_peer_run: false,
         continues_session: false,
@@ -1769,6 +1874,7 @@ async fn a_lead_waiting_for_another_conversations_answer_lends_it_the_folder() {
         began: chrono::Utc::now(),
         owner_follow_up: false,
         direct_agent: true,
+        own_agent: true,
         fresh_session: false,
         is_peer_run: false,
         continues_session: false,

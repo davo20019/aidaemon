@@ -160,10 +160,10 @@ impl CliAgentTool {
         // The owner's message to the conversation's own agent, not one
         // addressed to a thread: it carries what the conversation did
         // without the agent's session, told again when it starts.
-        let briefed = call.direct_agent
-            && !call.owner_follow_up
-            && !call.is_peer_run
-            && thread_wait.is_none();
+        // The owner's follow-up in a thread goes on in that thread's
+        // session and is not briefed, unless it starts a new session (its
+        // conversation works in another folder now): read as it starts.
+        let briefed = call.own_agent && !call.is_peer_run && thread_wait.is_none();
         tokio::spawn(async move {
             let mut folder_wait = folder_wait;
             if let Some(tw) = thread_wait {
@@ -327,7 +327,9 @@ impl CliAgentTool {
                     }
                 }
                 info!(task_id = %call.task_id, tool = %call.tool_name, "A CLI agent's folder is free");
-                if call.direct_agent && !call.fresh_session && prep.continues.is_none() {
+                // Only the conversation's own agent goes on from its last
+                // session; another agent run in it keeps the launch it has.
+                if call.own_agent && !call.fresh_session && prep.continues.is_none() {
                     let tool = tool.as_ref().and_then(std::sync::Weak::upgrade);
                     refresh_direct_session(&handles, &running, &call, &mut prep, tool.as_deref())
                         .await;
@@ -434,7 +436,10 @@ impl CliAgentTool {
             // It waited: the conversation went on meanwhile (the agent it
             // takes over from ended its run), so what it is told of it is
             // read again now.
-            if briefed && let Some(tool) = tool.as_ref().and_then(std::sync::Weak::upgrade) {
+            if briefed
+                && (!call.owner_follow_up || prep.continues.is_none())
+                && let Some(tool) = tool.as_ref().and_then(std::sync::Weak::upgrade)
+            {
                 tool.refresh_conversation_brief(&call, &mut prep).await;
             }
             let started = match handles.start_process(&call, &mut prep, &shared).await {
@@ -585,6 +590,22 @@ pub(super) async fn refresh_direct_session(
     if found.session_id != call.session_id {
         return;
     }
+    // A session kept in another folder never goes on here: the run keeps
+    // its new session and the conversation brief it was prepared with, as
+    // the send path does ([`super::conversation_worktree::same_folder`]).
+    if let (Some(ran_in), Some(now)) = (found.working_dir.as_deref(), prep.working_dir.as_deref())
+        && !super::conversation_worktree::same_folder(ran_in, now)
+    {
+        info!(
+            task_id = %call.task_id,
+            session_id = %call.session_id,
+            earlier_run = %run,
+            %ran_in,
+            %now,
+            "Queued coding agent run keeps its new session: the earlier one ran in another folder"
+        );
+        return;
+    }
     // Check whether the earlier run has actually finished: its process may
     // have exited and persisted durable completion (`output_summary.is_some()`
     // / `finished == true`) while `deliver_end` is still waiting to stamp
@@ -683,19 +704,18 @@ async fn refresh_thread_session(
     prep: &mut PreparedRun,
     thread: &str,
 ) -> Result<(), String> {
-    let run = match handles
-        .state
-        .latest_cli_agent_run_in_thread(&call.session_id, thread)
-        .await
-    {
-        Ok(Some(run)) => run,
-        Ok(None) => thread.to_string(),
-        Err(error) => {
-            return Err(format!(
-                "Could not read thread `{thread}` after its run ended: {error}"
-            ));
-        }
-    };
+    // The thread's session, by the one rule the send path uses.
+    let run =
+        match super::state::thread_session_run(handles.state.as_ref(), &call.session_id, thread)
+            .await
+        {
+            Ok(run) => run,
+            Err(error) => {
+                return Err(format!(
+                    "Could not read thread `{thread}` after its run ended: {error}"
+                ));
+            }
+        };
     let found = handles
         .state
         .cli_agent_run(&run)

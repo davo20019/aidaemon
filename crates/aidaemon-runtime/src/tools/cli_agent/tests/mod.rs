@@ -410,6 +410,39 @@ impl crate::tools::traits::DynamicCliAgentStore for TestStore {
         }
         Ok(None)
     }
+
+    async fn latest_kept_cli_agent_run_in_thread(
+        &self,
+        session_id: &str,
+        thread: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let in_thread: Vec<String> = {
+            let log = self.invocations.lock().unwrap();
+            let meta = self.run_meta.lock().unwrap();
+            log.iter()
+                .rev()
+                .filter(|inv| inv.session_id == session_id)
+                .filter_map(|inv| match meta.get(&inv.id) {
+                    Some((Some(rid), _, _, inv_thread))
+                        if rid == thread || inv_thread.as_deref() == Some(thread) =>
+                    {
+                        Some(rid.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for run in in_thread {
+            if self
+                .cli_agent_run(&run)
+                .await?
+                .is_some_and(|found| found.keeps_session && found.agent_session.is_some())
+            {
+                return Ok(Some(run));
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn extract_task_id_from_background_message(msg: &str) -> String {

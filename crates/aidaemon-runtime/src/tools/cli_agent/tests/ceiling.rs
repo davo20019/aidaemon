@@ -324,6 +324,7 @@ async fn a_capped_note_never_enters_a_full_access_run() {
             began: chrono::Utc::now(),
             owner_follow_up: false,
             direct_agent: false,
+            own_agent: false,
             fresh_session: false,
             is_peer_run: false,
             continues_session: false,

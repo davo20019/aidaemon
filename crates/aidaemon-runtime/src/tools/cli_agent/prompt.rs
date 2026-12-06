@@ -34,11 +34,13 @@ impl CliAgentTool {
 
     /// For a direct coding-agent conversation whose agent (`agent`) goes on
     /// in its own earlier session (`continues`) after the conversation went
-    /// on without it (the owner switched to another agent and back): the
-    /// turns since that session's last one, which it has none of, and the
-    /// other agent's last run ([`Self::handover`]), before `prompt`. The
-    /// prompt alone when the conversation was not switched, or the session
-    /// missed nothing.
+    /// on without it: the owner switched to another agent and back, or
+    /// another session of the same agent worked here since (a session
+    /// started in another folder, a thread the owner replied in, "New
+    /// <Agent>"). The turns since that session's last one, which it has
+    /// none of, and after a switch the other agent's last run
+    /// ([`Self::handover`]), before `prompt`. The prompt alone when neither
+    /// happened, or the session missed nothing.
     pub(super) async fn catch_up_direct_session(
         &self,
         session_id: &str,
@@ -46,16 +48,11 @@ impl CliAgentTool {
         continues: &crate::helper_run::Continues,
         prompt: &str,
     ) -> String {
-        // Only after a switch (typed: the conversation's record of the
-        // agent it was switched from): a session that simply goes on has
-        // missed nothing, however old its last message is.
-        if crate::session_model::get(self.state.as_ref(), session_id)
+        // Typed: the conversation's record of the agent it was switched from.
+        let switched = crate::session_model::get(self.state.as_ref(), session_id)
             .await
             .took_over_from
-            .is_none_or(|before| before == agent)
-        {
-            return prompt.to_string();
-        }
+            .is_some_and(|before| before != agent);
         let Ok(history) = self.state.get_history(session_id, TRANSCRIPT_HISTORY).await else {
             return prompt.to_string();
         };
@@ -86,6 +83,16 @@ impl CliAgentTool {
             // Its last turn is older than the history read: all of it.
             None => &history[..],
         };
+        // Not switched: a session that simply goes on has missed nothing,
+        // however old its last message is, unless another session of its
+        // agent (not one of its team's members) worked here since.
+        if !switched
+            && !self
+                .another_session_since(session_id, agent, continues, missed)
+                .await
+        {
+            return prompt.to_string();
+        }
         let context = self
             .conversation_context(session_id, missed, Some(prompt), PRIOR_TURNS, false)
             .await;
@@ -103,6 +110,48 @@ impl CliAgentTool {
             return prompt.to_string();
         }
         format!("{}\n\n## Current request\n{prompt}", sections.join("\n\n"))
+    }
+
+    /// Whether `missed` (the conversation's messages since the last one of
+    /// `continues`'s thread) holds a run of `agent` in conversation
+    /// `session_id` in another thread: another session of the same agent,
+    /// not a member of one of its teams. Typed: each message's run
+    /// annotation and that run's record.
+    async fn another_session_since(
+        &self,
+        session_id: &str,
+        agent: &str,
+        continues: &crate::helper_run::Continues,
+        missed: &[Message],
+    ) -> bool {
+        for msg in missed {
+            let Some(run) = message_run(msg) else {
+                continue;
+            };
+            if run == continues.run || run == continues.thread {
+                continue;
+            }
+            let Ok(Some(found)) = self.state.cli_agent_run(run).await else {
+                continue;
+            };
+            if found.session_id != session_id
+                || found.agent_name != agent
+                || found.thread.as_deref() == Some(continues.thread.as_str())
+            {
+                continue;
+            }
+            let member = match self.peer_coord.get() {
+                Some(coord) => coord
+                    .member_in_conversation(session_id, &[agent.to_string()], &[run])
+                    .await
+                    .is_some(),
+                None => false,
+            };
+            if !member {
+                return true;
+            }
+        }
+        false
     }
 
     /// The note `agent` gets when it takes over conversation `session_id`
@@ -753,6 +802,17 @@ pub(super) fn team_handover(from: &str, tree: &aidaemon_coding_agents::peer::Pee
          posted before you).{open} Those members:\n{}",
         aidaemon_tools::sanitize::wrap_untrusted_output("cli_agent", list.trim_end())
     )
+}
+
+/// Whether a run starting was told whose work its conversation's agent
+/// took over, so the record of it may go ([`clear_handover`]): the
+/// conversation's own agent's run (never a team member's, `is_peer_run`),
+/// briefed when it starts a new session and caught up when it goes on in
+/// its earlier one. Not the owner's follow-up in one thread going on in
+/// that thread's session (`owner_follow_up` with `continues`): it is not
+/// caught up, so the record stays for the conversation's next message.
+pub(super) fn told_handover(is_peer_run: bool, owner_follow_up: bool, continues: bool) -> bool {
+    !is_peer_run && !(owner_follow_up && continues)
 }
 
 pub(super) async fn clear_handover(state: &dyn CliAgentStore, session_id: &str, agent: &str) {

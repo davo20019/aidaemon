@@ -375,6 +375,26 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
         Ok(run)
     }
 
+    async fn latest_kept_cli_agent_run_in_thread(
+        &self,
+        session_id: &str,
+        thread: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let run: Option<String> = sqlx::query_scalar(
+            "SELECT run_id FROM cli_agent_invocations
+             WHERE session_id = ? AND (run_id = ? OR thread_id = ?)
+               AND COALESCE(keeps_session, 0) != 0
+               AND agent_session_id IS NOT NULL AND run_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(session_id)
+        .bind(thread)
+        .bind(thread)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(run)
+    }
+
     async fn latest_kept_cli_agent_run(
         &self,
         session_id: &str,

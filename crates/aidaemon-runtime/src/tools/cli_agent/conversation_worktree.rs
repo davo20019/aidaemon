@@ -116,6 +116,32 @@ pub(super) fn rebase(path: &str, from: &str, to: &str) -> String {
     }
 }
 
+/// Whether an agent's session kept in folder `ran_in` can go on in folder
+/// `now`: an agent keeps a session for the folder it ran in, so a run in
+/// another one (into or out of its conversation's worktree, a folder that
+/// is gone) starts a new session, given the conversation so far instead.
+/// Compared as paths (machine format), and as the folders they resolve to
+/// when both exist here.
+pub(super) fn same_folder(ran_in: &str, now: &str) -> bool {
+    if Path::new(ran_in) == Path::new(now) {
+        return true;
+    }
+    match (dunce::canonicalize(ran_in), dunce::canonicalize(now)) {
+        (Ok(ran_in), Ok(now)) => ran_in == now,
+        _ => false,
+    }
+}
+
+/// [`same_folder`] for folders that may be unset: two unset ones are the
+/// same (the agent's default), an unset and a set one are not.
+pub(super) fn same_folder_of(ran_in: Option<&str>, now: Option<&str>) -> bool {
+    match (ran_in, now) {
+        (Some(ran_in), Some(now)) => same_folder(ran_in, now),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The start of the branch names of conversation `session_id`'s own
 /// worktrees (`aidaemon/peer-conv-<tag>-`), for a reader of its changes;
 /// `None` for an id with nothing to name one by.
