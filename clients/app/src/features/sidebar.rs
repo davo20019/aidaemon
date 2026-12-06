@@ -60,6 +60,16 @@ pub fn sidebar(store: Store) -> View {
         });
     });
     let searching = move || !store.filter().trim().is_empty();
+    // How many of a long list's rows are made: the web lays out and places
+    // every row itself, so a list of every conversation (~450) made at
+    // once took a long frame each time it showed (Back from a project:
+    // 180 ms on a desktop browser, more on a phone). Nearing the end of
+    // what is made makes the next page; a new view starts again at one.
+    let room = signal(LIST_PAGE);
+    effect(move || {
+        let _ = (store.sidebar_view(), searching(), store.showing_archived());
+        untracked(|| room.set(LIST_PAGE));
+    });
     // On touch, All projects shows its drag handles only while the owner
     // has turned on Reorder (a handle on every row would take the scrolls
     // meant for the list); leaving the page turns it off.
@@ -113,58 +123,66 @@ pub fn sidebar(store: Store) -> View {
             )
         }))
         .child(ui::refreshable(
-            scroll().flex_1().child(
-                view()
-                    .px(px(ui::fit::sidebar_list_inset()))
-                    .pb_4()
-                    .gap(px(1.0))
-                    .on_mouse_enter(move |_: &MouseEvent| held.set(true))
-                    .on_mouse_leave(move |_: &MouseEvent| held.set(false))
-                    .child(dynamic(move || {
-                        // Searching lists every match flat, and so do the
-                        // archived; otherwise the view the owner is in.
-                        let flat = searching();
-                        let archived = store.showing_archived();
-                        let shown = store.sidebar_view();
-                        Some(untracked(move || {
-                            if archived && !flat {
-                                // A project's own, asked for on its page.
-                                let project = match &shown {
-                                    SidebarView::Project(id) => Some(id.clone()),
-                                    _ => None,
-                                };
-                                return archived_page(store, project, ids);
-                            }
-                            if flat {
-                                return view()
-                                    .gap(px(1.0))
-                                    .child(group(store, "Needs you", needs))
-                                    .child(group(store, "Conversations", rest));
-                            }
-                            match shown {
-                                SidebarView::Home => home(store, needs, rest),
-                                SidebarView::Projects => all_projects(store, ids, reordering),
-                                SidebarView::Project(id) => project_page(store, id, ids),
-                            }
+            scroll()
+                .flex_1()
+                .on_scroll(move |e: &ScrollEvent| {
+                    let left = e.content_size.height - (e.offset.y + e.size.height);
+                    if left < e.size.height * 2.0 {
+                        room.update(|room| *room += LIST_PAGE);
+                    }
+                })
+                .child(
+                    view()
+                        .px(px(ui::fit::sidebar_list_inset()))
+                        .pb_4()
+                        .gap(px(1.0))
+                        .on_mouse_enter(move |_: &MouseEvent| held.set(true))
+                        .on_mouse_leave(move |_: &MouseEvent| held.set(false))
+                        .child(dynamic(move || {
+                            // Searching lists every match flat, and so do the
+                            // archived; otherwise the view the owner is in.
+                            let flat = searching();
+                            let archived = store.showing_archived();
+                            let shown = store.sidebar_view();
+                            Some(untracked(move || {
+                                if archived && !flat {
+                                    // A project's own, asked for on its page.
+                                    let project = match &shown {
+                                        SidebarView::Project(id) => Some(id.clone()),
+                                        _ => None,
+                                    };
+                                    return archived_page(store, project, ids, room);
+                                }
+                                if flat {
+                                    return view()
+                                        .gap(px(1.0))
+                                        .child(group(store, "Needs you", needs, room))
+                                        .child(group(store, "Conversations", rest, room));
+                                }
+                                match shown {
+                                    SidebarView::Home => home(store, needs, rest, room),
+                                    SidebarView::Projects => all_projects(store, ids, reordering),
+                                    SidebarView::Project(id) => project_page(store, id, ids, room),
+                                }
+                            }))
                         }))
-                    }))
-                    .child(search_hits(store))
-                    // Only show a local empty-title message when message search
-                    // has not run; once message search is Ready, `search_hits`
-                    // owns the combined empty state so it never contradicts hits.
-                    .child(when(
-                        move || {
-                            ids.with(Vec::is_empty)
-                                && !store.filter().trim().is_empty()
-                                && matches!(store.search(), SearchRead::Idle)
-                        },
-                        || {
-                            ui::empty_line("No conversation matches")
-                                .px(px(ui::fit::sidebar_row_inset()))
-                                .py_2()
-                        },
-                    )),
-            ),
+                        .child(search_hits(store))
+                        // Only show a local empty-title message when message search
+                        // has not run; once message search is Ready, `search_hits`
+                        // owns the combined empty state so it never contradicts hits.
+                        .child(when(
+                            move || {
+                                ids.with(Vec::is_empty)
+                                    && !store.filter().trim().is_empty()
+                                    && matches!(store.search(), SearchRead::Idle)
+                            },
+                            || {
+                                ui::empty_line("No conversation matches")
+                                    .px(px(ui::fit::sidebar_row_inset()))
+                                    .py_2()
+                            },
+                        )),
+                ),
             move || store.pull_refreshing(),
             move || store.pull_refresh(),
         ))
@@ -697,7 +715,12 @@ const HOME_PROJECTS: usize = 4;
 
 /// Home: what needs the owner, the pinned, the projects
 /// used last, then every other conversation, newest first.
-fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View {
+fn home(
+    store: Store,
+    needs: Memo<Vec<String>>,
+    rest: Memo<Vec<String>>,
+    room: Signal<usize>,
+) -> View {
     let pinned = computed(move || {
         rest.with(|ids| {
             ids.iter()
@@ -733,9 +756,9 @@ fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View
     let reorder = Reorder::new(shown, false, signal(!ui::touch()));
     view()
         .gap(px(1.0))
-        .child(group(store, "Needs you", needs))
+        .child(group(store, "Needs you", needs, room))
         .child(super::terminals::sidebar_section(store))
-        .child(group(store, "Pinned", pinned))
+        .child(group(store, "Pinned", pinned, room))
         // Its plus opens the new project form right here, as the
         // Terminals header's opens a new terminal.
         .child(sidebar_section_header(
@@ -788,7 +811,7 @@ fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>) -> View
                 move || source_filter(store),
             ))),
         ))
-        .child(listed(store, recent))
+        .child(listed(store, recent, room))
         .child(when(
             move || recent.with(Vec::is_empty) && store.source_filter() != Source::All,
             || {
@@ -1432,7 +1455,7 @@ fn all_projects(store: Store, _ids: Memo<Vec<String>>, reordering: Signal<bool>)
 /// Conversations header's plus does, as the Projects and Terminals
 /// headers' do, and with none yet a labelled row stands in for the list so
 /// a new project shows the way plainly.
-fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
+fn project_page(store: Store, id: String, ids: Memo<Vec<String>>, room: Signal<usize>) -> View {
     let mine = {
         let id = id.clone();
         computed(move || {
@@ -1495,14 +1518,15 @@ fn project_page(store: Store, id: String, ids: Memo<Vec<String>>) -> View {
                     )
             },
         ))
-        .child(listed(store, mine))
+        .child(listed(store, mine, room))
 }
 
 /// Conversations newest first, each with when it last moved; no day
-/// headings, nothing held back.
-fn listed(store: Store, ids: Memo<Vec<String>>) -> View {
+/// headings, nothing held back but what scrolling has not reached yet
+/// ([`made`]).
+fn listed(store: Store, ids: Memo<Vec<String>>, room: Signal<usize>) -> View {
     view().gap(px(1.0)).child(each(
-        ids,
+        made(ids, room),
         |id: &String| id.clone(),
         move |id, _| session_row(store, id.get_untracked(), true),
     ))
@@ -2268,7 +2292,7 @@ fn settings_button(store: Store, size: ui::Size) -> impl IntoElement {
 }
 
 /// A titled group of conversations, shown only when it has any.
-fn group(store: Store, title: &'static str, ids: Memo<Vec<String>>) -> View {
+fn group(store: Store, title: &'static str, ids: Memo<Vec<String>>, room: Signal<usize>) -> View {
     view()
         .gap(px(1.0))
         .child(when(
@@ -2276,10 +2300,22 @@ fn group(store: Store, title: &'static str, ids: Memo<Vec<String>>) -> View {
             move || sidebar_section_header(title, None),
         ))
         .child(each(
-            ids,
+            made(ids, room),
             |id: &String| id.clone(),
             move |id, _| session_row(store, id.get_untracked(), false),
         ))
+}
+
+/// Rows a long list makes at first, and how many more each time scrolling
+/// nears the end of what is made.
+const LIST_PAGE: usize = 60;
+
+/// The first `room` of `ids`: the rows a list makes now.
+fn made(ids: Memo<Vec<String>>, room: Signal<usize>) -> Memo<Vec<String>> {
+    computed(move || {
+        let room = room.get();
+        ids.with(|ids| ids.iter().take(room).cloned().collect::<Vec<_>>())
+    })
 }
 
 /// Messages matching the search, from every conversation the daemon has.
@@ -2457,7 +2493,12 @@ fn connection(store: Store) -> View {
 /// The archived conversations, as a page of the sidebar: Back, how one is
 /// brought back, then the conversations. `project`: only that project's,
 /// asked for on its page.
-fn archived_page(store: Store, project: Option<String>, ids: Memo<Vec<String>>) -> View {
+fn archived_page(
+    store: Store,
+    project: Option<String>,
+    ids: Memo<Vec<String>>,
+    room: Signal<usize>,
+) -> View {
     let ids = computed(move || {
         ids.with(|ids| {
             ids.iter()
@@ -2482,7 +2523,7 @@ fn archived_page(store: Store, project: Option<String>, ids: Memo<Vec<String>>) 
             .px(px(ui::fit::sidebar_row_inset()))
             .py_1(),
         )
-        .child(listed(store, ids))
+        .child(listed(store, ids, room))
 }
 
 #[cfg(test)]

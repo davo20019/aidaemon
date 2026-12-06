@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Back from a project is quick again.** The sidebar made a row for every conversation each time Home showed (about 450 here: 180 ms in a desktop browser, longer on a phone). It now makes the first 60 and the next ones as scrolling nears them; Back takes about 50 ms.
 - **A Claude Code run ends after its final answer when its task and a note arrived together.** Messages Claude Code takes between turns come back as one echo; the run counted it as one message, kept waiting for the other, and its row read "No output for 3m" with Stop after the agent had finished. Each message an echo carries is now counted as taken.
 
 ## [0.29.0] - 2026-12-05
