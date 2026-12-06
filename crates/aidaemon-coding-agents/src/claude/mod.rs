@@ -207,6 +207,11 @@ fn hosted(args: &mut Vec<String>, request: &RunRequest<'_>) -> Plan {
             push(args, pair);
         }
     }
+    // It echoes each message it takes from stdin: the host knows when its
+    // task and the owner's notes are read ([`host::HostLine::Taken`]).
+    if !args.iter().any(|arg| arg == host::REPLAY_FLAG) {
+        push(args, &[host::REPLAY_FLAG]);
+    }
     Plan {
         prompt: PromptPlacement::Host,
         host: Some(Box::new(host::ClaudeHostStarter {

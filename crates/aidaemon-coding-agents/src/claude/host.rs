@@ -30,6 +30,10 @@ pub const HOST_FLAGS: [&str; 4] = [
     "stdio",
 ];
 
+/// Makes Claude Code echo each stdin message as it takes it (`type: user`
+/// with `isReplay: true`; live probe, 2.1.337).
+pub const REPLAY_FLAG: &str = "--replay-user-messages";
+
 /// The first stdin line: the task, as a user message.
 pub fn prompt_line(prompt: &str) -> String {
     let mut line = json!({
@@ -61,6 +65,9 @@ pub enum HostLine {
     /// How many pieces of work it left running (its
     /// `background_tasks_changed` list).
     Background(usize),
+    /// It took one of the messages written to its stdin (its echo of it,
+    /// `isReplay`, with [`REPLAY_FLAG`]).
+    Taken,
     /// Anything else (its own progress).
     Other,
 }
@@ -95,6 +102,9 @@ pub fn read_line(line: &str) -> HostLine {
             }
         }
         Some("result") => HostLine::Result,
+        Some("user") if event.get("isReplay").and_then(Value::as_bool) == Some(true) => {
+            HostLine::Taken
+        }
         Some("system")
             if event.get("subtype").and_then(Value::as_str) == Some("background_tasks_changed") =>
         {
@@ -262,6 +272,7 @@ impl HostStarter for ClaudeHostStarter {
     ) -> Arc<dyn AgentHost> {
         let host = ClaudeHost::new(stdin, judge, self.working_dir)
             .with_trusted_mcp_servers(self.trusted_mcp_servers);
+        host.unread.fetch_add(1, Ordering::AcqRel);
         host.stdin.write(&prompt_line(prompt)).await;
         Arc::new(host)
     }
@@ -292,6 +303,11 @@ pub struct ClaudeHost {
     /// The work it left running ([`HostLine::Background`]): a `result`
     /// while some is open ends one turn, not its run.
     background: Arc<AtomicUsize>,
+    /// Messages written to its stdin (its task, the owner's notes) it has
+    /// not echoed as taken yet ([`HostLine::Taken`]): a `result` while one
+    /// waits ends a turn before it (a resumed session first answers what
+    /// its last run left queued), not its run.
+    unread: Arc<AtomicUsize>,
 }
 
 impl ClaudeHost {
@@ -308,6 +324,7 @@ impl ClaudeHost {
             answers: Arc::default(),
             finished: Arc::new(AtomicBool::new(false)),
             background: Arc::default(),
+            unread: Arc::default(),
         }
     }
 
@@ -357,12 +374,29 @@ impl AgentHost for ClaudeHost {
                 self.stdin.write(&unsupported_response(&request_id)).await;
             }
             HostLine::Background(open) => self.background.store(open, Ordering::Release),
+            HostLine::Taken => {
+                // One fewer waiting, never below none.
+                let mut waiting = self.unread.load(Ordering::Acquire);
+                while waiting > 0 {
+                    match self.unread.compare_exchange_weak(
+                        waiting,
+                        waiting - 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break,
+                        Err(now) => waiting = now,
+                    }
+                }
+            }
             // Its turn is over. With no work left running its run is too:
             // closing stdin lets it exit. With work open it waits for that
             // work, and starts another turn when it reports back, so stdin
             // stays open for the owner's notes (live probe, 2.1.337: a note
             // sent then is answered at once).
-            HostLine::Result if self.background.load(Ordering::Acquire) > 0 => {}
+            HostLine::Result
+                if self.background.load(Ordering::Acquire) > 0
+                    || self.unread.load(Ordering::Acquire) > 0 => {}
             HostLine::Result => {
                 self.finished.store(true, Ordering::Release);
                 self.stdin.close().await;
@@ -384,7 +418,9 @@ impl AgentHost for ClaudeHost {
         if self.finished.load(Ordering::Acquire) {
             return Err("Claude Code's turn has already finished".to_string());
         }
+        self.unread.fetch_add(1, Ordering::AcqRel);
         if !self.stdin.try_write(&prompt_line(note)).await {
+            self.unread.fetch_sub(1, Ordering::AcqRel);
             self.finished.store(true, Ordering::Release);
             return Err("Claude Code's input stream is closed".to_string());
         }
@@ -704,7 +740,9 @@ if read more; then echo '{"type":"stdin_open"}'; else echo '{"type":"stdin_close
         assert_eq!(line["message"]["role"], "user");
         assert_eq!(line["message"]["content"], "also update the synthetic test");
 
-        // Once the turn finishes, mid-run notes are refused.
+        // Once it took the note and its turn finishes, notes are refused.
+        host.on_line(r#"{"type":"user","message":{"role":"user","content":"x"},"isReplay":true}"#)
+            .await;
         host.on_line(r#"{"type":"result","result":"done"}"#).await;
         assert!(!host.accepts_mid_run());
         assert!(host.send_note("too late").await.is_err());
@@ -733,10 +771,51 @@ if read more; then echo '{"type":"stdin_open"}'; else echo '{"type":"stdin_close
             .expect("note accepted");
         let line: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(line["message"]["content"], "how is it going?");
-        // The wait reports back, and the turn it starts ends the run.
+        // It takes the note; the wait reports back, and the turn it starts
+        // ends the run.
+        host.on_line(r#"{"type":"user","message":{"role":"user","content":"x"},"isReplay":true}"#)
+            .await;
         host.on_line(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#)
             .await;
         host.on_line(r#"{"type":"result","subtype":"success","result":"CI passed."}"#)
+            .await;
+        assert!(!host.accepts_mid_run());
+        assert!(sent.next_line().await.unwrap().is_none());
+        let _ = child.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_that_ends_before_it_took_its_task_does_not_end_the_run() {
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let starter = Box::new(ClaudeHostStarter {
+            working_dir: None,
+            trusted_mcp_servers: Vec::new(),
+        });
+        let host = starter
+            .start(
+                child.stdin.take().unwrap(),
+                Arc::new(crate::AllowAll),
+                "Go on",
+            )
+            .await;
+        let mut sent = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(sent.next_line().await.unwrap().is_some());
+        // A resumed session first answers what its last run left queued
+        // (live 2026-12-06: a `result` before it read the task).
+        host.on_line(r#"{"type":"result","subtype":"success","result":""}"#)
+            .await;
+        assert!(host.accepts_mid_run());
+        // It takes the task, and that turn's end ends the run.
+        host.on_line(r#"{"type":"user","message":{"role":"user","content":"x"},"isReplay":true}"#)
+            .await;
+        host.on_line(r#"{"type":"result","subtype":"success","result":"Done."}"#)
             .await;
         assert!(!host.accepts_mid_run());
         assert!(sent.next_line().await.unwrap().is_none());
