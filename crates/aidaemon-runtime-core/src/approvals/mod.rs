@@ -6,9 +6,13 @@
 //! [`SessionGrants`]; an ask becomes a typed
 //! [`sdk::InterruptKind::OwnerApproval`] interruption, which
 //! [`DaemonInterruptResolver`] settles by sending the owner a card through
-//! the [`ApprovalBroker`]. A denial, a timeout and a send failure all deny,
-//! and the kernel then refuses every later call of the run that overlaps the
-//! declined effects.
+//! the [`ApprovalBroker`]. A card waits until the owner answers it, the turn
+//! is stopped, or the daemon restarts: never for a fixed time (live
+//! 2026-12-06: cards that expired after five minutes skipped steps the owner,
+//! on a phone, approved minutes later). A denial and a send failure deny, and
+//! the kernel then refuses every later call of the run that overlaps the
+//! declined effects; a card left unanswered (the run stopped, a restart) is no
+//! answer, not a refusal.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,13 +49,6 @@ pub use elicitation::{
     ElicitationDispatcher, ElicitationStatus, NewPendingElicitation, PendingElicitation,
     PendingElicitationStore, should_skip_generic_precall_approval,
 };
-
-/// How long a card waits for the owner.
-pub const OWNER_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
-
-/// How long a goal or Autopilot confirmation card waits for the owner (the
-/// same window the channel's goal prompt keeps its buttons).
-pub const GOAL_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// Reason recorded when the owner answers Deny.
 const DECLINED_BY_OWNER: &str = "declined by the owner";
@@ -782,10 +779,9 @@ pub struct OwnerApprovals {
     /// all) ends the wait as unanswered.
     pending: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     next_card: AtomicU64,
-    timeout: Duration,
-    /// How long a goal or Autopilot confirmation waits: the owner reads a
-    /// whole plan there, so it gets the channel's longer goal window.
-    goal_timeout: Duration,
+    /// How long a card waits before it counts as unanswered: `None` (no
+    /// limit) except in tests that need an unanswered card.
+    timeout: Option<Duration>,
 }
 
 impl Default for OwnerApprovals {
@@ -795,8 +791,7 @@ impl Default for OwnerApprovals {
             grants: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             next_card: AtomicU64::new(0),
-            timeout: OWNER_APPROVAL_TIMEOUT,
-            goal_timeout: GOAL_CONFIRMATION_TIMEOUT,
+            timeout: None,
         }
     }
 }
@@ -816,12 +811,12 @@ enum Answer {
 }
 
 impl OwnerApprovals {
-    /// Approvals whose cards wait `timeout` instead of five minutes.
+    /// Approvals whose cards count as unanswered after `timeout`, for tests
+    /// of an unanswered card (a card waits for the owner without a limit).
     #[cfg(any(test, feature = "testing"))]
     pub fn with_timeout(timeout: Duration) -> Self {
         Self {
-            timeout,
-            goal_timeout: timeout,
+            timeout: Some(timeout),
             ..Self::default()
         }
     }
@@ -906,22 +901,15 @@ impl OwnerApprovals {
             .unwrap_or_else(|e| e.into_inner())
             .insert(card, abandon_tx);
         let (response_tx, response_rx) = oneshot::channel();
-        // A plan to read, or a step the owner does themselves (a sign-in),
-        // gets the longer window.
-        let wait = if matches!(
-            kind,
-            ApprovalKind::GoalConfirmation
-                | ApprovalKind::AutopilotConfirmation
-                | ApprovalKind::Handoff
-        ) {
-            self.goal_timeout
-        } else {
-            self.timeout
-        };
-        let expires_at_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|now| u64::try_from((now + wait).as_millis()).ok());
+        // No expiry: the card waits for the owner, who may be away from the
+        // chat for a while (the turn's hang limits leave this wait out).
+        let wait = self.timeout;
+        let expires_at_ms = wait.and_then(|wait| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|now| u64::try_from((now + wait).as_millis()).ok())
+        });
         let sent = broker
             .send(ApprovalRequest {
                 expires_at_ms,
@@ -944,11 +932,17 @@ impl OwnerApprovals {
                     // The channel dropped the card without an answer.
                     Err(_) => Answer::Declined(COULD_NOT_REACH.to_string()),
                 },
-                _ = tokio::time::sleep(wait) => {
-                    Answer::Declined(no_answer_reason(wait))
-                }
+                wait = async {
+                    match wait {
+                        Some(wait) => {
+                            tokio::time::sleep(wait).await;
+                            wait
+                        }
+                        None => std::future::pending().await,
+                    }
+                } => Answer::Declined(no_answer_reason(wait)),
                 // The waiting entry is gone (a restart): the card is stale.
-                _ = abandon_rx => Answer::Declined(no_answer_reason(wait)),
+                _ = abandon_rx => Answer::Declined(RUN_ABANDONED.to_string()),
                 _ = cancel.cancelled() => {
                     Answer::Declined("the turn was cancelled before the owner answered".to_string())
                 }
@@ -2293,6 +2287,49 @@ mod tests {
             no_answer_reason(std::time::Duration::from_millis(100)),
             "no answer from the owner within 0.1 seconds"
         );
+    }
+
+    /// Live 2026-12-06: cards expired after five minutes and the step was
+    /// skipped while the owner, on a phone, was still getting to it. A card
+    /// carries no expiry and takes an answer however late it comes.
+    #[tokio::test]
+    async fn a_card_waits_for_the_owner_without_a_limit() {
+        let (tx, mut cards) = tokio::sync::mpsc::channel(1);
+        let approvals = OwnerApprovals::default();
+        approvals.set_broker(ApprovalBroker::new(tx));
+        let request = sdk::OwnerApprovalRequest::plain(
+            "Trash 500 messages",
+            "trash 500 messages",
+            sdk::ApprovalRisk::High,
+            Vec::new(),
+        );
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let asked = approvals.ask(
+            "app:synthetic-chat",
+            &request,
+            PermissionMode::Default,
+            ApprovalKind::Command,
+            &cancel,
+        );
+        tokio::pin!(asked);
+        let card = tokio::select! {
+            card = cards.recv() => card.expect("the card is sent"),
+            _ = &mut asked => panic!("the card was settled before it was answered"),
+        };
+        assert_eq!(card.expires_at_ms, None, "a card has no expiry");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), asked.as_mut())
+                .await
+                .is_err(),
+            "the card waits"
+        );
+        card.response_tx
+            .send(ApprovalResponse::AllowOnce)
+            .expect("the card still takes an answer");
+        assert!(matches!(
+            asked.await,
+            Answer::Granted(ApprovalResponse::AllowOnce)
+        ));
     }
 
     #[tokio::test]

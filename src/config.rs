@@ -1472,7 +1472,12 @@ pub struct WatchdogConfig {
     /// `llm_call_timeout_secs`, tool timeouts and the child progress clock.
     #[serde(default = "default_watchdog_stale_secs")]
     pub stale_threshold_secs: u64,
-    /// Per-LLM-call timeout in seconds (default: 300 = 5 min).
+    /// Per-LLM-call silence limit in seconds (default: 300 = 5 min): how
+    /// long a model call may go without streaming anything before it is
+    /// given up (a call that keeps streaming is not cut off). Turns other
+    /// than automation runs use at most 90 s of it, so a main model that
+    /// sends nothing hands over to the fallbacks quickly; automation runs
+    /// use it in full.
     #[serde(default = "default_llm_call_timeout_secs")]
     pub llm_call_timeout_secs: u64,
     /// Seconds of no task activity (tool or LLM call) before an orchestration

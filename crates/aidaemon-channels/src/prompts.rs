@@ -16,14 +16,21 @@ use crate::approval_render;
 use aidaemon_tools::command_risk::{PermissionMode, RiskLevel};
 use aidaemon_tools::semantics::{ApprovalResponse, GoalConfirmationStyle};
 
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
-const GOAL_TIMEOUT: Duration = Duration::from_secs(1800);
-/// How long before an approval card expires the owner is reminded of it
-/// (at most a fifth of its wait).
+/// How long an approval or goal card waits for the owner: until they answer,
+/// or whoever asked stops waiting (the turn was stopped, the daemon
+/// restarted). Never a fixed time: live 2026-12-06 cards that expired after
+/// five minutes skipped steps the owner, on a phone, approved minutes later.
+const NO_LIMIT: Duration = Duration::MAX;
+/// How long an approval card waits before the owner is reminded of it once:
+/// a helper working in the background may have asked while they looked
+/// elsewhere.
+const APPROVAL_REMINDER_AFTER: Duration = Duration::from_secs(300);
+/// With a limit (an elicitation's expiry), the reminder comes this long
+/// before the card would expire (at most a fifth of its wait).
 const APPROVAL_REMINDER_BEFORE: Duration = Duration::from_secs(60);
 /// The reminder sent while an approval card still waits.
-const APPROVAL_REMINDER: &str = "⏳ Still waiting for your answer on the card above. It \
-expires in about a minute; then that step is skipped, not refused.";
+const APPROVAL_REMINDER: &str = "⏳ Still waiting for your answer on the card above. \
+That step waits until you answer it, or until you stop the work.";
 
 tokio::task_local! {
     /// Set by the hub around a card it may close because the card was
@@ -214,12 +221,12 @@ impl Prompts {
             Kind::Approval,
             &[text],
             choices,
-            APPROVAL_TIMEOUT,
+            NO_LIMIT,
         )
         .await
     }
 
-    /// Ask to confirm a goal; waits up to thirty minutes. True to confirm.
+    /// Ask to confirm a goal; waits until the owner answers. True to confirm.
     pub async fn goal(
         &self,
         channel: Arc<dyn Channel>,
@@ -237,7 +244,7 @@ impl Prompts {
                 Kind::Goal(style),
                 &pages,
                 choices,
-                GOAL_TIMEOUT,
+                NO_LIMIT,
             )
             .await?;
         Ok(!matches!(response, ApprovalResponse::Deny))
@@ -419,12 +426,13 @@ impl Prompts {
             }
         }
         let mut answered = answered;
-        // An approval card nobody has answered gets one reminder shortly
-        // before it expires: a helper working in the background may have
-        // asked while the owner looked elsewhere.
+        // An approval card nobody has answered gets one reminder: a helper
+        // working in the background may have asked while the owner looked
+        // elsewhere. A card with a limit is reminded of before it ends.
         let remind_at = matches!(kind, Kind::Approval)
             .then(|| timeout.checked_sub(APPROVAL_REMINDER_BEFORE.min(timeout / 5)))
             .flatten()
+            .map(|before_end| before_end.min(APPROVAL_REMINDER_AFTER))
             .filter(|at| !at.is_zero());
         let outcome = match remind_at {
             Some(at) => match tokio::time::timeout(at, &mut answered).await {
@@ -724,7 +732,7 @@ pub trait PromptSurface: Send + Sync {
                 }
                 Duration::from_millis(expires_ms - now_ms)
             }
-            None => APPROVAL_TIMEOUT,
+            None => NO_LIMIT,
         };
         let (channel, conversation) = self.prompt_target(&req.session_id).await?;
         let choices: Vec<ApprovalChoice> = req.choices.into_iter().map(Into::into).collect();

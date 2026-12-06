@@ -135,9 +135,10 @@ pub struct BudgetGate {
 
 #[async_trait]
 impl sdk::Hook for BudgetGate {
-    /// Longer than an owner's budget card can stay open.
+    /// None: an owner's budget card waits until they answer it (cards have
+    /// no expiry), and the turn's hang limits leave that wait out.
     fn timeout(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(60 * 60))
+        Some(std::time::Duration::MAX)
     }
 
     async fn after_model(
