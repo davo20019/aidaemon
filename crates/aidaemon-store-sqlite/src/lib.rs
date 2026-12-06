@@ -408,6 +408,26 @@ impl SqliteStore {
         Ok(unfinished)
     }
 
+    /// Child runs (sub-agents) that updated since `since` and have not
+    /// ended, whether or not the run that started them ended: each one a
+    /// process stop cut off. A caller pairs them with their jobs by the
+    /// typed link it keeps (the child's session), never by order.
+    pub async fn cut_off_child_runs_since(&self, since: &str) -> Result<Vec<RunState>, Error> {
+        let candidates = self
+            .states_where_since(
+                "json_extract(state, '$.parent_run') IS NOT NULL AND updated_at >= ?",
+                since,
+            )
+            .await?;
+        let mut unfinished = Vec::new();
+        for state in candidates {
+            if !self.run_ended(state.run_id).await? {
+                unfinished.push(state);
+            }
+        }
+        Ok(unfinished)
+    }
+
     async fn states_where_since(
         &self,
         predicate: &str,

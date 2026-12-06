@@ -1598,7 +1598,16 @@ impl TurnEngine<'_> {
         {
             specialist_kind = assigned_kind;
         }
-        let child_session = compose::build_specialist_session_id(specialist_kind, Uuid::new_v4());
+        // The background job this child runs as, when it is one (taken
+        // once: a child it starts in turn is not): its session is built from
+        // the job's id, so a boot after a restart finds the job's run by it.
+        let run = crate::run_state::take_current_run();
+        let child_session = compose::build_specialist_session_id(
+            specialist_kind,
+            run.as_deref()
+                .and_then(crate::spawn_tool::background_spawn_uuid)
+                .unwrap_or_else(Uuid::new_v4),
+        );
         if mandate_execution.is_none() {
             self.sync_worker_profile(specialist_kind).await?;
         }
@@ -1832,7 +1841,6 @@ impl TurnEngine<'_> {
         // (the specialist's tools, its route, its event) is the child's own
         // time, and a status read during it must not say no helper runs
         // (live 2026-11-12). Dropped however this call ends.
-        let run = crate::run_state::take_current_run();
         let listed = effective_approval_session_id.as_deref().map(|chat| {
             self.running_children()
                 .enter(chat, &card_name, task, &child_session, run.as_deref())

@@ -34,6 +34,19 @@ use aidaemon_tools::semantics::UserRole;
 use aidaemon_tools::semantics::{ToolCallContext, ToolCallOutcome, ToolCapabilities};
 use aidaemon_tools::status::StatusUpdate;
 
+/// What every background sub-agent job's id starts with: a marker the
+/// daemon writes itself (`background_spawn:<uuid>`).
+pub const BACKGROUND_SPAWN_PREFIX: &str = "background_spawn:";
+
+/// The UUID of background job `job` (machine format: the id the daemon
+/// wrote with [`BACKGROUND_SPAWN_PREFIX`]). The job's own child agent is
+/// known by it: its session is built from it, so a boot pairs a cut-off job
+/// with its run by type, never by order.
+pub fn background_spawn_uuid(job: &str) -> Option<uuid::Uuid> {
+    job.strip_prefix(BACKGROUND_SPAWN_PREFIX)
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+}
+
 /// A tool that allows the LLM to spawn a sub-agent for a focused task.
 ///
 /// The sub-agent runs its own agentic loop with a dedicated session and a
@@ -1220,7 +1233,7 @@ impl SpawnAgentTool {
         let notify_goal_id = goal_id_ref.clone().unwrap_or_else(|| "global".to_string());
         let tree_for_bg = tree.clone();
 
-        let background_id = format!("background_spawn:{}", uuid::Uuid::new_v4());
+        let background_id = format!("{BACKGROUND_SPAWN_PREFIX}{}", uuid::Uuid::new_v4());
         if let Some(state) = state.as_ref() {
             let record = aidaemon_work::goals::BackgroundSpawn {
                 id: background_id.clone(),

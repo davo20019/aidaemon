@@ -48,6 +48,14 @@ pub fn build_specialist_session_id(kind: SpecialistKind, id: Uuid) -> String {
     format!("specialist:{}:{}", kind.as_str(), id)
 }
 
+/// The UUID a specialist session id was built from
+/// ([`build_specialist_session_id`]; machine format the daemon writes).
+pub fn specialist_session_uuid(session: &str) -> Option<Uuid> {
+    let rest = session.strip_prefix("specialist:")?;
+    let (_kind, id) = rest.rsplit_once(':')?;
+    Uuid::parse_str(id).ok()
+}
+
 /// Resolve the effective `SpecialistKind` for a spawn given:
 /// - explicit role (role-typed spawns normally ignore the arg),
 /// - optional caller-supplied `arg_specialist` (from `spawn_agent`'s schema),

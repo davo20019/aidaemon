@@ -66,9 +66,16 @@ struct BootRecord {
     boot_at: String,
     /// Chats that boot continued; cut off again, they are not continued.
     continued: Vec<String>,
-    /// Chats whose background job that boot started again.
+    /// Chats whose background job that boot started again (a record an
+    /// older daemon wrote, by chat alone).
     #[serde(default)]
     restarted_jobs: Vec<String>,
+    /// The background jobs that boot started again, by chat and mission:
+    /// one started again runs under a new id, so its chat and mission are
+    /// what the next boot knows it by (another job of the chat is not held
+    /// back by it).
+    #[serde(default)]
+    restarted_job_missions: Vec<(String, String)>,
     /// The coding agents that boot started again, by chat and label: one
     /// started again runs under a new id, so its chat and label are what
     /// the next boot knows it by.
@@ -102,7 +109,9 @@ pub async fn mark_stopped_on_request(state: &dyn crate::traits::StateStore) {
 pub struct PreviousBoot {
     since: String,
     continued: Vec<String>,
-    restarted_jobs: Vec<String>,
+    /// By chat and mission; an empty mission (an older record) is any job
+    /// of the chat.
+    restarted_jobs: Vec<(String, String)>,
     restarted_agents: Vec<(String, String)>,
     resumed_agents: Vec<(String, String)>,
     stopped_on_request: bool,
@@ -187,7 +196,16 @@ pub async fn mark_boot(
     previous.map(|record| PreviousBoot {
         since: record.boot_at,
         continued: record.continued,
-        restarted_jobs: record.restarted_jobs,
+        restarted_jobs: record
+            .restarted_job_missions
+            .into_iter()
+            .chain(
+                record
+                    .restarted_jobs
+                    .into_iter()
+                    .map(|chat| (chat, String::new())),
+            )
+            .collect(),
         restarted_agents: record.restarted_agents,
         resumed_agents: record.resumed_agents,
         stopped_on_request: record.stopped_on_request,
@@ -252,7 +270,10 @@ pub async fn resume_cut_off_turns(
     // What became of each job, told once per chat after every job is
     // planned (one restart, one notice).
     let mut notices = Notices::default();
-    let mut job_notes = plan_jobs(&deps, jobs, &since, &restarted_jobs, &mut notices).await;
+    let JobPlan {
+        notes: mut job_notes,
+        restarted: restarted_job_missions,
+    } = plan_jobs(&deps, jobs, &since, &restarted_jobs, &mut notices).await;
     // The chats whose sub-agent jobs this boot starts again (a coding
     // agent's restart is recorded on its own).
     let restarted_job_chats: Vec<String> = job_notes.keys().cloned().collect();
@@ -293,7 +314,8 @@ pub async fn resume_cut_off_turns(
     if !restarted_job_chats.is_empty() || !agents_restarted.is_empty() || !agents_resumed.is_empty()
     {
         update_record(&*deps.state, |record| {
-            record.restarted_jobs = restarted_job_chats;
+            record.restarted_jobs = Vec::new();
+            record.restarted_job_missions = restarted_job_missions;
             record.restarted_agents = agents_restarted;
             record.resumed_agents = agents_resumed;
         })
@@ -725,25 +747,27 @@ async fn plan_jobs(
     deps: &ResumeDeps,
     mut jobs: Vec<crate::traits::BackgroundSpawn>,
     since: &str,
-    restarted_last_boot: &[String],
+    restarted_last_boot: &[(String, String)],
     notices: &mut Notices,
-) -> std::collections::HashMap<String, String> {
-    let mut notes: std::collections::HashMap<String, String> = Default::default();
+) -> JobPlan {
+    let mut plan = JobPlan::default();
     if jobs.is_empty() {
-        return notes;
+        return plan;
     }
-    // The cut-off sub-agent runs, by the chat whose run started them, oldest
-    // first: paired with the chat's jobs in launch order.
-    let mut runs_by_chat: std::collections::HashMap<String, Vec<aidaemon_core::RunState>> =
+    // The cut-off sub-agent runs, each known by the job it ran for: a job's
+    // own child agent's session is built from the job's id
+    // (`background_spawn_uuid`), so each job finds its run by type, never
+    // by launch or checkpoint order, also when the turn that launched it was
+    // cut off too.
+    let mut runs_by_job: std::collections::HashMap<uuid::Uuid, aidaemon_core::RunState> =
         Default::default();
-    match deps.store.unfinished_background_runs_since(since).await {
+    match deps.store.cut_off_child_runs_since(since).await {
         Ok(runs) => {
             for run in runs {
-                let Some(parent) = run.parent_run else {
-                    continue;
-                };
-                if let Ok(Some(parent)) = deps.store.state(parent).await {
-                    runs_by_chat.entry(parent.session_id).or_default().push(run);
+                if let Some(job) =
+                    aidaemon_runtime::specialists::compose::specialist_session_uuid(&run.session_id)
+                {
+                    runs_by_job.insert(job, run);
                 }
             }
         }
@@ -751,9 +775,8 @@ async fn plan_jobs(
     }
     jobs.sort_by(|a, b| a.started_at.cmp(&b.started_at));
     for job in jobs {
-        let run = runs_by_chat
-            .get_mut(&job.session_id)
-            .and_then(|runs| (!runs.is_empty()).then(|| runs.remove(0)));
+        let run = aidaemon_runtime::spawn_tool::background_spawn_uuid(&job.id)
+            .and_then(|id| runs_by_job.remove(&id));
         let risky = run
             .as_ref()
             .map(|run| risky_in_flight_calls(run, &deps.tools))
@@ -761,7 +784,9 @@ async fn plan_jobs(
         let reachable = deps.sessions.read().await.contains_key(&job.session_id);
         let fate = if !reachable {
             JobFate::Lost
-        } else if restarted_last_boot.contains(&job.session_id) {
+        } else if restarted_last_boot.iter().any(|(chat, mission)| {
+            *chat == job.session_id && (mission.is_empty() || *mission == job.mission)
+        }) {
             JobFate::CutOffAgain
         } else if !risky.is_empty() {
             JobFate::RiskyToRepeat(risky)
@@ -770,7 +795,9 @@ async fn plan_jobs(
         };
         if matches!(fate, JobFate::Restarted) {
             let note = restart_note(&job, run.as_ref());
-            notes
+            plan.restarted
+                .push((job.session_id.clone(), job.mission.clone()));
+            plan.notes
                 .entry(job.session_id.clone())
                 .and_modify(|existing| {
                     existing.push_str("\n\n");
@@ -780,7 +807,16 @@ async fn plan_jobs(
         }
         notices.add(&job, fate);
     }
-    notes
+    plan
+}
+
+/// What [`plan_jobs`] decided: the note that starts the jobs going on, per
+/// chat, and those jobs by chat and mission for the next boot's
+/// [`BootRecord`].
+#[derive(Default)]
+struct JobPlan {
+    notes: std::collections::HashMap<String, String>,
+    restarted: Vec<(String, String)>,
 }
 
 /// What [`plan_agent_jobs`] decided: the note that starts or resumes the
@@ -1455,35 +1491,67 @@ mod tests {
         assert_eq!(agent.0.lock().unwrap().len(), 1, "given once");
     }
 
+    /// The UUID a synthetic job is known by: its child's session is built
+    /// from it, as the daemon builds it from the job's id.
+    fn job_uuid(mission: &str) -> uuid::Uuid {
+        let hash = mission
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u128, |hash, byte| {
+                (hash ^ u128::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        uuid::Uuid::from_u128(hash)
+    }
+
     fn job(chat: &str, mission: &str, minute: u32) -> crate::traits::BackgroundSpawn {
         crate::traits::BackgroundSpawn {
-            id: format!("background_spawn:{mission}"),
+            id: format!(
+                "{}{}",
+                aidaemon_runtime::spawn_tool::BACKGROUND_SPAWN_PREFIX,
+                job_uuid(mission)
+            ),
             session_id: chat.to_string(),
             mission: mission.to_string(),
             started_at: format!("2026-11-21T05:{minute:02}:00+00:00"),
         }
     }
 
-    /// The cut-off sub-agent run of a job started from `chat` by a turn
-    /// that has ended, mid `call` when `call` is given.
-    async fn cut_off_child(store: &SqliteStore, chat: &str, call: Option<&str>) {
+    /// The cut-off sub-agent run of job `mission` started from `chat` by a
+    /// turn that has ended, mid `call` when `call` is given.
+    async fn cut_off_child(store: &SqliteStore, chat: &str, mission: &str, call: Option<&str>) {
+        cut_off_child_of(store, chat, mission, call, true).await;
+    }
+
+    /// [`cut_off_child`], its launching turn ended or (`parent_ended`
+    /// false) cut off too.
+    async fn cut_off_child_of(
+        store: &SqliteStore,
+        chat: &str,
+        mission: &str,
+        call: Option<&str>,
+        parent_ended: bool,
+    ) {
         let parent = aidaemon_core::RunState::new("aidaemon", chat, "Build the site.");
         store.upsert_state(&parent).await.unwrap();
-        store
-            .append(
-                parent.run_id,
-                &aidaemon_core::Event::Finished {
-                    status: aidaemon_core::RunStatus::Completed,
-                    usage: Default::default(),
-                    turns: 1,
-                    elapsed_ms: 0,
-                },
-            )
-            .await
-            .unwrap();
-        let mut child =
-            aidaemon_core::RunState::new("aidaemon", "specialist:executor:synthetic", "Build it.")
-                .with_parent(parent.run_id);
+        if parent_ended {
+            store
+                .append(
+                    parent.run_id,
+                    &aidaemon_core::Event::Finished {
+                        status: aidaemon_core::RunStatus::Completed,
+                        usage: Default::default(),
+                        turns: 1,
+                        elapsed_ms: 0,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let session = aidaemon_runtime::specialists::compose::build_specialist_session_id(
+            aidaemon_agents::specialist::SpecialistKind::Executor,
+            job_uuid(mission),
+        );
+        let mut child = aidaemon_core::RunState::new("aidaemon", &session, "Build it.")
+            .with_parent(parent.run_id);
         if let Some(name) = call {
             child.in_flight = Some(aidaemon_core::InFlight {
                 calls: vec![aidaemon_core::ToolCall::new(
@@ -1496,6 +1564,70 @@ mod tests {
             });
         }
         store.upsert_state(&child).await.unwrap();
+    }
+
+    /// Each cut-off job is judged by its own run, found by type (its
+    /// child's session is built from the job's id), not by order: in one
+    /// chat, a job mid a publish that checkpointed last is still the one
+    /// held back, the safe one is started again, and a job whose launching
+    /// turn was cut off too is still read. A job started again last boot
+    /// holds back only itself, not another job of its chat.
+    #[tokio::test]
+    async fn each_cut_off_job_is_judged_by_its_own_run() {
+        let store = SqliteStore::open_in_memory().await.unwrap();
+        let state = settings().await;
+        let chat = "app:synthetic-chat-7";
+        let sessions: SessionMap = Arc::new(tokio::sync::RwLock::new(HashMap::from([(
+            chat.to_string(),
+            "app".to_string(),
+        )])));
+        let agent = Arc::new(Answers::default());
+        let hub = Arc::new(Sent::default());
+        boot(&store, &state, &sessions, &agent, &hub).await;
+        // The safe job checkpointed first, the publishing one (launched
+        // first) last, its launching turn cut off too.
+        cut_off_child(&store, chat, "Build the synthetic site", None).await;
+        cut_off_child_of(
+            &store,
+            chat,
+            "Publish the synthetic post",
+            Some("synthetic_publish"),
+            false,
+        )
+        .await;
+        boot_with_jobs(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![
+                job(chat, "Publish the synthetic post", 1),
+                job(chat, "Build the synthetic site", 2),
+            ],
+        )
+        .await;
+        {
+            let answers = agent.0.lock().unwrap();
+            assert_eq!(answers.len(), 1);
+            assert!(answers[0].followup.contains("Build the synthetic site"));
+            assert!(!answers[0].followup.contains("Publish the synthetic post"));
+        }
+        // Another job of the chat cut off on the next boot is started
+        // again: the one started last boot holds back only itself.
+        cut_off_child(&store, chat, "Tidy the synthetic notes", None).await;
+        boot_with_jobs(
+            &store,
+            &state,
+            &sessions,
+            &agent,
+            &hub,
+            vec![job(chat, "Tidy the synthetic notes", 3)],
+        )
+        .await;
+        let answers = agent.0.lock().unwrap();
+        assert_eq!(answers.len(), 2);
+        assert!(answers[1].followup.contains("Tidy the synthetic notes"));
     }
 
     /// Live 2026-11-20: a deploy restart stopped the owner's background
@@ -1516,8 +1648,14 @@ mod tests {
         let hub = Arc::new(Sent::default());
         boot(&store, &state, &sessions, &agent, &hub).await;
 
-        cut_off_child(&store, safe, None).await;
-        cut_off_child(&store, risky, Some("synthetic_publish")).await;
+        cut_off_child(&store, safe, "Build the synthetic site", None).await;
+        cut_off_child(
+            &store,
+            risky,
+            "Publish the synthetic post",
+            Some("synthetic_publish"),
+        )
+        .await;
         boot_with_jobs(
             &store,
             &state,
@@ -1568,7 +1706,7 @@ mod tests {
 
         // The job started again is cut off again: told, not started a
         // third time.
-        cut_off_child(&store, safe, None).await;
+        cut_off_child(&store, safe, "Build the synthetic site", None).await;
         boot_with_jobs(
             &store,
             &state,
