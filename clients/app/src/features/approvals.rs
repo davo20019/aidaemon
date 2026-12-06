@@ -2,7 +2,10 @@
 //! touch, and every answer the daemon offers. The first answer anywhere
 //! wins; a card answered elsewhere leaves by itself.
 
-use aidaemon_client_protocol::{Approval, ApprovalDecision, AskReason, CardAction, Impact, Risk};
+use aidaemon_client_protocol::{
+    Approval, ApprovalChoice, ApprovalDecision, AskReason, CardAction, Impact, Risk,
+    is_deny_choice_id,
+};
 use nsh_core::prelude::*;
 
 use aidaemon_client_core::client::key_for_approval;
@@ -26,6 +29,16 @@ fn decision(d: ApprovalDecision) -> (&'static str, Variant) {
         ApprovalDecision::ApproveSession => ("Allow this session", Variant::Outline),
         ApprovalDecision::ApproveAlways => ("Always allow", Variant::Outline),
         ApprovalDecision::Deny => ("Deny", Variant::Danger),
+    }
+}
+
+fn choice_variant(choice: &ApprovalChoice, first_allow: bool) -> Variant {
+    if is_deny_choice_id(&choice.id) {
+        Variant::Danger
+    } else if first_allow {
+        Variant::Primary
+    } else {
+        Variant::Outline
     }
 }
 
@@ -118,61 +131,75 @@ pub fn card(store: Store, approval: Approval) -> View {
     }
     // A take-over's first answer: the live view, where the step is done.
     let mut live_view: Option<String> = None;
-    let (heading, body): (String, Option<View>) = match approval.card.as_ref().map(|c| &c.action) {
-        Some(CardAction::Command {
-            line,
-            title,
-            looks_inside,
-        }) => (
-            title.clone().unwrap_or_else(|| "Run a command".into()),
-            Some(command_block(line, looks_inside)),
-        ),
-        Some(CardAction::OpenLocalSite { site, once_minutes }) => (
-            format!("Open {site}"),
-            Some(detail_text(format!("For {once_minutes} minutes."))),
-        ),
-        // `what` is the whole action ("use send file", "send a request
-        // to …"), as chat cards show it: only its first letter changes.
-        Some(CardAction::Use { what, detail }) => {
-            (sentence_case(what), detail.clone().map(ui::literal_detail))
-        }
-        // A click whose effect the page decides: the longer answer covers
-        // every button on that site for this browser session.
-        Some(CardAction::ClickOnSite { site, target }) => (
-            format!("Click buttons on {site}"),
-            Some(click_on_site_body(site, target.as_deref())),
-        ),
-        Some(CardAction::TakeOver {
-            surface_id,
-            what,
-            site,
-            keeps_sign_in,
-        }) => {
-            let mut lines = vec![
-                "Do it in the live view or at the computer, then press Done. The agent waits and \
-                 never sees what you type."
-                    .to_string(),
-            ];
-            match keeps_sign_in {
-                Some(true) => lines.push("A sign-in here is kept for later tasks.".into()),
-                Some(false) => lines.push("A sign-in here lasts only for this task.".into()),
-                None => {}
+    let is_dynamic_elicitation = !approval.choices.is_empty();
+    let (heading, body): (String, Option<View>) = if is_dynamic_elicitation {
+        let md_body = approval.body_markdown.clone().map(|md| {
+            ui::inset()
+                .p_3()
+                .child(crate::features::conversation::compact_markdown(
+                    move || md.clone().into(),
+                    || false,
+                ))
+        });
+        let fallback_body = md_body.or_else(|| approval.detail.clone().map(ui::literal_detail));
+        (approval.summary.clone(), fallback_body)
+    } else {
+        match approval.card.as_ref().map(|c| &c.action) {
+            Some(CardAction::Command {
+                line,
+                title,
+                looks_inside,
+            }) => (
+                title.clone().unwrap_or_else(|| "Run a command".into()),
+                Some(command_block(line, looks_inside)),
+            ),
+            Some(CardAction::OpenLocalSite { site, once_minutes }) => (
+                format!("Open {site}"),
+                Some(detail_text(format!("For {once_minutes} minutes."))),
+            ),
+            // `what` is the whole action ("use send file", "send a request
+            // to …"), as chat cards show it: only its first letter changes.
+            Some(CardAction::Use { what, detail }) => {
+                (sentence_case(what), detail.clone().map(ui::literal_detail))
             }
-            live_view = Some(surface_id.clone());
-            // The step is the heading as the agent wrote it; where, and
-            // how, below it.
-            let step = what.trim().trim_end_matches('.').to_string();
-            let mut detail = Vec::new();
-            if let Some(site) = site {
-                detail.push(format!("On {site}."));
+            // A click whose effect the page decides: the longer answer covers
+            // every button on that site for this browser session.
+            Some(CardAction::ClickOnSite { site, target }) => (
+                format!("Click buttons on {site}"),
+                Some(click_on_site_body(site, target.as_deref())),
+            ),
+            Some(CardAction::TakeOver {
+                surface_id,
+                what,
+                site,
+                keeps_sign_in,
+            }) => {
+                let mut lines = vec![
+                    "Do it in the live view or at the computer, then press Done. The agent waits and \
+                     never sees what you type."
+                        .to_string(),
+                ];
+                match keeps_sign_in {
+                    Some(true) => lines.push("A sign-in here is kept for later tasks.".into()),
+                    Some(false) => lines.push("A sign-in here lasts only for this task.".into()),
+                    None => {}
+                }
+                live_view = Some(surface_id.clone());
+                // The step is the heading as the agent wrote it; where, and
+                // how, below it.
+                let step = what.trim().trim_end_matches('.').to_string();
+                let mut detail = Vec::new();
+                if let Some(site) = site {
+                    detail.push(format!("On {site}."));
+                }
+                detail.extend(lines);
+                (step, Some(detail_text(detail.join(" "))))
             }
-            detail.extend(lines);
-            (step, Some(detail_text(detail.join(" "))))
-        }
-        _ => {
-            let (heading, body) =
-                fallback_heading_and_body(&approval.summary, approval.detail.as_deref());
-            (heading, body.map(ui::literal_detail))
+            _ => {
+                let (heading, body) =
+                    fallback_heading_and_body(&approval.summary, approval.detail.as_deref());
+                (heading, body.map(ui::literal_detail))
+            }
         }
     };
     let show_summary = approval.card.is_some()
@@ -232,7 +259,7 @@ pub fn card(store: Store, approval: Approval) -> View {
         }))
         .child(body)
         // The first card this device shows says how approvals work.
-        .child(when(teach, {
+        .child(when(teach && !is_dynamic_elicitation, {
             let lesson = teach_text(&approval.options);
             move || detail_text(lesson.clone())
         }))
@@ -270,54 +297,96 @@ pub fn card(store: Store, approval: Approval) -> View {
                     store.watch_surface(&surface, true)
                 })
             });
-            let buttons = approval.options.iter().map(move |d| {
-                let (label, variant) = match (handoff, d) {
-                    (true, ApprovalDecision::ApproveOnce) => ("Done", Variant::Outline),
-                    (true, ApprovalDecision::Deny) => ("Not now", Variant::Outline),
-                    _ => decision(*d),
-                };
-                let (id, d) = (id.clone(), *d);
-                // What an answer covers, in words and for screen readers.
-                let resolve_id = id.clone();
-                let button = btn(label, variant, Size::Sm, move || {
-                    store.resolve_clicked(AnswerSurface::Card, &resolve_id, d);
-                })
-                .accessibility_label(scope(d));
-                // The terminal answers the card its keys reach with one key
-                // (the composer empty): the key shows beside its answer.
-                let button = match key_for_approval(d).filter(|_| terminal) {
-                    Some(key) => view()
+            if is_dynamic_elicitation {
+                let mut seen_allow = false;
+                let choice_buttons: Vec<View> = approval
+                    .choices
+                    .iter()
+                    .map(|choice| {
+                        let first_allow = !is_deny_choice_id(&choice.id) && !seen_allow;
+                        if first_allow {
+                            seen_allow = true;
+                        }
+                        let variant = choice_variant(choice, first_allow);
+                        let resolve_id = id.clone();
+                        let choice_id = choice.id.clone();
+                        let label = choice.label.clone();
+                        let button = btn(label.clone(), variant, Size::Sm, move || {
+                            store.resolve_elicitation_clicked(
+                                AnswerSurface::Card,
+                                &resolve_id,
+                                &choice_id,
+                            );
+                        })
+                        .accessibility_label(label);
+                        view().child(button)
+                    })
+                    .collect();
+                if ui::touch() {
+                    view()
+                        .gap_2()
+                        .children(choice_buttons.into_iter().map(|b| b.w_full()))
+                        .child(meta)
+                } else {
+                    view()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .gap_1()
-                        .child(button)
-                        .child(when(
-                            move || store.key_approval().as_deref() == Some(id.as_str()),
-                            move || ui::kbd(key),
-                        )),
-                    None => view().child(button),
-                };
-                (d, button)
-            });
-            if ui::touch() {
-                // A phone stacks the answers full width, the main one
-                // first: three side by side would wrap at a thumb's size.
-                view()
-                    .gap_2()
-                    .children(open.map(|b| b.w_full()))
-                    .children(buttons.map(|(_, b)| b.w_full()))
-                    .child(meta)
+                        .gap_2()
+                        .children(choice_buttons)
+                        .child(view().flex_1())
+                        .child(meta)
+                }
             } else {
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(open)
-                    // Pointing at an answer says how far it reaches.
-                    .children(buttons.map(|(d, b)| ui::with_hint(scope(d), b)))
-                    .child(view().flex_1())
-                    .child(meta)
+                let buttons = approval.options.iter().map(move |d| {
+                    let (label, variant) = match (handoff, d) {
+                        (true, ApprovalDecision::ApproveOnce) => ("Done", Variant::Outline),
+                        (true, ApprovalDecision::Deny) => ("Not now", Variant::Outline),
+                        _ => decision(*d),
+                    };
+                    let (id, d) = (id.clone(), *d);
+                    // What an answer covers, in words and for screen readers.
+                    let resolve_id = id.clone();
+                    let button = btn(label, variant, Size::Sm, move || {
+                        store.resolve_clicked(AnswerSurface::Card, &resolve_id, d);
+                    })
+                    .accessibility_label(scope(d));
+                    // The terminal answers the card its keys reach with one key
+                    // (the composer empty): the key shows beside its answer.
+                    let button = match key_for_approval(d).filter(|_| terminal) {
+                        Some(key) => view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(button)
+                            .child(when(
+                                move || store.key_approval().as_deref() == Some(id.as_str()),
+                                move || ui::kbd(key),
+                            )),
+                        None => view().child(button),
+                    };
+                    (d, button)
+                });
+                if ui::touch() {
+                    // A phone stacks the answers full width, the main one
+                    // first: three side by side would wrap at a thumb's size.
+                    view()
+                        .gap_2()
+                        .children(open.map(|b| b.w_full()))
+                        .children(buttons.map(|(_, b)| b.w_full()))
+                        .child(meta)
+                } else {
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .children(open)
+                        // Pointing at an answer says how far it reaches.
+                        .children(buttons.map(|(d, b)| ui::with_hint(scope(d), b)))
+                        .child(view().flex_1())
+                        .child(meta)
+                }
             }
         })
 }
@@ -480,5 +549,35 @@ mod fallback_tests {
             fallback_heading_and_body(summary, Some(summary)).1,
             Some(summary.into())
         );
+    }
+
+    #[test]
+    fn dynamic_choice_variants_highlight_first_allow_and_mark_deny_danger() {
+        use super::choice_variant;
+        use crate::ui::Variant;
+        use aidaemon_client_protocol::ApprovalChoice;
+
+        let allow_once = ApprovalChoice {
+            id: "ALLOW_ONCE".into(),
+            label: "Allow once".into(),
+        };
+        let allow_always = ApprovalChoice {
+            id: "ALLOW_RESOURCE_ALWAYS".into(),
+            label: "Always allow resource".into(),
+        };
+        let deny = ApprovalChoice {
+            id: "DENY_ONCE".into(),
+            label: "Deny".into(),
+        };
+        assert!(matches!(
+            choice_variant(&allow_once, true),
+            Variant::Primary
+        ));
+        assert!(matches!(
+            choice_variant(&allow_always, false),
+            Variant::Outline
+        ));
+        assert!(matches!(choice_variant(&deny, false), Variant::Danger));
+        assert!(matches!(choice_variant(&deny, true), Variant::Danger));
     }
 }

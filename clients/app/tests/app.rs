@@ -4116,3 +4116,93 @@ fn notes_leave_by_themselves_one_after_another() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A dynamic multi-choice elicitation card renders server-provided Markdown
+/// and arbitrary `(id, label)` choices, and answers with `resolve_elicitation`.
+#[test]
+fn a_dynamic_multi_choice_elicitation_card_renders_markdown_and_resolves_choice()
+-> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-gw","channel":"app","title":"Send synthetic status email","writable":true}]}}"#,
+        ),
+    ]);
+    app.wait_for("Send synthetic status email")?;
+    app.press("Send synthetic status email >> nth=0")?;
+    feed([frame(
+        r#"{"type":"event","seq":1,"at_ms":5,"session_id":"app:synthetic-gw","event":{"type":"approval_requested","approval":{"id":"el-1","session_id":"app:synthetic-gw","kind":"elicitation","risk":"medium","summary":"Send Gmail message","options":["deny"],"choices":[{"id":"ALLOW_ONCE","label":"Allow once"},{"id":"ALLOW_TOOL_ALWAYS","label":"Always allow tool"},{"id":"ALLOW_RESOURCE_ALWAYS","label":"Always allow resource"},{"id":"ALLOW_AUDIENCE_ALWAYS","label":"Always allow audience"},{"id":"ALLOW_OWNER_ALWAYS","label":"Always allow owner"},{"id":"DENY_ONCE","label":"Deny"}],"body_markdown":"**To:** alice@example.com\n\nSubject: Synthetic status","requested_at_ms":5}}}"#,
+    )]);
+    app.wait_for("Send Gmail message")?;
+    app.wait_for("Always allow resource")?;
+    app.wait_for("Always allow audience")?;
+    app.wait_for("Always allow owner")?;
+    app.wait_for("alice@example.com")?;
+
+    let before = sent("resolve_elicitation");
+    app.press("Deny")?;
+    wait_sent_new("resolve_elicitation", before)?;
+    Ok(())
+}
+
+/// Settings → Connections keeps the Google Workspace Personal Mode setup card
+/// collapsed by default (zero noise for non-Google users), and when expanded
+/// surfaces the daemon's topology-matched deep-link, copyable callback URL,
+/// profile switcher, scope bundles, and live keychain/connect instructions.
+#[test]
+fn google_workspace_setup_card_is_collapsed_by_default_and_shows_topology_aware_guidance()
+-> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([Update::Connected]);
+    let before = sent("get_settings");
+    app.press("Settings: change how the daemon runs")?;
+    let id = wait_sent_new("get_settings", before)?;
+    let settings_json = serde_json::json!({
+        "type": "settings",
+        "settings": {
+            "config_path": "/home/synthetic/.aidaemon/config.toml",
+            "database_path": "/home/synthetic/.aidaemon/aidaemon.db",
+            "groups": [],
+            "connector_setup": {
+                "oauth_callback_url": "https://agent.example.invalid/oauth/callback",
+                "oauth_callback_is_loopback": false,
+                "google_personal_mode_url": aidaemon_client_protocol::GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL,
+                "google_scope_bundles": [
+                    {"name": "readonly", "description": "Read Gmail, Drive, Calendar, Tasks and Contacts", "default_selected": true},
+                    {"name": "gmail_write", "description": "Label, archive, draft and send Gmail messages", "default_selected": false}
+                ],
+                "google_profiles": ["google:personal"]
+            }
+        }
+    });
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{settings_json}}}"#
+    ))]);
+    app.wait_for("On this device")?;
+    app.press("Connections")?;
+    app.wait_for("Connect Google Workspace")?;
+    // Collapsed by default: setup details are not visible yet.
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.contains("Open Google Cloud Personal Mode"))
+    );
+    app.press("Connect Google Workspace")?;
+    app.wait_for("Remote daemon · Web app")?;
+    app.wait_for("Open Google Cloud Personal Mode (Web app)")?;
+    app.wait_for("text:https://agent.example.invalid/oauth/callback")?;
+    app.wait_for(
+        "text:aidaemon keychain set oauth_google:personal_client_id\naidaemon keychain set oauth_google:personal_client_secret",
+    )?;
+    app.press("text:google:work")?;
+    app.wait_for(
+        "text:aidaemon keychain set oauth_google:work_client_id\naidaemon keychain set oauth_google:work_client_secret",
+    )?;
+    Ok(())
+}

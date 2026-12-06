@@ -9,6 +9,7 @@ pub mod config_nav;
 pub mod connect_model;
 pub mod conversation;
 pub mod files;
+pub mod google_workspace;
 pub mod inspector;
 pub mod links;
 pub mod memory;

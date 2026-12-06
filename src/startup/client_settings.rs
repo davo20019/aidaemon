@@ -11,8 +11,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use aidaemon_client_gateway::{SettingsDone, SettingsGate};
 use aidaemon_client_protocol::{
-    Applies, ApplyHow, BotInfo, CredentialState, DatabaseAction, McpAction, McpServerInfo,
-    ProviderChoice, Risk, Setting, SettingGroup, SettingKind, Settings, SettingsChange,
+    Applies, ApplyHow, BotInfo, ConnectorScopeBundle, ConnectorSetupInfo, CredentialState,
+    DatabaseAction, GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL,
+    GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL, McpAction, McpServerInfo, ProviderChoice, Risk,
+    Setting, SettingGroup, SettingKind, Settings, SettingsChange, is_loopback_url,
 };
 use serde_json::{Value, json};
 
@@ -434,6 +436,78 @@ fn provider_args(action: &str, provider: &ProviderChoice) -> Value {
     })
 }
 
+/// Read-only OAuth / remote MCP connector setup metadata derived from
+/// `config.toml` and connected OAuth rows.
+async fn connector_setup_info(
+    current: &toml::Table,
+    state: &Arc<dyn StateStore>,
+) -> ConnectorSetupInfo {
+    let health_port = current
+        .get("daemon")
+        .and_then(|d| d.get("health_port"))
+        .and_then(toml::Value::as_integer)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(8080);
+    let raw_callback = current
+        .get("oauth")
+        .and_then(|o| o.get("callback_url"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("http://localhost:{health_port}"));
+    let trimmed = raw_callback.trim_end_matches('/');
+    let oauth_callback_url = if trimmed.ends_with("/oauth/callback") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/oauth/callback")
+    };
+    let oauth_callback_is_loopback = is_loopback_url(&oauth_callback_url);
+    let google_personal_mode_url = if oauth_callback_is_loopback {
+        GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL.to_string()
+    } else {
+        GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL.to_string()
+    };
+    let google_scope_bundles = crate::oauth::providers::google_workspace_scope_bundles()
+        .iter()
+        .map(|bundle| ConnectorScopeBundle {
+            name: bundle.name.to_string(),
+            description: bundle.description.to_string(),
+            default_selected: bundle.name == crate::oauth::providers::GOOGLE_DEFAULT_SCOPE_BUNDLE,
+        })
+        .collect();
+
+    let mut profiles: Vec<String> = Vec::new();
+    if let Ok(connections) = state.list_oauth_connections().await {
+        for conn in connections {
+            if conn.service == "google" || conn.service.starts_with("google:") {
+                profiles.push(conn.service);
+            }
+        }
+    }
+    if let Some(providers) = current
+        .get("oauth")
+        .and_then(|o| o.get("providers"))
+        .and_then(toml::Value::as_table)
+    {
+        for key in providers.keys() {
+            if key == "google" || key.starts_with("google:") {
+                profiles.push(key.clone());
+            }
+        }
+    }
+    profiles.sort();
+    profiles.dedup();
+
+    ConnectorSetupInfo {
+        oauth_callback_url,
+        oauth_callback_is_loopback,
+        google_personal_mode_url,
+        google_scope_bundles,
+        google_profiles: profiles,
+    }
+}
+
 /// The settings side of the daemon's client host.
 /// The refusal for a failover change made from an out-of-date page.
 pub(crate) const STALE_FAILOVERS: &str =
@@ -638,6 +712,7 @@ impl SettingsHost {
         let (sign_in, checked) = self.flow.shown().await;
         let mut connected = client_providers::connected(&current);
         super::provider_usage::fill(&current, &mut connected).await;
+        let connector_setup = Some(connector_setup_info(&current, &self.state).await);
         Ok(Settings {
             connected,
             chatgpt_signed_in: client_providers::chatgpt_signed_in(),
@@ -662,6 +737,7 @@ impl SettingsHost {
             .to_string(),
             coding_agents: coding_agents(&self.permissions).await,
             permission_level: Some(wire_level(self.permissions.level())),
+            connector_setup,
             database_encrypted: cfg!(feature = "encryption")
                 && std::env::var("AIDAEMON_ALLOW_PLAINTEXT_DB").is_err(),
         })
@@ -2815,6 +2891,49 @@ api_key = "keychain"
             host.change(SettingsChange::RemoveBot { bot_id: 99 }, false)
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn connector_setup_uses_desktop_deep_link_on_loopback_and_web_on_remote() {
+        let (_dir, local_host) = host(CONFIG).await;
+        let local_settings = local_host.settings().await.unwrap();
+        let local_setup = local_settings.connector_setup.expect("connector_setup");
+        assert!(local_setup.oauth_callback_is_loopback);
+        assert_eq!(
+            local_setup.oauth_callback_url,
+            "http://localhost:8080/oauth/callback"
+        );
+        assert_eq!(
+            local_setup.google_personal_mode_url,
+            GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL
+        );
+        assert!(
+            local_setup
+                .google_scope_bundles
+                .iter()
+                .any(|b| b.name == "readonly" && b.default_selected)
+        );
+        assert!(
+            local_setup
+                .google_scope_bundles
+                .iter()
+                .any(|b| b.name == "gmail_write" && !b.default_selected)
+        );
+
+        let remote_cfg =
+            format!("{CONFIG}\n[oauth]\ncallback_url = \"https://agent.example.invalid\"\n");
+        let (_dir2, remote_host) = host(&remote_cfg).await;
+        let remote_settings = remote_host.settings().await.unwrap();
+        let remote_setup = remote_settings.connector_setup.expect("connector_setup");
+        assert!(!remote_setup.oauth_callback_is_loopback);
+        assert_eq!(
+            remote_setup.oauth_callback_url,
+            "https://agent.example.invalid/oauth/callback"
+        );
+        assert_eq!(
+            remote_setup.google_personal_mode_url,
+            GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL
         );
     }
 }

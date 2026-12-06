@@ -1055,6 +1055,7 @@ impl TurnSurface for ChatReplySurface {
 /// asking here only waits.
 pub struct AppChannel {
     pub(crate) publisher: Publisher,
+    pub(crate) approvals: Arc<crate::approvals::Approvals>,
     pub(crate) files: Option<Arc<crate::files::FileStore>>,
     pub(crate) kept: Kept,
 }
@@ -1156,5 +1157,34 @@ impl HubChannel for AppChannel {
     ) -> anyhow::Result<bool> {
         // Never confirmed unasked: clients answer through the approval tap.
         std::future::pending().await
+    }
+
+    async fn request_elicitation(
+        &self,
+        mut req: aidaemon_channels::hub::ElicitationRequest,
+    ) -> anyhow::Result<()> {
+        let (id, answer_rx) = self.approvals.open_elicitation(&req);
+        tokio::select! {
+            res = answer_rx => {
+                match res {
+                    Ok(answer) => {
+                        let _ = req.response_tx.send(answer.choice_id);
+                        self.approvals.settle_elicitation(&id, answer.outcome, answer.resolved_by);
+                    }
+                    Err(_) => {
+                        let _ = req.response_tx.send(None);
+                        self.approvals.settle_elicitation(
+                            &id,
+                            aidaemon_client_protocol::ApprovalOutcome::Withdrawn,
+                            None,
+                        );
+                    }
+                }
+            }
+            () = req.response_tx.closed() => {
+                self.approvals.settle_elicitation_unanswered(&id);
+            }
+        }
+        Ok(())
     }
 }

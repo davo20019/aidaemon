@@ -83,6 +83,7 @@ const LOGGED: &[&str] = &[
     "cancel_task",
     "get_run",
     "resolve_approval",
+    "resolve_elicitation",
     "rename_agent",
     "list_memories",
     "edit_memory",

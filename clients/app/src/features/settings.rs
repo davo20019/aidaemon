@@ -48,6 +48,8 @@ pub fn page(store: Store) -> View {
     });
     // Open groups survive a refresh (a change landing rereads the page).
     let open = signal(Vec::<SharedString>::new());
+    // Google Workspace setup card starts collapsed and stays open across refreshes.
+    let google_workspace_open = signal(false);
     // The Providers tab's form, kept while the settings are read again.
     let form = ProviderForm::new();
     form.follow(store);
@@ -57,7 +59,15 @@ pub fn page(store: Store) -> View {
         .flex_1()
         .min_w(px(0.0))
         .child(header(store))
-        .child(page_body(store, filter, tab, open, form, terminal))
+        .child(page_body(
+            store,
+            filter,
+            tab,
+            open,
+            google_workspace_open,
+            form,
+            terminal,
+        ))
         .child(pending_bar(store))
 }
 
@@ -167,6 +177,7 @@ fn page_body(
     filter: Signal<String>,
     tab: Signal<usize>,
     open: Signal<Vec<SharedString>>,
+    google_workspace_open: Signal<bool>,
     form: ProviderForm,
     terminal: bool,
 ) -> View {
@@ -208,7 +219,15 @@ fn page_body(
                         let query = filter.get().trim().to_lowercase();
                         let shown = tab.get();
                         Some(untracked(move || {
-                            body(store, read, &query, shown, open, form)
+                            body(
+                                store,
+                                read,
+                                &query,
+                                shown,
+                                open,
+                                google_workspace_open,
+                                form,
+                            )
                         }))
                     })),
             ),
@@ -228,6 +247,7 @@ fn body(
     query: &str,
     tab: usize,
     open: Signal<Vec<SharedString>>,
+    google_workspace_open: Signal<bool>,
     form: ProviderForm,
 ) -> View {
     match read {
@@ -244,7 +264,15 @@ fn body(
             },
             Some(Box::new(move || store.refresh_settings())),
         )),
-        SettingsRead::Ready(settings) => ready(store, *settings, query, tab, open, form),
+        SettingsRead::Ready(settings) => ready(
+            store,
+            *settings,
+            query,
+            tab,
+            open,
+            google_workspace_open,
+            form,
+        ),
     }
 }
 
@@ -264,6 +292,7 @@ fn ready(
     query: &str,
     tab: usize,
     open: Signal<Vec<SharedString>>,
+    google_workspace_open: Signal<bool>,
     form: ProviderForm,
 ) -> View {
     let mut page = view().gap_3();
@@ -324,7 +353,12 @@ fn ready(
                 .child(bots(store, &settings.bots))
                 .child(eink_access(store, &settings))
                 .child(devices(store))
-                .child(mcp_servers(store, &settings.mcp_servers));
+                .child(mcp_servers(store, &settings.mcp_servers))
+                .child(crate::features::google_workspace::panel(
+                    store,
+                    google_workspace_open,
+                    settings.connector_setup.as_ref(),
+                ));
         }
         _ => {}
     }

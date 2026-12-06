@@ -269,6 +269,13 @@
     "Approval": {
       "description": "A question the owner must answer before work goes on. Pending until\nexactly one of: answered, expired (nobody answered in time: the call is\nnot run, and it is not a refusal) or withdrawn (its turn stopped, or the\ndaemon restarted).",
       "properties": {
+        "body_markdown": {
+          "description": "Server-rendered Markdown preview for a dynamic elicitation card\n(protocol 1.85), rendered safely with HTML disabled. Left out in\ncompact frames.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "card": {
           "anyOf": [
             {
@@ -286,6 +293,13 @@
             "string",
             "null"
           ]
+        },
+        "choices": {
+          "description": "Dynamic multi-choice answers offered for an elicitation card\n(protocol 1.85), such as MCP confirmation actions (`ALLOW_ONCE`,\n`ALLOW_RESOURCE_ALWAYS`, `DENY_ONCE`). When non-empty, clients render\none button per choice and answer with [`Command::ResolveElicitation`].",
+          "items": {
+            "$ref": "#/$defs/ApprovalChoice"
+          },
+          "type": "array"
         },
         "detail": {
           "description": "The exact command or arguments. Left out in compact frames.",
@@ -395,6 +409,24 @@
       ],
       "type": "object"
     },
+    "ApprovalChoice": {
+      "description": "One selectable choice on a dynamic multi-choice approval/elicitation card\n(protocol 1.85).",
+      "properties": {
+        "id": {
+          "description": "Opaque choice identifier returned verbatim to the daemon on selection.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Human-readable button label rendered to the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
     "ApprovalDecision": {
       "description": "An answer to an approval.",
       "oneOf": [
@@ -437,6 +469,11 @@
         {
           "const": "handoff",
           "description": "The agent asks the owner to do something themselves on a surface\n(protocol 1.30): `approve_once` means done, `deny` means not now.",
+          "type": "string"
+        },
+        {
+          "const": "elicitation",
+          "description": "A dynamic multi-choice elicitation prompt from an external tool or\nMCP server (protocol 1.85): answered with [`Command::ResolveElicitation`].",
           "type": "string"
         }
       ]
@@ -1665,6 +1702,27 @@
             "type",
             "approval_id",
             "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answer a dynamic multi-choice elicitation card with one of its offered\n`choice_id` values (protocol 1.85).",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "choice_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "resolve_elicitation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "approval_id",
+            "choice_id"
           ],
           "type": "object"
         },
@@ -4275,6 +4333,62 @@
         "name",
         "credential"
       ],
+      "type": "object"
+    },
+    "ConnectorScopeBundle": {
+      "description": "One selectable scope bundle for connector setup guidance (protocol 1.85).",
+      "properties": {
+        "default_selected": {
+          "default": false,
+          "description": "Selected by default for a new profile.",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "Plain-language summary of what this bundle permits.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Machine bundle name (`readonly`, `gmail_write`, …).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "ConnectorSetupInfo": {
+      "description": "Read-only topology and connector preset metadata exposed on [`Settings`]\n(protocol 1.85).",
+      "properties": {
+        "google_personal_mode_url": {
+          "description": "Google Workspace Personal Mode setup URL matching this daemon's\ntopology (`clientType=desktop` for loopback, `clientType=web` for\nremote).",
+          "type": "string"
+        },
+        "google_profiles": {
+          "description": "Existing Google profiles already connected or configured\n(`google:personal`, `google:work`, …).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "google_scope_bundles": {
+          "description": "Google Workspace scope bundles offered for profiles (`readonly` first).",
+          "items": {
+            "$ref": "#/$defs/ConnectorScopeBundle"
+          },
+          "type": "array"
+        },
+        "oauth_callback_is_loopback": {
+          "default": false,
+          "description": "Whether `oauth_callback_url` points to loopback (`localhost`,\n`127.0.0.1`, `::1`): local daemons use a Desktop OAuth client while\nremote daemons use a Web OAuth client.",
+          "type": "boolean"
+        },
+        "oauth_callback_url": {
+          "description": "Effective OAuth callback URL (`http://localhost:8080/oauth/callback` or\nthe configured public `https://…/oauth/callback`).",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "ConversationFrom": {
@@ -8700,6 +8814,17 @@
             "$ref": "#/$defs/ConnectedProvider"
           },
           "type": "array"
+        },
+        "connector_setup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorSetupInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Read-only connector setup metadata (protocol 1.85): OAuth callback URL,\nloopback vs remote topology, Google Workspace Personal Mode deep-link,\nand scope bundles so Settings can show topology-aware setup guidance."
         },
         "database_encrypted": {
           "default": false,

@@ -629,7 +629,9 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::CancelTask { .. }
         | Command::ClearSession { .. }
         | Command::RunSlash { .. } => Some(Scope::Chat),
-        Command::ResolveApproval { .. } => Some(Scope::Approve),
+        Command::ResolveApproval { .. } | Command::ResolveElicitation { .. } => {
+            Some(Scope::Approve)
+        }
         Command::ListSessions { .. }
         | Command::GetHistory { .. }
         | Command::GetGlance
@@ -943,6 +945,7 @@ impl ClientGateway {
         deps.hub
             .register_channel(Arc::new(AppChannel {
                 publisher: publisher.clone(),
+                approvals: approvals.clone(),
                 files: deps.files.clone(),
                 kept,
             }) as Arc<dyn HubChannel>)
@@ -1595,6 +1598,33 @@ impl ClientGateway {
                 self.resolve_approval(
                     &approval_id,
                     decision,
+                    device,
+                    caller.principal.device_id.as_deref(),
+                    ceiling,
+                    caller.principal.eink,
+                )
+            }
+            Command::ResolveElicitation {
+                approval_id,
+                choice_id,
+            } => {
+                let watch = (caller.kind == Some(ClientKind::Watch))
+                    .then_some(self.config.watch_risk_ceiling);
+                let ceiling = match (watch, caller.principal.ceiling) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let device = caller.answering_device();
+                tracing::info!(
+                    approval_id = %approval_id,
+                    choice_id = %choice_id,
+                    client = ?caller.kind,
+                    device = device.as_deref().unwrap_or("this machine"),
+                    "A dynamic elicitation was answered from a client"
+                );
+                self.resolve_elicitation(
+                    &approval_id,
+                    &choice_id,
                     device,
                     caller.principal.device_id.as_deref(),
                     ceiling,
@@ -2812,6 +2842,29 @@ impl ClientGateway {
         let outcome =
             self.approvals
                 .resolve(approval_id, decision, device, device_id, ceiling, eink)?;
+        Ok(CommandResult::ApprovalResolved {
+            approval_id: approval_id.to_string(),
+            outcome,
+        })
+    }
+
+    fn resolve_elicitation(
+        &self,
+        approval_id: &str,
+        choice_id: &str,
+        device: Option<String>,
+        device_id: Option<&str>,
+        ceiling: Option<Risk>,
+        eink: bool,
+    ) -> Result<CommandResult, ProtocolError> {
+        let outcome = self.approvals.resolve_elicitation(
+            approval_id,
+            choice_id,
+            device,
+            device_id,
+            ceiling,
+            eink,
+        )?;
         Ok(CommandResult::ApprovalResolved {
             approval_id: approval_id.to_string(),
             outcome,

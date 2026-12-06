@@ -1524,6 +1524,8 @@ mod tests {
             card: None,
             warnings: Vec::new(),
             options: vec![ApprovalDecision::ApproveOnce, ApprovalDecision::Deny],
+            choices: Vec::new(),
+            body_markdown: None,
             requested_at_ms: 1,
             expires_at_ms: None,
             channel: None,

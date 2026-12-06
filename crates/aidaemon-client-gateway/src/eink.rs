@@ -150,7 +150,8 @@ pub(crate) fn check(
         | Command::ListProjects
         | Command::ListModels
         | Command::ClientLog { .. }
-        | Command::ResolveApproval { .. } => Ok(()),
+        | Command::ResolveApproval { .. }
+        | Command::ResolveElicitation { .. } => Ok(()),
         Command::CreateProject { path, .. } => match path.as_deref() {
             None | Some("") => Ok(()),
             Some(path) => check_project_folder(path, home),

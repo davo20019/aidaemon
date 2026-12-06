@@ -1,0 +1,9 @@
+{
+  "command": {
+    "approval_id": "e-7f3e-1",
+    "choice_id": "ALLOW_RESOURCE_ALWAYS",
+    "type": "resolve_elicitation"
+  },
+  "request_id": "5d0c2b1e-0003b",
+  "type": "command"
+}

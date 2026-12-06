@@ -401,20 +401,22 @@ fn ask_line(store: Store, approval: Approval) -> View {
                 .text_color(colors::WARNING),
         );
     store.answer_shown(AnswerSurface::Line, &approval.id);
-    for (decision, label, variant) in [
-        // As the approval card words and styles them.
-        (
-            ApprovalDecision::ApproveOnce,
-            "Allow once",
-            ui::Variant::Primary,
-        ),
-        (ApprovalDecision::Deny, "Deny", ui::Variant::Danger),
-    ] {
-        if approval.options.contains(&decision) {
-            let id = approval.id.clone();
-            line = line.child(ui::btn(label, variant, ui::Size::Sm, move || {
-                store.resolve_clicked(AnswerSurface::Line, &id, decision);
-            }));
+    if approval.choices.is_empty() {
+        for (decision, label, variant) in [
+            // As the approval card words and styles them.
+            (
+                ApprovalDecision::ApproveOnce,
+                "Allow once",
+                ui::Variant::Primary,
+            ),
+            (ApprovalDecision::Deny, "Deny", ui::Variant::Danger),
+        ] {
+            if approval.options.contains(&decision) {
+                let id = approval.id.clone();
+                line = line.child(ui::btn(label, variant, ui::Size::Sm, move || {
+                    store.resolve_clicked(AnswerSurface::Line, &id, decision);
+                }));
+            }
         }
     }
     line

@@ -10,10 +10,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aidaemon_channels::approval_render::{ApprovalAsk, approval_use_session_button, card_headline};
-use aidaemon_channels::hub::{ApprovalTap, TapAnswer, TapClosed, TappedApproval};
+use aidaemon_channels::hub::{
+    ApprovalTap, ElicitationRequest, TapAnswer, TapClosed, TappedApproval,
+};
 use aidaemon_client_protocol as wire;
 use aidaemon_client_protocol::{
-    Approval, ApprovalDecision, ApprovalOutcome, ErrorCode, Event, ProtocolError, ResolvedBy, Risk,
+    Approval, ApprovalChoice, ApprovalDecision, ApprovalOutcome, ErrorCode, Event, ProtocolError,
+    ResolvedBy, Risk, is_deny_choice_id,
 };
 use aidaemon_tools::command_risk::RiskLevel;
 use aidaemon_tools::semantics::{ApprovalKind, ApprovalResponse};
@@ -35,10 +38,26 @@ pub(crate) struct OwnAsk {
 /// How many settled approvals are remembered for `conflict` replies.
 const SETTLED_KEPT: usize = 512;
 
+/// Where a client's answer to an open card goes: legacy 4-button cards answer
+/// with an [`ApprovalResponse`], while dynamic multi-choice elicitation cards
+/// answer with a selected choice id.
+enum PendingAnswer {
+    Legacy(oneshot::Sender<(ApprovalResponse, String)>),
+    Elicitation(oneshot::Sender<ElicitationAnswer>),
+}
+
+/// Answer forwarded from [`Approvals::resolve_elicitation`] (or legacy deny)
+/// back to the awaiting [`AppChannel::request_elicitation`] task.
+pub(crate) struct ElicitationAnswer {
+    pub choice_id: Option<String>,
+    pub outcome: ApprovalOutcome,
+    pub resolved_by: Option<ResolvedBy>,
+}
+
 struct Open {
     approval: Approval,
     /// Taken by the first client answer.
-    answer: Option<oneshot::Sender<(ApprovalResponse, String)>>,
+    answer: Option<PendingAnswer>,
     /// The client answer that won, and the device that gave it.
     answered: Option<(ApprovalOutcome, Option<String>)>,
     /// The paired device that asked, when only another one (or the owner
@@ -182,12 +201,142 @@ impl Approvals {
                 "This approval is already being settled",
             ));
         };
-        let outcome = ApprovalOutcome::from_decision(decision);
-        if answer
-            .send((response_of(decision), from_label(device.as_deref())))
+        match answer {
+            PendingAnswer::Legacy(tx) => {
+                let outcome = ApprovalOutcome::from_decision(decision);
+                if tx
+                    .send((response_of(decision), from_label(device.as_deref())))
+                    .is_err()
+                {
+                    // The card closed meanwhile; its close names the outcome.
+                    return Err(ProtocolError::new(
+                        ErrorCode::Conflict,
+                        "This approval was settled before the answer arrived",
+                    ));
+                }
+                open.answered = Some((outcome, device));
+                Ok(outcome)
+            }
+            PendingAnswer::Elicitation(tx) => {
+                if decision != ApprovalDecision::Deny {
+                    open.answer = Some(PendingAnswer::Elicitation(tx));
+                    return Err(ProtocolError::new(
+                        ErrorCode::Invalid,
+                        "Use resolve_elicitation to pick one of this card's choices",
+                    ));
+                }
+                let deny_choice = open
+                    .approval
+                    .choices
+                    .iter()
+                    .find(|c| is_deny_choice_id(&c.id))
+                    .map(|c| c.id.clone());
+                let resolved_by = Some(ResolvedBy {
+                    channel: APP_CHANNEL.to_string(),
+                    device: device.clone(),
+                });
+                if tx
+                    .send(ElicitationAnswer {
+                        choice_id: deny_choice,
+                        outcome: ApprovalOutcome::Denied,
+                        resolved_by,
+                    })
+                    .is_err()
+                {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Conflict,
+                        "This approval was settled before the answer arrived",
+                    ));
+                }
+                open.answered = Some((ApprovalOutcome::Denied, device));
+                Ok(ApprovalOutcome::Denied)
+            }
+        }
+    }
+
+    /// Answer a dynamic multi-choice elicitation card with one of its offered
+    /// `choice_id` values. Enforces the same device, e-ink, and risk-ceiling
+    /// checks as [`Self::resolve`]: denying is always permitted while allowing
+    /// is gated by device trust.
+    pub fn resolve_elicitation(
+        &self,
+        id: &str,
+        choice_id: &str,
+        device: Option<String>,
+        device_id: Option<&str>,
+        ceiling: Option<Risk>,
+        eink: bool,
+    ) -> Result<ApprovalOutcome, ProtocolError> {
+        let mut book = self.book();
+        if let Some(outcome) = book.settled.get(id) {
+            return Err(already(*outcome));
+        }
+        let Some(open) = book.open.get_mut(id) else {
+            return Err(ProtocolError::new(
+                ErrorCode::NotFound,
+                format!("No approval {id} is open"),
+            ));
+        };
+        if let Some((outcome, _)) = open.answered {
+            return Err(already(outcome));
+        }
+        if !open.approval.choices.iter().any(|c| c.id == choice_id) {
+            return Err(ProtocolError::new(
+                ErrorCode::Invalid,
+                format!("Choice {choice_id:?} is not offered for this approval"),
+            ));
+        }
+        let is_deny = is_deny_choice_id(choice_id);
+        if !is_deny && open.not_from.is_some() && open.not_from.as_deref() == device_id {
+            return Err(ProtocolError::new(
+                ErrorCode::Forbidden,
+                "Approve this from another device, or on the computer the daemon runs on \
+                     (denying it from here is fine)",
+            ));
+        }
+        if eink && !is_deny {
+            return Err(ProtocolError::new(
+                ErrorCode::Forbidden,
+                "Answer this on your phone or computer: this e-ink device may only deny \
+                     multi-choice prompts",
+            ));
+        }
+        if let Some(ceiling) = ceiling
+            && !is_deny
+            && open.approval.risk > ceiling
+        {
+            return Err(ProtocolError::new(
+                ErrorCode::Forbidden,
+                "This approval is above what this device may allow: open it on your phone \
+                     or computer (denying it from here is fine)",
+            ));
+        }
+        let Some(answer) = open.answer.take() else {
+            return Err(ProtocolError::new(
+                ErrorCode::Conflict,
+                "This approval is already being settled",
+            ));
+        };
+        let PendingAnswer::Elicitation(tx) = answer else {
+            open.answer = Some(answer);
+            return Err(ProtocolError::new(
+                ErrorCode::Invalid,
+                "This approval is not a multi-choice elicitation",
+            ));
+        };
+        let outcome = outcome_of_choice(choice_id);
+        let resolved_by = Some(ResolvedBy {
+            channel: APP_CHANNEL.to_string(),
+            device: device.clone(),
+        });
+        if tx
+            .send(ElicitationAnswer {
+                choice_id: Some(choice_id.to_string()),
+                outcome,
+                resolved_by,
+            })
             .is_err()
         {
-            // The card closed meanwhile; its close names the outcome.
             return Err(ProtocolError::new(
                 ErrorCode::Conflict,
                 "This approval was settled before the answer arrived",
@@ -195,6 +344,118 @@ impl Approvals {
         }
         open.answered = Some((outcome, device));
         Ok(outcome)
+    }
+
+    /// Open a dynamic multi-choice elicitation card (e.g. an MCP confirmation
+    /// challenge with server-rendered Markdown and arbitrary choices) for
+    /// clients on `req.session_id`.
+    pub(crate) fn open_elicitation(
+        &self,
+        req: &ElicitationRequest,
+    ) -> (String, oneshot::Receiver<ElicitationAnswer>) {
+        let id = format!(
+            "{}-e{}",
+            self.boot,
+            self.next.fetch_add(1, Ordering::Relaxed)
+        );
+        let summary = if req.title.trim().is_empty() {
+            format!("Confirm {} on {}", req.tool_name, req.server_name)
+        } else {
+            req.title.trim().to_string()
+        };
+        let body_markdown =
+            (!req.body_markdown.trim().is_empty()).then(|| req.body_markdown.clone());
+        let choices = req
+            .choices
+            .iter()
+            .map(|c| ApprovalChoice {
+                id: c.id.clone(),
+                label: c.label.clone(),
+            })
+            .collect();
+        let approval = Approval {
+            id: id.clone(),
+            session_id: req.session_id.clone(),
+            kind: wire::ApprovalKind::Elicitation,
+            risk: Risk::Medium,
+            summary,
+            detail: None,
+            card: None,
+            warnings: Vec::new(),
+            // Older clients that predate protocol 1.85 still see a safe Deny action.
+            options: vec![ApprovalDecision::Deny],
+            choices,
+            body_markdown,
+            requested_at_ms: now_ms(),
+            expires_at_ms: req.expires_at_ms,
+            channel: None,
+        };
+        let (answer, answered) = oneshot::channel();
+        self.book().open.insert(
+            id.clone(),
+            Open {
+                approval: approval.clone(),
+                answer: Some(PendingAnswer::Elicitation(answer)),
+                answered: None,
+                not_from: None,
+                class: CardClass::AgentOther,
+            },
+        );
+        self.publisher.publish(
+            Some(approval.session_id.clone()),
+            Event::ApprovalRequested { approval },
+        );
+        (id, answered)
+    }
+
+    /// Settle an open elicitation card with a final outcome.
+    pub(crate) fn settle_elicitation(
+        &self,
+        id: &str,
+        outcome: ApprovalOutcome,
+        resolved_by: Option<ResolvedBy>,
+    ) {
+        let mut book = self.book();
+        let Some(open) = book.open.remove(id) else {
+            return;
+        };
+        book.settled.insert(id.to_string(), outcome);
+        book.settled_order.push_back(id.to_string());
+        while book.settled_order.len() > SETTLED_KEPT {
+            if let Some(old) = book.settled_order.pop_front() {
+                book.settled.remove(&old);
+            }
+        }
+        drop(book);
+        self.publisher.publish(
+            Some(open.approval.session_id.clone()),
+            Event::ApprovalResolved {
+                approval_id: id.to_string(),
+                outcome,
+                resolved_by,
+            },
+        );
+    }
+
+    /// Settle an open elicitation card whose caller stopped waiting (timeout
+    /// or cancellation).
+    pub(crate) fn settle_elicitation_unanswered(&self, id: &str) {
+        let outcome = {
+            let book = self.book();
+            let Some(open) = book.open.get(id) else {
+                return;
+            };
+            let expired = open
+                .approval
+                .expires_at_ms
+                .is_some_and(|at| now_ms().saturating_add(1_000) >= at);
+            if expired {
+                ApprovalOutcome::Expired
+            } else {
+                ApprovalOutcome::Withdrawn
+            }
+        };
+        self.settle_elicitation(id, outcome, None);
     }
 
     /// Ask the owner from the gateway itself (a settings change from a
@@ -220,6 +481,8 @@ impl Approvals {
             card: None,
             warnings: ask.warnings,
             options: vec![ApprovalDecision::ApproveOnce, ApprovalDecision::Deny],
+            choices: Vec::new(),
+            body_markdown: None,
             requested_at_ms: now_ms(),
             expires_at_ms: Some(ask.expires_at_ms),
             channel: None,
@@ -229,7 +492,7 @@ impl Approvals {
             id.clone(),
             Open {
                 approval: approval.clone(),
-                answer: Some(answer),
+                answer: Some(PendingAnswer::Legacy(answer)),
                 answered: None,
                 not_from: ask.not_from,
                 class: CardClass::Gateway,
@@ -293,6 +556,17 @@ fn outcome_of(response: &ApprovalResponse) -> ApprovalOutcome {
         ApprovalResponse::AllowSession => ApprovalOutcome::ApprovedSession,
         ApprovalResponse::AllowAlways => ApprovalOutcome::ApprovedAlways,
         ApprovalResponse::Deny => ApprovalOutcome::Denied,
+    }
+}
+
+fn outcome_of_choice(choice_id: &str) -> ApprovalOutcome {
+    if is_deny_choice_id(choice_id) {
+        ApprovalOutcome::Denied
+    } else if choice_id.to_ascii_uppercase().contains("ALWAYS") {
+        // Machine protocol token (e.g. ALLOW_TOOL_ALWAYS, ALLOW_RESOURCE_ALWAYS).
+        ApprovalOutcome::ApprovedAlways
+    } else {
+        ApprovalOutcome::ApprovedOnce
     }
 }
 
@@ -444,6 +718,8 @@ fn approval_of(id: String, tapped: &TappedApproval<'_>) -> Approval {
         card,
         warnings: ask.warnings.to_vec(),
         options: options(tapped.kind, ask),
+        choices: Vec::new(),
+        body_markdown: None,
         requested_at_ms: now_ms(),
         expires_at_ms: tapped.expires_at_ms,
         channel: (tapped.channel != APP_CHANNEL).then(|| tapped.channel.clone()),
@@ -463,7 +739,7 @@ impl ApprovalTap for Approvals {
             id.clone(),
             Open {
                 approval: approval.clone(),
-                answer: Some(answer),
+                answer: Some(PendingAnswer::Legacy(answer)),
                 answered: None,
                 not_from: None,
                 class: match tapped.kind {
@@ -815,5 +1091,110 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(refused.code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn dynamic_elicitation_card_renders_arbitrary_choices_and_resolves_selected_id() {
+        use aidaemon_channels::hub::ElicitationChoiceItem;
+        let book = approvals();
+        let (resp_tx, _resp_rx) = oneshot::channel();
+        let req = ElicitationRequest::new(
+            "req-1",
+            "app:synthetic-session",
+            "google-gmail",
+            "send_message",
+            "Send email via Gmail",
+            "**To:** alice@example.com\n\nSubject: Synthetic status",
+            vec![
+                ElicitationChoiceItem::new("ALLOW_ONCE", "Allow once"),
+                ElicitationChoiceItem::new("ALLOW_TOOL_ALWAYS", "Always allow tool"),
+                ElicitationChoiceItem::new("ALLOW_RESOURCE_ALWAYS", "Always allow resource"),
+                ElicitationChoiceItem::new("ALLOW_AUDIENCE_ALWAYS", "Always allow audience"),
+                ElicitationChoiceItem::new("ALLOW_OWNER_ALWAYS", "Always allow owner"),
+                ElicitationChoiceItem::new("DENY_ONCE", "Deny"),
+            ],
+            Some(now_ms() + 60_000),
+            resp_tx,
+        );
+        let (id, mut answer_rx) = book.open_elicitation(&req);
+        let pending = book.pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, wire::ApprovalKind::Elicitation);
+        assert_eq!(pending[0].choices.len(), 6);
+        assert!(
+            pending[0]
+                .body_markdown
+                .as_deref()
+                .unwrap()
+                .contains("alice@example.com")
+        );
+
+        // Reject unknown choice id without consuming the open card.
+        let bad = book
+            .resolve_elicitation(&id, "BOGUS", None, None, None, false)
+            .unwrap_err();
+        assert_eq!(bad.code, ErrorCode::Invalid);
+        assert!(answer_rx.try_recv().is_err());
+
+        // E-ink device cannot allow a multi-choice prompt.
+        let eink_refused = book
+            .resolve_elicitation(
+                &id,
+                "ALLOW_ONCE",
+                None,
+                Some("dv-k"),
+                Some(Risk::Medium),
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(eink_refused.code, ErrorCode::Forbidden);
+
+        // Selecting ALLOW_RESOURCE_ALWAYS succeeds and returns the exact choice id.
+        let outcome = book
+            .resolve_elicitation(
+                &id,
+                "ALLOW_RESOURCE_ALWAYS",
+                Some("Laptop".into()),
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(outcome, ApprovalOutcome::ApprovedAlways);
+        let answer = answer_rx.try_recv().unwrap();
+        assert_eq!(answer.choice_id.as_deref(), Some("ALLOW_RESOURCE_ALWAYS"));
+        assert_eq!(answer.outcome, ApprovalOutcome::ApprovedAlways);
+        book.settle_elicitation(&id, answer.outcome, answer.resolved_by);
+        assert!(book.pending().is_empty());
+    }
+
+    #[test]
+    fn legacy_client_can_still_deny_an_elicitation_card() {
+        use aidaemon_channels::hub::ElicitationChoiceItem;
+        let book = approvals();
+        let (resp_tx, _resp_rx) = oneshot::channel();
+        let req = ElicitationRequest::new(
+            "req-2",
+            "app:synthetic-session",
+            "google-drive",
+            "share_file",
+            "Share Drive file",
+            "Share **Q4 Plan** with Jordan Lee",
+            vec![
+                ElicitationChoiceItem::new("ALLOW_ONCE", "Allow once"),
+                ElicitationChoiceItem::new("DENY_ONCE", "Deny"),
+            ],
+            None,
+            resp_tx,
+        );
+        let (id, mut answer_rx) = book.open_elicitation(&req);
+        let outcome = book
+            .resolve(&id, ApprovalDecision::Deny, None, None, None, false)
+            .unwrap();
+        assert_eq!(outcome, ApprovalOutcome::Denied);
+        let answer = answer_rx.try_recv().unwrap();
+        assert_eq!(answer.choice_id.as_deref(), Some("DENY_ONCE"));
+        book.settle_elicitation(&id, answer.outcome, answer.resolved_by);
+        assert!(book.pending().is_empty());
     }
 }

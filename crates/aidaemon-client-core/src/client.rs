@@ -5252,6 +5252,15 @@ impl Client {
         });
     }
 
+    /// Answer a dynamic multi-choice elicitation card with one of its offered
+    /// `choice_id` values (protocol 1.85).
+    pub fn resolve_elicitation(&mut self, approval: &str, choice_id: &str) {
+        self.send(Command::ResolveElicitation {
+            approval_id: approval.to_owned(),
+            choice_id: choice_id.to_owned(),
+        });
+    }
+
     /// The approval of `session` a single key answers: the oldest waiting
     /// one, while the composer's `draft` is empty. A key it does not offer
     /// answers nothing.
@@ -5268,14 +5277,16 @@ impl Client {
     }
 
     /// The approval single keys answer in `session` now: its oldest
-    /// waiting one, while the composer's `draft` is empty.
+    /// waiting legacy 4-button one, while the composer's `draft` is empty.
+    /// Dynamic multi-choice elicitation cards are excluded so single keys
+    /// never pick among arbitrary server-defined choices by accident.
     pub fn key_approval(&self, session: &str, draft: &str) -> Option<Approval> {
         if !draft.is_empty() {
             return None;
         }
         self.approvals()
             .into_iter()
-            .find(|a| a.session_id == session)
+            .find(|a| a.session_id == session && a.choices.is_empty())
     }
 
     /// Answer `session`'s waiting approval with `key` (see
@@ -6239,6 +6250,42 @@ mod tests {
             Command::ResolveApproval {
                 approval_id: "a-1".into(),
                 decision: ApprovalDecision::ApproveOnce
+            }
+        );
+    }
+
+    #[test]
+    fn dynamic_elicitation_card_resolves_by_choice_id_and_skips_legacy_single_keys() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.update(
+            frame(
+                r#"{"type":"event","seq":4,"at_ms":1,"session_id":"app:s1","event":{"type":"approval_requested","approval":{"id":"e-1","session_id":"app:s1","kind":"elicitation","risk":"medium","summary":"Send Gmail message","options":["deny"],"choices":[{"id":"ALLOW_ONCE","label":"Allow once"},{"id":"ALLOW_RESOURCE_ALWAYS","label":"Always allow resource"},{"id":"DENY_ONCE","label":"Deny"}],"body_markdown":"**To:** alice@example.com","requested_at_ms":1}}}"#,
+            ),
+            &cx(None),
+        );
+        let approvals = client.approvals();
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].choices.len(), 3);
+        assert_eq!(
+            approvals[0].body_markdown.as_deref(),
+            Some("**To:** alice@example.com")
+        );
+        // Single-key shortcuts do not trigger on dynamic multi-choice cards.
+        assert!(client.key_approval("app:s1", "").is_none());
+        assert!(client.key_answer("app:s1", "", "1").is_none());
+
+        client.resolve_elicitation("e-1", "ALLOW_RESOURCE_ALWAYS");
+        let sent = client
+            .take_outgoing()
+            .into_iter()
+            .rfind(|(_, c)| matches!(c, Command::ResolveElicitation { .. }))
+            .expect("resolve_elicitation command");
+        assert_eq!(
+            sent.1,
+            Command::ResolveElicitation {
+                approval_id: "e-1".into(),
+                choice_id: "ALLOW_RESOURCE_ALWAYS".into(),
             }
         );
     }

@@ -44,7 +44,12 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 84;
+pub const PROTOCOL_MINOR: u16 = 85;
+
+/// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
+pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
+/// Google Workspace Personal Mode setup link for a remote (web) OAuth client.
+pub const GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true";
 
 /// A protocol version. Same major: compatible.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -323,6 +328,12 @@ pub enum Command {
     ResolveApproval {
         approval_id: String,
         decision: ApprovalDecision,
+    },
+    /// Answer a dynamic multi-choice elicitation card with one of its offered
+    /// `choice_id` values (protocol 1.85).
+    ResolveElicitation {
+        approval_id: String,
+        choice_id: String,
     },
     /// Stop one entry of the running-work list.
     CancelTask { task_id: String },
@@ -1916,6 +1927,50 @@ pub struct Settings {
     /// before levels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_level: Option<PermissionLevel>,
+    /// Read-only connector setup metadata (protocol 1.85): OAuth callback URL,
+    /// loopback vs remote topology, Google Workspace Personal Mode deep-link,
+    /// and scope bundles so Settings can show topology-aware setup guidance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector_setup: Option<ConnectorSetupInfo>,
+}
+
+/// Read-only topology and connector preset metadata exposed on [`Settings`]
+/// (protocol 1.85).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct ConnectorSetupInfo {
+    /// Effective OAuth callback URL (`http://localhost:8080/oauth/callback` or
+    /// the configured public `https://…/oauth/callback`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth_callback_url: String,
+    /// Whether `oauth_callback_url` points to loopback (`localhost`,
+    /// `127.0.0.1`, `::1`): local daemons use a Desktop OAuth client while
+    /// remote daemons use a Web OAuth client.
+    #[serde(default)]
+    pub oauth_callback_is_loopback: bool,
+    /// Google Workspace Personal Mode setup URL matching this daemon's
+    /// topology (`clientType=desktop` for loopback, `clientType=web` for
+    /// remote).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub google_personal_mode_url: String,
+    /// Google Workspace scope bundles offered for profiles (`readonly` first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub google_scope_bundles: Vec<ConnectorScopeBundle>,
+    /// Existing Google profiles already connected or configured
+    /// (`google:personal`, `google:work`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub google_profiles: Vec<String>,
+}
+
+/// One selectable scope bundle for connector setup guidance (protocol 1.85).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct ConnectorScopeBundle {
+    /// Machine bundle name (`readonly`, `gmail_write`, …).
+    pub name: String,
+    /// Plain-language summary of what this bundle permits.
+    pub description: String,
+    /// Selected by default for a new profile.
+    #[serde(default)]
+    pub default_selected: bool,
 }
 
 /// AIDaemon's permission level (protocol 1.43).
@@ -3278,6 +3333,17 @@ pub struct Approval {
     pub warnings: Vec<String>,
     /// The answers offered, in display order.
     pub options: Vec<ApprovalDecision>,
+    /// Dynamic multi-choice answers offered for an elicitation card
+    /// (protocol 1.85), such as MCP confirmation actions (`ALLOW_ONCE`,
+    /// `ALLOW_RESOURCE_ALWAYS`, `DENY_ONCE`). When non-empty, clients render
+    /// one button per choice and answer with [`Command::ResolveElicitation`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ApprovalChoice>,
+    /// Server-rendered Markdown preview for a dynamic elicitation card
+    /// (protocol 1.85), rendered safely with HTML disabled. Left out in
+    /// compact frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_markdown: Option<String>,
     pub requested_at_ms: u64,
     /// When it expires unanswered; `None` when the asker set no deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3288,11 +3354,35 @@ pub struct Approval {
     pub channel: Option<String>,
 }
 
+/// One selectable choice on a dynamic multi-choice approval/elicitation card
+/// (protocol 1.85).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+pub struct ApprovalChoice {
+    /// Opaque choice identifier returned verbatim to the daemon on selection.
+    pub id: String,
+    /// Human-readable button label rendered to the user.
+    pub label: String,
+}
+
+/// Whether a dynamic elicitation `choice_id` represents a denial/cancellation
+/// action (protocol choice-id token check, never prose inference).
+pub fn is_deny_choice_id(choice_id: &str) -> bool {
+    let upper = choice_id.trim().to_ascii_uppercase();
+    // Machine protocol tokens from MCP confirmation / elicitation choices.
+    matches!(
+        upper.as_str(),
+        "DENY" | "DENY_ONCE" | "DENY_ALWAYS" | "CANCEL" | "DECLINE" | "REJECT"
+    ) || upper.starts_with("DENY_")
+        || upper.starts_with("REJECT_")
+}
+
 impl Approval {
-    /// The approval as compact frames carry it: no detail, no card.
+    /// The approval as compact frames carry it: no detail, no card, no
+    /// Markdown preview.
     pub fn compact(mut self) -> Self {
         self.detail = None;
         self.card = None;
+        self.body_markdown = None;
         self
     }
 }
@@ -3309,6 +3399,9 @@ pub enum ApprovalKind {
     /// The agent asks the owner to do something themselves on a surface
     /// (protocol 1.30): `approve_once` means done, `deny` means not now.
     Handoff,
+    /// A dynamic multi-choice elicitation prompt from an external tool or
+    /// MCP server (protocol 1.85): answered with [`Command::ResolveElicitation`].
+    Elicitation,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -5437,5 +5530,103 @@ mod tests {
             }
             .is_durable()
         );
+    }
+
+    #[test]
+    fn dynamic_elicitation_approval_round_trips_and_defaults_stay_backwards_compatible() {
+        // Legacy approval without `choices` or `body_markdown` still decodes cleanly.
+        let legacy: Approval = serde_json::from_str(
+            r#"{
+                "id": "a-1",
+                "session_id": "app:s1",
+                "kind": "command",
+                "risk": "high",
+                "summary": "Run a command",
+                "options": ["approve_once", "deny"],
+                "requested_at_ms": 100
+            }"#,
+        )
+        .unwrap();
+        assert!(legacy.choices.is_empty());
+        assert_eq!(legacy.body_markdown, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("choices").is_none());
+        assert!(serialized.get("body_markdown").is_none());
+
+        // Dynamic multi-choice elicitation card with Markdown preview round-trips.
+        let dynamic = Approval {
+            id: "e-1".into(),
+            session_id: "app:s1".into(),
+            kind: ApprovalKind::Elicitation,
+            risk: Risk::Medium,
+            summary: "Send Gmail message".into(),
+            detail: None,
+            card: None,
+            warnings: Vec::new(),
+            options: vec![ApprovalDecision::Deny],
+            choices: vec![
+                ApprovalChoice {
+                    id: "ALLOW_ONCE".into(),
+                    label: "Allow once".into(),
+                },
+                ApprovalChoice {
+                    id: "ALLOW_TOOL_ALWAYS".into(),
+                    label: "Always allow tool".into(),
+                },
+                ApprovalChoice {
+                    id: "ALLOW_RESOURCE_ALWAYS".into(),
+                    label: "Always allow resource".into(),
+                },
+                ApprovalChoice {
+                    id: "DENY_ONCE".into(),
+                    label: "Deny".into(),
+                },
+            ],
+            body_markdown: Some("**To:** alice@example.com\n\nSubject: Status update".into()),
+            requested_at_ms: 200,
+            expires_at_ms: Some(900),
+            channel: None,
+        };
+        let encoded = serde_json::to_string(&dynamic).unwrap();
+        let decoded: Approval = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, dynamic);
+        let compacted = dynamic.compact();
+        assert_eq!(compacted.body_markdown, None);
+        assert_eq!(compacted.choices.len(), 4);
+
+        assert!(is_deny_choice_id("DENY_ONCE"));
+        assert!(is_deny_choice_id("deny"));
+        assert!(is_deny_choice_id("CANCEL"));
+        assert!(!is_deny_choice_id("ALLOW_ONCE"));
+        assert!(!is_deny_choice_id("ALLOW_RESOURCE_ALWAYS"));
+    }
+
+    #[test]
+    fn settings_connector_setup_is_optional_and_round_trips() {
+        let legacy: Settings =
+            serde_json::from_str(r#"{"config_path":"/home/synthetic/config.toml","groups":[]}"#)
+                .unwrap();
+        assert_eq!(legacy.connector_setup, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("connector_setup").is_none());
+
+        let with_setup = Settings {
+            config_path: "/home/synthetic/config.toml".into(),
+            connector_setup: Some(ConnectorSetupInfo {
+                oauth_callback_url: "http://localhost:8080/oauth/callback".into(),
+                oauth_callback_is_loopback: true,
+                google_personal_mode_url: GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL.into(),
+                google_scope_bundles: vec![ConnectorScopeBundle {
+                    name: "readonly".into(),
+                    description: "Read Gmail, Drive, Calendar, Tasks and Contacts".into(),
+                    default_selected: true,
+                }],
+                google_profiles: vec!["google:personal".into()],
+            }),
+            ..Settings::default()
+        };
+        let encoded = serde_json::to_string(&with_setup).unwrap();
+        let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, with_setup);
     }
 }

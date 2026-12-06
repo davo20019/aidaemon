@@ -41,6 +41,8 @@ fn approval() -> Approval {
             ApprovalDecision::ApproveAlways,
             ApprovalDecision::Deny,
         ],
+        choices: Vec::new(),
+        body_markdown: None,
         requested_at_ms: 1_767_225_600_000,
         expires_at_ms: Some(1_767_225_900_000),
         channel: Some("telegram".into()),
@@ -115,6 +117,8 @@ fn handoff() -> Approval {
         }),
         warnings: vec![],
         options: vec![ApprovalDecision::ApproveOnce, ApprovalDecision::Deny],
+        choices: Vec::new(),
+        body_markdown: None,
         requested_at_ms: 1_767_225_600_000,
         expires_at_ms: None,
         channel: None,
@@ -147,6 +151,8 @@ fn click_on_site() -> Approval {
             ApprovalDecision::ApproveSession,
             ApprovalDecision::Deny,
         ],
+        choices: Vec::new(),
+        body_markdown: None,
         requested_at_ms: 1_767_225_600_000,
         expires_at_ms: None,
         channel: None,
@@ -332,6 +338,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::SendMessage { .. } => "send_message",
         Command::StopTurn { .. } => "stop_turn",
         Command::ResolveApproval { .. } => "resolve_approval",
+        Command::ResolveElicitation { .. } => "resolve_elicitation",
         Command::CancelTask { .. } => "cancel_task",
         Command::GetRun { .. } => "get_run",
         Command::GetBoard { .. } => "get_board",
@@ -534,6 +541,13 @@ fn client_samples() -> Vec<ClientFrame> {
             Command::ResolveApproval {
                 approval_id: "a-7f3e-1".into(),
                 decision: ApprovalDecision::ApproveOnce,
+            },
+        ),
+        command(
+            "5d0c2b1e-0003b",
+            Command::ResolveElicitation {
+                approval_id: "e-7f3e-1".into(),
+                choice_id: "ALLOW_RESOURCE_ALWAYS".into(),
             },
         ),
         command(
@@ -1772,6 +1786,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     },
                 ],
                 permission_level: Some(PermissionLevel::Standard),
+                connector_setup: None,
             },
         }),
         ack(CommandResult::SettingsChanged {

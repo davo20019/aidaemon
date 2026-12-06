@@ -4438,6 +4438,10 @@ impl Store {
         self.act(|c| c.resolve(approval, decision));
     }
 
+    pub fn resolve_elicitation(&self, approval: &str, choice_id: &str) {
+        self.act(|c| c.resolve_elicitation(approval, choice_id));
+    }
+
     /// An approval is being drawn on `surface` (its card, its sidebar line,
     /// the settings dialog, the command palette): its allowing answers
     /// there arm [`KEYS_ARM_AFTER_MS`] after the first time.
@@ -4529,6 +4533,28 @@ impl Store {
             }
         }
         self.resolve(approval, decision);
+        true
+    }
+
+    /// Answer a dynamic multi-choice elicitation card from `surface`; whether
+    /// it was answered. Non-deny choices enforce the same click-arming guard
+    /// as [`Self::resolve_clicked`]; deny choices answer at once.
+    pub fn resolve_elicitation_clicked(
+        &self,
+        surface: AnswerSurface,
+        approval: &str,
+        choice_id: &str,
+    ) -> bool {
+        if !aidaemon_client_protocol::is_deny_choice_id(choice_id) {
+            let mut arming = self.click_arming.get();
+            let armed = click_armed(&mut arming, surface, approval, now_ms());
+            self.click_arming.replace(arming);
+            if !armed {
+                self.say("The approval just appeared or moved: read it, then answer it again");
+                return false;
+            }
+        }
+        self.resolve_elicitation(approval, choice_id);
         true
     }
 
