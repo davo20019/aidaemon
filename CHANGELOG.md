@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A coding agent's background work is never named by its command line,** which can carry a credential: its row names it by the step that started it.
 - **A restart that cuts off several jobs of one conversation tells it once:** one notice lists each job and what happens to it now, instead of one notice per job.
 - **A hosted Claude Code run no longer ends before it reads its task or your note:** a turn that ends while something you sent is still unread ends that turn, not the run, and a resumed session first answers what its last run left queued.
 - **Automations no longer report "needs attention" for work that finished, or post twice.** A background job an automation starts (a build, a deploy) stays part of its run: the run waits for it to end instead of handing it to your chat, with no fixed time limit (a job that stops making progress is stopped). Its coding-agent runs stay under the automation, not in your chat's list of runs.
