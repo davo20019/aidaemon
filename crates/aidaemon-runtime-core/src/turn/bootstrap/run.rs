@@ -650,8 +650,13 @@ pub async fn run_bootstrap(
     }
     // Resume checkpoints can contain prior tool arguments/results and broader
     // owner authority. A collaborator starts a fresh scoped turn instead of
-    // inheriting an interrupted owner task from the shared session.
+    // inheriting an interrupted owner task from the shared session. A
+    // continuation the daemon itself starts (after a restart, or once its
+    // background work ended) already names what it continues (its parent
+    // task): it is never judged as a request to resume, which could attach
+    // another task's checkpoint.
     let resume_checkpoint = if !is_mandate_execution
+        && !ctx.internal_continuation
         && user_role == UserRole::Owner
         && wants_resume(agent, session_id, user_text).await
     {
