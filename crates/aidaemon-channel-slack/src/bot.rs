@@ -1562,8 +1562,12 @@ impl SlackBot {
                     .await;
                 return;
             }
-            let session_id = self.build_session_id(&channel_id, thread_ts.as_deref());
+            // The conversation the command's reply goes to, by the rule a
+            // message's turn uses: with threads, a top-level command's own
+            // thread (where the owner goes on), never the bare channel no
+            // conversation uses.
             let reply_thread = self.reply_thread_ts(&ts, thread_ts.as_deref());
+            let session_id = self.build_session_id(&channel_id, reply_thread.as_deref());
             let command_name = raw_agent_text.split_whitespace().next().unwrap_or_default();
             let (reply, buttons) = if matches!(command_name, "!workspace" | "/workspace") {
                 (
@@ -1620,14 +1624,10 @@ impl SlackBot {
             return;
         }
 
-        // Determine thread_ts for replies
-        let reply_thread = if self.use_threads {
-            // Reply in the message's thread. If this message was already in a thread,
-            // use that thread_ts; otherwise create a new thread from this message's ts.
-            Some(thread_ts.unwrap_or_else(|| ts.clone()))
-        } else {
-            thread_ts
-        };
+        // Reply in the message's thread: with threads, its own thread when
+        // it is top-level ([`Self::reply_thread_ts`], the rule a command
+        // uses too).
+        let reply_thread = self.reply_thread_ts(&ts, thread_ts.as_deref());
 
         let session_id = self.build_session_id(&channel_id, reply_thread.as_deref());
 
