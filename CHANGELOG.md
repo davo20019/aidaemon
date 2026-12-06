@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A hosted Claude Code run no longer ends before it reads its task or your note:** a turn that ends while something you sent is still unread ends that turn, not the run, and a resumed session first answers what its last run left queued.
 - **Automations no longer report "needs attention" for work that finished, or post twice.** A background job an automation starts (a build, a deploy) stays part of its run: the run waits for it to end instead of handing it to your chat, with no fixed time limit (a job that stops making progress is stopped). Its coding-agent runs stay under the automation, not in your chat's list of runs.
 - **A scheduled run a restart cut off is run again** when it had changed nothing yet. Saves to memory now count as changes for that check.
 - **Stopping the daemon lets automations stop cleanly:** a running automation is marked as stopped on request, not failed, and nobody is notified. At the next start it resumes once, told what it already changed, when every change it made has finished; otherwise it waits for you as before.
