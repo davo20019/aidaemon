@@ -8,6 +8,8 @@
 pub mod providers;
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -273,8 +275,92 @@ struct ResolvedPendingFlow {
     result_tx: Option<oneshot::Sender<OAuthFlowResult>>,
 }
 
+/// Query parameters as (name, value) pairs.
+type AuthParams = Vec<(String, String)>;
+
 /// Shared HTTP auth profiles map type.
 pub use crate::http_request::SharedHttpProfiles;
+
+/// Called with the service name (`google`, `google:work`) after
+/// [`OAuthGateway::remove_connection`] has removed that connection's row,
+/// tokens and HTTP profile, so a host can drop what it holds for it (data
+/// fetched under that credential, a remote MCP session using its bearer).
+pub type DisconnectHook =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// The separator between a provider and a named account profile in a
+/// service name: `google:work` is the `work` account of provider `google`.
+pub const PROFILE_SEPARATOR: char = ':';
+
+/// The provider a service name is an account of: `google` for
+/// `google:work`, the name itself when it names no profile.
+pub fn base_provider_name(service: &str) -> &str {
+    service
+        .split_once(PROFILE_SEPARATOR)
+        .map_or(service, |(base, _)| base)
+}
+
+/// The account profile a service name names (`work` for `google:work`), or
+/// `None` for a bare provider name.
+pub fn profile_name(service: &str) -> Option<&str> {
+    service
+        .split_once(PROFILE_SEPARATOR)
+        .map(|(_, profile)| profile)
+        .filter(|profile| !profile.is_empty())
+}
+
+/// Authorization-request parameters every Google account needs: without
+/// `access_type=offline` Google issues no refresh token, so the bearer dies
+/// after an hour; `prompt=consent` makes a reconnect issue a new refresh
+/// token instead of reusing the grant silently without one.
+fn default_extra_auth_params(base_provider: &str) -> Vec<(String, String)> {
+    match base_provider {
+        "google" => vec![
+            ("access_type".to_string(), "offline".to_string()),
+            ("prompt".to_string(), "consent".to_string()),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// The scopes a new account profile of `base_provider` asks for when none
+/// were chosen, when they differ from the provider's: a Google profile
+/// starts read-only ([`providers::GOOGLE_DEFAULT_SCOPE_BUNDLE`]).
+fn default_profile_scopes(base_provider: &str) -> Option<Vec<String>> {
+    match base_provider {
+        "google" => providers::google_scope_bundle(providers::GOOGLE_DEFAULT_SCOPE_BUNDLE)
+            .map(providers::GoogleScopeBundle::scope_urls),
+        _ => None,
+    }
+}
+
+/// Query parameters the gateway itself sets on an authorization URL; extra
+/// parameters never replace them.
+const RESERVED_AUTH_PARAMS: &[&str] = &[
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "scope",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+];
+
+/// Whether a URL's host is this machine (`localhost`, `127.0.0.0/8`, `::1`).
+pub fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return address.is_loopback();
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
+}
 
 /// The OAuth gateway manages OAuth flows and stores tokens.
 #[derive(Clone)]
@@ -293,6 +379,14 @@ pub struct OAuthGateway {
     /// race a rotating refresh token or overwrite a newer bearer with an older
     /// response.
     refresh_lock: Arc<Mutex<()>>,
+    /// Extra authorization-URL parameters per service or base provider, set
+    /// by [`OAuthGateway::set_extra_auth_params`]; they replace the
+    /// provider's defaults.
+    extra_auth_params: Arc<std::sync::RwLock<HashMap<String, AuthParams>>>,
+    /// Scopes a service asks for instead of its provider's, set by
+    /// [`OAuthGateway::set_profile_scopes`].
+    scope_overrides: Arc<std::sync::RwLock<HashMap<String, Vec<String>>>>,
+    disconnect_hooks: Arc<std::sync::RwLock<Vec<DisconnectHook>>>,
 }
 
 impl OAuthGateway {
@@ -315,6 +409,9 @@ impl OAuthGateway {
             callback_base_url,
             secret_set_command: None,
             refresh_lock: Arc::new(Mutex::new(())),
+            extra_auth_params: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            scope_overrides: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            disconnect_hooks: Arc::new(std::sync::RwLock::new(Vec::new())),
         }
     }
 
@@ -379,14 +476,106 @@ impl OAuthGateway {
             .collect()
     }
 
-    /// Get a provider by name.
+    /// Get a provider by name. A named account profile (`google:work`) that
+    /// is not registered itself inherits its base provider's definition
+    /// (`google`) under its own name, so its client credentials, tokens,
+    /// connection row and HTTP profile stay its own. Scopes set with
+    /// [`OAuthGateway::set_profile_scopes`] replace the provider's.
     pub async fn get_provider(&self, name: &str) -> Option<OAuthProvider> {
-        let providers = self.providers.read().await;
-        providers.get(name).cloned()
+        let mut provider = {
+            let providers = self.providers.read().await;
+            match providers.get(name) {
+                Some(provider) => provider.clone(),
+                None => {
+                    let profile = profile_name(name)?;
+                    let base_name = base_provider_name(name);
+                    let base = providers.get(base_name)?;
+                    OAuthProvider {
+                        name: name.to_string(),
+                        display_name: format!("{} ({profile})", base.display_name),
+                        scopes: default_profile_scopes(base_name)
+                            .unwrap_or_else(|| base.scopes.clone()),
+                        ..base.clone()
+                    }
+                }
+            }
+        };
+        if let Some(scopes) = self.scope_overrides_read().get(name) {
+            provider.scopes = scopes.clone();
+        }
+        Some(provider)
+    }
+
+    fn scope_overrides_read(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, Vec<String>>> {
+        self.scope_overrides
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Ask for `scopes` instead of the provider's when `service` next
+    /// connects (a narrower or wider grant for one account profile). An empty
+    /// list clears the override.
+    pub fn set_profile_scopes(&self, service: &str, scopes: Vec<String>) {
+        let mut overrides = self
+            .scope_overrides
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scopes.is_empty() {
+            overrides.remove(service);
+        } else {
+            overrides.insert(service.to_string(), scopes);
+        }
+    }
+
+    /// Extra query parameters for `provider`'s authorization URL (a service
+    /// such as `google:work`, or a base provider for all its profiles). They
+    /// replace the provider's defaults; an empty list sends none. Parameters
+    /// the gateway sets itself (`client_id`, `scope`, `state`, ...) are
+    /// never replaced.
+    pub fn set_extra_auth_params(&self, provider: &str, params: Vec<(String, String)>) {
+        self.extra_auth_params
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(provider.to_string(), params);
+    }
+
+    /// The extra authorization-URL parameters `service` sends: its own, else
+    /// its base provider's, else the base provider's defaults
+    /// (`access_type=offline` and `prompt=consent` for Google).
+    pub fn extra_auth_params(&self, service: &str) -> Vec<(String, String)> {
+        let base = base_provider_name(service);
+        let configured = self
+            .extra_auth_params
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        configured
+            .get(service)
+            .or_else(|| configured.get(base))
+            .cloned()
+            .unwrap_or_else(|| default_extra_auth_params(base))
+            .into_iter()
+            .filter(|(key, _)| !key.is_empty() && !RESERVED_AUTH_PARAMS.contains(&key.as_str()))
+            .collect()
+    }
+
+    /// Run `hook` with the service name each time a connection is removed.
+    pub fn add_disconnect_hook(&self, hook: DisconnectHook) {
+        self.disconnect_hooks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(hook);
     }
 
     pub fn callback_url(&self) -> String {
         Self::normalize_callback_url(&self.callback_base_url)
+    }
+
+    /// Whether the browser callback is on this machine (`localhost`,
+    /// `127.0.0.1`, `::1`). A provider console registers such a client as a
+    /// desktop/installed app; a public HTTPS callback needs a web-app client,
+    /// and only it lets a flow finish from another device.
+    pub fn is_loopback_callback(&self) -> bool {
+        is_loopback_url(&self.callback_url())
     }
 
     fn normalize_callback_url(callback_base_url: &str) -> String {
@@ -619,6 +808,9 @@ impl OAuthGateway {
                 "&code_challenge={}&code_challenge_method=S256",
                 urlencoded(&code_challenge)
             ));
+        }
+        for (key, value) in self.extra_auth_params(service) {
+            authorize_url.push_str(&format!("&{}={}", urlencoded(&key), urlencoded(&value)));
         }
 
         let (result_tx, result_rx) = oneshot::channel();
@@ -973,6 +1165,7 @@ impl OAuthGateway {
         match self.state_store.list_oauth_connections().await {
             Ok(connections) => {
                 for conn in connections {
+                    self.restore_profile_scopes(&conn).await;
                     if access_token_needs_refresh(&conn, chrono::Utc::now()) {
                         match self.refresh_token(&conn.service).await {
                             Ok(_) => {
@@ -1052,6 +1245,61 @@ impl OAuthGateway {
                 warn!("Failed to restore OAuth connections: {}", e);
             }
         }
+    }
+
+    /// A named profile that inherits its provider keeps the scopes it was
+    /// connected with (recorded on its connection row) across restarts, so
+    /// a later reconnect asks for the same grant.
+    async fn restore_profile_scopes(&self, conn: &OAuthConnection) {
+        if profile_name(&conn.service).is_none()
+            || self.providers.read().await.contains_key(&conn.service)
+            || self.scope_overrides_read().contains_key(&conn.service)
+        {
+            return;
+        }
+        if let Ok(scopes) = serde_json::from_str::<Vec<String>>(&conn.scopes)
+            && !scopes.is_empty()
+        {
+            self.set_profile_scopes(&conn.service, scopes);
+        }
+    }
+
+    /// A live bearer for `service`, refreshed first when it is expired, inside
+    /// the refresh skew or not stored (serialized with every other exchange).
+    /// One call serves every endpoint the credential reaches, e.g. all of a
+    /// provider's remote MCP servers sharing one Google token.
+    pub async fn get_valid_access_token(&self, service: &str) -> anyhow::Result<String> {
+        let connection = self
+            .state_store
+            .get_oauth_connection(service)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("No OAuth connection for '{}'", service))?;
+        let readiness = CredentialReadiness::for_connection(
+            &connection,
+            chrono::Utc::now(),
+            self.secrets.as_ref(),
+        );
+        if let CredentialReadiness::ReauthRequired { .. } = readiness {
+            anyhow::bail!(
+                "OAuth connection '{}' must be reconnected: {}",
+                service,
+                readiness.describe()
+            );
+        }
+        self.refresh_access_token_if_needed(service).await?;
+
+        let key = names::oauth(service, "access_token");
+        if let Ok(token) = self.secrets.get(&key) {
+            return Ok(token.into_exposed());
+        }
+        // Refreshable but no bearer stored (and no expiry recorded to trip
+        // the check above): mint one, unless a concurrent call just did.
+        let _refresh_guard = self.refresh_lock.lock().await;
+        if let Ok(token) = self.secrets.get(&key) {
+            return Ok(token.into_exposed());
+        }
+        self.refresh_token_locked(service).await?;
+        Ok(self.secrets.get(&key)?.into_exposed())
     }
 
     /// Refresh the bearer only when its durable expiry is inside the safety
@@ -1241,6 +1489,15 @@ impl OAuthGateway {
         {
             let mut profiles = self.http_profiles.write().await;
             profiles.remove(service);
+        }
+
+        let hooks: Vec<DisconnectHook> = self
+            .disconnect_hooks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for hook in hooks {
+            hook(service.to_string()).await;
         }
 
         info!(service = %service, "OAuth connection removed");
@@ -1984,6 +2241,460 @@ mod tests {
             .expect("twitter profile should be restored via refresh");
         assert_eq!(profile.token.as_deref(), Some("restored-via-refresh"));
         assert_eq!(profile.user_id.as_deref(), Some("stable-account-456"));
+    }
+
+    fn query_pairs(authorize_url: &str) -> Vec<(String, String)> {
+        reqwest::Url::parse(authorize_url)
+            .unwrap()
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect()
+    }
+
+    fn query_value<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        pairs
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    async fn gateway_with_google(isolation: &TestSecrets, token_url: &str) -> OAuthGateway {
+        let gateway = test_gateway(isolation).await.unwrap();
+        let mut google = providers::get_builtin_provider("google").unwrap();
+        google.token_url = token_url.to_string();
+        gateway.register_provider(google).await;
+        gateway
+    }
+
+    /// A token endpoint that answers a refresh with a bearer named after the
+    /// client that asked, and counts the refreshes it served.
+    async fn per_client_token_server() -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::http::HeaderMap;
+        let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = served.clone();
+        let app = Router::new().route(
+            "/token",
+            post(
+                move |headers: HeaderMap, Form(form): Form<HashMap<String, String>>| {
+                    let counter = counter.clone();
+                    async move {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let basic = headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.strip_prefix("Basic "))
+                            .unwrap_or_default();
+                        let decoded = String::from_utf8(
+                            base64::engine::general_purpose::STANDARD
+                                .decode(basic)
+                                .unwrap_or_default(),
+                        )
+                        .unwrap_or_default();
+                        let client_id = decoded.split(':').next().unwrap_or_default().to_string();
+                        let refresh = form.get("refresh_token").cloned().unwrap_or_default();
+                        Json(serde_json::json!({
+                            "access_token": format!("bearer-for-{client_id}-{refresh}"),
+                            "expires_in": 3600
+                        }))
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, served)
+    }
+
+    fn profile_connection(service: &str, expires_at: Option<String>) -> OAuthConnection {
+        OAuthConnection {
+            id: 0,
+            service: service.to_string(),
+            auth_type: "oauth2_pkce".to_string(),
+            username: None,
+            account_id: None,
+            scopes: "[]".to_string(),
+            token_expires_at: expires_at,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        }
+    }
+
+    #[test]
+    fn service_names_split_into_provider_and_profile() {
+        assert_eq!(base_provider_name("google:work"), "google");
+        assert_eq!(base_provider_name("google"), "google");
+        assert_eq!(profile_name("google:personal"), Some("personal"));
+        assert_eq!(profile_name("google"), None);
+        assert_eq!(profile_name("google:"), None);
+    }
+
+    #[tokio::test]
+    async fn google_authorization_url_asks_for_offline_access_and_consent() {
+        let isolation = TestSecrets::new();
+        let gateway = gateway_with_google(&isolation, "https://oauth2.googleapis.com/token").await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_GOOGLE_CLIENT_ID=acme-client\nOAUTH_GOOGLE_CLIENT_SECRET=acme-secret\nOAUTH_GOOGLE:WORK_CLIENT_ID=work-client\nOAUTH_GOOGLE:WORK_CLIENT_SECRET=work-secret\n",
+        )
+        .unwrap();
+
+        for service in ["google", "google:work"] {
+            let (authorize_url, _rx) = gateway.start_oauth2_flow(service, "test").await.unwrap();
+            let pairs = query_pairs(&authorize_url);
+            assert_eq!(
+                query_value(&pairs, "access_type"),
+                Some("offline"),
+                "{service}"
+            );
+            assert_eq!(query_value(&pairs, "prompt"), Some("consent"), "{service}");
+            assert!(query_value(&pairs, "code_challenge").is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn extra_auth_params_are_configurable_and_never_replace_gateway_params() {
+        let isolation = TestSecrets::new();
+        let gateway = test_gateway(&isolation).await.unwrap();
+        gateway
+            .register_provider(OAuthProvider {
+                name: "acme".to_string(),
+                display_name: "Acme Corp".to_string(),
+                auth_type: OAuthType::OAuth2AuthorizationCode,
+                authorize_url: "https://auth.acme.example/authorize".to_string(),
+                token_url: "https://auth.acme.example/token".to_string(),
+                scopes: vec!["read".to_string()],
+                allowed_domains: vec!["api.acme.example".to_string()],
+            })
+            .await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_ACME_CLIENT_ID=abc\nOAUTH_ACME_CLIENT_SECRET=def\n",
+        )
+        .unwrap();
+        assert!(gateway.extra_auth_params("acme").is_empty());
+
+        gateway.set_extra_auth_params(
+            "acme",
+            vec![
+                ("audience".to_string(), "api.acme.example".to_string()),
+                ("client_id".to_string(), "hijacked".to_string()),
+            ],
+        );
+        let (authorize_url, _rx) = gateway.start_oauth2_flow("acme", "test").await.unwrap();
+        let pairs = query_pairs(&authorize_url);
+        assert_eq!(query_value(&pairs, "audience"), Some("api.acme.example"));
+        let client_ids: Vec<_> = pairs.iter().filter(|(key, _)| key == "client_id").collect();
+        assert_eq!(client_ids.len(), 1);
+        assert_eq!(client_ids[0].1, "abc");
+
+        // A profile's own parameters beat its provider's defaults.
+        gateway.set_extra_auth_params(
+            "google:personal",
+            vec![("prompt".to_string(), "select_account".to_string())],
+        );
+        assert_eq!(
+            gateway.extra_auth_params("google:personal"),
+            vec![("prompt".to_string(), "select_account".to_string())]
+        );
+        assert_eq!(
+            gateway.extra_auth_params("google:work"),
+            vec![
+                ("access_type".to_string(), "offline".to_string()),
+                ("prompt".to_string(), "consent".to_string())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn named_profiles_inherit_the_provider_with_their_own_name_and_scopes() {
+        let isolation = TestSecrets::new();
+        let gateway = gateway_with_google(&isolation, "https://oauth2.googleapis.com/token").await;
+
+        let base = gateway.get_provider("google").await.unwrap();
+        let builtin = providers::get_builtin_provider("google").unwrap();
+        assert_eq!(base.name, builtin.name);
+        assert_eq!(base.scopes, builtin.scopes, "bare google keeps its scopes");
+
+        let work = gateway.get_provider("google:work").await.unwrap();
+        assert_eq!(work.name, "google:work");
+        assert_eq!(work.token_url, base.token_url);
+        assert_eq!(work.allowed_domains, base.allowed_domains);
+        assert!(work.display_name.ends_with("(work)"));
+        assert_eq!(
+            work.scopes,
+            providers::google_scope_bundle("readonly")
+                .unwrap()
+                .scope_urls(),
+            "a new Google profile starts read-only"
+        );
+
+        gateway.set_profile_scopes(
+            "google:work",
+            providers::expand_google_scopes(&["readonly".to_string(), "gmail_write".to_string()]),
+        );
+        let widened = gateway.get_provider("google:work").await.unwrap();
+        assert!(
+            widened
+                .scopes
+                .iter()
+                .any(|scope| scope.ends_with("/gmail.send"))
+        );
+        let personal = gateway.get_provider("google:personal").await.unwrap();
+        assert!(
+            !personal
+                .scopes
+                .iter()
+                .any(|scope| scope.ends_with("/gmail.send"))
+        );
+
+        assert!(gateway.get_provider("unknown:work").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn named_profiles_keep_separate_secrets_rows_and_refreshes() {
+        let isolation = TestSecrets::new();
+        let (addr, _served) = per_client_token_server().await;
+        let gateway = gateway_with_google(&isolation, &format!("http://{addr}/token")).await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_GOOGLE:PERSONAL_CLIENT_ID=alice-rivera-client\nOAUTH_GOOGLE:PERSONAL_CLIENT_SECRET=alice-secret\nOAUTH_GOOGLE:PERSONAL_REFRESH_TOKEN=alice-refresh\nOAUTH_GOOGLE:WORK_CLIENT_ID=acme-corp-client\nOAUTH_GOOGLE:WORK_CLIENT_SECRET=acme-secret\nOAUTH_GOOGLE:WORK_REFRESH_TOKEN=jordan-refresh\n",
+        )
+        .unwrap();
+        let expired = Some((chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339());
+        for service in ["google:personal", "google:work"] {
+            gateway
+                .state_store
+                .save_oauth_connection(&profile_connection(service, expired.clone()))
+                .await
+                .unwrap();
+        }
+
+        let personal = gateway
+            .get_valid_access_token("google:personal")
+            .await
+            .unwrap();
+        let work = gateway.get_valid_access_token("google:work").await.unwrap();
+        assert_eq!(personal, "bearer-for-alice-rivera-client-alice-refresh");
+        assert_eq!(work, "bearer-for-acme-corp-client-jordan-refresh");
+
+        let profiles = gateway.http_profiles.read().await;
+        assert_eq!(
+            profiles.get("google:personal").unwrap().token.as_deref(),
+            Some(personal.as_str())
+        );
+        assert_eq!(
+            profiles.get("google:work").unwrap().token.as_deref(),
+            Some(work.as_str())
+        );
+        assert!(!profiles.contains_key("google"));
+        drop(profiles);
+
+        gateway.remove_connection("google:work").await.unwrap();
+        assert!(
+            gateway
+                .state_store
+                .get_oauth_connection("google:personal")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            isolation
+                .store
+                .contains(&names::oauth("google:personal", "access_token"))
+        );
+        assert!(
+            !isolation
+                .store
+                .contains(&names::oauth("google:work", "access_token"))
+        );
+    }
+
+    #[tokio::test]
+    async fn get_valid_access_token_reuses_a_live_bearer_and_refreshes_an_expired_one() {
+        let isolation = TestSecrets::new();
+        let (addr, served) = per_client_token_server().await;
+        let gateway = gateway_with_google(&isolation, &format!("http://{addr}/token")).await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_GOOGLE_CLIENT_ID=acme-client\nOAUTH_GOOGLE_CLIENT_SECRET=acme-secret\nOAUTH_GOOGLE_REFRESH_TOKEN=rt\nOAUTH_GOOGLE_ACCESS_TOKEN=live-bearer\n",
+        )
+        .unwrap();
+        let live = Some((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
+        gateway
+            .state_store
+            .save_oauth_connection(&profile_connection("google", live))
+            .await
+            .unwrap();
+
+        // Many endpoints asking at once share the one live bearer.
+        let tokens =
+            futures::future::join_all((0..9).map(|_| gateway.get_valid_access_token("google")))
+                .await;
+        assert!(
+            tokens
+                .iter()
+                .all(|token| token.as_deref().ok() == Some("live-bearer"))
+        );
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        gateway
+            .state_store
+            .update_oauth_token_expiry(
+                "google",
+                Some(&(chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()),
+            )
+            .await
+            .unwrap();
+        let tokens =
+            futures::future::join_all((0..9).map(|_| gateway.get_valid_access_token("google")))
+                .await;
+        assert!(
+            tokens
+                .iter()
+                .all(|token| token.as_deref().ok() == Some("bearer-for-acme-client-rt"))
+        );
+        assert_eq!(
+            served.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "concurrent callers must share one refresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_valid_access_token_mints_a_missing_bearer_and_refuses_without_a_refresh_path() {
+        let isolation = TestSecrets::new();
+        let (addr, _served) = per_client_token_server().await;
+        let gateway = gateway_with_google(&isolation, &format!("http://{addr}/token")).await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_GOOGLE_CLIENT_ID=acme-client\nOAUTH_GOOGLE_CLIENT_SECRET=acme-secret\nOAUTH_GOOGLE_REFRESH_TOKEN=rt\n",
+        )
+        .unwrap();
+        gateway
+            .state_store
+            .save_oauth_connection(&profile_connection("google", None))
+            .await
+            .unwrap();
+        assert_eq!(
+            gateway.get_valid_access_token("google").await.unwrap(),
+            "bearer-for-acme-client-rt"
+        );
+
+        gateway
+            .state_store
+            .save_oauth_connection(&profile_connection("google:work", None))
+            .await
+            .unwrap();
+        let error = gateway
+            .get_valid_access_token("google:work")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("reauth-required"), "{error}");
+        assert!(
+            gateway
+                .get_valid_access_token("google:never-connected")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_connection_runs_every_disconnect_hook_with_the_service() {
+        let gateway = test_gateway(&TestSecrets::new()).await.unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        for _ in 0..2 {
+            let seen = seen.clone();
+            gateway.add_disconnect_hook(Arc::new(move |service: String| {
+                let seen = seen.clone();
+                Box::pin(async move {
+                    seen.lock().unwrap().push(service);
+                })
+            }));
+        }
+        gateway
+            .state_store
+            .save_oauth_connection(&profile_connection("google:personal", None))
+            .await
+            .unwrap();
+
+        gateway.remove_connection("google:personal").await.unwrap();
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["google:personal".to_string(), "google:personal".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_keeps_a_profiles_connected_scopes() {
+        let isolation = TestSecrets::new();
+        let gateway = gateway_with_google(&isolation, "https://oauth2.googleapis.com/token").await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_GOOGLE:WORK_ACCESS_TOKEN=work-bearer\n",
+        )
+        .unwrap();
+        let scopes = providers::expand_google_scopes(&["calendar_write".to_string()]);
+        let mut connection = profile_connection("google:work", None);
+        connection.scopes = serde_json::to_string(&scopes).unwrap();
+        gateway
+            .state_store
+            .save_oauth_connection(&connection)
+            .await
+            .unwrap();
+
+        gateway.restore_connections().await;
+
+        assert_eq!(
+            gateway.get_provider("google:work").await.unwrap().scopes,
+            scopes
+        );
+        assert!(
+            gateway
+                .http_profiles
+                .read()
+                .await
+                .contains_key("google:work")
+        );
+    }
+
+    #[test]
+    fn loopback_callbacks_are_told_apart_from_public_ones() {
+        for url in [
+            "http://localhost:8080",
+            "http://127.0.0.1:8787/oauth/callback",
+            "http://127.0.0.2:9000",
+            "http://[::1]:8080",
+            "http://app.localhost:8080",
+        ] {
+            assert!(is_loopback_url(url), "{url}");
+        }
+        for url in [
+            "https://assistant.acme.example",
+            "https://localhost.acme.example",
+            "https://203.0.113.10",
+            "not a url",
+        ] {
+            assert!(!is_loopback_url(url), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn is_loopback_callback_reads_the_gateways_callback() {
+        let local = test_gateway(&TestSecrets::new()).await.unwrap();
+        assert!(local.is_loopback_callback());
+        let public = OAuthGateway::new(
+            Arc::new(InMemoryOAuthStore::new()) as Arc<dyn OAuthGatewayStore>,
+            TestSecrets::new().store.clone(),
+            Arc::new(RwLock::new(HashMap::new())),
+            "https://assistant.acme.example".to_string(),
+        );
+        assert!(!public.is_loopback_callback());
     }
 
     fn synthetic_connection(auth_type: &str, expires_at: Option<&str>) -> OAuthConnection {

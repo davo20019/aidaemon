@@ -20,7 +20,14 @@ use crate::semantics::{
     ToolTargetHintKind, semantics_for_exact_read_actions,
 };
 use crate::services::OAuthStore;
-use crate::services::oauth::{OAuthGateway, OAuthProviderConfig, OAuthType};
+use crate::services::oauth::providers::{
+    GOOGLE_DEFAULT_SCOPE_BUNDLE, expand_google_scopes, get_builtin_provider,
+    google_workspace_scope_bundles,
+};
+use crate::services::oauth::{
+    OAuthGateway, OAuthProviderConfig, OAuthType, PROFILE_SEPARATOR, base_provider_name,
+    is_loopback_url, profile_name,
+};
 use crate::status::StatusUpdate;
 
 #[derive(Deserialize, Default)]
@@ -66,8 +73,17 @@ struct RegisterPlan {
     scopes: Vec<String>,
 }
 
+/// A service is a provider name (`google`) or a named account profile of
+/// one (`google:work`), each part an identifier.
 fn validate_service_name(raw: &str) -> anyhow::Result<String> {
-    crate::services::validate_identifier(raw, "Service")
+    match raw.trim().split_once(PROFILE_SEPARATOR) {
+        Some((base, profile)) => Ok(format!(
+            "{}{PROFILE_SEPARATOR}{}",
+            crate::services::validate_identifier(base, "Service")?,
+            crate::services::validate_identifier(profile, "Account profile")?
+        )),
+        None => crate::services::validate_identifier(raw, "Service"),
+    }
 }
 
 use crate::services::normalize_domains;
@@ -494,9 +510,18 @@ impl ManageOAuthTool {
         service: &str,
         args: &ManageOAuthArgs,
     ) -> anyhow::Result<Result<RegisterPlan, String>> {
-        if crate::services::oauth::providers::get_builtin_provider(service).is_some() {
+        if get_builtin_provider(service).is_some() {
             return Ok(Err(format!(
                 "'{}' is a built-in OAuth provider. Use it directly instead of re-registering it.",
+                service
+            )));
+        }
+        if profile_name(service).is_some() {
+            return Ok(Err(format!(
+                "'{}' is an account profile of '{}': it inherits that provider, so register '{}' (if it is not built in) and connect '{}' directly.",
+                service,
+                base_provider_name(service),
+                base_provider_name(service),
                 service
             )));
         }
@@ -534,7 +559,7 @@ impl ManageOAuthTool {
     /// Whether `remove_provider` would remove a custom provider: not a
     /// built-in one, no active connection, and defined in the config.
     async fn custom_provider_removable(&self, service: &str) -> anyhow::Result<bool> {
-        if crate::services::oauth::providers::get_builtin_provider(service).is_some()
+        if get_builtin_provider(service).is_some()
             || self
                 .state_store
                 .get_oauth_connection(service)
@@ -554,11 +579,19 @@ impl ManageOAuthTool {
         )
     }
 
+    /// The scopes a connect asks for when the call names some: Google
+    /// services take scope bundle names (`readonly`, `gmail_write`), bare
+    /// scope names or full scope URLs; others take scopes as given.
+    fn requested_scopes(service: &str, scopes: &[String]) -> Vec<String> {
+        if base_provider_name(service) == "google" {
+            expand_google_scopes(scopes)
+        } else {
+            Self::normalize_scopes(scopes)
+        }
+    }
+
     fn callback_access_warning(callback_url: &str) -> Option<String> {
-        let parsed = reqwest::Url::parse(callback_url).ok()?;
-        let host = parsed.host_str()?.trim().trim_matches(['[', ']']);
-        let is_local = matches!(host, "localhost" | "127.0.0.1" | "::1");
-        if !is_local {
+        if !is_loopback_url(callback_url) {
             return None;
         }
 
@@ -616,6 +649,9 @@ impl ManageOAuthTool {
         result.push_str(
             "\nUse 'describe_provider' for setup details, 'set_credentials' to store client credentials, and 'connect' to authorize.",
         );
+        result.push_str(&format!(
+            "\nTo connect several accounts of one provider, name each as `<provider>{PROFILE_SEPARATOR}<profile>` (e.g. `google{PROFILE_SEPARATOR}work`): each profile has its own client credentials, tokens and auth_profile.",
+        ));
         Ok(result)
     }
 
@@ -636,10 +672,14 @@ impl ManageOAuthTool {
             OAuthType::OAuth1a => "oauth1a",
         };
         let has_creds = self.gateway.has_credentials(service);
-        let source = if crate::services::oauth::providers::get_builtin_provider(service).is_some() {
-            "built-in"
+        let base = base_provider_name(service);
+        let source = if get_builtin_provider(service).is_some() {
+            "built-in".to_string()
+        } else if profile_name(service).is_some() && self.gateway.get_provider(base).await.is_some()
+        {
+            format!("account profile of `{base}`")
         } else {
-            "custom"
+            "custom".to_string()
         };
         let (client_id_cmd, client_secret_cmd) = Self::credential_commands(service);
         let callback_url = self.gateway.callback_url();
@@ -686,8 +726,40 @@ impl ManageOAuthTool {
             ),
         ];
 
+        let extra_params = self.gateway.extra_auth_params(service);
+        if !extra_params.is_empty() {
+            lines.push(format!(
+                "- extra authorization parameters: {}",
+                extra_params
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if provider.auth_type != OAuthType::OAuth2ClientCredentials {
+            lines.push(format!(
+                "- client type: {}",
+                if self.gateway.is_loopback_callback() {
+                    "desktop app (the callback is on this machine)"
+                } else {
+                    "web application (register the callback_url above as a redirect URI)"
+                }
+            ));
+        }
         if let Some(warning) = callback_warning {
             lines.push(format!("- note: {}", warning));
+        }
+        if base == "google" {
+            lines.push(format!(
+                "- scope bundles (pass names in `scopes` with connect; default `{GOOGLE_DEFAULT_SCOPE_BUNDLE}` for a new profile):"
+            ));
+            for bundle in google_workspace_scope_bundles() {
+                lines.push(format!("  - {}: {}", bundle.name, bundle.description));
+            }
+            lines.push(format!(
+                "- each Google account can be its own profile (`google{PROFILE_SEPARATOR}personal`, `google{PROFILE_SEPARATOR}work`) with its own OAuth client"
+            ));
         }
 
         if !has_creds {
@@ -903,8 +975,15 @@ impl ManageOAuthTool {
         &self,
         service: &str,
         session_id: &str,
+        scopes: Option<&[String]>,
         status_tx: Option<mpsc::Sender<StatusUpdate>>,
     ) -> anyhow::Result<String> {
+        if let Some(scopes) = scopes {
+            let requested = Self::requested_scopes(service, scopes);
+            if !requested.is_empty() {
+                self.gateway.set_profile_scopes(service, requested);
+            }
+        }
         let has_existing_connection = self
             .state_store
             .get_oauth_connection(service)
@@ -1133,7 +1212,7 @@ impl ManageOAuthTool {
         service: &str,
         kernel_approved: Option<&ApprovalScope>,
     ) -> anyhow::Result<String> {
-        if crate::services::oauth::providers::get_builtin_provider(service).is_some() {
+        if get_builtin_provider(service).is_some() {
             return Ok(format!(
                 "'{}' is a built-in OAuth provider and cannot be removed.",
                 service
@@ -1401,7 +1480,8 @@ impl ManageOAuthTool {
                 } else {
                     args.call_session.as_str()
                 };
-                self.handle_connect(&service, session_id, status_tx).await
+                self.handle_connect(&service, session_id, args.scopes.as_deref(), status_tx)
+                    .await
             }
             "remove" => {
                 let service =
@@ -2006,9 +2086,7 @@ allowed_domains = ["api.linear.app"]
         write_minimal_config(config_file.path());
         let (tool, gateway, _db) = test_tool(config_file.path().to_path_buf()).await.unwrap();
         gateway
-            .register_provider(
-                crate::services::oauth::providers::get_builtin_provider("twitter").unwrap(),
-            )
+            .register_provider(get_builtin_provider("twitter").unwrap())
             .await;
 
         let result = tool
@@ -2018,6 +2096,145 @@ allowed_domains = ["api.linear.app"]
 
         assert!(result.contains("callback_url: http://localhost:8080/oauth/callback"));
         assert!(result.contains("same machine running aidaemon"));
+    }
+
+    #[test]
+    fn service_names_accept_one_account_profile() {
+        assert_eq!(
+            validate_service_name(" Google:Work ").unwrap(),
+            "google:work"
+        );
+        assert_eq!(validate_service_name("google").unwrap(), "google");
+        assert!(validate_service_name("google:").is_err());
+        assert!(validate_service_name(":work").is_err());
+        assert!(validate_service_name("google:work:extra").is_err());
+        assert!(validate_service_name("google:wo rk").is_err());
+    }
+
+    #[test]
+    fn register_provider_refuses_an_account_profile_name() {
+        let args: ManageOAuthArgs = serde_json::from_str(
+            r#"{"action":"register_provider","service":"acme:work","authorize_url":"https://auth.acme.example/authorize","token_url":"https://auth.acme.example/token","allowed_domains":["api.acme.example"]}"#,
+        )
+        .unwrap();
+        let message = ManageOAuthTool::register_plan("acme:work", &args)
+            .unwrap()
+            .err()
+            .expect("a profile name is refused");
+        assert!(message.contains("account profile of 'acme'"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn describe_provider_explains_a_google_profile_and_its_scope_bundles() {
+        let _isolation = KeychainIsolation::acquire();
+        let config_file = NamedTempFile::new().unwrap();
+        write_minimal_config(config_file.path());
+        let (tool, gateway, _db) = test_tool(config_file.path().to_path_buf()).await.unwrap();
+        gateway
+            .register_provider(get_builtin_provider("google").unwrap())
+            .await;
+
+        let result = tool
+            .call(r#"{"action":"describe_provider","service":"google:work"}"#)
+            .await
+            .unwrap();
+
+        assert!(
+            result.contains("source: account profile of `google`"),
+            "{result}"
+        );
+        assert!(
+            result.contains("access_type=offline, prompt=consent"),
+            "{result}"
+        );
+        assert!(result.contains("client type: desktop app"), "{result}");
+        assert!(result.contains("gmail.readonly"), "{result}");
+        assert!(!result.contains("gmail.modify"), "{result}");
+        for bundle in google_workspace_scope_bundles() {
+            assert!(
+                result.contains(&format!("  - {}: ", bundle.name)),
+                "{result}"
+            );
+        }
+        assert!(
+            result.contains("oauth_google:work_client_secret"),
+            "{result}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_with_scope_bundles_asks_a_google_profile_for_them() {
+        let isolation = KeychainIsolation::acquire();
+        let config_file = NamedTempFile::new().unwrap();
+        write_minimal_config(config_file.path());
+        let (tool, gateway, _db) = test_tool(config_file.path().to_path_buf()).await.unwrap();
+        gateway
+            .register_provider(get_builtin_provider("google").unwrap())
+            .await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_GOOGLE:WORK_CLIENT_ID=acme-corp-client\nOAUTH_GOOGLE:WORK_CLIENT_SECRET=acme-secret\n",
+        )
+        .unwrap();
+
+        let (status_tx, mut status_rx) = mpsc::channel::<StatusUpdate>(8);
+        let tool = Arc::new(tool);
+        let tool_task = {
+            let tool = tool.clone();
+            tokio::spawn(async move {
+                tool.call_with_execution_context(
+                    r#"{"action":"connect","service":"google:work","scopes":["readonly","gmail_write"]}"#,
+                    Some(status_tx),
+                    crate::testing::call_facts("telegram:synthetic-user-1"),
+                )
+                .await
+            })
+        };
+        let message = match tokio::time::timeout(Duration::from_secs(5), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            StatusUpdate::UserActionRequired { message } => message,
+            other => panic!("unexpected status update: {other:?}"),
+        };
+        let authorize_url = message
+            .split_once("[Continue in your browser](")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(url, _)| url.trim().to_string())
+            .unwrap();
+        let pairs: Vec<(String, String)> = reqwest::Url::parse(&authorize_url)
+            .unwrap()
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        let value = |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(value("client_id"), "acme-corp-client");
+        assert_eq!(value("access_type"), "offline");
+        assert_eq!(value("prompt"), "consent");
+        let scope = value("scope");
+        assert!(
+            scope.contains("https://www.googleapis.com/auth/gmail.readonly"),
+            "{scope}"
+        );
+        assert!(
+            scope.contains("https://www.googleapis.com/auth/gmail.send"),
+            "{scope}"
+        );
+        assert!(!scope.contains("/auth/drive "), "{scope}");
+
+        let outcome = gateway
+            .handle_callback(&value("state"), None, Some("access_denied"))
+            .await
+            .unwrap();
+        assert!(!outcome.is_connected());
+        tool_task.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -2374,9 +2591,7 @@ allowed_domains = ["api.linear.app"]
         write_minimal_config(config_file.path());
         let (tool, gateway, _db) = test_tool(config_file.path().to_path_buf()).await.unwrap();
         gateway
-            .register_provider(
-                crate::services::oauth::providers::get_builtin_provider("twitter").unwrap(),
-            )
+            .register_provider(get_builtin_provider("twitter").unwrap())
             .await;
 
         let output = call_approved(
@@ -2407,9 +2622,7 @@ allowed_domains = ["api.linear.app"]
         write_minimal_config(config_file.path());
         let (tool, gateway, _db) = test_tool(config_file.path().to_path_buf()).await.unwrap();
         gateway
-            .register_provider(
-                crate::services::oauth::providers::get_builtin_provider("twitter").unwrap(),
-            )
+            .register_provider(get_builtin_provider("twitter").unwrap())
             .await;
 
         let output = call_approved(
@@ -2438,9 +2651,7 @@ allowed_domains = ["api.linear.app"]
         write_minimal_config(config_file.path());
         let (tool, gateway, _db) = test_tool(config_file.path().to_path_buf()).await.unwrap();
         gateway
-            .register_provider(
-                crate::services::oauth::providers::get_builtin_provider("twitter").unwrap(),
-            )
+            .register_provider(get_builtin_provider("twitter").unwrap())
             .await;
 
         let output = call_approved(

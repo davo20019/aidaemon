@@ -238,6 +238,7 @@ const NETWORK_PROGRAMS: &[&str] = &[
     "rclone",
     "aws",
     "gcloud",
+    "gwscli",
     "kubectl",
     "invoke-webrequest",
 ];
@@ -5132,6 +5133,7 @@ mod tests {
             "cargo add serde",
             "sh -c 'ssh host'",
             "gh pr list",
+            "gwscli gmail search_threads",
             "sudo curl x",
             "nice curl x",
             "timeout 5 curl x",
