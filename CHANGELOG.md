@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-06
+
 ### Fixed
 
 - **Less work on each update from the daemon.** The sidebar's order, its source filter and each row's "lined up" state were worked out again from every conversation on each update, an open agent's step included; they now follow only changes to the list. A conversation's runs are kept by conversation instead of filtered from every run for each row. An open agent's record, read again at each step, no longer counts as a change to the list. An opened fold of an agent's finished work adds a line per new step instead of making all its lines again, and a kept conversation's transcript, while hidden, waits until it shows instead of being rebuilt on every update.

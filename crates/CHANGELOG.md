@@ -12,6 +12,12 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-06
+
+### Changed
+
+- `aidaemon-coding-agents`: `claude::host::HostLine::Taken` carries the echoed message's text (`Taken(Option<String>)`): Claude Code echoes messages it takes between turns as one, their texts joined by newlines, and the host counts each one an echo carries. Breaking for code that matches the variant.
+
 ## [0.29.0] - 2026-12-05
 
 ### Added
