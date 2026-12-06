@@ -1173,6 +1173,10 @@ impl TurnEngine<'_> {
                     task_context_tail: &task_context_tail,
                     preserve_archived_context,
                     prior_assistant_message_id: prior_assistant_message_id.as_deref(),
+                    antecedent_turn_id: turn_context
+                        .visible_antecedent_user_message_id
+                        .as_deref()
+                        .filter(|_| preserve_archived_context),
                     summary_last_message_id: session_summary
                         .as_ref()
                         .filter(|_| preserve_archived_context)

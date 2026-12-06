@@ -2793,6 +2793,32 @@ impl EventStore {
         Ok(group_rows_into_turns(self.fetched_rows(session_id, rows)?))
     }
 
+    /// The turn-start sequence of turn `turn_id` of `session_id` (its
+    /// `MIN(events.id)`, as [`Self::get_turns_from_anchor`] orders turns);
+    /// `None` for a turn with no event, or one before the session's context
+    /// boundary (`/clear`).
+    pub async fn turn_seq_of(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> anyhow::Result<Option<i64>> {
+        let seq: Option<i64> = sqlx::query_scalar(
+            r#"
+            SELECT MIN(id) FROM events
+            WHERE session_id = ?1 AND turn_id = ?2
+            HAVING MIN(id) > COALESCE(
+                (SELECT cleared_after_id FROM session_context_boundaries WHERE session_id = ?1),
+                0)
+            "#,
+        )
+        .bind(session_id)
+        .bind(turn_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        Ok(seq)
+    }
+
     /// Reverse-walk a bounded page of the most recent turns for cold-start
     /// init. Turns are selected newest→oldest (`turn_seq DESC`, `LIMIT`) in a
     /// `selected_turns` CTE BEFORE message rows are expanded, so `LIMIT` counts

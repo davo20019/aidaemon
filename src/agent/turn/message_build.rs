@@ -468,6 +468,7 @@ mod tests {
             task_context_tail: "",
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -540,6 +541,7 @@ mod tests {
             task_context_tail: "",
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -568,6 +570,7 @@ mod tests {
             task_context_tail: "",
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -669,6 +672,7 @@ mod tests {
             task_context_tail: "",
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -749,6 +753,7 @@ mod tests {
             task_context_tail: &tail,
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -918,6 +923,7 @@ mod tests {
             // No follow-up label is supplied to message assembly: continuity
             // comes solely from the canonical preceding assistant ID.
             prior_assistant_message_id: Some("job-answer"),
+            antecedent_turn_id: None,
             // Simulate an aggressively advanced summary cursor. The exact
             // parent exchange must remain verbatim even when the summary says
             // it already covers that turn.
@@ -1047,6 +1053,7 @@ mod tests {
             task_context_tail: "",
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -1186,6 +1193,7 @@ mod tests {
             task_context_tail: "",
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -1267,6 +1275,7 @@ mod tests {
             task_context_tail: &tail,
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -1443,6 +1452,7 @@ mod tests {
             task_context_tail: &tail,
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -1471,6 +1481,7 @@ mod tests {
             task_context_tail: &tail,
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -1542,6 +1553,7 @@ mod tests {
             task_context_tail: "",
             preserve_archived_context: true,
             prior_assistant_message_id: None,
+            antecedent_turn_id: None,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -1595,6 +1607,25 @@ mod tests {
         iteration: usize,
         preserve_archived_context: bool,
     ) -> Vec<Value> {
+        build_payload_continuing(
+            harness,
+            session,
+            user_text,
+            iteration,
+            preserve_archived_context,
+            None,
+        )
+        .await
+    }
+
+    async fn build_payload_continuing(
+        harness: &TestHarness,
+        session: &str,
+        user_text: &str,
+        iteration: usize,
+        preserve_archived_context: bool,
+        antecedent_turn_id: Option<&str>,
+    ) -> Vec<Value> {
         let policy_bundle = PolicyBundle::from_scores(0.1, 0.1, 0.9);
         let tool_defs: Vec<Value> = Vec::new();
         let mut pending_system_messages = Vec::new();
@@ -1610,6 +1641,7 @@ mod tests {
             task_context_tail: "[Task Context] tail",
             preserve_archived_context,
             prior_assistant_message_id: None,
+            antecedent_turn_id,
             summary_last_message_id: None,
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
@@ -1779,6 +1811,100 @@ mod tests {
             serde_json::to_string(&after_restart)
                 .unwrap()
                 .contains("Mia and Zoe")
+        );
+    }
+
+    /// A continuation of an exact earlier request whose turn the window moved
+    /// past (a new request raised the floor) reaches back to that turn for
+    /// this build: what it did there is in its history. The kept window
+    /// stays where it was, so later turns keep their prefix.
+    #[tokio::test]
+    async fn a_continuation_reaches_back_to_its_requests_turn() {
+        let harness = crate::testing::setup_test_agent_with_models(
+            MockProvider::new(),
+            "mock-model",
+            "mock-model",
+        )
+        .await
+        .unwrap();
+        let store = seed_store(&harness).await;
+        let session = "continuation-reaches-back";
+        seed_turn(
+            &store,
+            session,
+            "deploy-turn",
+            "Deploy the synthetic site",
+            Some(("terminal", "deploy-receipt-9c1 failed at upload")),
+            "The upload failed; I will retry.",
+            "failed",
+        )
+        .await;
+        seed_turn(
+            &store,
+            session,
+            "weather-turn",
+            "What's the weather?",
+            None,
+            "Sunny.",
+            "completed",
+        )
+        .await;
+        seed_turn(
+            &store,
+            session,
+            "finish-turn",
+            "ok, finish the deploy",
+            None,
+            "",
+            "in_progress",
+        )
+        .await;
+        set_current_turn(&harness, session, "finish-turn").await;
+        let floor = store
+            .turn_seq_of(session, "weather-turn")
+            .await
+            .unwrap()
+            .unwrap();
+        harness
+            .agent
+            .turn_runtime()
+            .turn_anchors
+            .write()
+            .await
+            .insert(session.to_string(), floor);
+
+        let without = serde_json::to_string(
+            &build_payload_continuing(&harness, session, "ok, finish the deploy", 1, true, None)
+                .await,
+        )
+        .unwrap();
+        assert!(!without.contains("Deploy the synthetic site"), "{without}");
+
+        let with = serde_json::to_string(
+            &build_payload_continuing(
+                &harness,
+                session,
+                "ok, finish the deploy",
+                1,
+                true,
+                Some("deploy-turn"),
+            )
+            .await,
+        )
+        .unwrap();
+        assert!(with.contains("Deploy the synthetic site"), "{with}");
+        assert!(with.contains("The upload failed"), "{with}");
+        assert_eq!(
+            harness
+                .agent
+                .turn_runtime()
+                .turn_anchors
+                .read()
+                .await
+                .get(session)
+                .copied(),
+            Some(floor),
+            "the kept window stays where it was"
         );
     }
 
@@ -2771,6 +2897,7 @@ mod tests {
                 task_context_tail: _,
                 preserve_archived_context: _,
                 prior_assistant_message_id: _,
+                antecedent_turn_id: _,
                 summary_last_message_id: _,
                 tool_defs: _,
                 policy_bundle: _,

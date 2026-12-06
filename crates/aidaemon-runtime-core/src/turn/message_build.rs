@@ -40,6 +40,10 @@ pub struct MessageBuildCtx<'a> {
     /// is metadata for locating the parent turn; it is never inferred from
     /// assistant text or repeated into the current user message.
     pub prior_assistant_message_id: Option<&'a str>,
+    /// The exact earlier request a continuation selected (its user message
+    /// id, which is its turn id): with `preserve_archived_context`, the
+    /// fetch reaches back to its turn when the window moved past it.
+    pub antecedent_turn_id: Option<&'a str>,
     /// Cursor of the last message already represented by the cumulative
     /// conversation summary. Whole turns through this message are omitted from
     /// the verbatim transcript so summary and history never duplicate them.
@@ -727,6 +731,28 @@ pub async fn build_turn_messages(
         }
     };
 
+    // A continuation of an exact earlier request reaches back to that
+    // request's turn when the window moved past it (a new request raised the
+    // floor, or a smaller model's budget evicted it): what it did there (its
+    // tool results) is what it continues from. Only this build reaches back;
+    // the kept anchor stays, so later turns keep their prefix, and the budget
+    // below still trims what does not fit.
+    let anchor = match ctx.antecedent_turn_id.filter(|_| preserve_archived_context) {
+        Some(turn_id) => match host.events().turn_seq_of(session_id, turn_id).await? {
+            Some(antecedent) if antecedent < anchor => {
+                info!(
+                    session_id,
+                    anchor,
+                    antecedent_turn_seq = antecedent,
+                    "Continuation reaches back to its request's turn"
+                );
+                antecedent
+            }
+            _ => anchor,
+        },
+        None => anchor,
+    };
+
     // Step 2: fetch whole turns from the anchor.
     let mut turns = host
         .events()
@@ -1028,8 +1054,13 @@ pub async fn build_turn_messages(
         // Advance the anchor, drop evicted renders, and prune their cache entries.
         let evicted: Vec<ArchivedRender> = archived_renders.drain(..plan.evicted_count).collect();
         {
+            // Never below the kept anchor: a build that reached back for a
+            // continuation's request leaves the window where it was.
             let mut anchors = runtime.turn_anchors.write().await;
-            anchors.insert(session_id.to_string(), plan.new_anchor_turn_seq);
+            let kept = anchors
+                .entry(session_id.to_string())
+                .or_insert(plan.new_anchor_turn_seq);
+            *kept = (*kept).max(plan.new_anchor_turn_seq);
         }
         {
             let mut cache = runtime.turn_renders.write().await;
