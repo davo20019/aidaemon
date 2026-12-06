@@ -10,6 +10,7 @@
 //!
 //! Verified against Claude Code 2.1.327 (live probes, 2026-11-17/18).
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -65,9 +66,11 @@ pub enum HostLine {
     /// How many pieces of work it left running (its
     /// `background_tasks_changed` list).
     Background(usize),
-    /// It took one of the messages written to its stdin (its echo of it,
-    /// `isReplay`, with [`REPLAY_FLAG`]).
-    Taken,
+    /// It took messages written to its stdin (its echo of them,
+    /// `isReplay`, with [`REPLAY_FLAG`]): their text when it is plain text.
+    /// Messages that queued up between its turns come back as one echo,
+    /// their texts joined by newlines (live probe, 2026-12-06).
+    Taken(Option<String>),
     /// Anything else (its own progress).
     Other,
 }
@@ -103,7 +106,12 @@ pub fn read_line(line: &str) -> HostLine {
         }
         Some("result") => HostLine::Result,
         Some("user") if event.get("isReplay").and_then(Value::as_bool) == Some(true) => {
-            HostLine::Taken
+            HostLine::Taken(
+                event
+                    .pointer("/message/content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            )
         }
         Some("system")
             if event.get("subtype").and_then(Value::as_str) == Some("background_tasks_changed") =>
@@ -272,9 +280,36 @@ impl HostStarter for ClaudeHostStarter {
     ) -> Arc<dyn AgentHost> {
         let host = ClaudeHost::new(stdin, judge, self.working_dir)
             .with_trusted_mcp_servers(self.trusted_mcp_servers);
-        host.unread.fetch_add(1, Ordering::AcqRel);
+        host.sent(prompt);
         host.stdin.write(&prompt_line(prompt)).await;
         Arc::new(host)
+    }
+}
+
+/// Drop from `unread` the messages one echo took. One echo can carry several:
+/// messages that queued up between turns are taken as one, their texts joined
+/// by newlines (live probe, 2026-12-06), so it takes each waiting message
+/// whose text it carries, in order. Matched against the texts the daemon
+/// itself wrote to stdin (its own machine format, not prose). An echo that
+/// carries none of them (other content, or a format change) takes one.
+fn take_echoed(unread: &mut VecDeque<String>, echoed: Option<&str>) {
+    let mut took = false;
+    if let Some(mut rest) = echoed {
+        while let Some(front) = unread.front() {
+            let Some(after) = rest
+                .trim_start()
+                .strip_prefix(front.trim())
+                .filter(|after| after.is_empty() || after.starts_with('\n'))
+            else {
+                break;
+            };
+            unread.pop_front();
+            took = true;
+            rest = after;
+        }
+    }
+    if !took {
+        unread.pop_front();
     }
 }
 
@@ -303,11 +338,11 @@ pub struct ClaudeHost {
     /// The work it left running ([`HostLine::Background`]): a `result`
     /// while some is open ends one turn, not its run.
     background: Arc<AtomicUsize>,
-    /// Messages written to its stdin (its task, the owner's notes) it has
-    /// not echoed as taken yet ([`HostLine::Taken`]): a `result` while one
-    /// waits ends a turn before it (a resumed session first answers what
-    /// its last run left queued), not its run.
-    unread: Arc<AtomicUsize>,
+    /// Messages written to its stdin (its task, the owner's notes), in
+    /// order, it has not echoed as taken yet ([`HostLine::Taken`]): a
+    /// `result` while one waits ends a turn before it (a resumed session
+    /// first answers what its last run left queued), not its run.
+    unread: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl ClaudeHost {
@@ -326,6 +361,17 @@ impl ClaudeHost {
             background: Arc::default(),
             unread: Arc::default(),
         }
+    }
+
+    /// `text` is written to its stdin and waits to be taken.
+    fn sent(&self, text: &str) {
+        if let Ok(mut unread) = self.unread.lock() {
+            unread.push_back(text.to_string());
+        }
+    }
+
+    fn has_unread(&self) -> bool {
+        self.unread.lock().is_ok_and(|unread| !unread.is_empty())
     }
 
     /// Authorize MCP tool prompts belonging to host-injected servers.
@@ -374,19 +420,9 @@ impl AgentHost for ClaudeHost {
                 self.stdin.write(&unsupported_response(&request_id)).await;
             }
             HostLine::Background(open) => self.background.store(open, Ordering::Release),
-            HostLine::Taken => {
-                // One fewer waiting, never below none.
-                let mut waiting = self.unread.load(Ordering::Acquire);
-                while waiting > 0 {
-                    match self.unread.compare_exchange_weak(
-                        waiting,
-                        waiting - 1,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ) {
-                        Ok(_) => break,
-                        Err(now) => waiting = now,
-                    }
+            HostLine::Taken(echoed) => {
+                if let Ok(mut unread) = self.unread.lock() {
+                    take_echoed(&mut unread, echoed.as_deref());
                 }
             }
             // Its turn is over. With no work left running its run is too:
@@ -395,8 +431,7 @@ impl AgentHost for ClaudeHost {
             // stays open for the owner's notes (live probe, 2.1.337: a note
             // sent then is answered at once).
             HostLine::Result
-                if self.background.load(Ordering::Acquire) > 0
-                    || self.unread.load(Ordering::Acquire) > 0 => {}
+                if self.background.load(Ordering::Acquire) > 0 || self.has_unread() => {}
             HostLine::Result => {
                 self.finished.store(true, Ordering::Release);
                 self.stdin.close().await;
@@ -418,9 +453,11 @@ impl AgentHost for ClaudeHost {
         if self.finished.load(Ordering::Acquire) {
             return Err("Claude Code's turn has already finished".to_string());
         }
-        self.unread.fetch_add(1, Ordering::AcqRel);
+        self.sent(note);
         if !self.stdin.try_write(&prompt_line(note)).await {
-            self.unread.fetch_sub(1, Ordering::AcqRel);
+            if let Ok(mut unread) = self.unread.lock() {
+                unread.pop_back();
+            }
             self.finished.store(true, Ordering::Release);
             return Err("Claude Code's input stream is closed".to_string());
         }
@@ -820,5 +857,68 @@ if read more; then echo '{"type":"stdin_open"}'; else echo '{"type":"stdin_close
         assert!(!host.accepts_mid_run());
         assert!(sent.next_line().await.unwrap().is_none());
         let _ = child.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_echo_of_the_task_and_a_note_queued_together_ends_the_run() {
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let starter = Box::new(ClaudeHostStarter {
+            working_dir: None,
+            trusted_mcp_servers: Vec::new(),
+        });
+        let host = starter
+            .start(
+                child.stdin.take().unwrap(),
+                Arc::new(crate::AllowAll),
+                "Go on with the release.",
+            )
+            .await;
+        let mut sent = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(sent.next_line().await.unwrap().is_some());
+        host.send_note("Include the new commits too.")
+            .await
+            .expect("note accepted");
+        assert!(sent.next_line().await.unwrap().is_some());
+        // A resumed session answers what it had queued first; the task and
+        // the note queued behind it are then taken as one message (live
+        // 2026-12-06: the run stayed open after its final answer).
+        host.on_line(r#"{"type":"result","subtype":"success","result":""}"#)
+            .await;
+        assert!(host.accepts_mid_run());
+        host.on_line(
+            r#"{"type":"user","message":{"role":"user","content":"Go on with the release.\nInclude the new commits too."},"isReplay":true}"#,
+        )
+        .await;
+        host.on_line(r#"{"type":"result","subtype":"success","result":"Released."}"#)
+            .await;
+        assert!(!host.accepts_mid_run());
+        assert!(sent.next_line().await.unwrap().is_none());
+        let _ = child.wait().await;
+    }
+
+    #[test]
+    fn an_echo_takes_each_message_it_carries_and_at_least_one() {
+        let mut unread: VecDeque<String> = ["task", "note one", "note two"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        take_echoed(&mut unread, Some("task\nnote one"));
+        assert_eq!(unread, ["note two"]);
+        // A text that only starts like the next message is not it.
+        let mut unread: VecDeque<String> = ["ok", "later"].into_iter().map(String::from).collect();
+        take_echoed(&mut unread, Some("okay then"));
+        assert_eq!(unread, ["later"]);
+        // An echo it cannot read takes one.
+        take_echoed(&mut unread, None);
+        assert!(unread.is_empty());
+        take_echoed(&mut unread, None);
+        assert!(unread.is_empty());
     }
 }
