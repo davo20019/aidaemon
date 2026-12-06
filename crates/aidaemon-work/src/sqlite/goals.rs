@@ -1611,6 +1611,11 @@ impl<S: WorkDatabase> crate::traits::GoalNotificationStore for S {
         // This is administrative recovery for abandoned work, not a live task
         // failure. Mark it notified in the same atomic update so restart
         // recovery cannot flood the user with one misleading alert per row.
+        // Stale means no sign of life, never how long the goal has existed:
+        // a goal whose task is running or claimed is left to the stuck-task
+        // check (inactivity and leases), and one whose tasks did something
+        // since the cutoff is alive, however old its own row is (workers do
+        // not touch it while they work).
         let result = sqlx::query(
             "UPDATE goals
              SET status = 'failed', updated_at = ?, completed_at = ?,
@@ -1621,11 +1626,28 @@ impl<S: WorkDatabase> crate::traits::GoalNotificationStore for S {
                AND updated_at < ?
                AND NOT EXISTS (
                    SELECT 1 FROM goal_schedules s WHERE s.goal_id = goals.id
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM tasks t
+                   WHERE t.goal_id = goals.id
+                     AND (
+                         t.status IN ('running', 'claimed')
+                         OR julianday(t.started_at) >= julianday(?)
+                         OR julianday(t.completed_at) >= julianday(?)
+                         OR EXISTS (
+                             SELECT 1 FROM task_activity ta
+                             WHERE ta.task_id = t.id
+                               AND julianday(ta.created_at) >= julianday(?)
+                         )
+                     )
                )",
         )
         .bind(&now)
         .bind(&now)
         .bind(&now)
+        .bind(&cutoff)
+        .bind(&cutoff)
+        .bind(&cutoff)
         .bind(&cutoff)
         .execute(self.work_pool())
         .await?;

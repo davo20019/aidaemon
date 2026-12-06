@@ -430,12 +430,26 @@ pub fn turn_tool(
     calls: mpsc::Sender<HostCall>,
     trust_roots: Arc<Vec<String>>,
 ) -> aidaemon_tools::KernelAdapter<dyn aidaemon_tools::OutcomeTool> {
+    let timeout = tool_timeout(tool.as_ref());
     aidaemon_tools::KernelAdapter::new(tool)
         .with_spec(spec)
         .with_trust_roots(trust_roots)
-        .with_timeout(TOOL_TIMEOUT)
+        .with_timeout(timeout)
         .with_validator(validator)
         .with_runner(Arc::new(TurnDispatch { calls }))
+}
+
+/// How long the kernel lets one call of `tool` run. A tool that bounds its
+/// own work by inactivity (a sub-agent waited on in the turn, a coding agent
+/// kept in the foreground) is never cut off by elapsed time: it runs while
+/// it makes progress and stops itself when it goes quiet, and a wall-clock
+/// cap here killed it mid-progress. Every other call gets [`TOOL_TIMEOUT`].
+fn tool_timeout(tool: &dyn aidaemon_tools::OutcomeTool) -> std::time::Duration {
+    if tool.dispatch_facts().manages_own_timeout {
+        std::time::Duration::MAX
+    } else {
+        TOOL_TIMEOUT
+    }
 }
 
 /// The output ceiling a thinking cutoff raises to.
@@ -473,6 +487,51 @@ mod tests {
             LedgerStop { calls }.timeout(),
             Some(std::time::Duration::MAX)
         );
+    }
+
+    struct Timed {
+        own_timeout: bool,
+    }
+
+    impl aidaemon_tools::semantics::ToolSemantics for Timed {
+        fn dispatch_facts(&self) -> aidaemon_tools::semantics::ToolDispatchFacts {
+            aidaemon_tools::semantics::ToolDispatchFacts {
+                manages_own_timeout: self.own_timeout,
+                ..Default::default()
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl aidaemon_tools::OutcomeTool for Timed {
+        fn name(&self) -> &str {
+            "timed"
+        }
+        fn description(&self) -> &str {
+            "timed"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({"name": "timed", "description": "", "parameters": {"type": "object"}})
+        }
+        async fn execute(
+            &self,
+            _arguments: &str,
+            _facts: &aidaemon_tools::semantics::ToolCallContext,
+        ) -> anyhow::Result<aidaemon_tools::semantics::ToolCallOutcome> {
+            anyhow::bail!("not run in these tests")
+        }
+    }
+
+    /// A tool that bounds its own work by inactivity (a sub-agent waited on
+    /// in the turn, a foreground coding agent) is never cut off by elapsed
+    /// time while it makes progress; any other call keeps the kernel's cap.
+    #[test]
+    fn only_tools_without_their_own_bound_get_the_kernel_cap() {
+        assert_eq!(
+            tool_timeout(&Timed { own_timeout: true }),
+            std::time::Duration::MAX
+        );
+        assert_eq!(tool_timeout(&Timed { own_timeout: false }), TOOL_TIMEOUT);
     }
 
     /// A stop nobody judged never counts as a success.

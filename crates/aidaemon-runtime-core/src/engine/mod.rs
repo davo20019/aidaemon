@@ -31,6 +31,7 @@ pub use crate::turn::tool_roster;
 pub mod turn_engine;
 pub mod work_scope;
 
-/// Host tools enforce their own timeouts (terminal backgrounding, CLI
-/// agents); this only stops a wedged call from holding the turn forever.
+/// Stops a wedged call from holding the turn forever. Tools that bound their
+/// own work by inactivity (`ToolDispatchFacts::manages_own_timeout`: CLI
+/// agents, sub-agents) are not given it (`hooks::tool_timeout`).
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(30 * 60);

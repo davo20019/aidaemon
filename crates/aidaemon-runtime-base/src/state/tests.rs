@@ -4015,9 +4015,72 @@ async fn test_cleanup_stale_goals() {
     stale_continuous.updated_at = three_hours_ago.clone();
     store.create_goal(&stale_continuous).await.unwrap();
 
+    // A goal whose own row is old but whose work is alive is not stale:
+    // workers do not touch the goal row while they work.
+    let task_of =
+        |goal: &str, status: &str, started_at: Option<String>| crate::state::types::Task {
+            id: uuid::Uuid::new_v4().to_string(),
+            goal_id: goal.to_string(),
+            description: "Step".to_string(),
+            status: status.to_string(),
+            priority: "medium".to_string(),
+            task_order: 1,
+            parallel_group: None,
+            depends_on: None,
+            agent_id: None,
+            context: None,
+            result: None,
+            error: None,
+            blocker: None,
+            idempotent: true,
+            retry_count: 0,
+            max_retries: 3,
+            created_at: three_hours_ago.clone(),
+            started_at,
+            completed_at: None,
+        };
+    let mut working = Goal::new_finite("goal with a running task", "test");
+    working.id = "working-finite".to_string();
+    working.created_at = three_hours_ago.clone();
+    working.updated_at = three_hours_ago.clone();
+    store.create_goal(&working).await.unwrap();
+    store
+        .create_task(&task_of(
+            &working.id,
+            "running",
+            Some(three_hours_ago.clone()),
+        ))
+        .await
+        .unwrap();
+    let mut active = Goal::new_finite("goal whose task acted recently", "test");
+    active.id = "recently-active-finite".to_string();
+    active.created_at = three_hours_ago.clone();
+    active.updated_at = three_hours_ago.clone();
+    store.create_goal(&active).await.unwrap();
+    let pending = task_of(&active.id, "pending", None);
+    store.create_task(&pending).await.unwrap();
+    store
+        .log_task_activity(&crate::state::types::TaskActivity {
+            id: 0,
+            task_id: pending.id.clone(),
+            activity_type: "tool_call".to_string(),
+            tool_name: Some("terminal".to_string()),
+            tool_args: None,
+            result: None,
+            success: Some(true),
+            tokens_used: None,
+            created_at: now.clone(),
+        })
+        .await
+        .unwrap();
+
     // Run cleanup with 2-hour threshold
     let count = store.cleanup_stale_goals(2).await.unwrap();
     assert_eq!(count, 1);
+    for alive in ["working-finite", "recently-active-finite"] {
+        let g = store.get_goal(alive).await.unwrap().unwrap();
+        assert_eq!(g.status, "active", "{alive} has live work");
+    }
 
     let g = store.get_goal("stale-finite").await.unwrap().unwrap();
     assert_eq!(g.status, "failed");

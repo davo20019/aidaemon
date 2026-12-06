@@ -2009,7 +2009,10 @@ pub struct Escalation<'a> {
 
 /// The top-level session's history the coordinator is shown, at most.
 const COORDINATOR_HISTORY_CHARS: usize = 60_000;
-/// The longest an escalation waits, queueing included.
+/// The longest the coordinator may take to answer one escalation, once it
+/// is that escalation's turn. Waiting for the answers before it is not
+/// counted: each of those is bounded the same way, so the queue always
+/// moves, and a child asking behind its siblings is never refused for it.
 const ESCALATION_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The most of a coordinator's note a child is shown.
 const PARENT_NOTE_CHARS: usize = 800;
@@ -2121,7 +2124,8 @@ impl Escalator {
     }
 
     /// Put `escalation` to the top-level agent. Waiting here does not spend
-    /// the child's working time, and never exceeds `ESCALATION_WAIT`.
+    /// the child's working time; the answer itself is bounded by
+    /// `ESCALATION_WAIT` (`answer`), the wait for earlier answers is not.
     pub async fn ask(
         &self,
         coordination: &Coordination,
@@ -2132,11 +2136,7 @@ impl Escalator {
         let subject = escalation.subject.clone();
         let untrusted = escalation.untrusted;
         let answer = if coordination.take_escalation(&member, escalation.voluntary) {
-            match tokio::time::timeout(ESCALATION_WAIT, self.answer(coordination, escalation)).await
-            {
-                Ok(answer) => answer,
-                Err(_) => ParentAnswer::no_answer("the coordinator did not answer in time"),
-            }
+            self.answer(coordination, escalation).await
         } else {
             ParentAnswer::no_answer("this request has used its escalations")
         };
@@ -2155,7 +2155,25 @@ impl Escalator {
         coordination: &Coordination,
         escalation: Escalation<'_>,
     ) -> ParentAnswer {
+        // One answer at a time: the coordinator sees each ruling before the
+        // next. The wait for it has no limit; each answer has one.
         let _turn = coordination.0.answering.lock().await;
+        match tokio::time::timeout(
+            ESCALATION_WAIT,
+            self.answer_in_turn(coordination, escalation),
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(_) => ParentAnswer::no_answer("the coordinator did not answer in time"),
+        }
+    }
+
+    async fn answer_in_turn(
+        &self,
+        coordination: &Coordination,
+        escalation: Escalation<'_>,
+    ) -> ParentAnswer {
         let Some(root) = coordination.ledger().root.clone() else {
             return ParentAnswer::no_answer("there is no top-level agent to ask");
         };
@@ -2394,9 +2412,11 @@ impl sdk::Hook for CoordinationHook {
         "coordination"
     }
 
-    /// Longer than the escalations one write can wait through.
+    /// None: a write waits for its escalations, each answer bounded by
+    /// `ESCALATION_WAIT` once its turn comes, however many siblings asked
+    /// first. A cap here refused a write that was only waiting its turn.
     fn timeout(&self) -> Option<std::time::Duration> {
-        Some(ESCALATION_WAIT * (JUDGING_PASSES as u32 + 1))
+        Some(std::time::Duration::MAX)
     }
 
     async fn before_tool(

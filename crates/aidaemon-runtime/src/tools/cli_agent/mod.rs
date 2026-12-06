@@ -236,7 +236,8 @@ const LOOP_DETECTION_THRESHOLD: usize = 50;
 /// to six tasks).
 const DEFAULT_MAX_CONCURRENT: usize = 6;
 
-/// Default hard wall-clock limit for a background CLI agent (30 minutes).
+/// Default total-time cap for a background CLI agent: none (0). Its idle
+/// limit is what stops it; an owner who wants a cap sets one.
 const DEFAULT_BACKGROUND_TIMEOUT_SECS: u64 = 0;
 
 /// The total-time cap on one background run: none unless the owner set
