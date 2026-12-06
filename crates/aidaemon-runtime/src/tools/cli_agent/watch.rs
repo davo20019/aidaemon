@@ -4,6 +4,21 @@
 
 use super::*;
 
+/// How many prohibited steps a run is refused and goes on after; the next
+/// one stops it (an agent that keeps reaching for the database is not
+/// working around the refusal).
+const MAX_REFUSED_STEPS: usize = 2;
+
+/// What an agent is told when a step of its is refused mid-run.
+fn refused_step_note(command: &str, reason: &str) -> String {
+    format!(
+        "aidaemon stopped your command `{}` before it finished: {} Don't run it again in any \
+         form. Go on with the task without it.",
+        command.replace('`', "'"),
+        reason.trim()
+    )
+}
+
 /// Watch a started run to its end: stream its output (emitting progress
 /// and its background step), judge how it ended by the rule every helper
 /// run is judged by, record it, deliver a background run's end to its chat
@@ -95,6 +110,8 @@ pub(super) async fn watch_run(
     let mut stalled_error_reason: Option<String> = None;
     // A command a guard stopped it for: its end says so.
     let mut blocked_command: Option<crate::run_state::BlockedCommand> = None;
+    // Steps a guard refused while the run went on.
+    let mut refused_steps = 0usize;
 
     loop {
         if stdout_done && stderr_done {
@@ -125,6 +142,44 @@ pub(super) async fn watch_run(
                                     blocked = Some((cmd, reason));
                                     break;
                                 }
+                            }
+
+                            // The step is refused and the run goes on, when its
+                            // agent can be stopped mid-step and told why (its
+                            // commands run before the guard reads them): only a
+                            // run that keeps reaching for it is stopped.
+                            let refused = match (&blocked, agent_host_for_task.as_ref()) {
+                                (Some((cmd, reason)), Some(host))
+                                    if refused_steps < MAX_REFUSED_STEPS =>
+                                {
+                                    host.refuse_running_step(&refused_step_note(cmd, reason))
+                                        .await
+                                        .inspect_err(|error| {
+                                            info!(
+                                                pid = pid_for_kill,
+                                                error = %error,
+                                                "Could not refuse a prohibited CLI agent step mid-run"
+                                            )
+                                        })
+                                        .is_ok()
+                                }
+                                _ => false,
+                            };
+                            if refused && let Some((cmd, reason)) = blocked.take() {
+                                refused_steps += 1;
+                                info!(
+                                    pid = pid_for_kill,
+                                    cmd = %cmd,
+                                    refused_steps,
+                                    "Prohibited CLI agent command refused; its run goes on"
+                                );
+                                let mut buf = display_buf_writer.lock().await;
+                                append_bounded_line(
+                                    &mut buf,
+                                    "[refused] Prohibited CLI agent command: ",
+                                    &format!("{cmd}\nReason: {reason}"),
+                                    BUFFER_CAP,
+                                );
                             }
 
                             if let Some((cmd, reason)) = blocked {

@@ -1779,9 +1779,16 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let escaped_key = key.replace('\'', "''");
-    let opts = SqliteConnectOptions::from_str(&format!("sqlite:{}", db_path))?
+    // Read-only unless a writing flag asks to change it: coding agents run
+    // this against the live database, and their guard lets it through only
+    // without one (`DB_PROBE_WRITE_FLAGS`).
+    let writes = aidaemon_runtime::tools::cli_agent::db_probe_writes(&args[1..]);
+    let mut opts = SqliteConnectOptions::from_str(&format!("sqlite:{}", db_path))?
         .pragma("key", format!("'{}'", escaped_key))
-        .pragma("journal_mode", "WAL");
+        .read_only(!writes);
+    if writes {
+        opts = opts.pragma("journal_mode", "WAL");
+    }
 
     let pool = SqlitePool::connect_with(opts).await?;
 

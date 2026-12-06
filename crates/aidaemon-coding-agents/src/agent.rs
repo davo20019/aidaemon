@@ -415,6 +415,15 @@ pub trait AgentHost: Send + Sync {
     /// message.
     async fn interrupt(&self) {}
 
+    /// Stop the step it is running, which a safeguard refused after it
+    /// began (an agent that asks nothing first runs its steps at once), and
+    /// tell it why in `note`, so its run goes on without that step. `Err`
+    /// when this agent's run can't go on after that (its stop ends the
+    /// run): the caller stops the run instead.
+    async fn refuse_running_step(&self, _note: &str) -> Result<(), String> {
+        Err("this agent's run can't go on once its step is stopped".to_string())
+    }
+
     /// Close its stdin: the agent exits.
     async fn close(&self);
 }

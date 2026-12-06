@@ -474,6 +474,17 @@ impl AgentHost for ClaudeHost {
         self.stdin.write(&interrupt_line()).await;
     }
 
+    /// The note first, then the interrupt: the note waits unread, so the
+    /// interrupted turn's `result` ends that turn, not the run, and Claude
+    /// Code takes the note as its next turn (live probe, 2026-12-06: the
+    /// running `sleep` was rejected, the turn ended `error_during_execution`,
+    /// then the note was echoed and answered in a turn that succeeded).
+    async fn refuse_running_step(&self, note: &str) -> Result<(), String> {
+        self.send_note(note).await?;
+        self.interrupt().await;
+        Ok(())
+    }
+
     async fn close(&self) {
         self.finished.store(true, Ordering::Release);
         self.stdin.close().await;
@@ -753,6 +764,49 @@ if read more; then echo '{"type":"stdin_open"}'; else echo '{"type":"stdin_close
         assert_eq!(line["type"], "control_request");
         assert_eq!(line["request"]["subtype"], "interrupt");
         host.close().await;
+        let _ = child.wait().await;
+    }
+
+    /// A refused step: the note goes out before the interrupt, and the
+    /// interrupted turn's `result` (before the note's echo, as in the live
+    /// probe) ends that turn, not the run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_step_is_interrupted_and_the_run_goes_on_with_the_note() {
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let host = ClaudeHost::new(child.stdin.take().unwrap(), Arc::new(crate::AllowAll), None);
+        let mut sent = BufReader::new(child.stdout.take().unwrap()).lines();
+        host.refuse_running_step("that command was stopped; go on without it")
+            .await
+            .expect("refused mid-run");
+        let note: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(note["type"], "user");
+        let stop: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(stop["request"]["subtype"], "interrupt");
+
+        host.on_line(r#"{"type":"result","subtype":"error_during_execution"}"#)
+            .await;
+        assert!(
+            host.accepts_mid_run(),
+            "the interrupted turn ends, not the run"
+        );
+        host.on_line(
+            r#"{"type":"user","message":{"role":"user","content":"that command was stopped; go on without it"},"isReplay":true}"#,
+        )
+        .await;
+        host.on_line(r#"{"type":"result","subtype":"success","result":"done"}"#)
+            .await;
+        assert!(!host.accepts_mid_run());
+        assert!(
+            host.refuse_running_step("too late").await.is_err(),
+            "a finished run can't go on"
+        );
         let _ = child.wait().await;
     }
 

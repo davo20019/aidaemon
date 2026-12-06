@@ -72,6 +72,7 @@ pub use crate::tools::cli_agent_left_running::{
     stop_tagged_orphan_timed, tagged_alive,
 };
 pub use background::DrainReport;
+pub use output::{DB_PROBE_WRITE_FLAGS, db_probe_writes};
 pub use progress::{LEFT_RUNNING_AT_RESTART, RunProgress, STOPPED_BY_RESTART, why_unfinished};
 pub use state::{cli_agent_task_id, is_cli_agent_run};
 

@@ -347,14 +347,70 @@ fn segment_reason(segment: &str, whole: &str) -> Option<&'static str> {
              changed through its own tools.",
         );
     }
-    let names_db = tokens
-        .iter()
-        .any(|token| names_daemon_db_path(token) || (inline_code && mentions_daemon_db(token)));
+    // The daemon's own inspector, run without a writing flag: it opens the
+    // database read-only then, and it is the way this guard's own refusal
+    // points to (live 2026-12-06: a run was stopped for
+    // `AIDAEMON_DB_PATH=~/.aidaemon/aidaemon.db ./target/debug/db_probe --goals`).
+    if db_probe_reads(&program, args) {
+        return None;
+    }
+    // An environment assignment names what its value names
+    // (`AIDAEMON_DB_PATH=aidaemon.db`).
+    let names_db = tokens.iter().any(|token| {
+        let path = match token.split_once('=') {
+            Some((_, value)) if is_env_assignment(token) => value,
+            _ => token.as_str(),
+        };
+        names_daemon_db_path(path) || (inline_code && mentions_daemon_db(token))
+    });
     names_db.then_some(
         "Changing or opening aidaemon's live state database is prohibited (reading its file \
          listing is fine). Use manage_memories / built-in tools, or `db_probe` read-only, \
          instead of terminal SQL or file operations on it.",
     )
+}
+
+/// `db_probe`'s flags that change the database (exact command-line flags).
+/// Without one it opens the database read-only, so a flag missing here
+/// fails as a write to a read-only database instead of slipping past
+/// [`prohibited_cli_agent_command_reason`].
+pub const DB_PROBE_WRITE_FLAGS: &[&str] = &[
+    "--repair-stale-cli",
+    "--retry-stalled-goal",
+    "--reset-recovery-attempts",
+    "--heal-verified-recovery",
+    "--compact-client-events",
+    "--apply",
+];
+
+/// Whether `args` carries one of [`DB_PROBE_WRITE_FLAGS`] (alone or as
+/// `--flag=value`).
+pub fn db_probe_writes(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let name = arg.split('=').next().unwrap_or(arg);
+        DB_PROBE_WRITE_FLAGS.contains(&name)
+    })
+}
+
+/// `db_probe` (its binary, or `cargo run --bin db_probe -- …`) run without
+/// a writing flag. Read as a shell command line (machine format).
+fn db_probe_reads(program: &str, args: &[String]) -> bool {
+    match program {
+        "db_probe" => !db_probe_writes(args),
+        "cargo" => {
+            let (cargo_args, probe_args) = match args.iter().position(|arg| arg == "--") {
+                Some(at) => (&args[..at], &args[at + 1..]),
+                None => (args, &[][..]),
+            };
+            let runs_db_probe = cargo_args.iter().any(|arg| arg == "run")
+                && (cargo_args.iter().any(|arg| arg == "--bin=db_probe")
+                    || cargo_args
+                        .windows(2)
+                        .any(|pair| pair[0] == "--bin" && pair[1] == "db_probe"));
+            runs_db_probe && !db_probe_writes(probe_args)
+        }
+        _ => false,
+    }
 }
 
 fn is_env_assignment(token: &str) -> bool {

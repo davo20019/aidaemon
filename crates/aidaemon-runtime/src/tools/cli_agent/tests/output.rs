@@ -53,6 +53,43 @@ fn reading_or_working_on_the_harness_code_is_not_prohibited() {
     ));
 }
 
+/// `db_probe` is the way the guard's refusal points to: run without a
+/// writing flag it opens the database read-only, so it passes, however it
+/// is pointed at the database (live 2026-12-06: a run was stopped for the
+/// first command below). A writing flag is still stopped.
+#[test]
+fn db_probe_reads_the_database_and_only_its_writing_flags_are_prohibited() {
+    let blocked = |command: &str| prohibited_cli_agent_command_reason(command).is_some();
+    assert!(!blocked(
+        "AIDAEMON_DB_PATH=$HOME/.aidaemon/aidaemon.db ./target/debug/db_probe --goals 2>&1 | head -60"
+    ));
+    assert!(!blocked(
+        "cd ~/projects/aidaemon && AIDAEMON_DB_PATH=~/.aidaemon/aidaemon.db cargo run -q --bin db_probe --features encryption -- --eval-hours 24 --gate-outcomes"
+    ));
+    assert!(!blocked(
+        "AIDAEMON_DB_PATH=aidaemon.db db_probe --sql 'select count(*) from facts'"
+    ));
+    for flag in DB_PROBE_WRITE_FLAGS {
+        assert!(
+            blocked(&format!(
+                "AIDAEMON_DB_PATH=~/.aidaemon/aidaemon.db ./target/debug/db_probe {flag} 24"
+            )),
+            "{flag}"
+        );
+    }
+    assert!(blocked(
+        "AIDAEMON_DB_PATH=aidaemon.db cargo run --bin db_probe -- --fact-conflict-audit --apply"
+    ));
+    assert!(blocked(
+        "AIDAEMON_DB_PATH=aidaemon.db ./target/debug/db_probe --repair-stale-cli=24"
+    ));
+    // Another program pointed at the database by the same variable is
+    // still opening it.
+    assert!(blocked(
+        "AIDAEMON_DB_PATH=~/.aidaemon/aidaemon.db python3 scripts/fix_goals.py"
+    ));
+}
+
 #[test]
 fn test_loop_detector_no_false_positive() {
     let mut detector = LoopDetector::new();
@@ -283,6 +320,43 @@ echo '{"type":"result","result":"Website created successfully with index.html, s
         "Should extract result from JSON output, got: {}",
         result
     );
+}
+
+/// The watcher lets a read-only `db_probe` run go on (live 2026-12-06: it
+/// was stopped for one), and still stops an agent it can't refuse a step
+/// of mid-run (no host) when it opens the database.
+#[tokio::test]
+async fn the_watcher_lets_db_probe_read_and_stops_a_hostless_agent_opening_the_database() {
+    let (tool, _db) = setup_bash_tool().await;
+    let run = |command: &str| {
+        let line = serde_json::json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]}
+        });
+        json!({
+            "action": "run",
+            "tool": "bash-agent",
+            "prompt": format!(
+                "echo '{line}'\necho '{{\"type\":\"result\",\"result\":\"Listed the goals.\"}}'"
+            ),
+        })
+        .to_string()
+    };
+
+    let read = tool
+        .call(&run(
+            "AIDAEMON_DB_PATH=$HOME/.aidaemon/aidaemon.db ./target/debug/db_probe --goals",
+        ))
+        .await
+        .unwrap();
+    assert!(read.contains("Listed the goals."), "{read}");
+
+    let opened = tool
+        .call(&run("sqlite3 ~/.aidaemon/aidaemon.db .tables"))
+        .await
+        .unwrap();
+    assert!(!opened.contains("Listed the goals."), "{opened}");
+    assert!(opened.contains("live state database"), "{opened}");
 }
 
 #[tokio::test]

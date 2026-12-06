@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A coding agent goes on when one of its commands is refused.** A command that opens aidaemon's own database stopped a Claude Code run outright, so the agent never learned why and could not try another way. Now the command is stopped, the agent is told why, and its run continues; a run that tries it a third time is still stopped. Agents that can't take a message mid-run are stopped as before.
+- **`db_probe` is no longer refused.** The refusal pointed agents to `db_probe`, then stopped them for running it, because the command named the database file. `db_probe` now opens the database read-only unless one of its writing flags is given, and runs without a writing flag are allowed.
+
 ## [0.29.1] - 2026-12-06
 
 ### Fixed
