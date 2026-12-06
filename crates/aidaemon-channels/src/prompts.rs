@@ -45,11 +45,20 @@ fn answered_elsewhere() -> Option<String> {
 enum Kind {
     Approval,
     Goal(GoalConfirmationStyle),
+    Dynamic,
+}
+
+enum OpenAnswer {
+    Approval(oneshot::Sender<ApprovalResponse>),
+    Dynamic {
+        choices: Vec<ApprovalChoice>,
+        tx: oneshot::Sender<Option<String>>,
+    },
 }
 
 struct Open {
     kind: Kind,
-    answer: oneshot::Sender<ApprovalResponse>,
+    answer: OpenAnswer,
     /// The message carrying the buttons and its text, once sent.
     shown: Option<(MessageRef, String)>,
 }
@@ -112,6 +121,25 @@ fn expired_text(kind: Kind, text: &str) -> String {
             "{}\n\n⌛ Expired: no answer in time. Nothing was activated.",
             text.trim_end()
         ),
+        Kind::Dynamic => format!(
+            "{}\n\n⌛ Expired: no answer in time, so this request was not approved.",
+            text.trim_end()
+        ),
+    }
+}
+
+fn cancelled_text(text: &str) -> String {
+    format!("{}\n\n❌ Cancelled.", text.trim_end())
+}
+
+fn format_dynamic_prompt_markdown(title: &str, body_markdown: &str) -> String {
+    let title = title.trim();
+    let body = body_markdown.trim();
+    match (title.is_empty(), body.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => body.to_string(),
+        (false, true) => format!("**{title}**"),
+        (false, false) => format!("**{title}**\n\n{body}"),
     }
 }
 
@@ -215,6 +243,124 @@ impl Prompts {
         Ok(!matches!(response, ApprovalResponse::Deny))
     }
 
+    /// Ask a dynamic multi-choice prompt on `channel` in `conversation`,
+    /// supporting arbitrary server-provided choices (such as `ALLOW_ONCE`,
+    /// `DENY_ONCE`, `ALLOW_TOOL_ALWAYS`, `ALLOW_RESOURCE_ALWAYS`,
+    /// `ALLOW_AUDIENCE_ALWAYS`, or `ALLOW_OWNER_ALWAYS`).
+    ///
+    /// Returns `Ok(Some(choice_id))` with the exact `choice.id` selected by
+    /// the user, or `Ok(None)` on timeout or cancellation. Returns `Err` if
+    /// `choices` is empty or the prompt could not be delivered.
+    pub async fn ask_choices(
+        &self,
+        channel: Arc<dyn Channel>,
+        conversation: &Conversation,
+        title: &str,
+        body_markdown: &str,
+        choices: Vec<ApprovalChoice>,
+        timeout: Duration,
+    ) -> anyhow::Result<Option<String>> {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.ask_choices_with_id(
+            id,
+            channel,
+            conversation,
+            title,
+            body_markdown,
+            choices,
+            timeout,
+        )
+        .await
+    }
+
+    /// Ask a dynamic multi-choice prompt using a caller-supplied `prompt_id`
+    /// (for correlating with a persisted elicitation id).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ask_choices_with_id(
+        &self,
+        prompt_id: impl Into<String>,
+        channel: Arc<dyn Channel>,
+        conversation: &Conversation,
+        title: &str,
+        body_markdown: &str,
+        choices: Vec<ApprovalChoice>,
+        timeout: Duration,
+    ) -> anyhow::Result<Option<String>> {
+        if choices.is_empty() {
+            anyhow::bail!("empty choices");
+        }
+        let id = prompt_id.into();
+        let text = format_dynamic_prompt_markdown(title, body_markdown);
+        let (tx, answered) = oneshot::channel::<Option<String>>();
+        self.open.lock().await.insert(
+            id.clone(),
+            Open {
+                kind: Kind::Dynamic,
+                answer: OpenAnswer::Dynamic {
+                    choices: choices.clone(),
+                    tx,
+                },
+                shown: None,
+            },
+        );
+        let mut unanswered = Unanswered {
+            id: id.clone(),
+            open: self.open.clone(),
+            channel: channel.clone(),
+            done: false,
+        };
+        let sent = channel
+            .ask(&ApprovalPrompt::new(
+                id.clone(),
+                conversation.clone(),
+                text.clone(),
+                choices,
+            ))
+            .await;
+        let message = match sent {
+            Ok(message) => {
+                if let Some(open) = self.open.lock().await.get_mut(&id) {
+                    open.shown = Some((message.clone(), text.clone()));
+                }
+                message
+            }
+            Err(error) => {
+                unanswered.done = true;
+                self.open.lock().await.remove(&id);
+                warn!(%error, prompt = %id, "Failed to send a dynamic choice prompt");
+                anyhow::bail!("the prompt could not be delivered: {error}");
+            }
+        };
+        let outcome = tokio::time::timeout(timeout, answered).await;
+        match outcome {
+            Ok(Ok(Some(choice_id))) => {
+                unanswered.done = true;
+                drop(unanswered);
+                Ok(Some(choice_id))
+            }
+            Ok(Ok(None)) => {
+                // Explicitly cancelled via `Prompts::cancel`: close the card
+                // as cancelled rather than expired.
+                unanswered.done = true;
+                drop(unanswered);
+                let closed = cancelled_text(&text);
+                if let Err(error) = channel.edit(&message, &closed).await {
+                    warn!(%error, prompt = %id, "Failed to mark a cancelled prompt closed");
+                }
+                Ok(None)
+            }
+            Ok(Err(_)) => {
+                drop(unanswered);
+                Ok(None)
+            }
+            Err(_) => {
+                drop(unanswered);
+                warn!(prompt = %id, "Dynamic choice prompt timed out");
+                Ok(None)
+            }
+        }
+    }
+
     async fn ask(
         &self,
         channel: Arc<dyn Channel>,
@@ -233,7 +379,7 @@ impl Prompts {
             id.clone(),
             Open {
                 kind,
-                answer,
+                answer: OpenAnswer::Approval(answer),
                 shown: None,
             },
         );
@@ -314,33 +460,83 @@ impl Prompts {
         self.open.lock().await.contains_key(prompt_id)
     }
 
+    /// Cancel an open prompt by id. Returns `true` if the prompt was open and
+    /// cancelled, `false` if it was already answered or unknown.
+    pub async fn cancel(&self, prompt_id: &str) -> bool {
+        let Some(prompt) = self.open.lock().await.remove(prompt_id) else {
+            return false;
+        };
+        match prompt.answer {
+            OpenAnswer::Dynamic { tx, .. } => {
+                let _ = tx.send(None);
+            }
+            OpenAnswer::Approval(tx) => {
+                drop(tx);
+            }
+        }
+        true
+    }
+
     /// Answer prompt `prompt_id` with `choice_id`. `None` if the prompt is
     /// not open or the choice is not one of its own.
     pub async fn answer(&self, prompt_id: &str, choice_id: &str) -> Option<Answered> {
         let mut open = self.open.lock().await;
-        let kind = open.get(prompt_id)?.kind;
-        let response = response_for(kind, choice_id)?;
-        let prompt = open.remove(prompt_id)?;
-        let _ = prompt.answer.send(response.clone());
-        let update = prompt.shown.map(|(message, text)| {
-            let outcome = match kind {
-                Kind::Approval => approval_render::finalize_approval_message(&text, &response),
-                Kind::Goal(style) => goal_outcome(&text, style, choice_id, &response),
-            };
-            (message, outcome)
-        });
-        let label = match kind {
-            Kind::Approval => {
-                let (icon, status) = approval_render::response_status(&response);
-                format!("{icon} {status}")
+        match open.get(prompt_id)? {
+            Open {
+                kind,
+                answer: OpenAnswer::Approval(_),
+                ..
+            } => {
+                let kind = *kind;
+                let response = response_for(kind, choice_id)?;
+                let prompt = open.remove(prompt_id)?;
+                if let OpenAnswer::Approval(tx) = prompt.answer {
+                    let _ = tx.send(response.clone());
+                }
+                let update = prompt.shown.map(|(message, text)| {
+                    let outcome = match kind {
+                        Kind::Approval => {
+                            approval_render::finalize_approval_message(&text, &response)
+                        }
+                        Kind::Goal(style) => goal_outcome(&text, style, choice_id, &response),
+                        Kind::Dynamic => text,
+                    };
+                    (message, outcome)
+                });
+                let label = match kind {
+                    Kind::Approval => {
+                        let (icon, status) = approval_render::response_status(&response);
+                        format!("{icon} {status}")
+                    }
+                    Kind::Goal(style) => goal_label(style, choice_id, &response).to_string(),
+                    Kind::Dynamic => String::new(),
+                };
+                Some(Answered {
+                    update,
+                    label,
+                    approval: matches!(kind, Kind::Approval),
+                })
             }
-            Kind::Goal(style) => goal_label(style, choice_id, &response).to_string(),
-        };
-        Some(Answered {
-            update,
-            label,
-            approval: matches!(kind, Kind::Approval),
-        })
+            Open {
+                answer: OpenAnswer::Dynamic { choices, .. },
+                ..
+            } => {
+                let matched = choices.iter().find(|c| c.id == choice_id)?.clone();
+                let prompt = open.remove(prompt_id)?;
+                if let OpenAnswer::Dynamic { tx, .. } = prompt.answer {
+                    let _ = tx.send(Some(matched.id.clone()));
+                }
+                let update = prompt.shown.map(|(message, text)| {
+                    let outcome = format!("{}\n\n✓ {}", text.trim_end(), matched.label);
+                    (message, outcome)
+                });
+                Some(Answered {
+                    update,
+                    label: format!("✓ {}", matched.label),
+                    approval: true,
+                })
+            }
+        }
     }
 }
 
@@ -486,6 +682,67 @@ pub trait PromptSurface: Send + Sync {
             .goal(channel, &conversation, description, details, style)
             .await
             .map_err(|e| anyhow::anyhow!("{} goal confirmation failed: {e}", self.platform()))
+    }
+
+    /// Ask the owner a dynamic multi-choice question in the session's chat.
+    async fn ask_choices(
+        &self,
+        session_id: &str,
+        title: &str,
+        body_markdown: &str,
+        choices: Vec<ApprovalChoice>,
+        timeout: Duration,
+    ) -> anyhow::Result<Option<String>> {
+        let (channel, conversation) = self.prompt_target(session_id).await?;
+        self.prompts()
+            .ask_choices(
+                channel,
+                &conversation,
+                title,
+                body_markdown,
+                choices,
+                timeout,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{} elicitation prompt failed: {e}", self.platform()))
+    }
+
+    /// Ask the owner to settle a [`crate::hub::ElicitationRequest`] in the
+    /// session's chat, sending the chosen `choice.id` (or `None`) back on
+    /// `req.response_tx`.
+    async fn ask_elicitation(&self, req: crate::hub::ElicitationRequest) -> anyhow::Result<()> {
+        let timeout = match req.expires_at_ms {
+            Some(expires_ms) => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|d| u64::try_from(d.as_millis()).ok())
+                    .unwrap_or(0);
+                if expires_ms <= now_ms {
+                    let _ = req.response_tx.send(None);
+                    return Ok(());
+                }
+                Duration::from_millis(expires_ms - now_ms)
+            }
+            None => APPROVAL_TIMEOUT,
+        };
+        let (channel, conversation) = self.prompt_target(&req.session_id).await?;
+        let choices: Vec<ApprovalChoice> = req.choices.into_iter().map(Into::into).collect();
+        let selected = self
+            .prompts()
+            .ask_choices_with_id(
+                req.request_id,
+                channel,
+                &conversation,
+                &req.title,
+                &req.body_markdown,
+                choices,
+                timeout,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{} elicitation request failed: {e}", self.platform()))?;
+        let _ = req.response_tx.send(selected);
+        Ok(())
     }
 }
 
@@ -653,5 +910,298 @@ mod tests {
             &ApprovalResponse::AllowOnce,
         );
         assert!(text.starts_with("Post daily\n\n✅ Goal approved"));
+    }
+
+    fn mcp_choices() -> Vec<ApprovalChoice> {
+        vec![
+            choice("ALLOW_ONCE", "Allow once"),
+            choice("ALLOW_TOOL_ALWAYS", "Always allow this tool"),
+            choice("ALLOW_RESOURCE_ALWAYS", "Always allow for this resource"),
+            choice("ALLOW_AUDIENCE_ALWAYS", "Always allow for this audience"),
+            choice("ALLOW_OWNER_ALWAYS", "Always allow for this owner"),
+            choice("DENY_ONCE", "Deny once"),
+        ]
+    }
+
+    #[tokio::test]
+    async fn ask_choices_resolves_dynamic_server_choice_ids_and_rejects_unknown_ones() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(
+            TestChannel::new("synthetic")
+                .with_buttons(true)
+                .with_edits(true),
+        );
+        let prompts = Arc::new(Prompts::default());
+        let conversation = direct("synthetic-user-1");
+
+        let prompts_task = prompts.clone();
+        let channel_task = channel.clone();
+        let conv_task = conversation.clone();
+        let waiter = tokio::spawn(async move {
+            prompts_task
+                .ask_choices(
+                    channel_task,
+                    &conv_task,
+                    "Confirm email to Alice Rivera",
+                    "Send Q4 summary from Acme Corp to Alice Rivera?",
+                    mcp_choices(),
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+
+        assert!(
+            channel
+                .wait_for(Duration::from_secs(2), |c| !c.prompts().is_empty())
+                .await
+        );
+        let prompt = channel.prompts()[0].clone();
+        assert_eq!(prompt.choices.len(), 6);
+        assert!(prompt.text.contains("**Confirm email to Alice Rivera**"));
+        assert!(prompt.text.contains("Acme Corp"));
+        assert!(prompts.is_open(&prompt.id).await);
+
+        // Legacy approval choice ids are NOT accepted on a dynamic prompt.
+        assert!(prompts.answer(&prompt.id, "once").await.is_none());
+        assert!(prompts.answer(&prompt.id, "FORGED_ACTION").await.is_none());
+        assert!(prompts.is_open(&prompt.id).await);
+
+        let answered = prompts
+            .answer(&prompt.id, "ALLOW_RESOURCE_ALWAYS")
+            .await
+            .expect("valid dynamic choice must resolve");
+        assert!(answered.approval);
+        assert!(answered.label.contains("Always allow for this resource"));
+        let (_, updated_text) = answered.update.expect("shown message updated");
+        assert!(updated_text.contains("Always allow for this resource"));
+        assert!(!prompts.is_open(&prompt.id).await);
+
+        let selected = waiter.await.unwrap().unwrap();
+        assert_eq!(selected.as_deref(), Some("ALLOW_RESOURCE_ALWAYS"));
+    }
+
+    #[tokio::test]
+    async fn ask_choices_returns_exact_deny_once_id_when_selected() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(
+            TestChannel::new("synthetic")
+                .with_buttons(true)
+                .with_edits(true),
+        );
+        let prompts = Arc::new(Prompts::default());
+        let conversation = direct("synthetic-user-1");
+
+        let prompts_task = prompts.clone();
+        let channel_task = channel.clone();
+        let conv_task = conversation.clone();
+        let waiter = tokio::spawn(async move {
+            prompts_task
+                .ask_choices(
+                    channel_task,
+                    &conv_task,
+                    "Confirm calendar edit",
+                    "Update Acme Corp sync with Jordan Lee?",
+                    mcp_choices(),
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+
+        assert!(
+            channel
+                .wait_for(Duration::from_secs(2), |c| !c.prompts().is_empty())
+                .await
+        );
+        let prompt_id = channel.prompts()[0].id.clone();
+        prompts
+            .answer(&prompt_id, "DENY_ONCE")
+            .await
+            .expect("DENY_ONCE must resolve");
+
+        let selected = waiter.await.unwrap().unwrap();
+        assert_eq!(selected.as_deref(), Some("DENY_ONCE"));
+    }
+
+    #[tokio::test]
+    async fn ask_choices_returns_none_and_expires_card_on_timeout() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(
+            TestChannel::new("synthetic")
+                .with_buttons(true)
+                .with_edits(true),
+        );
+        let prompts = Prompts::default();
+        let conversation = direct("synthetic-user-1");
+
+        let selected = prompts
+            .ask_choices(
+                channel.clone(),
+                &conversation,
+                "Confirm drive share",
+                "Share Acme Corp roadmap with Jordan Lee?",
+                vec![
+                    choice("ALLOW_ONCE", "Allow once"),
+                    choice("DENY_ONCE", "Deny"),
+                ],
+                Duration::from_millis(50),
+            )
+            .await
+            .expect("timeout returns Ok(None), not Err");
+        assert_eq!(selected, None);
+
+        assert!(
+            channel
+                .wait_for(Duration::from_secs(2), |c| !c.edits().is_empty())
+                .await
+        );
+        assert!(channel.edits()[0].text.contains("Expired"));
+        assert!(!prompts.is_open(&channel.prompts()[0].id).await);
+    }
+
+    #[tokio::test]
+    async fn ask_choices_returns_none_and_marks_cancelled_when_cancelled() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(
+            TestChannel::new("synthetic")
+                .with_buttons(true)
+                .with_edits(true),
+        );
+        let prompts = Arc::new(Prompts::default());
+        let conversation = direct("synthetic-user-1");
+
+        let prompts_task = prompts.clone();
+        let channel_task = channel.clone();
+        let conv_task = conversation.clone();
+        let waiter = tokio::spawn(async move {
+            prompts_task
+                .ask_choices_with_id(
+                    "elic-cancel-1",
+                    channel_task,
+                    &conv_task,
+                    "Confirm action",
+                    "Proceed for Alice Rivera?",
+                    vec![choice("ALLOW_ONCE", "Allow once")],
+                    Duration::from_secs(30),
+                )
+                .await
+        });
+
+        assert!(
+            channel
+                .wait_for(Duration::from_secs(2), |c| !c.prompts().is_empty())
+                .await
+        );
+        assert!(prompts.cancel("elic-cancel-1").await);
+        assert!(!prompts.cancel("elic-cancel-1").await);
+
+        let selected = waiter.await.unwrap().unwrap();
+        assert_eq!(selected, None);
+        assert!(
+            channel
+                .wait_for(Duration::from_secs(2), |c| !c.edits().is_empty())
+                .await
+        );
+        assert!(channel.edits()[0].text.contains("Cancelled"));
+        assert!(!prompts.is_open("elic-cancel-1").await);
+    }
+
+    #[tokio::test]
+    async fn legacy_approval_and_dynamic_choices_coexist_in_same_prompts_book() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(
+            TestChannel::new("synthetic")
+                .with_buttons(true)
+                .with_edits(true),
+        );
+        let prompts = Arc::new(Prompts::default());
+        let conversation = direct("synthetic-user-1");
+
+        let p1 = prompts.clone();
+        let c1 = channel.clone();
+        let conv1 = conversation.clone();
+        let legacy_waiter = tokio::spawn(async move {
+            p1.ask(
+                c1,
+                &conv1,
+                Kind::Approval,
+                &["Run synthetic command".to_string()],
+                approval_choices(false, false),
+                Duration::from_secs(5),
+            )
+            .await
+        });
+
+        let p2 = prompts.clone();
+        let c2 = channel.clone();
+        let conv2 = conversation.clone();
+        let dynamic_waiter = tokio::spawn(async move {
+            p2.ask_choices_with_id(
+                "dyn-1",
+                c2,
+                &conv2,
+                "MCP Confirmation",
+                "Allow Acme Corp call?",
+                vec![
+                    choice("ALLOW_ONCE", "Allow once"),
+                    choice("ALLOW_TOOL_ALWAYS", "Allow tool always"),
+                ],
+                Duration::from_secs(5),
+            )
+            .await
+        });
+
+        assert!(
+            channel
+                .wait_for(Duration::from_secs(2), |c| c.prompts().len() == 2)
+                .await
+        );
+        let legacy_id = channel
+            .prompts()
+            .into_iter()
+            .find(|p| p.id != "dyn-1")
+            .unwrap()
+            .id;
+
+        // Dynamic choice id does not work on legacy approval.
+        assert!(prompts.answer(&legacy_id, "ALLOW_ONCE").await.is_none());
+        // Legacy choice id works on legacy approval.
+        prompts
+            .answer(&legacy_id, "always")
+            .await
+            .expect("legacy always must resolve");
+        // Dynamic choice id works on dynamic prompt.
+        prompts
+            .answer("dyn-1", "ALLOW_TOOL_ALWAYS")
+            .await
+            .expect("dynamic choice must resolve");
+
+        assert!(matches!(
+            legacy_waiter.await.unwrap().unwrap(),
+            ApprovalResponse::AllowAlways
+        ));
+        assert_eq!(
+            dynamic_waiter.await.unwrap().unwrap().as_deref(),
+            Some("ALLOW_TOOL_ALWAYS")
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_choices_rejects_empty_choices() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(TestChannel::new("synthetic").with_buttons(true));
+        let prompts = Prompts::default();
+        let conversation = direct("synthetic-user-1");
+        let err = prompts
+            .ask_choices(
+                channel,
+                &conversation,
+                "Empty",
+                "No options",
+                vec![],
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("empty choices"));
     }
 }

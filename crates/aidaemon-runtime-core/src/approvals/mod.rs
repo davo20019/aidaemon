@@ -37,8 +37,14 @@ use crate::untrusted::UntrustedVerifier;
 pub mod agent_asks;
 pub mod broker;
 pub mod device_ceiling;
+pub mod elicitation;
 
 pub use broker::ApprovalBroker;
+pub use elicitation::{
+    DEFAULT_ELICITATION_TTL, DEFAULT_ELICITATION_TTL_DAYS, ElicitationCoordinator,
+    ElicitationDispatcher, ElicitationStatus, NewPendingElicitation, PendingElicitation,
+    PendingElicitationStore, should_skip_generic_precall_approval,
+};
 
 /// How long a card waits for the owner.
 pub const OWNER_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);

@@ -8,7 +8,8 @@ use aidaemon_tools::command_risk::{PermissionMode, RiskLevel};
 use aidaemon_tools::semantics::{ApprovalKind, ApprovalResponse};
 
 use super::{
-    ApprovalRequest, ApprovalTap, HubChannel, MediaKind, MediaMessage, TapClosed, TappedApproval,
+    ApprovalRequest, ApprovalTap, ElicitationRequest, HubChannel, MediaKind, MediaMessage,
+    TapClosed, TappedApproval,
 };
 #[cfg(test)]
 use crate::ports::SessionRouteLease;
@@ -487,6 +488,41 @@ impl ChannelHub {
         response_rx
             .await
             .map_err(|_| anyhow::anyhow!("Approval for session {session_id} was not answered"))
+    }
+
+    /// Route a dynamic multi-choice elicitation request to the channel owning
+    /// `req.session_id` (following any registered child -> parent session
+    /// route). Returns an error if no channel owns the session, preventing
+    /// cross-channel leaks.
+    pub async fn request_elicitation(&self, mut req: ElicitationRequest) -> anyhow::Result<()> {
+        let (channel, routed_session) = self
+            .routed_channel(&req.session_id)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("No channel found for session {}", req.session_id))?;
+        let _open = crate::owner_wait::ApprovalOpen::begin(&routed_session);
+        req.session_id = routed_session;
+        channel.request_elicitation(req).await
+    }
+
+    /// Route incoming elicitation requests from an `mpsc::Receiver` to their
+    /// owning channels. Each request runs in its own task so one slow answer
+    /// does not block other sessions.
+    pub async fn elicitation_listener(self: Arc<Self>, mut rx: mpsc::Receiver<ElicitationRequest>) {
+        while let Some(request) = rx.recv().await {
+            let hub = self.clone();
+            tokio::spawn(async move {
+                let session_id = request.session_id.clone();
+                let request_id = request.request_id.clone();
+                if let Err(err) = hub.request_elicitation(request).await {
+                    warn!(
+                        session_id = %session_id,
+                        request_id = %request_id,
+                        error = %err,
+                        "Elicitation request routing failed"
+                    );
+                }
+            });
+        }
     }
 
     /// Route approval requests from tools to the appropriate channel.
@@ -1898,5 +1934,196 @@ mod tests {
         }
         assert_eq!(history.after(None), None, "the first card was dropped");
         assert_eq!(history.after(Some("a")), None);
+    }
+
+    struct ElicitationTestChannel {
+        channel_name: String,
+        reply: Option<String>,
+        received: Mutex<Vec<(String, String, Vec<String>)>>,
+    }
+
+    impl ElicitationTestChannel {
+        fn new(name: &str, reply: Option<&str>) -> Self {
+            Self {
+                channel_name: name.to_string(),
+                reply: reply.map(str::to_string),
+                received: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl HubChannel for ElicitationTestChannel {
+        fn name(&self) -> String {
+            self.channel_name.clone()
+        }
+
+        fn capabilities(&self) -> ChannelCapabilities {
+            ChannelCapabilities {
+                markdown: true,
+                inline_buttons: true,
+                media: false,
+                max_message_len: 4096,
+            }
+        }
+
+        async fn send_text(&self, _session_id: &str, _text: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn send_media(&self, _session_id: &str, _media: &MediaMessage) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn request_approval(
+            &self,
+            _session_id: &str,
+            _command: &str,
+            _risk_level: RiskLevel,
+            _warnings: &[String],
+            _permission_mode: PermissionMode,
+            _one_time_only: bool,
+        ) -> anyhow::Result<ApprovalResponse> {
+            Ok(ApprovalResponse::AllowOnce)
+        }
+
+        async fn request_elicitation(&self, req: ElicitationRequest) -> anyhow::Result<()> {
+            let choice_ids = req.choices.iter().map(|c| c.id.clone()).collect();
+            self.received
+                .lock()
+                .await
+                .push((req.session_id, req.request_id, choice_ids));
+            let _ = req.response_tx.send(self.reply.clone());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn request_elicitation_routes_by_session_and_parent_route() {
+        use crate::hub::ElicitationChoiceItem;
+        let telegram = Arc::new(ElicitationTestChannel::new(
+            "telegram",
+            Some("ALLOW_RESOURCE_ALWAYS"),
+        ));
+        let slack = Arc::new(ElicitationTestChannel::new("slack", Some("DENY_ONCE")));
+        let session_map =
+            session_map_with(vec![("parent-tg", "telegram"), ("sess-slack", "slack")]);
+        let hub = Arc::new(ChannelHub::new(
+            vec![
+                telegram.clone() as Arc<dyn HubChannel>,
+                slack.clone() as Arc<dyn HubChannel>,
+            ],
+            session_map,
+        ));
+        let _route = hub
+            .register_session_route("specialist:mcp:child", "parent-tg")
+            .await
+            .expect("route guard");
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        hub.request_elicitation(ElicitationRequest::new(
+            "elic-1",
+            "specialist:mcp:child",
+            "acme-workspace",
+            "send_email",
+            "Confirm send",
+            "Send draft to Alice Rivera?",
+            vec![
+                ElicitationChoiceItem::new("ALLOW_ONCE", "Allow once"),
+                ElicitationChoiceItem::new("ALLOW_RESOURCE_ALWAYS", "Always allow resource"),
+                ElicitationChoiceItem::new("DENY_ONCE", "Deny"),
+            ],
+            None,
+            tx,
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(rx.await.unwrap().as_deref(), Some("ALLOW_RESOURCE_ALWAYS"));
+        let tg_seen = telegram.received.lock().await;
+        assert_eq!(tg_seen.len(), 1);
+        assert_eq!(tg_seen[0].0, "parent-tg");
+        assert_eq!(tg_seen[0].1, "elic-1");
+        assert_eq!(
+            tg_seen[0].2,
+            vec!["ALLOW_ONCE", "ALLOW_RESOURCE_ALWAYS", "DENY_ONCE"]
+        );
+        assert!(slack.received.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn request_elicitation_unknown_session_errors_and_default_channel_returns_none() {
+        use crate::hub::ElicitationChoiceItem;
+        // NamedTestChannel does not override request_elicitation -> uses trait default (None).
+        let channel = Arc::new(NamedTestChannel::new("telegram"));
+        let session_map = session_map_with(vec![("sess-known", "telegram")]);
+        let hub = ChannelHub::new(vec![channel as Arc<dyn HubChannel>], session_map);
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let err = hub
+            .request_elicitation(ElicitationRequest::new(
+                "elic-unknown",
+                "sess-missing",
+                "acme-mcp",
+                "delete_doc",
+                "Confirm",
+                "Delete Acme doc?",
+                vec![ElicitationChoiceItem::new("ALLOW_ONCE", "Allow")],
+                None,
+                tx,
+            ))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("No channel found"));
+        assert!(rx.await.is_err());
+
+        let (tx2, rx2) = tokio::sync::oneshot::channel();
+        hub.request_elicitation(ElicitationRequest::new(
+            "elic-default",
+            "sess-known",
+            "acme-mcp",
+            "delete_doc",
+            "Confirm",
+            "Delete Acme doc?",
+            vec![ElicitationChoiceItem::new("ALLOW_ONCE", "Allow")],
+            None,
+            tx2,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(rx2.await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn elicitation_listener_dispatches_to_owning_channel() {
+        use crate::hub::ElicitationChoiceItem;
+        let slack = Arc::new(ElicitationTestChannel::new("slack", Some("ALLOW_ONCE")));
+        let session_map = session_map_with(vec![("sess-slack", "slack")]);
+        let hub = Arc::new(ChannelHub::new(
+            vec![slack.clone() as Arc<dyn HubChannel>],
+            session_map,
+        ));
+        let (elic_tx, elic_rx) = mpsc::channel(2);
+        let listener = tokio::spawn(hub.clone().elicitation_listener(elic_rx));
+
+        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        elic_tx
+            .send(ElicitationRequest::new(
+                "elic-listener-1",
+                "sess-slack",
+                "acme-drive",
+                "share_file",
+                "Confirm share",
+                "Share Q4 deck with Jordan Lee?",
+                vec![ElicitationChoiceItem::new("ALLOW_ONCE", "Allow once")],
+                None,
+                resp_tx,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(resp_rx.await.unwrap().as_deref(), Some("ALLOW_ONCE"));
+        drop(elic_tx);
+        listener.await.unwrap();
     }
 }

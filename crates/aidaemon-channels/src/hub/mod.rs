@@ -58,6 +58,87 @@ pub struct ApprovalRequest {
     pub expires_at_ms: Option<u64>,
 }
 
+/// One selectable choice on a dynamic multi-choice elicitation prompt (for
+/// example, server-defined MCP confirmation actions such as `ALLOW_ONCE`,
+/// `ALLOW_RESOURCE_ALWAYS`, or `DENY_ONCE`).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElicitationChoiceItem {
+    pub id: String,
+    pub label: String,
+}
+
+impl ElicitationChoiceItem {
+    /// Construct a selectable elicitation choice item.
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+}
+
+impl From<ElicitationChoiceItem> for crate::ApprovalChoice {
+    fn from(item: ElicitationChoiceItem) -> Self {
+        Self {
+            id: item.id,
+            label: item.label,
+        }
+    }
+}
+
+impl From<crate::ApprovalChoice> for ElicitationChoiceItem {
+    fn from(choice: crate::ApprovalChoice) -> Self {
+        Self {
+            id: choice.id,
+            label: choice.label,
+        }
+    }
+}
+
+/// A dynamic multi-choice elicitation request routed through [`ChannelHub`]
+/// to the channel owning `session_id`.
+#[non_exhaustive]
+pub struct ElicitationRequest {
+    pub request_id: String,
+    pub session_id: String,
+    pub server_name: String,
+    pub tool_name: String,
+    pub title: String,
+    pub body_markdown: String,
+    pub choices: Vec<ElicitationChoiceItem>,
+    pub expires_at_ms: Option<u64>,
+    pub response_tx: tokio::sync::oneshot::Sender<Option<String>>,
+}
+
+impl ElicitationRequest {
+    /// Construct a new dynamic elicitation request.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        request_id: impl Into<String>,
+        session_id: impl Into<String>,
+        server_name: impl Into<String>,
+        tool_name: impl Into<String>,
+        title: impl Into<String>,
+        body_markdown: impl Into<String>,
+        choices: Vec<ElicitationChoiceItem>,
+        expires_at_ms: Option<u64>,
+        response_tx: tokio::sync::oneshot::Sender<Option<String>>,
+    ) -> Self {
+        Self {
+            request_id: request_id.into(),
+            session_id: session_id.into(),
+            server_name: server_name.into(),
+            tool_name: tool_name.into(),
+            title: title.into(),
+            body_markdown: body_markdown.into(),
+            choices,
+            expires_at_ms,
+            response_tx,
+        }
+    }
+}
+
 /// One approval card as an [`ApprovalTap`] sees it when it opens.
 pub struct TappedApproval<'a> {
     /// The chat the card is shown in: the asker's session, or for a helper
@@ -240,6 +321,15 @@ pub trait HubChannel: Send + Sync {
         // never auto-confirm an Autopilot posture on a channel that has not
         // implemented an explicit confirmation surface.
         Ok(matches!(style, GoalConfirmationStyle::Standard))
+    }
+
+    /// Present a dynamic multi-choice elicitation prompt (for example, an
+    /// upstream MCP server's confirmation challenge) and send the chosen
+    /// `choice.id` (or `None` on timeout, cancellation, or unsupported
+    /// channels) on `req.response_tx`.
+    async fn request_elicitation(&self, req: ElicitationRequest) -> anyhow::Result<()> {
+        let _ = req.response_tx.send(None);
+        Ok(())
     }
 }
 

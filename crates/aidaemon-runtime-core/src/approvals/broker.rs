@@ -16,7 +16,7 @@ use tokio::sync::mpsc::error::SendError;
 use tracing::warn;
 use uuid::Uuid;
 
-use aidaemon_channels::hub::ApprovalRequest;
+use aidaemon_channels::hub::{ApprovalRequest, ElicitationRequest};
 use aidaemon_events::{
     Event, EventStore, EventType, InteractionRequestedData, InteractionResolvedData,
 };
@@ -30,6 +30,7 @@ use aidaemon_tools::semantics::{ApprovalKind, ApprovalResponse};
 pub struct ApprovalBroker {
     tx: mpsc::Sender<ApprovalRequest>,
     event_store: Option<Arc<EventStore>>,
+    elicitation_tx: Option<mpsc::Sender<ElicitationRequest>>,
 }
 
 impl ApprovalBroker {
@@ -38,6 +39,7 @@ impl ApprovalBroker {
         Self {
             tx,
             event_store: None,
+            elicitation_tx: None,
         }
     }
 
@@ -46,6 +48,30 @@ impl ApprovalBroker {
     pub fn with_event_store(mut self, event_store: Arc<EventStore>) -> Self {
         self.event_store = Some(event_store);
         self
+    }
+
+    /// Attach an elicitation channel sender so dynamic multi-choice
+    /// elicitation requests can be routed through the same broker handle.
+    pub fn with_elicitation_tx(mut self, tx: mpsc::Sender<ElicitationRequest>) -> Self {
+        self.elicitation_tx = Some(tx);
+        self
+    }
+
+    /// Whether an elicitation delivery channel has been attached.
+    pub fn has_elicitation_channel(&self) -> bool {
+        self.elicitation_tx.is_some()
+    }
+
+    /// Forward a dynamic multi-choice elicitation request to the attached
+    /// elicitation listener. Fails closed if no elicitation channel is
+    /// configured or the listener has shut down.
+    pub async fn send_elicitation(&self, req: ElicitationRequest) -> anyhow::Result<()> {
+        let Some(tx) = &self.elicitation_tx else {
+            anyhow::bail!("no elicitation channel configured on ApprovalBroker");
+        };
+        tx.send(req)
+            .await
+            .map_err(|_| anyhow::anyhow!("elicitation listener closed before delivery"))
     }
 
     /// Send an approval request to the channel, delegating to the inner sender.
