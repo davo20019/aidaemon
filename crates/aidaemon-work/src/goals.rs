@@ -626,6 +626,14 @@ pub const JOURNAL_STOPPED_ON_REQUEST: &str = "stopped_on_request";
 /// the root's next task lead.
 pub const JOURNAL_RESTART_RESUME: &str = "restart_resume";
 
+/// What a goal run that failed already changed, from its tool receipts, and
+/// what its task lead reported, journaled on the run's root task when it
+/// fails. Every recovery of that run (`recovery_for_run` in its task's
+/// context) is handed it, however it is started: in the same process, by
+/// the dispatcher after a restart, or as an escalated recovery, so none
+/// repeats an outward change the failed run already made.
+pub const JOURNAL_RECOVERY_HANDOFF: &str = "recovery_handoff";
+
 /// Append-only collaboration and audit record. Tool/LLM telemetry remains in
 /// `TaskActivity`; this journal is for durable decisions and human interaction.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

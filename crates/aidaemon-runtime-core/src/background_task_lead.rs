@@ -301,21 +301,127 @@ pub async fn restart_resume_summary(
     }))
 }
 
-/// The note a resumed scheduled root's task lead starts from: what the run a
-/// requested stop cut off already changed ([`restart_resume_summary`], kept
-/// in the root's [`aidaemon_work::traits::JOURNAL_RESTART_RESUME`] entry).
+/// The note a task lead starts from when its task goes on from an earlier
+/// run: a scheduled root a requested stop cut off resumes with what that run
+/// already changed ([`restart_resume_summary`], kept in the root's
+/// [`aidaemon_work::traits::JOURNAL_RESTART_RESUME`] entry); a recovery of a
+/// run that failed (`recovery_for_run` in its task's context) is handed that
+/// run's [`aidaemon_work::traits::JOURNAL_RECOVERY_HANDOFF`], however the
+/// recovery was started.
 async fn restart_resume_note(
     state: &Arc<dyn SchedulerStore>,
     task_id: Option<&str>,
 ) -> Option<String> {
-    let journal = state.get_task_journal(task_id?, 200).await.ok()?;
-    let summary = journal
+    let task_id = task_id?;
+    let journal = state.get_task_journal(task_id, 200).await.ok()?;
+    if let Some(summary) = journal
         .into_iter()
-        .find(|entry| entry.entry_type == aidaemon_work::traits::JOURNAL_RESTART_RESUME)?
+        .find(|entry| entry.entry_type == aidaemon_work::traits::JOURNAL_RESTART_RESUME)
+        .and_then(|entry| entry.payload)
+    {
+        return Some(format!(
+            "This run goes on from one the daemon's restart cut off. Changes that run already made, from its tool receipts (verify and build on them; never make a second change of the same kind):\n{summary}"
+        ));
+    }
+    recovery_handoff_note(state.as_ref(), task_id).await
+}
+
+/// The handoff of the failed run that task `task_id` recovers, when its
+/// context names one (`recovery_for_run`): journaled on that run's root
+/// task when it failed ([`journal_failed_run_handoff`]).
+async fn recovery_handoff_note<S>(state: &S, task_id: &str) -> Option<String>
+where
+    S: aidaemon_work::traits::TaskStore + aidaemon_work::traits::WorkCoordinationStore + ?Sized,
+{
+    let task = state.get_task(task_id).await.ok()??;
+    let failed_run = task
+        .context
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|context| {
+            context
+                .get("recovery_for_run")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })?;
+    let root = state
+        .get_goal_runs(&task.goal_id)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|run| run.id == failed_run)?
+        .root_task_id?;
+    let handoff = state
+        .get_task_journal(&root, 200)
+        .await
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|entry| entry.entry_type == aidaemon_work::traits::JOURNAL_RECOVERY_HANDOFF)?
         .payload?;
-    Some(format!(
-        "This run goes on from one the daemon's restart cut off. Changes that run already made, from its tool receipts (verify and build on them; never make a second change of the same kind):\n{summary}"
-    ))
+    Some(format!("This run recovers one that failed.\n\n{handoff}"))
+}
+
+/// What a failed run hands its recovery: the changes its task lead's runs
+/// made, from their receipts, and its report.
+async fn failed_run_handoff(
+    events: &aidaemon_events::EventStore,
+    task_lead_session: Option<&str>,
+    task_lead_response: Option<&str>,
+) -> String {
+    let prior_changes = match task_lead_session {
+        Some(session) => prior_run_changes(events, session).await,
+        None => String::new(),
+    };
+    let prior_changes = if prior_changes.is_empty() {
+        "No change was recorded.".to_string()
+    } else {
+        prior_changes
+    };
+    let prior_report = task_lead_response
+        .map(|report| report.chars().take(3000).collect::<String>())
+        .unwrap_or_else(|| "No usable prior summary was returned.".to_string());
+    format!(
+        "Changes the previous run already made, from its tool receipts (verify and build on them; never make a second change of the same kind):\n{prior_changes}\n\nPrevious task-lead report:\n{prior_report}"
+    )
+}
+
+/// Journal `handoff` ([`failed_run_handoff`]) on goal run `run_id`'s root
+/// task, for every recovery of it ([`recovery_handoff_note`]).
+async fn journal_failed_run_handoff<S>(
+    state: &S,
+    goal: &aidaemon_work::traits::Goal,
+    run_id: &str,
+    handoff: &str,
+) where
+    S: aidaemon_work::traits::WorkCoordinationStore + ?Sized,
+{
+    let run = match state.get_goal_runs(&goal.id).await {
+        Ok(runs) => runs.into_iter().find(|run| run.id == run_id),
+        Err(error) => {
+            warn!(goal_id = %goal.id, %run_id, %error, "Could not read a failed run to keep its handoff");
+            None
+        }
+    };
+    let Some((project_id, root)) =
+        run.and_then(|run| Some((run.project_id.clone(), run.root_task_id?)))
+    else {
+        return;
+    };
+    let mut entry = aidaemon_work::traits::TaskJournalEntry::new(
+        &project_id,
+        &goal.id,
+        run_id,
+        aidaemon_work::traits::JOURNAL_RECOVERY_HANDOFF,
+        "system",
+        "task_lead",
+        "What the failed run changed, for its recovery",
+    );
+    entry.task_id = Some(root);
+    entry.payload = Some(handoff.to_string());
+    if let Err(error) = state.append_task_journal(&entry).await {
+        warn!(goal_id = %goal.id, %run_id, %error, "Could not keep a failed run's handoff");
+    }
 }
 
 /// The changes the task lead's run made before it failed
@@ -2895,6 +3001,25 @@ pub fn spawn_background_task_lead(
                 .and_then(|goal| goal.as_ref())
                 .map(|goal| goal.goal_type.as_str())
                 .unwrap_or(initial_goal.goal_type.as_str());
+            // A failed run keeps what it changed for any recovery of it,
+            // started here or later (after a restart, or escalated).
+            let run_failed = matches!(status, "failed" | "stalled")
+                || matches!(run_status, Some("failed" | "blocked"));
+            let failed_handoff = if run_failed {
+                let handoff = failed_run_handoff(
+                    agent.events(),
+                    task_lead_session.as_deref(),
+                    task_lead_response.as_deref(),
+                )
+                .await;
+                if let Some(run_id) = goal_run_id.as_deref() {
+                    journal_failed_run_handoff(state.as_ref(), &initial_goal, run_id, &handoff)
+                        .await;
+                }
+                Some(handoff)
+            } else {
+                None
+            };
             let (notification_type, msg) = if terminal_recovery_eligible(
                 goal_type,
                 status,
@@ -3011,23 +3136,22 @@ pub fn spawn_background_task_lead(
                     goal_run_id.clone()
                 };
                 let recovery_ledger = render_recovery_task_ledger(&final_run_tasks);
-                let prior_report = task_lead_response
-                    .as_deref()
-                    .map(|report| report.chars().take(3000).collect::<String>())
-                    .unwrap_or_else(|| "No usable prior summary was returned.".to_string());
-                // What the failed run already changed, from its receipts:
-                // the reply alone named a launch, not the post it wrote.
-                let prior_changes = match task_lead_session.as_deref() {
-                    Some(session) => prior_run_changes(agent.events(), session).await,
-                    None => String::new(),
-                };
-                let prior_changes = if prior_changes.is_empty() {
-                    "No change was recorded.".to_string()
-                } else {
-                    prior_changes
+                // What the failed run already changed, from its receipts
+                // (the reply alone named a launch, not the post it wrote),
+                // and its report: the handoff every recovery of it reads.
+                let handoff = match failed_handoff.clone() {
+                    Some(handoff) => handoff,
+                    None => {
+                        failed_run_handoff(
+                            agent.events(),
+                            task_lead_session.as_deref(),
+                            task_lead_response.as_deref(),
+                        )
+                        .await
+                    }
                 };
                 let recovery_prompt = format!(
-                    "{user_text}\n\nRecover the whole mission autonomously, using the durable task ledger below as authoritative evidence. Preserve successful work and never repeat a completed external side effect. Inspect the exact failure, make only the smallest in-scope correction needed, then rerun the documented validation and continue from the first unmet obligation. Scope is causal, not chronological: when the required build, test, validation, or deployment workflow identifies a pre-existing file inside the authorized project as its concrete blocker, that file is a task dependency. Inspect it and make the smallest reversible repair that restores the existing mechanical invariant while preserving body content and unrelated behavior. Dirty or untracked status alone does not make that dependency unrelated. Do not change files with no observed causal connection, broaden external authority, make destructive changes, or ask the owner about routine tactics. If the requested artifact, deployment, and verification are already proven by the ledger, report the mission complete without demanding a second verification surface. Only execute work that is genuinely unmet.\n\nExisting task ledger:\n{recovery_ledger}\n\nChanges the previous run already made, from its tool receipts (verify and build on them; never make a second change of the same kind):\n{prior_changes}\n\nPrevious task-lead report:\n{prior_report}"
+                    "{user_text}\n\nRecover the whole mission autonomously, using the durable task ledger below as authoritative evidence. Preserve successful work and never repeat a completed external side effect. Inspect the exact failure, make only the smallest in-scope correction needed, then rerun the documented validation and continue from the first unmet obligation. Scope is causal, not chronological: when the required build, test, validation, or deployment workflow identifies a pre-existing file inside the authorized project as its concrete blocker, that file is a task dependency. Inspect it and make the smallest reversible repair that restores the existing mechanical invariant while preserving body content and unrelated behavior. Dirty or untracked status alone does not make that dependency unrelated. Do not change files with no observed causal connection, broaden external authority, make destructive changes, or ask the owner about routine tactics. If the requested artifact, deployment, and verification are already proven by the ledger, report the mission complete without demanding a second verification surface. Only execute work that is genuinely unmet.\n\nExisting task ledger:\n{recovery_ledger}\n\n{handoff}"
                 );
                 let fallback_result = match recovery_created {
                     Ok(()) => {
@@ -3692,6 +3816,55 @@ mod tests {
             started_at: None,
             completed_at: None,
         }
+    }
+
+    /// A failed run's handoff (what it changed, its report) reaches every
+    /// recovery of it, however that recovery starts: one made here at once
+    /// and one the scheduler escalates later both name the failed run
+    /// (`recovery_for_run`), and their task lead reads the handoff from it.
+    #[tokio::test]
+    async fn every_recovery_of_a_failed_run_is_handed_what_it_changed() {
+        use aidaemon_work::traits::{GoalStore, TaskStore, WorkCoordinationStore};
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = aidaemon_work::sqlite::open_for_tests(database.path().to_str().unwrap()).await;
+        let goal = Goal::new_continuous("synthetic blog post", "session-a", None, None);
+        store.create_goal(&goal).await.unwrap();
+        let root = synthetic_trigger(&goal.id);
+        store.create_task(&root).await.unwrap();
+        let failed = store
+            .start_goal_run(&goal.id, "scheduled", None, Some(&root.id))
+            .await
+            .unwrap();
+        let state = store;
+        journal_failed_run_handoff(
+            &state,
+            &goal,
+            &failed.id,
+            "Changes the previous run already made:\n- wrote posts/heron.md (write_file): done",
+        )
+        .await;
+
+        let in_process = recovery_task_context(Some(&failed.id), None, None, None);
+        let escalated = serde_json::json!({
+            "recovery_for_run": failed.id,
+            "terminal_recovery": true,
+            "recovery_attempt": 1,
+        })
+        .to_string();
+        for context in [in_process, escalated] {
+            let mut recovery = synthetic_trigger(&goal.id);
+            recovery.description = "Directly recover and finish: synthetic blog post".into();
+            recovery.context = Some(context);
+            state.create_task(&recovery).await.unwrap();
+            let note = recovery_handoff_note(&state, &recovery.id)
+                .await
+                .expect("the recovery is handed the failed run's changes");
+            assert!(note.contains("wrote posts/heron.md"), "{note}");
+        }
+        // A task that recovers nothing is handed nothing.
+        let plain = synthetic_trigger(&goal.id);
+        state.create_task(&plain).await.unwrap();
+        assert_eq!(recovery_handoff_note(&state, &plain.id).await, None);
     }
 
     /// A lead that fails its own scheduled run (fail_goal -> finish_goal_run)
