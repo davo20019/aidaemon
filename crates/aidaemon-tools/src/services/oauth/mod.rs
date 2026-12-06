@@ -219,6 +219,8 @@ pub struct OAuthProvider {
 pub struct OAuthFlowResult {
     pub service: String,
     pub username: Option<String>,
+    /// Whether the OAuth exchange succeeded and stored tokens.
+    pub connected: bool,
     pub message: String,
 }
 
@@ -655,6 +657,7 @@ impl OAuthGateway {
             let _ = result_tx.send(OAuthFlowResult {
                 service: flow.provider_name,
                 username: None,
+                connected: outcome.is_connected(),
                 message: outcome.message().to_string(),
             });
         }
@@ -729,6 +732,15 @@ impl OAuthGateway {
     /// Check if client credentials exist in the secret store for a service.
     pub fn has_credentials(&self, service: &str) -> bool {
         self.secrets.contains(&names::oauth(service, "client_id"))
+    }
+
+    /// Check if both `client_id` and `client_secret` exist in the secret store
+    /// for a service (what interactive OAuth flows require).
+    pub fn has_client_credentials(&self, service: &str) -> bool {
+        self.secrets.contains(&names::oauth(service, "client_id"))
+            && self
+                .secrets
+                .contains(&names::oauth(service, "client_secret"))
     }
 
     fn missing_credential(&self, what: &str, key: &str) -> anyhow::Error {

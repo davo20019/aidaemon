@@ -4151,14 +4151,18 @@ fn a_dynamic_multi_choice_elicitation_card_renders_markdown_and_resolves_choice(
 /// Settings → Connections keeps the Google Workspace Personal Mode setup card
 /// collapsed by default (zero noise for non-Google users), and when expanded
 /// surfaces the daemon's topology-matched deep-link, copyable callback URL,
-/// profile switcher, scope bundles, and live keychain/connect instructions.
+/// profile switcher, scope bundles, in-app Client ID / Client Secret fields,
+/// a Sign in with Google action, and active browser sign-in status (zero
+/// terminal steps).
 #[test]
-fn google_workspace_setup_card_is_collapsed_by_default_and_shows_topology_aware_guidance()
--> Result<(), String> {
+fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();
     app.wait_for("What can I help you with?")?;
-    feed([Update::Connected]);
+    feed([
+        Update::Connected,
+        frame(r#"{"type":"welcome","version":{"major":1,"minor":86},"owner":{},"latest_seq":0}"#),
+    ]);
     let before = sent("get_settings");
     app.press("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
@@ -4176,7 +4180,8 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_shows_topology_aware_
                     {"name": "readonly", "description": "Read Gmail, Drive, Calendar, Tasks and Contacts", "default_selected": true},
                     {"name": "gmail_write", "description": "Label, archive, draft and send Gmail messages", "default_selected": false}
                 ],
-                "google_profiles": ["google:personal"]
+                "google_profiles": ["google:personal"],
+                "google_credentials_saved": ["google:personal"]
             }
         }
     });
@@ -4194,15 +4199,112 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_shows_topology_aware_
             .any(|t| t.contains("Open Google Cloud Personal Mode"))
     );
     app.press("Connect Google Workspace")?;
-    app.wait_for("Remote daemon · Web app")?;
-    app.wait_for("Open Google Cloud Personal Mode (Web app)")?;
+    app.wait_for("AIDaemon runs on a server")?;
+    app.wait_for("Open Google Cloud")?;
     app.wait_for("text:https://agent.example.invalid/oauth/callback")?;
-    app.wait_for(
-        "text:aidaemon keychain set oauth_google:personal_client_id\naidaemon keychain set oauth_google:personal_client_secret",
+    app.wait_for("Connected accounts")?;
+    app.wait_for("text:Your Client ID and Client Secret for this account are already saved. Press Sign in with Google, or paste both again to replace them.")?;
+    // Zero terminal CLI instructions on protocol 1.86+.
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.contains("aidaemon keychain set"))
+    );
+
+    // Switch to the work account (no saved credentials yet), paste Client ID &
+    // Secret, and press Sign in with Google.
+    app.press("text:Work")?;
+    app.wait_for("Sign in with Google")?;
+    app.type_text(
+        "label:Google OAuth Client ID",
+        "synthetic-work-id.apps.googleusercontent.com",
     )?;
-    app.press("text:google:work")?;
-    app.wait_for(
-        "text:aidaemon keychain set oauth_google:work_client_id\naidaemon keychain set oauth_google:work_client_secret",
-    )?;
+    app.type_text("label:Google OAuth Client Secret", "synthetic-work-secret")?;
+    let before_change = nsh_app_aidaemon::settings_sent_ids().len();
+    app.press("Sign in with Google")?;
+
+    let mut change = None;
+    for _ in 0..100 {
+        change = nsh_app_aidaemon::settings_sent_ids()
+            .into_iter()
+            .skip(before_change)
+            .find(|(_, c)| c.contains("connect_google_workspace"));
+        if change.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (req_id, json) = change.ok_or("no connect_google_workspace was sent")?;
+    let sent_cmd: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    if sent_cmd["change"]
+        != serde_json::json!({
+            "kind": "connect_google_workspace",
+            "profile": "google:work",
+            "scopes": ["readonly"],
+            "client_id": "synthetic-work-id.apps.googleusercontent.com",
+            "client_secret": "synthetic-work-secret"
+        })
+    {
+        return Err(format!("unexpected change sent: {}", sent_cmd["change"]));
+    }
+
+    // Acknowledge the change and announce settings refresh carrying the active sign-in.
+    let before_refresh = sent("get_settings");
+    feed([
+        frame(&format!(
+            r#"{{"type":"ack","request_id":"{req_id}","result":{{"type":"settings_changed","outcome":{{"kind":"done","message":"Finish signing in to google:work in your browser.","applies":"now"}}}}}}"#
+        )),
+        frame(
+            r#"{"type":"event","seq":1,"at_ms":10,"event":{"type":"settings_updated","ok":true,"message":"Finish signing in to google:work in your browser."}}"#,
+        ),
+    ]);
+    let refresh_id = wait_sent_new("get_settings", before_refresh)?;
+    let waiting_settings = serde_json::json!({
+        "type": "settings",
+        "settings": {
+            "config_path": "/home/synthetic/.aidaemon/config.toml",
+            "database_path": "/home/synthetic/.aidaemon/aidaemon.db",
+            "groups": [],
+            "connector_setup": {
+                "oauth_callback_url": "https://agent.example.invalid/oauth/callback",
+                "oauth_callback_is_loopback": false,
+                "google_personal_mode_url": aidaemon_client_protocol::GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL,
+                "google_scope_bundles": [
+                    {"name": "readonly", "description": "Read Gmail, Drive, Calendar, Tasks and Contacts", "default_selected": true}
+                ],
+                "google_profiles": ["google:personal"],
+                "google_credentials_saved": ["google:personal", "google:work"],
+                "google_sign_in": {
+                    "profile": "google:work",
+                    "url": "https://accounts.google.com/o/oauth2/v2/auth?state=synthetic-state",
+                    "scopes": ["readonly"]
+                }
+            }
+        }
+    });
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{refresh_id}","result":{waiting_settings}}}"#
+    ))]);
+    app.wait_for("Signing in to google:work")?;
+    app.wait_for("Open sign-in page")?;
+    app.wait_for("Copy sign-in link")?;
+    app.wait_for("Waiting for you to finish in the browser")?;
+
+    // Pressing Cancel sends cancel_google_workspace_sign_in.
+    let before_cancel = nsh_app_aidaemon::settings_sent_ids().len();
+    app.press("Cancel")?;
+    let mut cancel = None;
+    for _ in 0..100 {
+        cancel = nsh_app_aidaemon::settings_sent_ids()
+            .into_iter()
+            .skip(before_cancel)
+            .find(|(_, c)| c.contains("cancel_google_workspace_sign_in"));
+        if cancel.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    cancel.ok_or("no cancel_google_workspace_sign_in was sent")?;
     Ok(())
 }

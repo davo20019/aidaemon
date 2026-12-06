@@ -146,6 +146,9 @@ const MEMORY_LIFECYCLE_MINOR: u16 = 61;
 const MEMORY_TRIAGE_MINOR: u16 = 74;
 /// The protocol minor that adds teams of coding agents and `get_board`.
 const TEAMS_MINOR: u16 = 73;
+/// The protocol minor that adds in-app Google Workspace connect/cancel/disconnect
+/// from Settings without CLI keychain commands or chat prompts.
+const GOOGLE_WORKSPACE_CONNECT_MINOR: u16 = 86;
 
 /// Something read from the daemon, as last asked.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2555,6 +2558,61 @@ impl Client {
     /// announces carry each agent's new readiness.
     pub fn check_agents(&mut self) {
         self.change_settings(SettingsChange::CheckAgents);
+    }
+
+    /// Whether the connected daemon supports in-app Google Workspace connect,
+    /// cancel and disconnect from Settings (protocol 1.86). Returns `true`
+    /// before a `welcome` arrives so offline/test states are not mislabelled.
+    pub fn can_connect_google_workspace(&self) -> bool {
+        self.daemon_version
+            .is_none_or(|v| v.major == 1 && v.minor >= GOOGLE_WORKSPACE_CONNECT_MINOR)
+    }
+
+    /// Save Google Workspace Personal Mode OAuth client credentials (when
+    /// supplied), start browser sign-in for `profile` with `scopes`, and enable
+    /// its 9 remote MCP servers once sign-in finishes (protocol 1.86).
+    pub fn connect_google_workspace(
+        &mut self,
+        profile: &str,
+        scopes: Vec<String>,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) {
+        if !self.can_connect_google_workspace() {
+            return;
+        }
+        let client_id = client_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let client_secret = client_secret
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(SecretText);
+        self.change_settings(SettingsChange::ConnectGoogleWorkspace {
+            profile: profile.trim().to_owned(),
+            scopes,
+            client_id,
+            client_secret,
+        });
+    }
+
+    /// Cancel an in-progress Google Workspace sign-in (protocol 1.86).
+    pub fn cancel_google_workspace_sign_in(&mut self) {
+        if !self.can_connect_google_workspace() {
+            return;
+        }
+        self.change_settings(SettingsChange::CancelGoogleWorkspaceSignIn);
+    }
+
+    /// Disconnect a Google Workspace profile, purge its derived memory and
+    /// remove its Workspace MCP servers (protocol 1.86).
+    pub fn disconnect_google_workspace(&mut self, profile: &str) {
+        if !self.can_connect_google_workspace() {
+            return;
+        }
+        self.change_settings(SettingsChange::DisconnectGoogleWorkspace {
+            profile: profile.trim().to_owned(),
+        });
     }
 
     /// A settings change was sent and has no answer yet.
@@ -6457,6 +6515,74 @@ mod tests {
             &cx(None),
         );
         assert!(!client.settings_busy());
+    }
+
+    #[test]
+    fn google_workspace_connect_sends_only_to_daemons_that_support_it() {
+        let mut old = Client {
+            daemon_version: Some(aidaemon_client_protocol::ProtocolVersion {
+                major: 1,
+                minor: 85,
+            }),
+            ..Client::default()
+        };
+        assert!(!old.can_connect_google_workspace());
+        old.connect_google_workspace(
+            "google:personal",
+            vec!["readonly".into()],
+            Some("synthetic-id".into()),
+            Some("synthetic-secret".into()),
+        );
+        old.cancel_google_workspace_sign_in();
+        old.disconnect_google_workspace("google:personal");
+        assert!(old.take_outgoing().is_empty());
+
+        let mut current = Client {
+            daemon_version: Some(aidaemon_client_protocol::ProtocolVersion {
+                major: 1,
+                minor: 86,
+            }),
+            ..Client::default()
+        };
+        assert!(current.can_connect_google_workspace());
+        current.connect_google_workspace(
+            " google:personal ",
+            vec!["readonly".into(), "gmail_write".into()],
+            Some(" synthetic-id ".into()),
+            Some(" synthetic-secret ".into()),
+        );
+        let (_, cmd) = current.take_outgoing().pop().unwrap();
+        assert_eq!(
+            cmd,
+            Command::ChangeSettings {
+                change: SettingsChange::ConnectGoogleWorkspace {
+                    profile: "google:personal".into(),
+                    scopes: vec!["readonly".into(), "gmail_write".into()],
+                    client_id: Some("synthetic-id".into()),
+                    client_secret: Some(SecretText("synthetic-secret".into())),
+                }
+            }
+        );
+
+        current.cancel_google_workspace_sign_in();
+        let (_, cancel_cmd) = current.take_outgoing().pop().unwrap();
+        assert_eq!(
+            cancel_cmd,
+            Command::ChangeSettings {
+                change: SettingsChange::CancelGoogleWorkspaceSignIn,
+            }
+        );
+
+        current.disconnect_google_workspace("google:personal");
+        let (_, disconnect_cmd) = current.take_outgoing().pop().unwrap();
+        assert_eq!(
+            disconnect_cmd,
+            Command::ChangeSettings {
+                change: SettingsChange::DisconnectGoogleWorkspace {
+                    profile: "google:personal".into(),
+                },
+            }
+        );
     }
 
     #[test]

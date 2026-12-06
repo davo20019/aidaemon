@@ -1,17 +1,116 @@
 //! Guided Personal Mode setup card for Google Workspace remote MCP servers,
 //! shown collapsed under Settings → Connections → MCP servers so non-Google
 //! users see zero noise until they expand it.
+//!
+//! Written for owners who are not developers: plain words, no terminal and no
+//! chat prompt. They paste the Client ID and Client Secret Google shows them
+//! and press **Sign in with Google**; the daemon keeps the keys in its
+//! keychain and turns the services on once sign-in finishes.
 
 use aidaemon_client_protocol::{
     ConnectorScopeBundle, ConnectorSetupInfo, GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL,
+    GoogleWorkspaceSignIn,
 };
 use nsh_core::prelude::*;
 
-use crate::store::Store;
-use crate::ui::{self, Tone};
+use crate::store::{SettingsRead, Store};
+use crate::ui::{self, Glyph, Size, Tone, Variant};
 
 const DEFAULT_CALLBACK_URL: &str = "http://localhost:8080/oauth/callback";
-const PROFILE_PRESETS: [&str; 3] = ["google:personal", "google:work", "Custom"];
+const PROFILE_PRESETS: [&str; 3] = ["Personal", "Work", "Other"];
+
+/// Form state for the Google Workspace card, held by Settings across refreshes
+/// so typed credentials, chosen profile/scopes and pending browser launches
+/// survive `get_settings` reloads.
+#[derive(Clone, Copy)]
+pub struct GoogleWorkspaceForm {
+    pub open: Signal<bool>,
+    profile_mode: Signal<usize>,
+    custom_profile: Signal<String>,
+    selected_bundles: Signal<Vec<String>>,
+    client_id: Signal<String>,
+    client_secret: Signal<String>,
+    /// This device pressed "Sign in with Google": once the daemon returns the
+    /// Google authorization URL, open it in the browser automatically and
+    /// clear the pasted credential fields.
+    open_sign_in: Signal<bool>,
+}
+
+impl Default for GoogleWorkspaceForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GoogleWorkspaceForm {
+    pub fn new() -> Self {
+        Self {
+            open: signal(false),
+            profile_mode: signal(0_usize),
+            custom_profile: signal(String::new()),
+            selected_bundles: signal(vec!["readonly".to_string()]),
+            client_id: signal(String::new()),
+            client_secret: signal(String::new()),
+            open_sign_in: signal(false),
+        }
+    }
+
+    /// Open Google's authorization page automatically on the device that
+    /// clicked "Sign in with Google" as soon as the daemon announces the
+    /// pending sign-in URL, and wipe the in-memory credential inputs.
+    pub fn follow(self, store: Store) {
+        effect(move || {
+            if !self.open_sign_in.get() || store.settings_busy() || store.settings_waiting() > 0 {
+                return;
+            }
+            if store.settings_error().is_some() {
+                self.open_sign_in.set(false);
+            } else if let Some(url) = google_sign_in_url(store) {
+                self.open_sign_in.set(false);
+                self.client_id.set(String::new());
+                self.client_secret.set(String::new());
+                crate::features::links::open_https(url);
+            }
+        });
+    }
+
+    fn current_profile(self) -> String {
+        normalized_profile_name(self.profile_mode.get(), &self.custom_profile.get())
+    }
+
+    fn current_profile_untracked(self) -> String {
+        normalized_profile_name(
+            self.profile_mode.get_untracked(),
+            &self.custom_profile.get_untracked(),
+        )
+    }
+
+    fn ordered_selected_bundles(self, all_names: &[String], tracked: bool) -> Vec<String> {
+        let pick = |selected: &Vec<String>| {
+            all_names
+                .iter()
+                .filter(|name| selected.iter().any(|s| s == *name))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if tracked {
+            self.selected_bundles.with(pick)
+        } else {
+            self.selected_bundles.with_untracked(pick)
+        }
+    }
+}
+
+fn google_sign_in_url(store: Store) -> Option<String> {
+    match store.settings() {
+        SettingsRead::Ready(settings) => settings
+            .connector_setup
+            .as_ref()
+            .and_then(|setup| setup.google_sign_in.as_ref())
+            .map(|sign_in| sign_in.url.clone()),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EffectiveSetup {
@@ -20,6 +119,8 @@ struct EffectiveSetup {
     personal_mode_url: String,
     scope_bundles: Vec<ConnectorScopeBundle>,
     connected_profiles: Vec<String>,
+    credentials_saved: Vec<String>,
+    active_sign_in: Option<GoogleWorkspaceSignIn>,
 }
 
 fn default_scope_bundles() -> Vec<ConnectorScopeBundle> {
@@ -86,6 +187,8 @@ fn effective_setup(info: Option<&ConnectorSetupInfo>) -> EffectiveSetup {
                 personal_mode_url,
                 scope_bundles,
                 connected_profiles: info.google_profiles.clone(),
+                credentials_saved: info.google_credentials_saved.clone(),
+                active_sign_in: info.google_sign_in.clone(),
             }
         }
         None => EffectiveSetup {
@@ -94,6 +197,8 @@ fn effective_setup(info: Option<&ConnectorSetupInfo>) -> EffectiveSetup {
             personal_mode_url: GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL.to_string(),
             scope_bundles: default_scope_bundles(),
             connected_profiles: Vec::new(),
+            credentials_saved: Vec::new(),
+            active_sign_in: None,
         },
     }
 }
@@ -120,18 +225,18 @@ fn normalized_profile_name(mode: usize, custom: &str) -> String {
     }
 }
 
-/// Exact keychain CLI commands for storing a Google profile's Personal Mode
-/// OAuth client credentials.
-fn keychain_commands(profile: &str) -> String {
+/// Fallback keychain CLI commands, shown only when connected to a daemon older
+/// than protocol 1.86.
+fn legacy_keychain_commands(profile: &str) -> String {
     format!(
         "aidaemon keychain set oauth_{profile}_client_id\n\
          aidaemon keychain set oauth_{profile}_client_secret"
     )
 }
 
-/// Exact prompt the user can send in chat to connect once across all 9 Google
-/// Workspace services using the selected profile and scope bundles.
-fn connect_prompt(profile: &str, bundles: &[String]) -> String {
+/// Fallback chat prompt, shown only when connected to a daemon older than
+/// protocol 1.86.
+fn legacy_connect_prompt(profile: &str, bundles: &[String]) -> String {
     let scope_list = if bundles.is_empty() {
         "readonly".to_string()
     } else {
@@ -145,64 +250,69 @@ fn connect_prompt(profile: &str, bundles: &[String]) -> String {
 
 /// Non-intrusive, collapsed-by-default guided setup disclosure for Google
 /// Workspace Personal Mode in Settings → Connections.
-pub fn panel(store: Store, open: Signal<bool>, info: Option<&ConnectorSetupInfo>) -> View {
+pub fn panel(store: Store, form: GoogleWorkspaceForm, info: Option<&ConnectorSetupInfo>) -> View {
     let setup = effective_setup(info);
-    let profile_mode = signal(0_usize);
-    let custom_profile = signal(String::new());
-    let mut initial_flags: Vec<bool> = setup
-        .scope_bundles
-        .iter()
-        .map(|b| b.default_selected)
-        .collect();
-    if !initial_flags.iter().any(|&on| on)
-        && let Some(first) = initial_flags.first_mut()
-    {
-        *first = true;
-    }
-    let selected_flags = signal(initial_flags);
-
     view()
         .gap_2()
-        .child(ui::disclosure("Connect Google Workspace", open))
-        .child(ui::unfold(open, move || {
-            expanded_card(
-                store,
-                setup.clone(),
-                profile_mode,
-                custom_profile,
-                selected_flags,
-            )
+        .child(ui::disclosure("Connect Google Workspace", form.open))
+        .child(ui::unfold(form.open, move || {
+            expanded_card(store, form, setup.clone())
         }))
 }
 
-fn expanded_card(
-    store: Store,
-    setup: EffectiveSetup,
-    profile_mode: Signal<usize>,
-    custom_profile: Signal<String>,
-    selected_flags: Signal<Vec<bool>>,
-) -> View {
-    let topology_badge = if setup.is_loopback {
-        "Local daemon · Desktop app"
-    } else {
-        "Remote daemon · Web app"
-    };
-    let open_console_label = if setup.is_loopback {
-        "Open Google Cloud Personal Mode (Desktop app)"
-    } else {
-        "Open Google Cloud Personal Mode (Web app)"
-    };
-    let callback_note = if setup.is_loopback {
-        "This daemon uses a local loopback callback. Choose Desktop app in Google Cloud Console \
-         and finish sign-in in a browser on the same computer."
-    } else {
-        "This daemon uses a remote callback URL. Choose Web app in Google Cloud Console and add \
-         the callback URL below as an authorized redirect URI."
-    };
+fn connected_profiles_section(store: Store, profiles: &[String]) -> View {
+    let mut list = ui::inset()
+        .p_3()
+        .gap_2()
+        .child(ui::meta("Connected accounts"));
+    for profile in profiles {
+        let label = profile.clone();
+        let confirm_title = format!("Disconnect {profile}?");
+        let confirm_body = format!(
+            "AIDaemon loses access to {profile} at once and forgets what it learned from \
+             it. Your Client ID and Client Secret stay saved, so you can sign in again later."
+        );
+        let profile_for_action = profile.clone();
+        list = list.child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(ui::code(label))
+                        .child(ui::badge("Connected", Tone::Success)),
+                )
+                .child(
+                    ui::destructive(
+                        "Disconnect",
+                        move || confirm_title.clone(),
+                        move || confirm_body.clone(),
+                        "Disconnect",
+                        move || store.disconnect_google_workspace(profile_for_action.clone()),
+                    )
+                    .disabled(move || store.settings_busy()),
+                ),
+        );
+    }
+    list
+}
 
-    let callback_copy = setup.callback_url.clone();
-    let mut card = ui::surface()
-        .p_4()
+fn active_sign_in_card(store: Store, sign_in: GoogleWorkspaceSignIn) -> View {
+    let open_url = sign_in.url.clone();
+    let copy_url = sign_in.url.clone();
+    let scope_summary = if sign_in.scopes.is_empty() {
+        "readonly".to_string()
+    } else {
+        sign_in.scopes.join(", ")
+    };
+    ui::inset()
+        .p_3()
         .gap_3()
         .child(
             view()
@@ -210,117 +320,124 @@ fn expanded_card(
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(ui::card_title("Connect Google Workspace"))
-                .child(ui::badge(topology_badge, Tone::Info)),
+                .child(ui::caption(format!("Signing in to {}", sign_in.profile)))
+                .child(ui::badge(scope_summary, Tone::Info)),
         )
-        // Honest scope & limits overview.
         .child(ui::note(
-            "Covers Google Workspace: Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, Tasks \
-             and Contacts (People). Does not include Google Photos library, consumer Keep, \
-             YouTube, Maps or Chrome.",
+            "Finish in the browser tab that opened: choose your Google account and allow \
+             access. AIDaemon turns on Gmail, Drive, Calendar and the rest as soon as you do. \
+             No tab? Press Open sign-in page.",
         ))
-        .child(ui::note(
-            "Uses Google's official Personal Mode (free Standard Tier: 5,000 requests/day per \
-             product, no credit card, no OAuth verification, no 7-day token expiry). No-CASA, \
-             not no-friction: 1 Google Account per client, and Workspace organization admins \
-             may restrict work accounts.",
-        ))
-        .child(ui::banner(
-            "Derived memory from Workspace connectors expires automatically after 30 days and is \
-             purged immediately when you disconnect.",
-            Tone::Neutral,
-        ))
-        .child(ui::separator())
-        // Step 1: Personal Mode deep-link & copyable callback URL.
-        .child(ui::caption("1. Create a Personal Mode OAuth client"))
-        .child(ui::note(callback_note))
         .child(
             view()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(ui::web_link(
-                    open_console_label,
-                    setup.personal_mode_url.clone(),
-                )),
-        )
-        .child(
-            ui::inset()
-                .p_3()
-                .gap_2()
-                .child(ui::meta("OAuth callback URL"))
+                .child(ui::btn_icon(
+                    Glyph::External,
+                    "Open sign-in page",
+                    Variant::Primary,
+                    Size::Sm,
+                    move || {
+                        crate::features::links::open_https(open_url.clone());
+                    },
+                ))
+                .child(ui::action("Copy sign-in link", move || {
+                    drop(set_clipboard(copy_url.clone()));
+                    store.say("Copied sign-in link");
+                }))
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(ui::code(setup.callback_url.clone()).selectable(true))
-                        .child(ui::action("Copy callback URL", move || {
-                            drop(set_clipboard(callback_copy.clone()));
-                            store.say("Copied callback URL");
-                        })),
+                    ui::row_action("Cancel", move || {
+                        store.cancel_google_workspace_sign_in();
+                    })
+                    .disabled(move || store.settings_busy()),
                 ),
         )
-        .child(ui::separator())
-        // Step 2: Profile selector + scope bundles.
-        .child(ui::caption("2. Choose profile and permissions"));
+        .child(ui::working("Waiting for you to finish in the browser"))
+}
 
-    if !setup.connected_profiles.is_empty() {
-        let existing = setup.connected_profiles.join(", ");
-        card = card.child(ui::meta(format!("Existing profiles: {existing}")));
-    }
+fn in_app_credentials_step(
+    store: Store,
+    form: GoogleWorkspaceForm,
+    bundle_names: Vec<String>,
+    credentials_saved: Vec<String>,
+) -> View {
+    let saved_for_hint = credentials_saved.clone();
+    let saved_for_disable = credentials_saved.clone();
+    let names_for_disable = bundle_names.clone();
+    let names_for_submit = bundle_names;
 
-    card = card
-        .child(view().flex_row().child(ui::segmented(
-            "Google Workspace profile",
-            &PROFILE_PRESETS,
-            move || profile_mode.get(),
-            move |next| profile_mode.set(next),
-        )))
-        .child(when(
-            move || profile_mode.get() == 2,
-            move || {
-                ui::labeled(
-                    "Profile name (stored as google:<name>)",
-                    ui::field("e.g. family", custom_profile)
-                        .auto_correct(false)
-                        .label("Google profile name"),
-                )
-            },
-        ));
+    let connect = move || {
+        let profile = form.current_profile_untracked();
+        let bundles = form.ordered_selected_bundles(&names_for_submit, false);
+        let client_id = form.client_id.get_untracked();
+        let client_secret = form.client_secret.get_untracked();
+        let id_opt = (!client_id.trim().is_empty()).then_some(client_id);
+        let secret_opt = (!client_secret.trim().is_empty()).then_some(client_secret);
+        form.open_sign_in.set(true);
+        store.connect_google_workspace(profile, bundles, id_opt, secret_opt);
+    };
 
-    // Scope bundle toggles (`readonly` on by default, optional write bundles).
-    let bundle_names: Vec<String> = setup.scope_bundles.iter().map(|b| b.name.clone()).collect();
-    let mut bundle_list = view().gap_2();
-    for (idx, bundle) in setup.scope_bundles.into_iter().enumerate() {
-        let label = format!("{} — {}", bundle.name, bundle.description);
-        bundle_list = bundle_list.child(ui::toggle(
-            label,
-            move || selected_flags.with(|flags| flags.get(idx).copied().unwrap_or(false)),
-            move |on| {
-                selected_flags.update(|flags| {
-                    if let Some(slot) = flags.get_mut(idx) {
-                        *slot = on;
-                    }
-                });
-            },
-        ));
-    }
+    view()
+        .gap_3()
+        .child(ui::note(move || {
+            let profile = form.current_profile();
+            if saved_for_hint.iter().any(|p| p == &profile) {
+                "Your Client ID and Client Secret for this account are already saved. Press \
+                 Sign in with Google, or paste both again to replace them."
+                    .to_string()
+            } else {
+                "Paste the Client ID and Client Secret Google showed you in step 1. They are \
+                 kept in the keychain of the computer running AIDaemon, never in a chat. Then \
+                 Google asks you to sign in and allow access, once for every service."
+                    .to_string()
+            }
+        }))
+        .child(ui::labeled(
+            "Client ID",
+            ui::field("Ends in .apps.googleusercontent.com", form.client_id)
+                .auto_correct(false)
+                .label("Google OAuth Client ID")
+                .w_full(),
+        ))
+        .child(ui::labeled(
+            "Client Secret",
+            ui::secret_field("Paste Client Secret", form.client_secret)
+                .label("Google OAuth Client Secret")
+                .w_full(),
+        ))
+        .child(view().flex_row().flex_wrap().items_center().gap_2().child(
+            ui::submit("Sign in with Google", connect).disabled(move || {
+                if store.settings_busy() {
+                    return true;
+                }
+                let bundles = form.ordered_selected_bundles(&names_for_disable, true);
+                if bundles.is_empty() {
+                    return true;
+                }
+                let profile = form.current_profile();
+                let has_saved = saved_for_disable.iter().any(|p| p == &profile);
+                let id_empty = form.client_id.with(|v| v.trim().is_empty());
+                let secret_empty = form.client_secret.with(|v| v.trim().is_empty());
+                if has_saved {
+                    // Reuse both saved credentials, or replace with both new ones.
+                    id_empty != secret_empty
+                } else {
+                    id_empty || secret_empty
+                }
+            }),
+        ))
+}
+
+fn legacy_cli_fallback(store: Store, form: GoogleWorkspaceForm, bundle_names: Vec<String>) -> View {
     let prompt_names = bundle_names.clone();
     let copy_names = bundle_names;
-    card = card
-        .child(bundle_list)
-        .child(ui::separator())
-        // Step 3: Exact keychain commands + one-sign-in next step.
-        .child(ui::caption(
-            "3. Save credentials and sign in once across all 9 services",
-        ))
+    view()
+        .gap_2()
         .child(ui::note(
-            "Store your Client ID and Client Secret in the daemon keychain, then connect the \
-             profile once to authorize Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, Tasks \
-             and Contacts together.",
+            "This daemon does not support in-app Google Workspace sign-in yet. Update \
+             aidaemon for zero-terminal setup, or save credentials via the CLI below.",
         ))
         .child(
             ui::inset()
@@ -328,22 +445,15 @@ fn expanded_card(
                 .gap_2()
                 .child(ui::meta("Keychain commands"))
                 .child(
-                    ui::code(move || {
-                        let profile =
-                            normalized_profile_name(profile_mode.get(), &custom_profile.get());
-                        keychain_commands(&profile)
-                    })
-                    .selectable(true),
+                    ui::code(move || legacy_keychain_commands(&form.current_profile()))
+                        .selectable(true),
                 )
                 .child(
                     view()
                         .flex_row()
                         .child(ui::action("Copy commands", move || {
-                            let profile = normalized_profile_name(
-                                profile_mode.get_untracked(),
-                                &custom_profile.get_untracked(),
-                            );
-                            drop(set_clipboard(keychain_commands(&profile)));
+                            let profile = form.current_profile_untracked();
+                            drop(set_clipboard(legacy_keychain_commands(&profile)));
                             store.say("Copied keychain commands");
                         })),
                 ),
@@ -357,17 +467,9 @@ fn expanded_card(
                 ))
                 .child(
                     ui::code(move || {
-                        let profile =
-                            normalized_profile_name(profile_mode.get(), &custom_profile.get());
-                        let bundles = selected_flags.with(|flags| {
-                            prompt_names
-                                .iter()
-                                .zip(flags.iter())
-                                .filter(|&(_, on)| *on)
-                                .map(|(name, _)| name.clone())
-                                .collect::<Vec<_>>()
-                        });
-                        connect_prompt(&profile, &bundles)
+                        let profile = form.current_profile();
+                        let bundles = form.ordered_selected_bundles(&prompt_names, true);
+                        legacy_connect_prompt(&profile, &bundles)
                     })
                     .selectable(true),
                 )
@@ -375,23 +477,170 @@ fn expanded_card(
                     view()
                         .flex_row()
                         .child(ui::action("Copy connect prompt", move || {
-                            let profile = normalized_profile_name(
-                                profile_mode.get_untracked(),
-                                &custom_profile.get_untracked(),
-                            );
-                            let bundles = selected_flags.with_untracked(|flags| {
-                                copy_names
-                                    .iter()
-                                    .zip(flags.iter())
-                                    .filter(|&(_, on)| *on)
-                                    .map(|(name, _)| name.clone())
-                                    .collect::<Vec<_>>()
-                            });
-                            drop(set_clipboard(connect_prompt(&profile, &bundles)));
+                            let profile = form.current_profile_untracked();
+                            let bundles = form.ordered_selected_bundles(&copy_names, false);
+                            drop(set_clipboard(legacy_connect_prompt(&profile, &bundles)));
                             store.say("Copied connect prompt");
                         })),
                 ),
+        )
+}
+
+fn expanded_card(store: Store, form: GoogleWorkspaceForm, setup: EffectiveSetup) -> View {
+    let where_badge = if setup.is_loopback {
+        "AIDaemon runs on this computer"
+    } else {
+        "AIDaemon runs on a server"
+    };
+    let step_one_note = if setup.is_loopback {
+        "Opens Google's free Personal Mode page, set up for this computer. Sign in with the \
+         Google account you want to connect and follow its steps. At the end Google shows a \
+         Client ID and a Client Secret: keep that page open, you paste both in step 3."
+    } else {
+        "Opens Google's free Personal Mode page, set up for a server. Sign in with the Google \
+         account you want to connect and follow its steps; when it asks for an authorized \
+         redirect URI, paste the address below. At the end Google shows a Client ID and a \
+         Client Secret: keep that page open, you paste both in step 3."
+    };
+
+    let mut card = ui::surface().p_4().gap_3().child(
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(ui::card_title("Connect Google Workspace"))
+            .child(ui::badge(where_badge, Tone::Info)),
+    );
+
+    if !setup.connected_profiles.is_empty() {
+        card = card.child(connected_profiles_section(store, &setup.connected_profiles));
+    }
+
+    card = card
+        .child(ui::note(
+            "Lets AIDaemon work with your Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, \
+             Tasks and Contacts. Not Google Photos, Keep, YouTube or Maps.",
+        ))
+        .child(ui::note(
+            "Free: no billing and no credit card. One Google account per setup; a work \
+             account's administrator may block it.",
+        ))
+        .child(ui::banner(
+            "What AIDaemon learns from your Google account is forgotten after 30 days, and at \
+             once when you disconnect.",
+            Tone::Neutral,
+        ))
+        .child(ui::separator())
+        // Step 1: Personal Mode deep-link (and, for a server, its callback address).
+        .child(ui::caption("1. Create your Google connection"))
+        .child(ui::note(step_one_note))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(ui::web_link(
+                    "Open Google Cloud",
+                    setup.personal_mode_url.clone(),
+                )),
         );
+
+    // A desktop (loopback) client needs no redirect address; only a server's does.
+    if !setup.is_loopback {
+        let callback_copy = setup.callback_url.clone();
+        card = card.child(
+            ui::inset()
+                .p_3()
+                .gap_2()
+                .child(ui::meta("Authorized redirect URI"))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(ui::code(setup.callback_url.clone()).selectable(true))
+                        .child(ui::action("Copy address", move || {
+                            drop(set_clipboard(callback_copy.clone()));
+                            store.say("Copied address");
+                        })),
+                ),
+        );
+    }
+
+    card = card
+        .child(ui::separator())
+        // Step 2: which account and what AIDaemon may do.
+        .child(ui::caption(
+            "2. Choose the account and what AIDaemon may do",
+        ))
+        .child(view().flex_row().child(ui::segmented(
+            "Which Google account",
+            &PROFILE_PRESETS,
+            move || form.profile_mode.get(),
+            move |next| form.profile_mode.set(next),
+        )))
+        .child(when(
+            move || form.profile_mode.get() == 2,
+            move || {
+                ui::labeled(
+                    "Name for this account",
+                    ui::field("e.g. family", form.custom_profile)
+                        .auto_correct(false)
+                        .label("Google account name"),
+                )
+            },
+        ));
+
+    // Scope bundle toggles, named by what they allow (`readonly` on by default).
+    let bundle_names: Vec<String> = setup.scope_bundles.iter().map(|b| b.name.clone()).collect();
+    let mut bundle_list = view().gap_2().child(ui::note(
+        "Reading is on. Turn on more only if you want AIDaemon to make changes.",
+    ));
+    for bundle in setup.scope_bundles {
+        let name_for_read = bundle.name.clone();
+        let name_for_write = bundle.name;
+        let on = computed(move || {
+            form.selected_bundles
+                .with(|selected| selected.iter().any(|s| s == &name_for_read))
+        });
+        bundle_list = bundle_list.child(ui::toggle(
+            bundle.description,
+            move || on.get(),
+            move |turn_on| {
+                form.selected_bundles.update(|selected| {
+                    if turn_on {
+                        if !selected.iter().any(|s| s == &name_for_write) {
+                            selected.push(name_for_write.clone());
+                        }
+                    } else {
+                        selected.retain(|s| s != &name_for_write);
+                    }
+                });
+            },
+        ));
+    }
+
+    card = card
+        .child(bundle_list)
+        .child(ui::separator())
+        // Step 3: in-app credentials and one browser sign-in (no terminal, no chat).
+        .child(ui::caption("3. Paste your keys and sign in"));
+
+    if let Some(sign_in) = setup.active_sign_in {
+        card = card.child(active_sign_in_card(store, sign_in));
+    } else if store.can_connect_google_workspace() {
+        card = card.child(in_app_credentials_step(
+            store,
+            form,
+            bundle_names,
+            setup.credentials_saved,
+        ));
+    } else {
+        card = card.child(legacy_cli_fallback(store, form, bundle_names));
+    }
 
     card
 }
@@ -414,12 +663,12 @@ mod tests {
     }
 
     #[test]
-    fn keychain_commands_and_connect_prompt_reflect_profile_and_bundles() {
-        let cmds = keychain_commands("google:work");
+    fn legacy_fallback_commands_and_prompt_reflect_profile_and_bundles() {
+        let cmds = legacy_keychain_commands("google:work");
         assert!(cmds.contains("aidaemon keychain set oauth_google:work_client_id"));
         assert!(cmds.contains("aidaemon keychain set oauth_google:work_client_secret"));
 
-        let prompt = connect_prompt(
+        let prompt = legacy_connect_prompt(
             "google:work",
             &["readonly".to_string(), "gmail_write".to_string()],
         );
@@ -432,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_setup_preserves_remote_topology_and_falls_back_to_loopback() {
+    fn effective_setup_preserves_remote_topology_saved_creds_and_sign_in() {
         let fallback = effective_setup(None);
         assert!(fallback.is_loopback);
         assert_eq!(fallback.callback_url, DEFAULT_CALLBACK_URL);
@@ -442,6 +691,8 @@ mod tests {
         );
         assert_eq!(fallback.scope_bundles.len(), 7);
         assert!(fallback.scope_bundles[0].default_selected);
+        assert!(fallback.credentials_saved.is_empty());
+        assert!(fallback.active_sign_in.is_none());
 
         let remote_info = ConnectorSetupInfo {
             oauth_callback_url: "https://agent.example.invalid/oauth/callback".into(),
@@ -453,6 +704,12 @@ mod tests {
                 default_selected: true,
             }],
             google_profiles: vec!["google:work".into()],
+            google_credentials_saved: vec!["google:work".into()],
+            google_sign_in: Some(GoogleWorkspaceSignIn {
+                profile: "google:work".into(),
+                url: "https://accounts.google.com/o/oauth2/v2/auth?state=synthetic".into(),
+                scopes: vec!["readonly".into()],
+            }),
         };
         let remote = effective_setup(Some(&remote_info));
         assert!(!remote.is_loopback);
@@ -461,5 +718,10 @@ mod tests {
             GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL
         );
         assert_eq!(remote.connected_profiles, vec!["google:work"]);
+        assert_eq!(remote.credentials_saved, vec!["google:work"]);
+        assert_eq!(
+            remote.active_sign_in.as_ref().map(|s| s.profile.as_str()),
+            Some("google:work")
+        );
     }
 }

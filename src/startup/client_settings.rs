@@ -13,8 +13,9 @@ use aidaemon_client_gateway::{SettingsDone, SettingsGate};
 use aidaemon_client_protocol::{
     Applies, ApplyHow, BotInfo, ConnectorScopeBundle, ConnectorSetupInfo, CredentialState,
     DatabaseAction, GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL,
-    GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL, McpAction, McpServerInfo, ProviderChoice, Risk,
-    Setting, SettingGroup, SettingKind, Settings, SettingsChange, is_loopback_url,
+    GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL, GoogleWorkspaceSignIn, McpAction, McpServerInfo,
+    ProviderChoice, Risk, Setting, SettingGroup, SettingKind, Settings, SettingsChange,
+    is_loopback_url,
 };
 use serde_json::{Value, json};
 
@@ -437,10 +438,13 @@ fn provider_args(action: &str, provider: &ProviderChoice) -> Value {
 }
 
 /// Read-only OAuth / remote MCP connector setup metadata derived from
-/// `config.toml` and connected OAuth rows.
+/// `config.toml`, connected OAuth rows, the live OAuth gateway, and any
+/// Google Workspace sign-in under way.
 async fn connector_setup_info(
     current: &toml::Table,
     state: &Arc<dyn StateStore>,
+    oauth: Option<&crate::oauth::OAuthGateway>,
+    google_sign_in: Option<GoogleWorkspaceSignIn>,
 ) -> ConnectorSetupInfo {
     let health_port = current
         .get("daemon")
@@ -499,13 +503,269 @@ async fn connector_setup_info(
     profiles.sort();
     profiles.dedup();
 
+    let mut google_credentials_saved: Vec<String> = Vec::new();
+    if let Some(gateway) = oauth {
+        let mut candidates = vec![
+            "google".to_string(),
+            "google:personal".to_string(),
+            "google:work".to_string(),
+        ];
+        candidates.extend(profiles.iter().cloned());
+        if let Some(sign_in) = &google_sign_in {
+            candidates.push(sign_in.profile.clone());
+        }
+        candidates.sort();
+        candidates.dedup();
+        for candidate in candidates {
+            if gateway.has_client_credentials(&candidate) {
+                google_credentials_saved.push(candidate);
+            }
+        }
+    }
+
     ConnectorSetupInfo {
         oauth_callback_url,
         oauth_callback_is_loopback,
         google_personal_mode_url,
         google_scope_bundles,
         google_profiles: profiles,
+        google_credentials_saved,
+        google_sign_in,
     }
+}
+
+/// Active Google Workspace OAuth sign-in tracked by [`SettingsHost`].
+#[derive(Default)]
+struct GoogleFlowState {
+    sign_in: Option<GoogleWorkspaceSignIn>,
+    pending_state: Option<String>,
+    expires: Option<std::time::Instant>,
+    waiting: Option<tokio::task::AbortHandle>,
+    generation: u64,
+}
+
+impl GoogleFlowState {
+    fn expire(&mut self) {
+        if self
+            .expires
+            .is_some_and(|expires| std::time::Instant::now() >= expires)
+        {
+            let _ = self.end();
+        }
+    }
+
+    fn end(&mut self) -> Option<String> {
+        self.generation += 1;
+        self.expires = None;
+        if let Some(waiting) = self.waiting.take() {
+            waiting.abort();
+        }
+        self.sign_in = None;
+        self.pending_state.take()
+    }
+}
+
+#[derive(Clone, Default)]
+struct GoogleWorkspaceFlow(Arc<tokio::sync::Mutex<GoogleFlowState>>);
+
+impl GoogleWorkspaceFlow {
+    async fn shown(&self) -> Option<GoogleWorkspaceSignIn> {
+        let mut state = self.0.lock().await;
+        state.expire();
+        state.sign_in.clone()
+    }
+
+    async fn cancel(&self, oauth: Option<&crate::oauth::OAuthGateway>) -> bool {
+        let (was_active, pending_state) = {
+            let mut state = self.0.lock().await;
+            state.expire();
+            let was_active = state.sign_in.is_some();
+            let pending_state = state.end();
+            (was_active, pending_state)
+        };
+        if let (Some(gateway), Some(pending)) = (oauth, pending_state) {
+            let _ = gateway
+                .expire_pending_flow(
+                    &pending,
+                    Some("Google Workspace sign-in was cancelled.".to_string()),
+                )
+                .await;
+        }
+        was_active
+    }
+
+    async fn cancel_if_profile(&self, profile: &str, oauth: Option<&crate::oauth::OAuthGateway>) {
+        let matches = {
+            let mut state = self.0.lock().await;
+            state.expire();
+            state
+                .sign_in
+                .as_ref()
+                .is_some_and(|active| active.profile == profile)
+        };
+        if matches {
+            self.cancel(oauth).await;
+        }
+    }
+}
+
+fn validate_google_profile(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed == "google" {
+        return Ok(trimmed);
+    }
+    let Some(suffix) = trimmed.strip_prefix("google:") else {
+        return Err(
+            "Google profile must be `google` or `google:<name>` (for example `google:personal`)."
+                .to_string(),
+        );
+    };
+    if suffix.is_empty()
+        || suffix.len() > 64
+        || !suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(
+            "Google profile name after `google:` may contain only letters, digits, `-`, and `_`."
+                .to_string(),
+        );
+    }
+    Ok(trimmed)
+}
+
+fn validate_google_scopes(raw: &[String]) -> Result<Vec<String>, String> {
+    let mut bundles = Vec::new();
+    for item in raw {
+        let name = item.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            continue;
+        }
+        if crate::oauth::providers::google_scope_bundle(&name).is_none() {
+            return Err(format!("Unknown Google Workspace scope bundle `{name}`."));
+        }
+        if !bundles.contains(&name) {
+            bundles.push(name);
+        }
+    }
+    if bundles.is_empty() {
+        bundles.push(crate::oauth::providers::GOOGLE_DEFAULT_SCOPE_BUNDLE.to_string());
+    }
+    Ok(bundles)
+}
+
+/// The chosen scope bundles' descriptions, for the approval card ("Read
+/// Gmail, Drive, …; Label, archive, draft and send Gmail messages").
+fn google_access_words(bundles: &[String]) -> String {
+    bundles
+        .iter()
+        .filter_map(|name| crate::oauth::providers::google_scope_bundle(name))
+        .map(|bundle| bundle.description)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn extract_oauth_state(authorize_url: &str) -> Option<String> {
+    reqwest::Url::parse(authorize_url)
+        .ok()?
+        .query_pairs()
+        .find_map(|(key, value)| (key == "state").then(|| value.into_owned()))
+}
+
+async fn enable_google_workspace_preset(mcp: &crate::mcp::McpRegistry, profile: &str) -> String {
+    let configs = match aidaemon_mcp::registry::manage::preset_server_configs(
+        "google-workspace",
+        profile,
+        &[],
+        true,
+        None,
+    ) {
+        Ok(configs) => configs,
+        Err(error) => {
+            return format!(
+                "Connected {profile}, but could not build Google Workspace MCP servers: {error}"
+            );
+        }
+    };
+    let total = configs.len();
+    let results = futures::future::join_all(configs.into_iter().map(|(server_name, config)| {
+        let mcp = mcp.clone();
+        async move {
+            let outcome = mcp.add_remote_server(&server_name, config, true).await;
+            (server_name, outcome)
+        }
+    }))
+    .await;
+
+    let mut enabled = 0usize;
+    let mut failed_names = Vec::new();
+    let mut first_error = None;
+    for (name, outcome) in results {
+        match outcome {
+            Ok(_) => enabled += 1,
+            Err(error) => {
+                tracing::warn!(
+                    profile = %profile,
+                    server = %name,
+                    %error,
+                    "Google Workspace MCP server failed to connect after sign-in"
+                );
+                if first_error.is_none() {
+                    first_error = Some(error.to_string());
+                }
+                failed_names.push(name);
+            }
+        }
+    }
+
+    if enabled == total {
+        format!("Connected {profile} and enabled all {total} Google Workspace services.")
+    } else if enabled > 0 {
+        format!(
+            "Connected {profile} and enabled {enabled} of {total} Google Workspace services \
+             (unavailable: {}).",
+            failed_names.join(", ")
+        )
+    } else {
+        let detail = first_error.unwrap_or_else(|| "unknown error".to_string());
+        format!(
+            "Connected {profile}, but Google Workspace MCP services could not connect yet \
+             ({detail})."
+        )
+    }
+}
+
+async fn remove_google_workspace_preset_servers(
+    mcp: &crate::mcp::McpRegistry,
+    profile: &str,
+) -> usize {
+    let Ok(configs) = aidaemon_mcp::registry::manage::preset_server_configs(
+        "google-workspace",
+        profile,
+        &[],
+        true,
+        None,
+    ) else {
+        return 0;
+    };
+    let preset_names: HashSet<String> = configs.into_iter().map(|(name, _)| name).collect();
+    let existing = mcp.list_servers_with_status().await.unwrap_or_default();
+    let mut removed = 0usize;
+    for server in existing {
+        if preset_names.contains(&server.name) {
+            if let Err(error) = mcp.remove_server(&server.name).await {
+                tracing::warn!(
+                    profile = %profile,
+                    server = %server.name,
+                    %error,
+                    "Failed to remove Google Workspace MCP server on disconnect"
+                );
+            } else {
+                removed += 1;
+            }
+        }
+    }
+    removed
 }
 
 /// The settings side of the daemon's client host.
@@ -518,6 +778,8 @@ pub(crate) struct SettingsHost {
     pub tool: ConfigManagerTool,
     pub state: Arc<dyn StateStore>,
     pub mcp: Option<crate::mcp::McpRegistry>,
+    /// The live OAuth gateway, for in-app connector sign-in; `None` in isolated tests.
+    pub oauth: Option<crate::oauth::OAuthGateway>,
     /// For `/reload`; `None` in tests.
     pub commands: Option<crate::channels::commands::CommandContext>,
     /// Saved changes waiting for a reload, and for a restart.
@@ -525,6 +787,8 @@ pub(crate) struct SettingsHost {
     pub trial: Option<Arc<Trial>>,
     /// A ChatGPT sign-in or key check under way from the Providers tab.
     pub flow: ProviderFlow,
+    /// A Google Workspace sign-in under way from the Connections tab.
+    google_flow: GoogleWorkspaceFlow,
     /// AIDaemon's permission level and the coding agents' choices, live.
     pub permissions: Permissions,
 }
@@ -557,11 +821,18 @@ impl SettingsHost {
             config_path,
             state,
             mcp,
+            oauth: None,
             commands,
             pending: Mutex::new((false, false)),
             trial,
             flow: ProviderFlow::default(),
+            google_flow: GoogleWorkspaceFlow::default(),
         }
+    }
+
+    pub(crate) fn with_oauth(mut self, oauth: Option<crate::oauth::OAuthGateway>) -> Self {
+        self.oauth = oauth;
+        self
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, (bool, bool)> {
@@ -710,9 +981,12 @@ impl SettingsHost {
             .to_string();
         let (reload_pending, restart_pending) = *self.pending();
         let (sign_in, checked) = self.flow.shown().await;
+        let google_sign_in = self.google_flow.shown().await;
         let mut connected = client_providers::connected(&current);
         super::provider_usage::fill(&current, &mut connected).await;
-        let connector_setup = Some(connector_setup_info(&current, &self.state).await);
+        let connector_setup = Some(Box::new(
+            connector_setup_info(&current, &self.state, self.oauth.as_ref(), google_sign_in).await,
+        ));
         Ok(Settings {
             connected,
             chatgpt_signed_in: client_providers::chatgpt_signed_in(),
@@ -1038,7 +1312,69 @@ impl SettingsHost {
                     .to_string(),
                 false,
             ),
-            SettingsChange::RemoveBot { .. }
+            SettingsChange::ConnectGoogleWorkspace {
+                profile,
+                scopes,
+                client_id,
+                client_secret,
+            } => {
+                let profile = validate_google_profile(profile)?;
+                let bundles = validate_google_scopes(scopes)?;
+                let gateway = self
+                    .oauth
+                    .as_ref()
+                    .ok_or("OAuth is not available on this daemon".to_string())?;
+                let id_given = client_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                let secret_given = client_secret
+                    .as_ref()
+                    .map(|s| s.0.trim())
+                    .is_some_and(|s| !s.is_empty());
+                let has_id = id_given
+                    || gateway
+                        .secrets()
+                        .contains(&aidaemon_secrets::names::oauth(&profile, "client_id"));
+                let has_secret = secret_given
+                    || gateway
+                        .secrets()
+                        .contains(&aidaemon_secrets::names::oauth(&profile, "client_secret"));
+                if !has_id || !has_secret {
+                    return Err(
+                        "Paste both your Client ID and Client Secret from Google Cloud Console first."
+                            .to_string(),
+                    );
+                }
+                let keys = if id_given || secret_given {
+                    "Save your Google keys and connect"
+                } else {
+                    "Connect"
+                };
+                SettingsGate::Ask {
+                    summary: format!(
+                        "{keys} {profile}. AIDaemon may: {}",
+                        google_access_words(&bundles)
+                    ),
+                    warnings: vec![
+                        "AIDaemon reaches your account only through Google's own servers \
+                         (*.googleapis.com). What it learns is forgotten after 30 days, and at \
+                         once when you disconnect."
+                            .to_string(),
+                    ],
+                    risk: Risk::Medium,
+                    other_device: false,
+                }
+            }
+            SettingsChange::DisconnectGoogleWorkspace { profile } => {
+                validate_google_profile(profile)?;
+                if self.oauth.is_none() {
+                    return Err("OAuth is not available on this daemon".to_string());
+                }
+                SettingsGate::Free
+            }
+            SettingsChange::CancelGoogleWorkspaceSignIn
+            | SettingsChange::RemoveBot { .. }
             | SettingsChange::Apply { .. }
             | SettingsChange::CheckKey { .. }
             | SettingsChange::SignIn { .. }
@@ -1671,6 +2007,217 @@ impl SettingsHost {
                     message,
                     applies: Some(Applies::Now),
                 })
+            }
+            SettingsChange::ConnectGoogleWorkspace {
+                profile,
+                scopes,
+                client_id,
+                client_secret,
+            } => {
+                let profile = validate_google_profile(&profile)?;
+                let bundles = validate_google_scopes(&scopes)?;
+                let gateway = self
+                    .oauth
+                    .as_ref()
+                    .ok_or("OAuth is not available on this daemon".to_string())?
+                    .clone();
+
+                let id_key = aidaemon_secrets::names::oauth(&profile, "client_id");
+                let secret_key = aidaemon_secrets::names::oauth(&profile, "client_secret");
+                let new_id = client_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let new_secret = client_secret
+                    .as_ref()
+                    .map(|s| s.0.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+
+                let prev_id = new_id.as_ref().map(|_| {
+                    gateway
+                        .secrets()
+                        .get(&id_key)
+                        .ok()
+                        .map(|s| s.into_exposed())
+                });
+                let prev_secret = new_secret.as_ref().map(|_| {
+                    gateway
+                        .secrets()
+                        .get(&secret_key)
+                        .ok()
+                        .map(|s| s.into_exposed())
+                });
+
+                let restore = |gateway: &crate::oauth::OAuthGateway,
+                               prev_id: &Option<Option<String>>,
+                               prev_secret: &Option<Option<String>>| {
+                    if let Some(prev) = prev_id {
+                        match prev {
+                            Some(old) => {
+                                let _ = gateway.secrets().set(&id_key, old);
+                            }
+                            None => {
+                                let _ = gateway.secrets().delete(&id_key);
+                            }
+                        }
+                    }
+                    if let Some(prev) = prev_secret {
+                        match prev {
+                            Some(old) => {
+                                let _ = gateway.secrets().set(&secret_key, old);
+                            }
+                            None => {
+                                let _ = gateway.secrets().delete(&secret_key);
+                            }
+                        }
+                    }
+                };
+
+                if let Some(ref id) = new_id
+                    && let Err(error) = gateway.secrets().set(&id_key, id)
+                {
+                    return Err(format!("Could not store Client ID in keychain: {error}"));
+                }
+                if let Some(ref secret) = new_secret
+                    && let Err(error) = gateway.secrets().set(&secret_key, secret)
+                {
+                    restore(&gateway, &prev_id, &None);
+                    return Err(format!(
+                        "Could not store Client Secret in keychain: {error}"
+                    ));
+                }
+
+                let expanded = crate::oauth::providers::expand_google_scopes(&bundles);
+                gateway.set_profile_scopes(&profile, expanded);
+
+                // Replace any earlier pending Google Workspace sign-in cleanly.
+                self.google_flow.cancel(Some(&gateway)).await;
+
+                let (authorize_url, result_rx) = match gateway
+                    .start_oauth2_flow(&profile, "settings:google_workspace")
+                    .await
+                {
+                    Ok(started) => started,
+                    Err(error) => {
+                        restore(&gateway, &prev_id, &prev_secret);
+                        return Err(format!("Could not start Google sign-in: {error}"));
+                    }
+                };
+                let pending_state = extract_oauth_state(&authorize_url);
+                let generation = {
+                    let mut state = self.google_flow.0.lock().await;
+                    let _ = state.end();
+                    state.sign_in = Some(GoogleWorkspaceSignIn {
+                        profile: profile.clone(),
+                        url: authorize_url,
+                        scopes: bundles,
+                    });
+                    state.pending_state = pending_state.clone();
+                    state.expires = Some(
+                        std::time::Instant::now() + crate::oauth::OAuthGateway::flow_timeout(),
+                    );
+                    state.generation
+                };
+
+                let flow = self.google_flow.clone();
+                let mcp = self.mcp.clone();
+                let profile_for_task = profile.clone();
+                let gateway_for_task = gateway.clone();
+                let task = tokio::spawn(async move {
+                    let outcome =
+                        tokio::time::timeout(crate::oauth::OAuthGateway::flow_timeout(), result_rx)
+                            .await;
+                    let still_current = {
+                        let mut state = flow.0.lock().await;
+                        if state.generation != generation {
+                            false
+                        } else {
+                            state.waiting = None;
+                            let _ = state.end();
+                            true
+                        }
+                    };
+                    if !still_current {
+                        return;
+                    }
+                    let (ok, message) = match outcome {
+                        Ok(Ok(result)) if result.connected => {
+                            let message = match mcp.as_ref() {
+                                Some(registry) => {
+                                    enable_google_workspace_preset(registry, &profile_for_task)
+                                        .await
+                                }
+                                None => format!("Connected {profile_for_task}."),
+                            };
+                            (true, message)
+                        }
+                        Ok(Ok(result)) => (
+                            false,
+                            format!("Google sign-in did not finish: {}", result.message),
+                        ),
+                        Ok(Err(_)) => (false, "Google sign-in was cancelled.".to_string()),
+                        Err(_) => {
+                            if let Some(pending) = pending_state {
+                                let _ = gateway_for_task.expire_pending_flow(&pending, None).await;
+                            }
+                            (
+                                false,
+                                "Google sign-in timed out. Press Sign in with Google to try again."
+                                    .to_string(),
+                            )
+                        }
+                    };
+                    if let Some(client_gw) = crate::startup::client_gateway::running() {
+                        client_gw.settings_updated(ok, message);
+                    }
+                });
+                {
+                    let mut state = self.google_flow.0.lock().await;
+                    if state.generation == generation {
+                        state.waiting = Some(task.abort_handle());
+                    }
+                }
+                now(format!("Finish signing in to {profile} in your browser."))
+            }
+            SettingsChange::CancelGoogleWorkspaceSignIn => {
+                let cancelled = self.google_flow.cancel(self.oauth.as_ref()).await;
+                now(if cancelled {
+                    "Cancelled Google Workspace sign-in.".to_string()
+                } else {
+                    "No Google Workspace sign-in was under way.".to_string()
+                })
+            }
+            SettingsChange::DisconnectGoogleWorkspace { profile } => {
+                let profile = validate_google_profile(&profile)?;
+                let gateway = self
+                    .oauth
+                    .as_ref()
+                    .ok_or("OAuth is not available on this daemon".to_string())?;
+                self.google_flow
+                    .cancel_if_profile(&profile, Some(gateway))
+                    .await;
+                gateway
+                    .remove_connection(&profile)
+                    .await
+                    .map_err(|error| format!("Could not disconnect {profile}: {error}"))?;
+                let removed = match self.mcp.as_ref() {
+                    Some(registry) => {
+                        remove_google_workspace_preset_servers(registry, &profile).await
+                    }
+                    None => 0,
+                };
+                let message = if removed > 0 {
+                    format!(
+                        "Disconnected {profile}, purged its derived memory, and removed \
+                         {removed} Workspace MCP server{}.",
+                        if removed == 1 { "" } else { "s" }
+                    )
+                } else {
+                    format!("Disconnected {profile} and purged its derived memory.")
+                };
+                now(message)
             }
             _ => Err("This change is not known to this daemon".to_string()),
         }
@@ -2934,6 +3481,171 @@ api_key = "keychain"
         assert_eq!(
             remote_setup.google_personal_mode_url,
             GOOGLE_WORKSPACE_PERSONAL_MODE_WEB_URL
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_google_workspace_stores_credentials_starts_sign_in_and_cancels_cleanly() {
+        let (_dir, base_host) = host(CONFIG).await;
+        let http_profiles: crate::oauth::SharedHttpProfiles =
+            Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+        let secrets = Arc::new(aidaemon_secrets::MemorySecretStore::new());
+        let gateway = crate::oauth::OAuthGateway::new(
+            base_host.state.clone() as Arc<dyn crate::traits::OAuthGatewayStore>,
+            secrets.clone(),
+            http_profiles,
+            "http://localhost:8080".to_string(),
+        );
+        if let Some(google) = crate::oauth::providers::get_builtin_provider("google") {
+            gateway.register_provider(google).await;
+        }
+        let host = base_host.with_oauth(Some(gateway.clone()));
+
+        // Missing credentials are refused before any approval card is shown.
+        let missing = SettingsChange::ConnectGoogleWorkspace {
+            profile: "google:personal".into(),
+            scopes: vec!["readonly".into()],
+            client_id: None,
+            client_secret: None,
+        };
+        let err = host.gate(&missing).await.unwrap_err();
+        assert!(
+            err.contains("Client ID") && err.contains("Client Secret"),
+            "{err}"
+        );
+
+        // Invalid profile or scope bundle is refused.
+        let bad_profile = SettingsChange::ConnectGoogleWorkspace {
+            profile: "not-google".into(),
+            scopes: vec!["readonly".into()],
+            client_id: Some("synthetic-id".into()),
+            client_secret: Some(aidaemon_client_protocol::SecretText("synthetic-sec".into())),
+        };
+        assert!(host.gate(&bad_profile).await.is_err());
+        let bad_scope = SettingsChange::ConnectGoogleWorkspace {
+            profile: "google:personal".into(),
+            scopes: vec!["not_a_bundle".into()],
+            client_id: Some("synthetic-id".into()),
+            client_secret: Some(aidaemon_client_protocol::SecretText("synthetic-sec".into())),
+        };
+        assert!(host.gate(&bad_scope).await.is_err());
+
+        // Valid connect request asks for medium-risk in-place approval without leaking secret.
+        let connect = SettingsChange::ConnectGoogleWorkspace {
+            profile: "google:personal".into(),
+            scopes: vec!["readonly".into(), "gmail_write".into()],
+            client_id: Some("synthetic-id.apps.googleusercontent.com".into()),
+            client_secret: Some(aidaemon_client_protocol::SecretText(
+                "synthetic-client-secret".into(),
+            )),
+        };
+        let gate = host.gate(&connect).await.unwrap();
+        match gate {
+            SettingsGate::Ask {
+                summary,
+                risk,
+                other_device,
+                ..
+            } => {
+                assert_eq!(risk, Risk::Medium);
+                assert!(!other_device);
+                assert!(summary.contains("google:personal"), "{summary}");
+                assert!(!summary.contains("synthetic-client-secret"));
+            }
+            other => panic!("expected Ask gate, got {other:?}"),
+        }
+
+        // Running the approved change stores credentials and exposes the pending sign-in URL.
+        let done = host.change(connect, true).await.unwrap();
+        assert!(done.message.contains("google:personal"), "{}", done.message);
+        assert!(gateway.has_client_credentials("google:personal"));
+
+        let settings = host.settings().await.unwrap();
+        let setup = settings.connector_setup.expect("connector_setup");
+        assert!(
+            setup
+                .google_credentials_saved
+                .contains(&"google:personal".to_string())
+        );
+        let sign_in = setup.google_sign_in.expect("pending google_sign_in");
+        assert_eq!(sign_in.profile, "google:personal");
+        assert_eq!(sign_in.scopes, vec!["readonly", "gmail_write"]);
+        assert!(sign_in.url.starts_with("https://accounts.google.com/"));
+        assert!(sign_in.url.contains("access_type=offline"));
+        assert!(sign_in.url.contains("prompt=consent"));
+        assert!(
+            sign_in
+                .url
+                .contains("synthetic-id.apps.googleusercontent.com")
+        );
+
+        // Reconnecting without re-pasting credentials now passes the gate.
+        let reconnect = SettingsChange::ConnectGoogleWorkspace {
+            profile: "google:personal".into(),
+            scopes: vec!["readonly".into()],
+            client_id: None,
+            client_secret: None,
+        };
+        assert!(matches!(
+            host.gate(&reconnect).await.unwrap(),
+            SettingsGate::Ask { .. }
+        ));
+
+        // Cancelling clears the pending sign-in.
+        let cancelled = host
+            .change(SettingsChange::CancelGoogleWorkspaceSignIn, false)
+            .await
+            .unwrap();
+        assert!(
+            cancelled.message.contains("Cancelled"),
+            "{}",
+            cancelled.message
+        );
+        let after_cancel = host
+            .settings()
+            .await
+            .unwrap()
+            .connector_setup
+            .expect("connector_setup");
+        assert!(after_cancel.google_sign_in.is_none());
+
+        // Disconnect removes a stored connection cleanly.
+        host.state
+            .save_oauth_connection(&aidaemon_tools::services::OAuthConnection {
+                id: 0,
+                service: "google:personal".into(),
+                auth_type: "oauth2_pkce".into(),
+                username: None,
+                account_id: None,
+                scopes: "[]".into(),
+                token_expires_at: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .await
+            .unwrap();
+        let disconnected = host
+            .change(
+                SettingsChange::DisconnectGoogleWorkspace {
+                    profile: "google:personal".into(),
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(
+            disconnected
+                .message
+                .contains("Disconnected google:personal"),
+            "{}",
+            disconnected.message
+        );
+        assert!(
+            host.state
+                .get_oauth_connection("google:personal")
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }

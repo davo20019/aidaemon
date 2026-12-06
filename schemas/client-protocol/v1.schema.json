@@ -4361,6 +4361,13 @@
     "ConnectorSetupInfo": {
       "description": "Read-only topology and connector preset metadata exposed on [`Settings`]\n(protocol 1.85).",
       "properties": {
+        "google_credentials_saved": {
+          "description": "Google profiles that already have both OAuth client credentials\n(`client_id` and `client_secret`) stored in the daemon keychain\n(protocol 1.86).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "google_personal_mode_url": {
           "description": "Google Workspace Personal Mode setup URL matching this daemon's\ntopology (`clientType=desktop` for loopback, `clientType=web` for\nremote).",
           "type": "string"
@@ -4378,6 +4385,17 @@
             "$ref": "#/$defs/ConnectorScopeBundle"
           },
           "type": "array"
+        },
+        "google_sign_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoogleWorkspaceSignIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Google Workspace sign-in started from Settings, waiting for the\nowner to finish in the browser (protocol 1.86)."
         },
         "oauth_callback_is_loopback": {
           "default": false,
@@ -5675,6 +5693,31 @@
         "id",
         "description",
         "status"
+      ],
+      "type": "object"
+    },
+    "GoogleWorkspaceSignIn": {
+      "description": "A Google Workspace OAuth sign-in under way from Settings (protocol 1.86).",
+      "properties": {
+        "profile": {
+          "description": "The Google profile being connected (`google:personal`, `google:work`, …).",
+          "type": "string"
+        },
+        "scopes": {
+          "description": "The scope bundles requested for this sign-in (`readonly`, `gmail_write`, …).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "The Google authorization URL to open in a browser.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile",
+        "url"
       ],
       "type": "object"
     },
@@ -9389,6 +9432,80 @@
             "kind",
             "agent",
             "sign_in"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Save Google Workspace Personal Mode OAuth client credentials (when\nsupplied), start browser sign-in for `profile` with the chosen scope\nbundles, and enable the 9 Google Workspace remote MCP servers once\nsign-in completes (protocol 1.86).",
+          "properties": {
+            "client_id": {
+              "description": "OAuth Client ID to store in the daemon keychain; omit when already\nstored for `profile`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "client_secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SecretText"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "OAuth Client Secret to store in the daemon keychain; omit when\nalready stored for `profile`."
+            },
+            "kind": {
+              "const": "connect_google_workspace",
+              "type": "string"
+            },
+            "profile": {
+              "description": "Profile name (`google:personal`, `google:work`, or `google:<name>`).",
+              "type": "string"
+            },
+            "scopes": {
+              "description": "Google Workspace scope bundles (`readonly`, `gmail_write`, …).\nEmpty defaults to `readonly`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "profile"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Cancel a Google Workspace sign-in currently waiting for browser\ncompletion (protocol 1.86).",
+          "properties": {
+            "kind": {
+              "const": "cancel_google_workspace_sign_in",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Disconnect a Google Workspace profile: remove its OAuth connection and\ntokens, purge its derived memory and redact tagged history, and remove\nits registered Google Workspace MCP servers (protocol 1.86).",
+          "properties": {
+            "kind": {
+              "const": "disconnect_google_workspace",
+              "type": "string"
+            },
+            "profile": {
+              "description": "Profile name (`google:personal`, `google:work`, …).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "profile"
           ],
           "type": "object"
         }

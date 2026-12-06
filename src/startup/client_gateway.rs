@@ -146,6 +146,8 @@ pub(crate) struct SystemSources {
     pub memory: Arc<dyn aidaemon_memory::stores::MemoryStores>,
     /// The MCP servers, for the app's Settings page (taken by it).
     pub mcp: Option<crate::mcp::McpRegistry>,
+    /// The OAuth gateway, for in-app connector sign-in on the Settings page (taken by it).
+    pub oauth: Option<crate::oauth::OAuthGateway>,
 }
 
 /// A stored time (RFC 3339 or SQLite's `YYYY-MM-DD HH:MM:SS`, UTC) in ms.
@@ -1751,7 +1753,8 @@ pub async fn start(
                 deps.state.clone(),
                 system.mcp.take(),
                 Some(deps.command_context()),
-            ),
+            )
+            .with_oauth(system.oauth.take()),
             files,
             setup: channel_setup.clone(),
             commands,

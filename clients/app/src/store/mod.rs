@@ -343,6 +343,7 @@ struct Reads {
     settings_error: Memo<Option<String>>,
     settings_unsupported: Memo<bool>,
     settings_waiting: Memo<usize>,
+    can_connect_google_workspace: Memo<bool>,
     search: Memo<SearchRead>,
     /// The settings approvals this device answers itself, in order.
     settings_asking_here: Memo<Vec<String>>,
@@ -532,6 +533,9 @@ impl Reads {
             settings_error: computed(move || client.with(|c| c.settings_error.clone())),
             settings_unsupported: computed(move || client.with(|c| c.settings_unsupported())),
             settings_waiting: computed(move || client.with(|c| c.settings_waiting.len())),
+            can_connect_google_workspace: computed(move || {
+                client.with(Client::can_connect_google_workspace)
+            }),
             search: computed(move || client.with(|c| c.search.clone())),
             changes: computed(move || client.with(|c| c.changes.clone())),
             settings_asking_here: computed(move || {
@@ -2196,6 +2200,36 @@ impl Store {
     /// Ask every coding agent again whether it can do work now.
     pub fn check_agents(&self) {
         self.act(|c| c.check_agents());
+    }
+
+    /// Whether the connected daemon supports in-app Google Workspace connect,
+    /// cancel and disconnect from Settings (protocol 1.86).
+    pub fn can_connect_google_workspace(&self) -> bool {
+        self.reads.can_connect_google_workspace.get()
+    }
+
+    /// Save Google Workspace Personal Mode OAuth client credentials (when
+    /// supplied), start browser sign-in, and enable the 9 Workspace remote MCP
+    /// servers once sign-in finishes.
+    pub fn connect_google_workspace(
+        &self,
+        profile: String,
+        scopes: Vec<String>,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) {
+        self.act(|c| c.connect_google_workspace(&profile, scopes, client_id, client_secret));
+    }
+
+    /// Cancel an in-progress Google Workspace sign-in.
+    pub fn cancel_google_workspace_sign_in(&self) {
+        self.act(Client::cancel_google_workspace_sign_in);
+    }
+
+    /// Disconnect a Google Workspace profile, purge its derived memory and
+    /// remove its Workspace MCP servers.
+    pub fn disconnect_google_workspace(&self, profile: String) {
+        self.act(|c| c.disconnect_google_workspace(&profile));
     }
 
     pub fn settings_busy(&self) -> bool {

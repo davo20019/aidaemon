@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 85;
+pub const PROTOCOL_MINOR: u16 = 86;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -1931,7 +1931,7 @@ pub struct Settings {
     /// loopback vs remote topology, Google Workspace Personal Mode deep-link,
     /// and scope bundles so Settings can show topology-aware setup guidance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connector_setup: Option<ConnectorSetupInfo>,
+    pub connector_setup: Option<Box<ConnectorSetupInfo>>,
 }
 
 /// Read-only topology and connector preset metadata exposed on [`Settings`]
@@ -1959,6 +1959,27 @@ pub struct ConnectorSetupInfo {
     /// (`google:personal`, `google:work`, …).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub google_profiles: Vec<String>,
+    /// Google profiles that already have both OAuth client credentials
+    /// (`client_id` and `client_secret`) stored in the daemon keychain
+    /// (protocol 1.86).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub google_credentials_saved: Vec<String>,
+    /// A Google Workspace sign-in started from Settings, waiting for the
+    /// owner to finish in the browser (protocol 1.86).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google_sign_in: Option<GoogleWorkspaceSignIn>,
+}
+
+/// A Google Workspace OAuth sign-in under way from Settings (protocol 1.86).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct GoogleWorkspaceSignIn {
+    /// The Google profile being connected (`google:personal`, `google:work`, …).
+    pub profile: String,
+    /// The Google authorization URL to open in a browser.
+    pub url: String,
+    /// The scope bundles requested for this sign-in (`readonly`, `gmail_write`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
 }
 
 /// One selectable scope bundle for connector setup guidance (protocol 1.85).
@@ -2517,6 +2538,36 @@ pub enum SettingsChange {
         sign_in: AgentSignIn,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<SecretText>,
+    },
+    /// Save Google Workspace Personal Mode OAuth client credentials (when
+    /// supplied), start browser sign-in for `profile` with the chosen scope
+    /// bundles, and enable the 9 Google Workspace remote MCP servers once
+    /// sign-in completes (protocol 1.86).
+    ConnectGoogleWorkspace {
+        /// Profile name (`google:personal`, `google:work`, or `google:<name>`).
+        profile: String,
+        /// Google Workspace scope bundles (`readonly`, `gmail_write`, …).
+        /// Empty defaults to `readonly`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scopes: Vec<String>,
+        /// OAuth Client ID to store in the daemon keychain; omit when already
+        /// stored for `profile`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+        /// OAuth Client Secret to store in the daemon keychain; omit when
+        /// already stored for `profile`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_secret: Option<SecretText>,
+    },
+    /// Cancel a Google Workspace sign-in currently waiting for browser
+    /// completion (protocol 1.86).
+    CancelGoogleWorkspaceSignIn,
+    /// Disconnect a Google Workspace profile: remove its OAuth connection and
+    /// tokens, purge its derived memory and redact tagged history, and remove
+    /// its registered Google Workspace MCP servers (protocol 1.86).
+    DisconnectGoogleWorkspace {
+        /// Profile name (`google:personal`, `google:work`, …).
+        profile: String,
     },
     #[serde(other)]
     #[schemars(skip)]
@@ -5612,7 +5663,7 @@ mod tests {
 
         let with_setup = Settings {
             config_path: "/home/synthetic/config.toml".into(),
-            connector_setup: Some(ConnectorSetupInfo {
+            connector_setup: Some(Box::new(ConnectorSetupInfo {
                 oauth_callback_url: "http://localhost:8080/oauth/callback".into(),
                 oauth_callback_is_loopback: true,
                 google_personal_mode_url: GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL.into(),
@@ -5622,11 +5673,40 @@ mod tests {
                     default_selected: true,
                 }],
                 google_profiles: vec!["google:personal".into()],
-            }),
+                google_credentials_saved: vec!["google:personal".into()],
+                google_sign_in: Some(GoogleWorkspaceSignIn {
+                    profile: "google:personal".into(),
+                    url: "https://accounts.google.com/o/oauth2/v2/auth?state=synthetic".into(),
+                    scopes: vec!["readonly".into(), "gmail_write".into()],
+                }),
+            })),
             ..Settings::default()
         };
         let encoded = serde_json::to_string(&with_setup).unwrap();
         let decoded: Settings = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, with_setup);
+
+        let connect = SettingsChange::ConnectGoogleWorkspace {
+            profile: "google:personal".into(),
+            scopes: vec!["readonly".into()],
+            client_id: Some("synthetic-client-id.apps.googleusercontent.com".into()),
+            client_secret: Some(SecretText("synthetic-secret".into())),
+        };
+        let dbg = format!("{connect:?}");
+        assert!(!dbg.contains("synthetic-secret"), "secret leaked in Debug");
+        let round_trip: SettingsChange =
+            serde_json::from_str(&serde_json::to_string(&connect).unwrap()).unwrap();
+        assert_eq!(round_trip, connect);
+
+        for variant in [
+            SettingsChange::CancelGoogleWorkspaceSignIn,
+            SettingsChange::DisconnectGoogleWorkspace {
+                profile: "google:personal".into(),
+            },
+        ] {
+            let round_trip: SettingsChange =
+                serde_json::from_str(&serde_json::to_string(&variant).unwrap()).unwrap();
+            assert_eq!(round_trip, variant);
+        }
     }
 }

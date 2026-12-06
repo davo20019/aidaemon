@@ -48,8 +48,9 @@ pub fn page(store: Store) -> View {
     });
     // Open groups survive a refresh (a change landing rereads the page).
     let open = signal(Vec::<SharedString>::new());
-    // Google Workspace setup card starts collapsed and stays open across refreshes.
-    let google_workspace_open = signal(false);
+    // Google Workspace setup card starts collapsed and keeps form state across refreshes.
+    let google_workspace = crate::features::google_workspace::GoogleWorkspaceForm::new();
+    google_workspace.follow(store);
     // The Providers tab's form, kept while the settings are read again.
     let form = ProviderForm::new();
     form.follow(store);
@@ -64,7 +65,7 @@ pub fn page(store: Store) -> View {
             filter,
             tab,
             open,
-            google_workspace_open,
+            google_workspace,
             form,
             terminal,
         ))
@@ -177,7 +178,7 @@ fn page_body(
     filter: Signal<String>,
     tab: Signal<usize>,
     open: Signal<Vec<SharedString>>,
-    google_workspace_open: Signal<bool>,
+    google_workspace: crate::features::google_workspace::GoogleWorkspaceForm,
     form: ProviderForm,
     terminal: bool,
 ) -> View {
@@ -219,15 +220,7 @@ fn page_body(
                         let query = filter.get().trim().to_lowercase();
                         let shown = tab.get();
                         Some(untracked(move || {
-                            body(
-                                store,
-                                read,
-                                &query,
-                                shown,
-                                open,
-                                google_workspace_open,
-                                form,
-                            )
+                            body(store, read, &query, shown, open, google_workspace, form)
                         }))
                     })),
             ),
@@ -247,7 +240,7 @@ fn body(
     query: &str,
     tab: usize,
     open: Signal<Vec<SharedString>>,
-    google_workspace_open: Signal<bool>,
+    google_workspace: crate::features::google_workspace::GoogleWorkspaceForm,
     form: ProviderForm,
 ) -> View {
     match read {
@@ -264,15 +257,9 @@ fn body(
             },
             Some(Box::new(move || store.refresh_settings())),
         )),
-        SettingsRead::Ready(settings) => ready(
-            store,
-            *settings,
-            query,
-            tab,
-            open,
-            google_workspace_open,
-            form,
-        ),
+        SettingsRead::Ready(settings) => {
+            ready(store, *settings, query, tab, open, google_workspace, form)
+        }
     }
 }
 
@@ -292,7 +279,7 @@ fn ready(
     query: &str,
     tab: usize,
     open: Signal<Vec<SharedString>>,
-    google_workspace_open: Signal<bool>,
+    google_workspace: crate::features::google_workspace::GoogleWorkspaceForm,
     form: ProviderForm,
 ) -> View {
     let mut page = view().gap_3();
@@ -356,8 +343,8 @@ fn ready(
                 .child(mcp_servers(store, &settings.mcp_servers))
                 .child(crate::features::google_workspace::panel(
                     store,
-                    google_workspace_open,
-                    settings.connector_setup.as_ref(),
+                    google_workspace,
+                    settings.connector_setup.as_deref(),
                 ));
         }
         _ => {}

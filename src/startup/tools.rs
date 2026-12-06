@@ -177,21 +177,19 @@ pub async fn setup_tools(
         Arc::new(tokio::sync::RwLock::new(config.http_auth.clone()));
 
     // Build the OAuth gateway (with origin disconnect hook + restored
-    // connections) before MCP startup so persisted remote HTTP MCP servers
-    // sharing OAuth bearer tokens can connect immediately at boot.
-    let prebuilt_oauth_gateway = if config.oauth.enabled {
-        Some(
-            crate::startup::oauth::build_configured_gateway(
-                config,
-                state.clone() as Arc<dyn crate::traits::OAuthGatewayStore>,
-                http_profiles.clone(),
-                pool.clone(),
-            )
-            .await,
+    // connections) before MCP startup so persisted and newly connected remote
+    // HTTP MCP servers sharing OAuth bearer tokens always have a live bearer
+    // provider and disconnect cleanup hook, regardless of the legacy
+    // `[oauth].enabled` flag.
+    let prebuilt_oauth_gateway = Some(
+        crate::startup::oauth::build_configured_gateway(
+            config,
+            state.clone() as Arc<dyn crate::traits::OAuthGatewayStore>,
+            http_profiles.clone(),
+            pool.clone(),
         )
-    } else {
-        None
-    };
+        .await,
+    );
 
     let mcp_registry = crate::startup::mcp::setup_mcp_registry(
         config,

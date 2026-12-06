@@ -502,6 +502,7 @@ pub async fn run(
             queues: queue_telemetry.clone(),
             memory: memory_store.clone(),
             mcp: Some(mcp_registry.clone()),
+            oauth: oauth_gateway.clone(),
         },
     )
     .await?;
