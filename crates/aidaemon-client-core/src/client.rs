@@ -1164,6 +1164,20 @@ impl Client {
         {
             self.refused_for_no_model(request_id);
         }
+        // Any other refusal of the message starting a new conversation ends
+        // that start: its draft is still in the composer, to send again.
+        if let ServerFrame::Error {
+            request_id: Some(request_id),
+            ..
+        } = frame
+            && mine(&self.starting, request_id)
+        {
+            self.starting = None;
+            self.starting_echo = None;
+            if let Some(pick) = self.starting_model.take() {
+                self.new_model = pick;
+            }
+        }
         match frame {
             ServerFrame::Ack {
                 request_id,
@@ -3946,6 +3960,12 @@ impl Client {
         &self.state.agent_names
     }
 
+    /// Whether a message starting a new conversation waits for the daemon
+    /// to accept it: the new conversation's Send waits too.
+    pub fn is_starting(&self) -> bool {
+        self.starting.is_some()
+    }
+
     /// Conversation `session`'s work only waits to start: no turn runs,
     /// and every run of its that runs is lined up behind another run, its
     /// folder or a free slot ([`crate::participants::lined_up`]). Its
@@ -4148,6 +4168,12 @@ impl Client {
         mid_run: Option<MidRun>,
         project: Option<String>,
     ) -> Result<bool, String> {
+        // One new conversation at a time: until the daemon names the one
+        // being started, another send would start a second (a slow link
+        // left the draft and Send in place, and each tap made one more).
+        if session.is_none() && self.starting.is_some() {
+            return Ok(false);
+        }
         let text = text.trim().to_owned();
         if self
             .draft_files
@@ -7741,6 +7767,47 @@ mod tests {
         );
         assert_eq!(effects, [Effect::Started("app:new".into())]);
         assert_eq!(client.submit(None, "  ", None, None), Ok(false));
+    }
+
+    /// Sending again before the daemon accepts a new conversation's first
+    /// message starts nothing more (a slow link once made eight
+    /// conversations of one message), and the accept still opens it.
+    #[test]
+    fn a_new_conversation_is_started_once_however_often_send_is_pressed() {
+        let mut client = Client::new();
+        assert_eq!(client.submit(None, "hello", None, None), Ok(false));
+        assert!(client.is_starting());
+        assert_eq!(client.submit(None, "hello", None, None), Ok(false));
+        assert_eq!(client.submit(None, "hello", None, None), Ok(false));
+        let mut sent = client.take_outgoing();
+        assert_eq!(sent.len(), 1);
+        let (id, _) = sent.pop().unwrap();
+        let effects = client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{id}","result":{{"type":"message_accepted","session_id":"app:new"}}}}"#
+            )),
+            &cx(None),
+        );
+        assert_eq!(effects, [Effect::Started("app:new".into())]);
+        assert!(!client.is_starting());
+    }
+
+    /// A refused first message ends the start: the draft, still in the
+    /// composer, can be sent again.
+    #[test]
+    fn a_refused_new_conversation_can_be_sent_again() {
+        let mut client = Client::new();
+        assert_eq!(client.submit(None, "hello", None, None), Ok(false));
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        client.update(
+            frame(&format!(
+                r#"{{"type":"error","request_id":"{id}","error":{{"code":"invalid","message":"No such project","retryable":false}}}}"#
+            )),
+            &cx(None),
+        );
+        assert!(!client.is_starting());
+        assert_eq!(client.submit(None, "hello", None, None), Ok(false));
+        assert_eq!(client.take_outgoing().len(), 1);
     }
 
     /// The new conversation's turn may show its first message back before

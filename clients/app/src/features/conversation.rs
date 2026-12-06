@@ -3460,9 +3460,13 @@ fn composer(store: Store, session: Option<String>) -> View {
     // rest of it (a phone's line is 24 pt).
     let height = signal(ui::fit::read_lh());
     let online = move || store.is_online();
+    let new_conversation = session.is_none();
     let can_send = move || {
         online()
             && !store.needs_project()
+            // A new conversation is started once: Send waits for the daemon
+            // to accept the first message.
+            && !(new_conversation && store.is_starting())
             && (!store.draft().trim().is_empty()
                 || store
                     .draft_files()

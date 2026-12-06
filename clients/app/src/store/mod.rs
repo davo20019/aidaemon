@@ -351,6 +351,7 @@ struct Reads {
     folder: Memo<FolderRead>,
     file: Memo<FileRead>,
     draft_files: Memo<Vec<DraftFile>>,
+    starting: Memo<bool>,
     projects: Memo<Vec<ProjectSummary>>,
     project_error: Memo<Option<String>>,
     project_missing_folder: Memo<Option<String>>,
@@ -550,6 +551,7 @@ impl Reads {
             folder: computed(move || client.with(|c| c.files_dir.clone())),
             file: computed(move || client.with(|c| c.files_file.clone())),
             draft_files: computed(move || client.with(|c| c.draft_files.clone())),
+            starting: computed(move || client.with(Client::is_starting)),
             projects: computed(move || client.with(Client::projects)),
             project_error: computed(move || client.with(|c| c.project_error.clone())),
             project_missing_folder: computed(move || {
@@ -3950,6 +3952,12 @@ impl Store {
             })
         })?;
         self.file_url(&file)
+    }
+
+    /// Whether the message starting a new conversation waits for the
+    /// daemon to accept it (the new conversation's Send waits too).
+    pub fn is_starting(&self) -> bool {
+        self.reads.starting.get()
     }
 
     pub fn draft_files(&self) -> Vec<DraftFile> {
