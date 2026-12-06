@@ -4,6 +4,8 @@
 //! `aidaemon-tools` tools.
 
 #[cfg(feature = "registry")]
+pub mod confirmations;
+#[cfg(feature = "registry")]
 pub mod manage;
 #[cfg(feature = "registry")]
 pub mod project;
@@ -16,7 +18,8 @@ mod running;
 
 #[cfg(feature = "registry")]
 pub use proxied::{
-    RegisteredMcpTool, current_elicitation_session, mcp_tool_capabilities, server_options,
+    ElicitationCall, RegisteredMcpTool, current_elicitation_call, current_elicitation_session,
+    mcp_tool_capabilities, server_options,
 };
 #[cfg(all(feature = "registry", feature = "http"))]
 pub use running::OAuthBearerFactory;

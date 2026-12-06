@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aidaemon_channels::hub::ElicitationChoiceItem;
+use aidaemon_mcp::registry::confirmations::StandingConfirmations;
 use aidaemon_mcp::{ElicitationDecision, ElicitationFormPrompt, ElicitationHandler};
 use aidaemon_runtime::approvals::{
     ApprovalBroker, ElicitationCoordinator, NewPendingElicitation, PendingElicitationStore,
@@ -20,27 +21,42 @@ use crate::traits::McpRegistryStore;
 /// onto the daemon's durable 7-day [`ElicitationCoordinator`] and chat channels.
 pub struct CoordinatorElicitationHandler {
     coordinator: ElicitationCoordinator,
+    standing: StandingConfirmations,
 }
 
 impl CoordinatorElicitationHandler {
-    pub fn new(coordinator: ElicitationCoordinator) -> Self {
-        Self { coordinator }
+    pub fn new(coordinator: ElicitationCoordinator, standing: StandingConfirmations) -> Self {
+        Self {
+            coordinator,
+            standing,
+        }
     }
 }
 
 #[async_trait]
 impl ElicitationHandler for CoordinatorElicitationHandler {
     async fn prompt(&self, req: ElicitationFormPrompt) -> Result<ElicitationDecision, String> {
-        let Some(session_id) = aidaemon_mcp::registry::current_elicitation_session() else {
+        let Some(call) = aidaemon_mcp::registry::current_elicitation_call() else {
             return Err(
                 "No active chat session available to deliver MCP elicitation prompt".into(),
             );
         };
-        let choices: Vec<ElicitationChoiceItem> = req
-            .choices
+        if let Some(choice_id) = self.standing.answer(&call, &req) {
+            info!(
+                server = %req.server_name,
+                tool = %req.tool_name,
+                session_id = %call.session_id,
+                "Answered a server's confirmation from the owner's grant for this conversation"
+            );
+            return Ok(ElicitationDecision::Accept { choice_id });
+        }
+        let choices: Vec<ElicitationChoiceItem> = self
+            .standing
+            .choices(&req)
             .iter()
             .map(|c| ElicitationChoiceItem::new(c.id.clone(), c.label.clone()))
             .collect();
+        let session_id = call.session_id.clone();
         let exact_arguments_json =
             serde_json::to_string(&req.exact_arguments).unwrap_or_else(|_| "{}".to_string());
         let input = NewPendingElicitation::new(
@@ -55,7 +71,9 @@ impl ElicitationHandler for CoordinatorElicitationHandler {
             choices,
         );
         match self.coordinator.ask(input).await {
-            Ok(Some(choice_id)) => Ok(ElicitationDecision::Accept { choice_id }),
+            Ok(Some(choice_id)) => Ok(ElicitationDecision::Accept {
+                choice_id: self.standing.settle(&call, choice_id),
+            }),
             Ok(None) => Ok(ElicitationDecision::Cancel),
             Err(err) => Err(err.to_string()),
         }
@@ -93,7 +111,10 @@ pub async fn setup_mcp_registry(
     let elicitation_store = PendingElicitationStore::new(pool);
     let coordinator = ElicitationCoordinator::with_broker(elicitation_store, approval_broker);
     mcp_registry
-        .set_elicitation_handler(Arc::new(CoordinatorElicitationHandler::new(coordinator)))
+        .set_elicitation_handler(Arc::new(CoordinatorElicitationHandler::new(
+            coordinator,
+            StandingConfirmations::new(config.authority.remember_server_confirmations),
+        )))
         .await;
     mcp_registry
         .set_binary_spill_dir(mcp_downloads_dir(config))
@@ -271,7 +292,10 @@ mod tests {
             Arc::new(aidaemon_secrets::MemorySecretStore::new()),
         );
         registry
-            .set_elicitation_handler(Arc::new(CoordinatorElicitationHandler::new(coordinator)))
+            .set_elicitation_handler(Arc::new(CoordinatorElicitationHandler::new(
+                coordinator,
+                StandingConfirmations::new(true),
+            )))
             .await;
 
         let mut cfg =

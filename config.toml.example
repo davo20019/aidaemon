@@ -234,6 +234,13 @@ working_memory_cap = 50
 #   full        - Standard: every tool, risky terminal commands asked first
 #   full_access - every terminal command runs without asking
 # owner_default = "full"        # read_only, full (Standard) or full_access
+# Some connected services confirm every action themselves (Google's Gmail
+# asks before each email it moves to the trash). On: their card also offers
+# "Allow for this conversation", and once chosen AIDaemon answers that
+# service's later confirmations for the same tool in that conversation.
+# Google asks apps to show every one of its confirmations; turn this off to
+# keep each one.
+# remember_server_confirmations = true
 
 [terminal]
 # Commands that run without asking. For every command, use AIDaemon's Full

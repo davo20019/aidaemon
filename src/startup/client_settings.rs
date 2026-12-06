@@ -421,6 +421,18 @@ fn widens_authority(key: &str, value: Option<&str>, current: &toml::Table) -> Op
                 None => value.is_some(),
             }
         }
+        // On (or unset: on by default) answers a server's confirmations
+        // after the owner allows a tool for a conversation; off only asks.
+        "authority.remember_server_confirmations" => {
+            let on = |v: Option<&toml::Value>| v.and_then(toml::Value::as_bool).unwrap_or(true);
+            let now = on(current
+                .get("authority")
+                .and_then(|a| a.get("remember_server_confirmations")));
+            if value.is_some() && parsed.as_ref().and_then(toml::Value::as_bool).is_none() {
+                return Some(true);
+            }
+            on(parsed.as_ref()) && !now
+        }
         // Removing a setting or the table goes back to the defaults.
         _ => value.is_some(),
     })
@@ -2883,6 +2895,18 @@ allowed_user_ids = [1]
         assert_eq!(widens("authority.trusted_roots", Some("[]")), Some(false));
         assert_eq!(widens("authority", None), Some(false));
         assert_eq!(widens("memory.retention_days", Some("3")), None);
+
+        // Answering a server's confirmations is on by default: turning it
+        // off narrows, and only turning it back on widens.
+        let key = "authority.remember_server_confirmations";
+        assert_eq!(widens(key, Some("false")), Some(false));
+        assert_eq!(widens(key, Some("true")), Some(false));
+        let off: toml::Table = "[authority]\nremember_server_confirmations = false\n"
+            .parse()
+            .unwrap();
+        assert_eq!(widens_authority(key, Some("true"), &off), Some(true));
+        assert_eq!(widens_authority(key, None, &off), Some(true));
+        assert_eq!(widens_authority(key, Some("false"), &off), Some(false));
     }
 
     #[test]

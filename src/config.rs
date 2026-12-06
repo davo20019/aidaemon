@@ -431,7 +431,7 @@ impl AppConfig {
 pub use aidaemon_runtime::authority::OwnerLevel;
 
 /// `[authority]`: the explicit facts tool authority is resolved from.
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 pub struct AuthorityConfig {
     #[serde(default)]
     pub owner_default: OwnerLevel,
@@ -440,6 +440,23 @@ pub struct AuthorityConfig {
     /// working directory and project scope are always trusted in addition.
     #[serde(default)]
     pub trusted_roots: Vec<String>,
+    /// A server that confirms every call itself (Google's Workspace servers,
+    /// before each item moved to the trash) gets an "Allow for this
+    /// conversation" choice on its card; once chosen, its later
+    /// confirmations for that tool in the conversation are answered "Allow
+    /// once" without a card (`aidaemon_mcp::registry::confirmations`).
+    #[serde(default = "default_true")]
+    pub remember_server_confirmations: bool,
+}
+
+impl Default for AuthorityConfig {
+    fn default() -> Self {
+        Self {
+            owner_default: OwnerLevel::default(),
+            trusted_roots: Vec::new(),
+            remember_server_confirmations: true,
+        }
+    }
 }
 
 /// Which long-term memory agent turns use.

@@ -15,23 +15,44 @@ use aidaemon_tools::semantics::{
 
 #[cfg(feature = "http")]
 tokio::task_local! {
-    static CURRENT_ELICITATION_SESSION: String;
+    static CURRENT_ELICITATION_CALL: ElicitationCall;
 }
 
-/// The active chat session for an in-flight remote MCP tool call's form
-/// elicitation prompt, set while [`RegisteredMcpTool::execute`] runs.
-pub fn current_elicitation_session() -> Option<String> {
+/// The call a remote MCP server's form elicitation is about, set while
+/// [`RegisteredMcpTool::execute`] runs: where to ask, and what the owner's
+/// standing answers for the conversation are keyed on.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ElicitationCall {
+    /// The chat session the card goes to.
+    pub session_id: String,
+    /// The session whose grants cover the call (the chat, shared by its
+    /// sub-agents: [`ToolCallContext::grants_session`]).
+    pub grants_session: String,
+    /// What an owner approval of this tool covers
+    /// ([`RegisteredMcpTool::grant_scope`]).
+    pub scope: GrantScope,
+}
+
+/// The in-flight remote MCP tool call a form elicitation is about, if any.
+pub fn current_elicitation_call() -> Option<ElicitationCall> {
     #[cfg(feature = "http")]
     {
-        CURRENT_ELICITATION_SESSION
+        CURRENT_ELICITATION_CALL
             .try_with(Clone::clone)
             .ok()
-            .filter(|session| !session.trim().is_empty())
+            .filter(|call| !call.session_id.trim().is_empty())
     }
     #[cfg(not(feature = "http"))]
     {
         None
     }
+}
+
+/// The active chat session for an in-flight remote MCP tool call's form
+/// elicitation prompt, set while [`RegisteredMcpTool::execute`] runs.
+pub fn current_elicitation_session() -> Option<String> {
+    current_elicitation_call().map(|call| call.session_id)
 }
 
 enum McpToolTransport {
@@ -251,7 +272,11 @@ impl OutcomeTool for RegisteredMcpTool {
         facts: &ToolCallContext,
     ) -> anyhow::Result<ToolCallOutcome> {
         #[cfg(feature = "http")]
-        let session_id = facts.session_id.clone();
+        let elicitation_call = ElicitationCall {
+            session_id: facts.session_id.clone(),
+            grants_session: facts.grants_session().to_string(),
+            scope: self.grant_scope(),
+        };
         #[cfg(not(feature = "http"))]
         let _ = facts;
         let output: anyhow::Result<String> = async move {
@@ -288,11 +313,11 @@ impl OutcomeTool for RegisteredMcpTool {
                     ..
                 } => {
                     let call_fut = client.call_tool(remote_name, args);
-                    let res = if session_id.trim().is_empty() {
+                    let res = if elicitation_call.session_id.trim().is_empty() {
                         call_fut.await
                     } else {
-                        CURRENT_ELICITATION_SESSION
-                            .scope(session_id, call_fut)
+                        CURRENT_ELICITATION_CALL
+                            .scope(elicitation_call, call_fut)
                             .await
                     };
                     res.map_err(|error| match error {
