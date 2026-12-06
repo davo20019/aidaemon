@@ -948,6 +948,70 @@ async fn folder_queued_direct_run_never_resumes_a_session_from_another_folder() 
     );
 }
 
+/// A message to the conversation's agent while its latest run there still
+/// works goes on after that run, in its session (one that resumes), never
+/// in a new session beside it; once the run ended it goes on as usual, and
+/// an agent that starts every run anew (no session to go on in) starts
+/// beside it.
+#[tokio::test]
+async fn a_message_to_a_working_agent_goes_on_after_its_run() {
+    let (tool, runs, _watcher, _db) = one_slot_tool().await;
+    let chat = "app:synthetic-working-agent";
+    {
+        let mut tools = tool.tools.write().unwrap();
+        tools.insert(
+            "claude".to_string(),
+            CliToolEntry {
+                command: "claude".to_string(),
+                args: vec!["-p".to_string()],
+                description: "Synthetic Claude".to_string(),
+                timeout: Duration::from_secs(10),
+                max_output_chars: 10_000,
+                is_dynamic: false,
+            },
+        );
+    }
+    for (agent, task) in [("claude", "working1"), ("bash-agent", "working2")] {
+        let id = tool
+            .state
+            .log_cli_agent_start(Some(task), chat, agent, "first message", None)
+            .await
+            .unwrap();
+        tool.state
+            .note_cli_agent_run(id, &cli_run_id(task), None)
+            .await
+            .unwrap();
+        runs.begin(&cli_run_id(task), chat, "first message", None);
+    }
+    assert_eq!(
+        tool.conversation_working_run(chat, "claude")
+            .await
+            .as_deref(),
+        Some(cli_run_id("working1").as_str())
+    );
+    // An agent with no session to go on in starts beside its run.
+    assert_eq!(
+        tool.conversation_working_run(chat, "bash-agent").await,
+        None
+    );
+    // Ended: the message goes on from the agent's session as usual.
+    runs.finish(
+        &cli_run_id("working1"),
+        crate::run_state::RunEnd::Succeeded,
+        crate::run_state::RunMeasure {
+            ended_at: chrono::Utc::now(),
+            work_began: None,
+            waited: Duration::ZERO,
+        },
+        Default::default(),
+        crate::run_state::RunReport {
+            text: "done".to_string(),
+            untrusted: true,
+        },
+    );
+    assert_eq!(tool.conversation_working_run(chat, "claude").await, None);
+}
+
 /// A launch of the synthetic `claude` prepared for `text` in `dir`, as a
 /// queued run holds it.
 fn prepared_claude_run(tool: &CliAgentTool, dir: &str, text: &str) -> PreparedRun {

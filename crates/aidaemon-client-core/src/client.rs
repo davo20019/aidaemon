@@ -4179,6 +4179,18 @@ impl Client {
                             }
                             (None, None, Some(thread), false, mid_run)
                         }
+                        // A new session of the agent already asked for, its
+                        // run not seen yet: this message goes to the
+                        // conversation's agent, which goes on after that run
+                        // in its session, not in another new one.
+                        ComposerTarget::NewAgent { agent }
+                            if self
+                                .pending_new_sessions
+                                .get(session_id)
+                                .is_some_and(|(wanted, _)| *wanted == agent) =>
+                        {
+                            (None, None, None, false, mid_run)
+                        }
                         ComposerTarget::NewAgent { agent } => {
                             let existing_threads: BTreeSet<String> = self
                                 .state
@@ -8438,6 +8450,26 @@ mod tests {
                 model: Some(ModelChoice::Agent { agent }),
                 ..
             })] if agent == "codex"
+        ));
+        // A second message before the new session's run shows asks for no
+        // other new session: it goes to the conversation's agent, which
+        // goes on after that run in its session.
+        assert_eq!(
+            client.submit(Some("app:code1"), "And add tests", None, None),
+            Ok(true)
+        );
+        let sent = client.take_outgoing();
+        assert!(matches!(
+            &sent[..],
+            [(
+                _,
+                Command::SendMessage {
+                    in_run: None,
+                    fresh_agent_session: false,
+                    model: None,
+                    ..
+                }
+            )]
         ));
         client.update(
             frame(

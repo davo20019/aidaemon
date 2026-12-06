@@ -284,6 +284,56 @@ impl CliAgentTool {
         Ok(own)
     }
 
+    /// The run of `agent` in conversation `session_id` that still works
+    /// (queued, or running), when its latest run there does and is the
+    /// conversation's own (not a member of one of its teams): a message to
+    /// the agent goes on after it, in its session.
+    pub(super) async fn conversation_working_run(
+        &self,
+        session_id: &str,
+        agent: &str,
+    ) -> Option<String> {
+        // Only an agent that goes on in a session it started can take the
+        // message after its run (typed: its kind's `resumes`); any other
+        // starts each run anew, so its message starts beside it.
+        if !self
+            .agent_named(agent)
+            .is_some_and(|coding_agent| coding_agent.resumes())
+        {
+            return None;
+        }
+        let run = self
+            .state
+            .latest_cli_agent_run_by(session_id, agent)
+            .await
+            .ok()
+            .flatten()?;
+        let working = self
+            .run_handles()
+            .runs
+            .get(&run)
+            .is_some_and(|state| state.ended_at.is_none())
+            && self
+                .state
+                .cli_agent_run(&run)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|found| found.output_summary.is_none());
+        if !working {
+            return None;
+        }
+        if let Some(coord) = self.peer_coord.get()
+            && coord
+                .member_in_conversation(session_id, &[agent.to_string()], &[run.as_str()])
+                .await
+                .is_some()
+        {
+            return None;
+        }
+        Some(run)
+    }
+
     /// Whether `continues` goes on in a member of one of conversation
     /// `session_id`'s teams (typed: the kept teams' records, read back after
     /// a restart), by the lookup the owner's follow-up is routed with
@@ -905,21 +955,31 @@ impl CliAgentTool {
                     && direct_agent_conversation
                     && let Some(agent) = args.tool.clone()
                 {
-                    match self.conversation_session_run(&session_id, &agent).await {
-                        Ok(Some(run)) => match self.earlier_run(&run, &session_id).await {
-                            Ok(_) => {
-                                info!(%session_id, %agent, %run, "Coding agent conversation: going on from the agent's last session");
-                                args.continue_run = Some(run);
+                    // Its agent still works on the conversation's last
+                    // message (queued, or running): this one goes on in that
+                    // run's session once it ends, never in a new session
+                    // beside it.
+                    if let Some(working) = self.conversation_working_run(&session_id, &agent).await
+                    {
+                        info!(%session_id, %agent, run = %working, "Coding agent conversation: goes on after the agent's working run, in its session");
+                        args.continue_run = Some(working);
+                    } else {
+                        match self.conversation_session_run(&session_id, &agent).await {
+                            Ok(Some(run)) => match self.earlier_run(&run, &session_id).await {
+                                Ok(_) => {
+                                    info!(%session_id, %agent, %run, "Coding agent conversation: going on from the agent's last session");
+                                    args.continue_run = Some(run);
+                                }
+                                Err(why) => {
+                                    info!(%session_id, %agent, %run, %why, "Coding agent conversation: a new session (the last one can't be continued)");
+                                }
+                            },
+                            Ok(None) => {
+                                info!(%session_id, %agent, "Coding agent conversation: a new session (no earlier run here kept its session)");
                             }
-                            Err(why) => {
-                                info!(%session_id, %agent, %run, %why, "Coding agent conversation: a new session (the last one can't be continued)");
+                            Err(error) => {
+                                warn!(%session_id, %agent, %error, "Coding agent conversation: could not look up the agent's last session");
                             }
-                        },
-                        Ok(None) => {
-                            info!(%session_id, %agent, "Coding agent conversation: a new session (no earlier run here kept its session)");
-                        }
-                        Err(error) => {
-                            warn!(%session_id, %agent, %error, "Coding agent conversation: could not look up the agent's last session");
                         }
                     }
                 }
