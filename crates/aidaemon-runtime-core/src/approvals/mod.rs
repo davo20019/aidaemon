@@ -2533,6 +2533,55 @@ mod tests {
         ));
     }
 
+    /// http_request: Allow this session on one message's trash card lets
+    /// the next message's trash run without a card, while sending mail with
+    /// the same profile still asks.
+    #[tokio::test]
+    async fn an_http_session_answer_covers_the_same_request_shape() {
+        let session = "app:synthetic-http-shape";
+        let tool: Arc<dyn aidaemon_tools::OutcomeTool> =
+            Arc::new(aidaemon_tools::http_request::HttpRequestTool::new(
+                Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            ));
+        let rules = AppApprovalRules {
+            session_id: session.to_string(),
+            grant_session: session.to_string(),
+            tools: ApprovalTools::new([tool]),
+            ..AppApprovalRules::default()
+        };
+        let approvals = OwnerApprovals::default();
+        let ctx = hook_ctx();
+        let call = |id: &str, url: String| {
+            sdk::ToolCall::new(
+                id,
+                "http_request",
+                json!({"method": "POST", "url": url, "auth_profile": "mail:personal"}),
+            )
+        };
+        let trash = |id: &str| format!("https://mail.example.com/v1/users/me/messages/{id}/trash");
+        let first = call("c1", trash("1a24bcd2d95596c8"));
+        let RuleDecision::Ask(request) = rules.judge(&ctx, &first, &tool_info()).await else {
+            panic!("the first write asks");
+        };
+        let offer = rules.offers.take(ctx.run_id, "c1");
+        let response = granted_answer(offer.as_ref(), ApprovalResponse::AllowSession);
+        approvals.record_answer(session, &request, offer.as_ref(), &response);
+
+        let next = call("c2", trash("19b0c4e7aa01f3d2"));
+        assert_eq!(
+            rules.judge(&ctx, &next, &tool_info()).await,
+            RuleDecision::Allow
+        );
+        let send = call(
+            "c3",
+            "https://mail.example.com/v1/users/me/messages/send".to_string(),
+        );
+        assert!(matches!(
+            rules.judge(&ctx, &send, &tool_info()).await,
+            RuleDecision::Ask(_)
+        ));
+    }
+
     /// A once-only offer keeps nothing lasting, whatever the owner pressed.
     #[tokio::test]
     async fn a_once_offer_keeps_no_grant() {

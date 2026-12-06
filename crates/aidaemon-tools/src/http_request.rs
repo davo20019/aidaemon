@@ -1595,17 +1595,7 @@ impl HttpRequestTool {
         args: &Value,
         grant_session: &str,
     ) -> Option<aidaemon_core::OwnerApprovalRequest> {
-        let mut args = args.clone();
-        let url = args["url"]
-            .as_str()
-            .and_then(|url| reqwest::Url::parse(url).ok())
-            .and_then(|mut url| {
-                Self::recover_embedded_tool_params_from_url(&mut args, &mut url).ok()?;
-                Self::append_query_params(&mut url, &args);
-                Some(url.to_string())
-            })
-            .or_else(|| args["url"].as_str().map(str::to_string))
-            .unwrap_or_default();
+        let (args, url) = Self::approval_url(args);
         let method = args["method"]
             .as_str()
             .unwrap_or_default()
@@ -1630,7 +1620,7 @@ impl HttpRequestTool {
                         "Let http_request reach {site}, a site on this computer? Approve only if \
                      you asked for it."
                     ),
-                    format!("local site {site}"),
+                    format!("{LOCAL_SITE_SUBJECT_PREFIX}{site}"),
                     aidaemon_core::ApprovalRisk::High,
                     Vec::new(),
                 )
@@ -1662,12 +1652,136 @@ impl HttpRequestTool {
         if matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
             warnings.push("Write operation: may modify remote data".to_string());
         }
+        if let Some(shape) =
+            Self::request_shape(&method, &url).filter(|shape| shape.has_placeholders)
+        {
+            warnings.push(format!(
+                "Allow this session also covers {} for any {{id}}",
+                shape.subject
+            ));
+        }
         Some(aidaemon_core::OwnerApprovalRequest::plain(
             summary,
             subject,
             aidaemon_core::ApprovalRisk::High,
             warnings,
         ))
+    }
+
+    /// The arguments with tool parameters embedded in the URL recovered, and
+    /// the canonical URL (query parameters appended) the request runs with:
+    /// what the approval card names and its grants match.
+    fn approval_url(args: &Value) -> (Value, String) {
+        let mut args = args.clone();
+        let url = args["url"]
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|mut url| {
+                Self::recover_embedded_tool_params_from_url(&mut args, &mut url).ok()?;
+                Self::append_query_params(&mut url, &args);
+                Some(url.to_string())
+            })
+            .or_else(|| args["url"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        (args, url)
+    }
+
+    /// The shape of `METHOD url` a session approval covers: the scheme, host
+    /// and port, and the path and query with each identifier (a path segment
+    /// or query value: [`Self::is_identifier`]) replaced by `{id}`. Moving
+    /// one message to the trash and moving the next one are the same shape;
+    /// sending one, or another host, is not. `None` for a URL that does not
+    /// parse or has no host.
+    fn request_shape(method: &str, url: &str) -> Option<RequestShape> {
+        let parsed = reqwest::Url::parse(url).ok()?;
+        let host = parsed.host_str()?;
+        let mut has_placeholders = false;
+        let mut template = |part: &str| {
+            if Self::is_identifier(part) {
+                has_placeholders = true;
+                "{id}".to_string()
+            } else {
+                part.to_string()
+            }
+        };
+        let path = parsed
+            .path()
+            .split('/')
+            .map(&mut template)
+            .collect::<Vec<_>>()
+            .join("/");
+        let query = parsed
+            .query()
+            .map(|query| {
+                query
+                    .split('&')
+                    .map(|pair| match pair.split_once('=') {
+                        Some((key, value)) => format!("{key}={}", template(value)),
+                        None => pair.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("&")
+            })
+            .map(|query| format!("?{query}"))
+            .unwrap_or_default();
+        let port = parsed
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        Some(RequestShape {
+            subject: format!("{method} {}://{host}{port}{path}{query}", parsed.scheme()),
+            has_placeholders,
+        })
+    }
+
+    /// Whether one URL path segment or query value names a single resource
+    /// rather than a kind of action (machine format: a URL part, never
+    /// prose): all digits, or at least 8 characters of letters, digits, `-`
+    /// and `_` with at least one digit (an opaque id such as a message id or
+    /// a UUID), but not an API version (`v1`, `v1beta2`).
+    fn is_identifier(part: &str) -> bool {
+        if part.is_empty() {
+            return false;
+        }
+        if part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return true;
+        }
+        let opaque = part.len() >= 8
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            && part.bytes().any(|byte| byte.is_ascii_digit());
+        let version = part.len() <= 12
+            && part
+                .strip_prefix('v')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        opaque && !version
+    }
+
+    /// What a session approval of a write covers ([`Self::request_shape`]
+    /// with the credential profile it sends): later writes of the same shape
+    /// with the same profile run without a card. `None` for a call that
+    /// needs no card, a read of a local site (its card covers that site),
+    /// or a URL with no shape: the card then covers the exact request.
+    pub fn session_grant_scope(args: &Value) -> Option<crate::semantics::GrantScope> {
+        let request = Self::owner_approval_request(args)?;
+        // A marker this tool writes itself: the subject of a local-site
+        // read's card.
+        if request.subject.starts_with(LOCAL_SITE_SUBJECT_PREFIX) {
+            return None;
+        }
+        let (args, url) = Self::approval_url(args);
+        let method = request.subject.split_once(' ')?.0;
+        let shape = Self::request_shape(method, &url)?;
+        let profile = args["auth_profile"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or_default();
+        Some(crate::semantics::GrantScope::Custom {
+            class: "http_request".to_string(),
+            target: format!("{} profile={profile}", shape.subject),
+        })
     }
 
     /// Whether the kernel's approval covers a request with this approval
@@ -2392,6 +2506,19 @@ impl Tool for HttpRequestTool {
         })
     }
 
+    /// A write's card offers the session for its shape
+    /// ([`HttpRequestTool::session_grant_scope`]): the same method, host,
+    /// path with any identifier, and credential profile. Moving one email to
+    /// the trash for the session covers moving the next; sending one does
+    /// not. Never longer than the session.
+    async fn approval_grant(
+        &self,
+        call: &crate::semantics::ApprovalCall<'_>,
+        _facts: &ToolCallContext,
+    ) -> Option<crate::semantics::GrantOffer> {
+        Self::session_grant_scope(call.arguments).map(crate::semantics::GrantOffer::session)
+    }
+
     async fn execute(
         &self,
         arguments: &str,
@@ -2503,6 +2630,17 @@ impl Tool for HttpRequestTool {
             finish: None,
         })
     }
+}
+
+/// The subject of the card a read of a site on this computer asks with.
+const LOCAL_SITE_SUBJECT_PREFIX: &str = "local site ";
+
+/// A request's shape: what a session approval of it covers.
+struct RequestShape {
+    /// `METHOD scheme://host[:port]/path?query`, identifiers as `{id}`.
+    subject: String,
+    /// Whether any part was an identifier.
+    has_placeholders: bool,
 }
 
 #[async_trait::async_trait]
@@ -3686,6 +3824,127 @@ mod tests {
     }
 
     /// The kernel already asked: the same write runs.
+    /// Opaque ids and numbers are identifiers; action names, words and API
+    /// versions are not.
+    #[test]
+    fn identifiers_are_opaque_ids_and_numbers() {
+        for id in [
+            "1a24bcd2d95596c8",
+            "123",
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "msg_01AbCdEf9",
+        ] {
+            assert!(HttpRequestTool::is_identifier(id), "{id}");
+        }
+        for part in [
+            "",
+            "gmail",
+            "v1",
+            "v1beta2",
+            "v1alpha1",
+            "users",
+            "me",
+            "messages",
+            "trash",
+            "batchModify",
+            "oauth2",
+        ] {
+            assert!(!HttpRequestTool::is_identifier(part), "{part}");
+        }
+    }
+
+    fn write(url: &str, profile: &str) -> Value {
+        json!({"method": "POST", "url": url, "auth_profile": profile})
+    }
+
+    /// A session approval of moving one message to the trash covers moving
+    /// any other with the same profile, and nothing else: another action on
+    /// the same message, another method, another host or another profile
+    /// asks again. A read needs no card and offers nothing.
+    #[test]
+    fn a_session_grant_covers_the_request_shape() {
+        let trash = |id: &str| {
+            HttpRequestTool::session_grant_scope(&write(
+                &format!("https://mail.example.com/v1/users/me/messages/{id}/trash"),
+                "mail:personal",
+            ))
+            .expect("a write offers its shape")
+        };
+        let first = trash("1a24bcd2d95596c8");
+        assert_eq!(first, trash("19b0c4e7aa01f3d2"));
+        assert_eq!(
+            first,
+            crate::semantics::GrantScope::Custom {
+                class: "http_request".to_string(),
+                target: "POST https://mail.example.com/v1/users/me/messages/{id}/trash \
+                         profile=mail:personal"
+                    .to_string(),
+            }
+        );
+        let others = [
+            write(
+                "https://mail.example.com/v1/users/me/messages/1a24bcd2d95596c8/send",
+                "mail:personal",
+            ),
+            write(
+                "https://mail.example.com/v1/users/me/messages/send",
+                "mail:personal",
+            ),
+            write(
+                "https://mail.example.com/v1/users/me/messages/1a24bcd2d95596c8/trash",
+                "mail:work",
+            ),
+            write(
+                "https://other.example.com/v1/users/me/messages/1a24bcd2d95596c8/trash",
+                "mail:personal",
+            ),
+            json!({"method": "DELETE", "auth_profile": "mail:personal",
+                   "url": "https://mail.example.com/v1/users/me/messages/1a24bcd2d95596c8/trash"}),
+        ];
+        for other in others {
+            assert_ne!(
+                HttpRequestTool::session_grant_scope(&other),
+                Some(first.clone()),
+                "{other}"
+            );
+        }
+        assert_eq!(
+            HttpRequestTool::session_grant_scope(&json!({
+                "method": "GET",
+                "url": "https://mail.example.com/v1/users/me/messages/1a24bcd2d95596c8"
+            })),
+            None
+        );
+    }
+
+    /// The card says what Allow this session covers when it is more than
+    /// the exact request, and keeps the exact request as its subject.
+    #[test]
+    fn the_card_names_the_shape_a_session_covers() {
+        let url = "https://mail.example.com/v1/users/me/messages/1a24bcd2d95596c8/trash";
+        let request =
+            HttpRequestTool::owner_approval_request(&write(url, "mail:personal")).expect("asks");
+        assert_eq!(request.subject, format!("POST {url}"));
+        assert!(
+            request.warnings.contains(
+                &"Allow this session also covers POST \
+              https://mail.example.com/v1/users/me/messages/{id}/trash for any {id}"
+                    .to_string()
+            )
+        );
+        let plain = HttpRequestTool::owner_approval_request(&write(
+            "https://mail.example.com/v1/users/me/messages/send",
+            "mail:personal",
+        ))
+        .expect("asks");
+        assert!(
+            !plain
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("Allow this session"))
+        );
+    }
+
     #[tokio::test]
     async fn a_kernel_approved_post_runs() {
         let (url, request_count, server) = spawn_counting_status_server("204 No Content").await;
