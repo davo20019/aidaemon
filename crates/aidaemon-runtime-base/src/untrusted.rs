@@ -853,6 +853,42 @@ pub struct UntrustedVerifier<'a> {
     /// is part of the request (live 2026-11-21: the `pkill` it asked for was
     /// held as "you asked to start a second counting job, not stop it").
     pub steered: Option<&'a std::sync::Mutex<Vec<crate::steering::AbsorbedSteering>>>,
+    /// The calls this run's check passed, by shape ([`PassedShapes`]).
+    pub passed: PassedShapes,
+}
+
+/// The shapes of calls the check passed in one run: the tool, its
+/// arguments with opaque identifiers masked
+/// ([`aidaemon_tools::opaque_ids::shape_of_arguments`]) and the request it
+/// was judged against. The check sees only the request and the call, never
+/// what an identifier refers to, so its verdict on trashing one thread is
+/// its verdict on trashing any other: a later call of a passed shape runs
+/// without asking a model again (a bulk action made one check per item, a
+/// model call of up to 20 s each). Only a decided pass is kept; a call that
+/// changes anything else (a recipient, a path, text, a number) is checked.
+#[derive(Debug, Default)]
+pub struct PassedShapes(std::sync::Mutex<std::collections::HashSet<String>>);
+
+impl PassedShapes {
+    fn key(request: &str, tool: &str, arguments: &Value) -> String {
+        json!([
+            request,
+            tool,
+            aidaemon_tools::opaque_ids::shape_of_arguments(arguments)
+        ])
+        .to_string()
+    }
+
+    fn passed(&self, key: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+
+    fn keep(&self, key: String) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    }
 }
 
 /// `request` followed by the messages the owner sent while the run worked,
@@ -909,6 +945,17 @@ impl UntrustedVerifier<'_> {
             })
             .unwrap_or_default();
         let request = with_steered(self.origin_request, &steered);
+        let shape = PassedShapes::key(&request, tool, &interruption.call.arguments);
+        if self.passed.passed(&shape) {
+            return Some(VerifierVerdict {
+                consistent: true,
+                reason: "the check already passed a call of this shape for this request \
+                         (it differs only in which item it names)"
+                    .to_string(),
+                owner_reason: None,
+                decided: true,
+            });
+        }
         let verdict = verify_untrusted_call_with(
             self.gateway,
             &request,
@@ -925,6 +972,9 @@ impl UntrustedVerifier<'_> {
             &self.cancel,
         )
         .await;
+        if verdict.consistent && verdict.decided {
+            self.passed.keep(shape);
+        }
         if !verdict.consistent {
             // Why a step was held: the card shows it, and the log keeps it
             // for a live test that only has the log.
@@ -1004,6 +1054,46 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    /// A passed call covers later calls that differ only in which item they
+    /// name; another request, tool, recipient or text is checked again.
+    #[test]
+    fn a_passed_shape_covers_other_items_only() {
+        let request = "Delete all emails sent by noreply@example.test";
+        let trash = |id: &str| json!({ "threadId": id });
+        let passed = PassedShapes::default();
+        passed.keep(PassedShapes::key(
+            request,
+            "mail__trash_thread",
+            &trash("1a24434ec2e8b09f"),
+        ));
+        assert!(passed.passed(&PassedShapes::key(
+            request,
+            "mail__trash_thread",
+            &trash("1a23f5dfd015e38c")
+        )));
+        assert!(!passed.passed(&PassedShapes::key(
+            "Delete my newsletters",
+            "mail__trash_thread",
+            &trash("1a23f5dfd015e38c")
+        )));
+        assert!(!passed.passed(&PassedShapes::key(
+            request,
+            "mail__send_message",
+            &trash("1a23f5dfd015e38c")
+        )));
+        let send = |to: &str| json!({ "to": to, "body": "Report attached" });
+        passed.keep(PassedShapes::key(
+            request,
+            "mail__send_message",
+            &send("jordan.lee@acme.test"),
+        ));
+        assert!(!passed.passed(&PassedShapes::key(
+            request,
+            "mail__send_message",
+            &send("someone@elsewhere.test")
+        )));
+    }
 
     /// In a group chat only the latest request is the requester's; a
     /// one-person chat stays unattributed.

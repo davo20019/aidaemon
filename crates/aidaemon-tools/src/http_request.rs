@@ -1688,7 +1688,7 @@ impl HttpRequestTool {
 
     /// The shape of `METHOD url` a session approval covers: the scheme, host
     /// and port, and the path and query with each identifier (a path segment
-    /// or query value: [`Self::is_identifier`]) replaced by `{id}`. Moving
+    /// or query value: [`crate::opaque_ids::is_identifier`]) replaced by `{id}`. Moving
     /// one message to the trash and moving the next one are the same shape;
     /// sending one, or another host, is not. `None` for a URL that does not
     /// parse or has no host.
@@ -1697,7 +1697,7 @@ impl HttpRequestTool {
         let host = parsed.host_str()?;
         let mut has_placeholders = false;
         let mut template = |part: &str| {
-            if Self::is_identifier(part) {
+            if crate::opaque_ids::is_identifier(part) {
                 has_placeholders = true;
                 "{id}".to_string()
             } else {
@@ -1732,39 +1732,6 @@ impl HttpRequestTool {
             subject: format!("{method} {}://{host}{port}{path}{query}", parsed.scheme()),
             has_placeholders,
         })
-    }
-
-    /// Whether one URL path segment or query value names a single resource
-    /// rather than a kind of action (machine format: a URL part, never
-    /// prose): all digits, or at least 4 characters of letters, digits, `-`
-    /// and `_` with at least one digit (a message id, a UUID, an issue key
-    /// such as `ENG-123`), but not an API version (`v1`, `v1beta2`) or a
-    /// name with a version digit (`oauth2`). Action
-    /// and collection names (`trash`, `send`, `messages`) carry no digit.
-    fn is_identifier(part: &str) -> bool {
-        if part.is_empty() {
-            return false;
-        }
-        if part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return true;
-        }
-        let opaque = part.len() >= 4
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            && part.bytes().any(|byte| byte.is_ascii_digit());
-        let version = part.len() <= 12
-            && part
-                .strip_prefix('v')
-                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-            && part.bytes().all(|byte| byte.is_ascii_alphanumeric());
-        // A name with a version digit (`oauth2`, `ipv6`) is a word too.
-        let versioned_name = part.len() >= 2
-            && part[..part.len() - 1]
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase())
-            && part.ends_with(|c: char| c.is_ascii_digit());
-        opaque && !version && !versioned_name
     }
 
     /// What a session approval of a write covers ([`Self::request_shape`]
@@ -3832,37 +3799,6 @@ mod tests {
     }
 
     /// The kernel already asked: the same write runs.
-    /// Opaque ids and numbers are identifiers; action names, words and API
-    /// versions are not.
-    #[test]
-    fn identifiers_are_opaque_ids_and_numbers() {
-        for id in [
-            "1a24bcd2d95596c8",
-            "123",
-            "0f8fad5b-d9cb-469f-a165-70867728950e",
-            "msg_01AbCdEf9",
-            "ENG-123",
-            "C0123ABCD",
-        ] {
-            assert!(HttpRequestTool::is_identifier(id), "{id}");
-        }
-        for part in [
-            "",
-            "gmail",
-            "v1",
-            "v1beta2",
-            "v1alpha1",
-            "users",
-            "me",
-            "messages",
-            "trash",
-            "batchModify",
-            "oauth2",
-        ] {
-            assert!(!HttpRequestTool::is_identifier(part), "{part}");
-        }
-    }
-
     fn write(url: &str, profile: &str) -> Value {
         json!({"method": "POST", "url": url, "auth_profile": profile})
     }
