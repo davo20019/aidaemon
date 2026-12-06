@@ -620,8 +620,16 @@ pub struct Client {
     refused_draft: Option<RefusedDraft>,
     /// Open the next conversation the daemon starts (the greeting).
     open_greeting: bool,
-    /// Files attached to the message being written.
+    /// Files attached to the message being written in the open
+    /// conversation's composer.
     pub draft_files: Vec<DraftFile>,
+    /// Files attached to the drafts of conversations not open now, by
+    /// conversation (`""`: a new conversation), set aside when another one
+    /// opened ([`Client::switch_draft_files`]): a message sends only the
+    /// files attached in its own conversation.
+    parked_files: BTreeMap<String, Vec<DraftFile>>,
+    /// The conversation whose draft `draft_files` is (`None`: a new one).
+    draft_conversation: Option<String>,
     /// Uploads not yet answered: request id to the draft file's number.
     uploads: BTreeMap<String, u64>,
     next_upload: u64,
@@ -786,6 +794,9 @@ impl Client {
 
     /// What the link reported.
     pub fn update(&mut self, update: Update, cx: &Context) -> Vec<Effect> {
+        // The draft's files follow the conversation on screen, however it
+        // came to be open.
+        self.switch_draft_files(cx.selected.as_deref());
         match update {
             Update::Connecting => {
                 if !matches!(self.connection, Connection::Offline { .. }) {
@@ -1193,7 +1204,7 @@ impl Client {
                 result: CommandResult::Uploaded { attachment },
             } => {
                 if let Some(number) = self.uploads.remove(request_id)
-                    && let Some(file) = self.draft_files.iter_mut().find(|f| f.number == number)
+                    && let Some(file) = self.draft_file_mut(number)
                 {
                     file.state = DraftFileState::Ready(attachment.clone());
                 }
@@ -1204,7 +1215,7 @@ impl Client {
                 error,
             } if self.uploads.contains_key(request_id) => {
                 let number = self.uploads.remove(request_id).unwrap_or(0);
-                if let Some(file) = self.draft_files.iter_mut().find(|f| f.number == number) {
+                if let Some(file) = self.draft_file_mut(number) {
                     file.state = DraftFileState::Failed(error.message.clone());
                 }
                 out.push(Effect::Say(format!(
@@ -2146,14 +2157,24 @@ impl Client {
         } else {
             return;
         };
+        // Back on the draft of the conversation it was sent from, open or
+        // not.
         for attachment in attachments {
             self.next_upload += 1;
-            self.draft_files.push(DraftFile {
+            let file = DraftFile {
                 number: self.next_upload,
                 name: attachment.name.clone(),
                 state: DraftFileState::Ready(attachment),
                 marked_from: None,
-            });
+            };
+            if session == self.draft_conversation {
+                self.draft_files.push(file);
+            } else {
+                self.parked_files
+                    .entry(session.clone().unwrap_or_default())
+                    .or_default()
+                    .push(file);
+            }
         }
         self.refused_draft = Some(RefusedDraft { session, text });
     }
@@ -3644,9 +3665,14 @@ impl Client {
             }
         }
         if let ModelChoice::Agent { agent } = self.model_of(Some(session)).0 {
+            // The conversation's agent: a lead's session, never a member of
+            // one of its teams of the same agent (the owner picks a member's
+            // thread to reach it).
             let matching = participants
                 .iter()
-                .filter(|p| p.can_address() && self.agent_matches(&agent, &p.agent))
+                .filter(|p| {
+                    p.can_address() && !p.is_team_member() && self.agent_matches(&agent, &p.agent)
+                })
                 .max_by_key(|p| (p.working(), p.last_activity_ms));
             return match matching {
                 Some(p) => ComposerTarget::Session {
@@ -4604,6 +4630,33 @@ impl Client {
         });
         self.uploads.insert(id, number);
         Ok(())
+    }
+
+    /// Draft file `number`, in the open conversation's draft or one set
+    /// aside (an upload answered after the owner switched conversations).
+    fn draft_file_mut(&mut self, number: u64) -> Option<&mut DraftFile> {
+        self.draft_files
+            .iter_mut()
+            .chain(self.parked_files.values_mut().flatten())
+            .find(|f| f.number == number)
+    }
+
+    /// The open conversation becomes `to` (`None`: a new conversation):
+    /// the files attached to the draft of the one open before are set
+    /// aside and `to`'s come back, as each conversation's draft text does.
+    pub fn switch_draft_files(&mut self, to: Option<&str>) {
+        if self.draft_conversation.as_deref() == to {
+            return;
+        }
+        let from = std::mem::replace(&mut self.draft_conversation, to.map(str::to_owned));
+        let leaving = std::mem::take(&mut self.draft_files);
+        if !leaving.is_empty() {
+            self.parked_files.insert(from.unwrap_or_default(), leaving);
+        }
+        self.draft_files = self
+            .parked_files
+            .remove(to.unwrap_or_default())
+            .unwrap_or_default();
     }
 
     pub fn remove_draft_file(&mut self, number: u64) {
@@ -7188,6 +7241,38 @@ mod tests {
         })
     }
 
+    /// Files attached in one conversation's composer are sent only from
+    /// it: another conversation opened meanwhile starts with its own (none
+    /// here), and the first one's come back when it opens again.
+    #[test]
+    fn draft_files_stay_with_their_conversation() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(Some("app:synthetic-a")));
+        client.draft_files.push(DraftFile {
+            number: 1,
+            name: "plan.txt".into(),
+            state: DraftFileState::Ready(
+                serde_json::from_value(serde_json::json!({"id": "f1", "name": "plan.txt"}))
+                    .unwrap(),
+            ),
+            marked_from: None,
+        });
+        client.switch_draft_files(Some("app:synthetic-b"));
+        assert!(client.draft_files.is_empty());
+        client.take_outgoing();
+        assert_eq!(
+            client.submit(Some("app:synthetic-b"), "hello", None, None),
+            Ok(true)
+        );
+        let sent = format!("{:?}", client.take_outgoing());
+        assert!(!sent.contains("plan.txt"), "{sent}");
+        // Opening the first conversation again (an update with it on
+        // screen) brings its files back.
+        client.update(Update::Connected, &cx(Some("app:synthetic-a")));
+        assert_eq!(client.draft_files.len(), 1);
+        assert_eq!(client.draft_files[0].name, "plan.txt");
+    }
+
     /// A send refused because no model is connected goes back to its
     /// composer: the text, its files and (for a new conversation) the model
     /// picked for it.
@@ -8074,6 +8159,37 @@ mod tests {
         );
         client.update(Update::Connected, &cx(Some("app:s1")));
         assert_eq!(history(&mut client), 1);
+    }
+
+    /// A conversation's agent is its lead: the composer's default never
+    /// picks a member of the lead's team of the same agent, however busy or
+    /// recent (the owner picks a member's thread to reach it).
+    #[test]
+    fn the_composer_defaults_to_the_lead_not_a_team_member() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(Some("app:team1")));
+        client.update(
+            frame(
+                r#"{"type":"snapshot","seq":5,"state":{"sessions":[{"id":"app:team1","channel":"app","title":"Build it","writable":true,"project_id":"proj-1","agent":"Codex"}],"running_tasks":[],"pending_approvals":[],"runs":[{"id":"run-lead-1","session_id":"app:team1","label":"Lead","agent":"Codex","phase":"succeeded","background":true,"started_at_ms":100,"ended_at_ms":150,"can_continue":true,"team":{"tree":"tree-1","peer":"peer-root","lead_run":"run-lead-1"}},{"id":"run-member-1","session_id":"app:team1","label":"Tests","agent":"Codex","phase":"running","background":true,"started_at_ms":140,"can_continue":true,"team":{"tree":"tree-1","peer":"peer-2","lead_run":"run-lead-1"}}]}}"#,
+            ),
+            &cx(Some("app:team1")),
+        );
+        client.session_models.insert(
+            "app:team1".into(),
+            Read::Ready(SessionModel {
+                session_id: "app:team1".into(),
+                model: ModelChoice::Agent {
+                    agent: "Codex".into(),
+                },
+                effort: Effort::Auto,
+            }),
+        );
+        assert_eq!(
+            client.composer_target("app:team1"),
+            ComposerTarget::Session {
+                thread: "run-lead-1".into()
+            }
+        );
     }
 
     #[test]

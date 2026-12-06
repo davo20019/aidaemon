@@ -3688,6 +3688,8 @@ impl Store {
         crate::ui::motion::next_layout();
         self.close_panes();
         self.page.set(Page::Conversation);
+        // The files attached to a conversation's draft stay with it.
+        self.act(|c| c.switch_draft_files(id.as_deref()));
         if let Some(id) = &id {
             self.act(|c| {
                 // A run view belongs to its conversation.

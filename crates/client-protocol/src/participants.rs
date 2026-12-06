@@ -42,6 +42,17 @@ pub struct Participant {
 }
 
 impl Participant {
+    /// It is a member of a team some lead of the conversation started
+    /// (typed: its latest run's [`RunSummary::team`] names a member other
+    /// than the lead): the owner reaches it in its own thread, and a message
+    /// to the conversation's agent goes to the lead, never to it.
+    pub fn is_team_member(&self) -> bool {
+        self.latest
+            .team
+            .as_ref()
+            .is_some_and(|team| team.peer != crate::TEAM_LEAD)
+    }
+
     /// How a client heads it: its name and agent ("Designer · Codex"), or
     /// its numbered agent alone ("Codex 2") when the owner didn't name it.
     pub fn title(&self) -> String {
