@@ -310,6 +310,43 @@ fn the_name_goes_home() -> Result<(), String> {
 }
 
 #[test]
+fn a_long_sidebar_makes_its_rows_as_scrolling_reaches_them() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start_desktop();
+    let sessions: Vec<String> = (0..150)
+        .map(|i| {
+            format!(
+                r#"{{"id":"app:synthetic-long-{i}","channel":"app","title":"Synthetic row {i:03}","writable":true,"last_activity_ms":{}}}"#,
+                1_000_000 - i
+            )
+        })
+        .collect();
+    feed([
+        Update::Connected,
+        frame(&format!(
+            r#"{{"type":"ack","request_id":"r0","result":{{"type":"sessions","sessions":[{}]}}}}"#,
+            sessions.join(",")
+        )),
+    ]);
+    app.wait_for("Synthetic row 000")?;
+    // The first page only: the web lays out every row it makes, so making
+    // all of them each time Home shows was a long frame (Back from a
+    // project, live 2026-12-06).
+    assert!(
+        !app.shows("Synthetic row 149"),
+        "every row was made at once"
+    );
+    // Scrolling reaches every one.
+    for _ in 0..40 {
+        if app.shows("Synthetic row 149") {
+            return Ok(());
+        }
+        app.scroll("Synthetic row 000", Points(1500.0))?;
+    }
+    Err("scrolling never reached the last conversation".into())
+}
+
+#[test]
 fn the_agent_moves_the_view_and_says_why() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();

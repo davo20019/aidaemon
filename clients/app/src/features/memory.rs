@@ -33,12 +33,23 @@ pub fn page(store: Store) -> View {
     let tab = signal(MemoryTab::All);
     let editing_id: Signal<Option<String>> = signal(None);
     let edit_draft = signal(String::new());
+    // Made a page at a time (`ui::Paged`): 2,000 memories made at once
+    // froze the page for a second, and again on each keystroke or Edit.
+    // Another tab or filter starts again at one.
+    let room = ui::Paged::new();
+    effect(move || {
+        let _ = (tab.get(), filter.get());
+        room.reset();
+    });
     view()
         .flex_1()
         .min_w(px(0.0))
         .child(header(store))
         .child(ui::refreshable(
-            scroll().flex_1().child(
+            scroll()
+                .flex_1()
+                .on_scroll(move |e: &ScrollEvent| room.on_scroll(e))
+                .child(
                 view().items_center().child(
                     view()
                         .w_full()
@@ -73,14 +84,19 @@ pub fn page(store: Store) -> View {
                             let query = filter.get().trim().to_lowercase();
                             let current_tab = tab.get();
                             let editing = editing_id.get();
+                            // Scrolling that makes more rows makes the list again.
+                            let _ = room.room();
                             Some(untracked(move || {
                                 body(
                                     store,
                                     read,
-                                    can_manage,
-                                    can_triage,
-                                    &query,
-                                    current_tab,
+                                    Shown {
+                                        can_manage,
+                                        can_triage,
+                                        query: &query,
+                                        tab: current_tab,
+                                        room,
+                                    },
                                     editing.as_deref(),
                                     editing_id,
                                     edit_draft,
@@ -121,14 +137,20 @@ fn matches_query(m: &MemoryItem, query: &str) -> bool {
         .contains(query)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What the list shows: who may change it, the tab and filter, and how
+/// many of its rows are made.
+struct Shown<'a> {
+    can_manage: bool,
+    can_triage: bool,
+    query: &'a str,
+    tab: MemoryTab,
+    room: ui::Paged,
+}
+
 fn body(
     store: Store,
     read: MemoryRead,
-    can_manage: bool,
-    can_triage: bool,
-    query: &str,
-    tab: MemoryTab,
+    shown: Shown<'_>,
     editing: Option<&str>,
     editing_id: Signal<Option<String>>,
     edit_draft: Signal<String>,
@@ -139,20 +161,22 @@ fn body(
             reason,
             Some(Box::new(move || store.refresh_memories())),
         )),
-        MemoryRead::Ready(state) => render_ready(
-            store, state, can_manage, can_triage, query, tab, editing, editing_id, edit_draft,
-        ),
+        MemoryRead::Ready(state) => {
+            render_ready(store, state, shown, editing, editing_id, edit_draft)
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_ready(
     store: Store,
     state: MemoriesState,
-    can_manage: bool,
-    can_triage: bool,
-    query: &str,
-    tab: MemoryTab,
+    Shown {
+        can_manage,
+        can_triage,
+        query,
+        tab,
+        room,
+    }: Shown<'_>,
     editing: Option<&str>,
     editing_id: Signal<Option<String>>,
     edit_draft: Signal<String>,
@@ -180,7 +204,7 @@ fn render_ready(
         MemoryTab::Archived => &state.archived,
     };
 
-    let shown: Vec<MemoryItem> = source_items
+    let mut shown: Vec<MemoryItem> = source_items
         .iter()
         .filter(|m| tab != MemoryTab::Review || is_review_candidate(m))
         .filter(|m| matches_query(m, query))
@@ -242,6 +266,15 @@ fn render_ready(
     };
 
     let count = ui::meta(summary_text).px_1();
+    // The first page is made; scrolling near its end makes more.
+    // A group's heading counts all of it, made or not yet.
+    let mut in_group: HashMap<String, usize> = HashMap::new();
+    for item in &shown {
+        *in_group
+            .entry(item.category.trim().to_ascii_lowercase())
+            .or_default() += 1;
+    }
+    shown.truncate(room.take(shown.len()));
 
     // Grouped by case-normalized category, each group where its newest memory
     // falls (the list arrives newest first), rows newest first.
@@ -287,8 +320,11 @@ fn render_ready(
             view()
                 .gap_1()
                 .child(
-                    section_label(format!("{heading} · {}", items.len()))
-                        .role(AccessibilityRole::Header),
+                    section_label(format!(
+                        "{heading} · {}",
+                        in_group.get(&category).copied().unwrap_or(items.len())
+                    ))
+                    .role(AccessibilityRole::Header),
                 )
                 .child(card),
         );

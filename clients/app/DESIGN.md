@@ -45,6 +45,8 @@ A workbench for working with an agent: quiet, precise and dense, with what the a
 
 Over `nsh_base`'s larger views (`rich.rs`): `diff` (DiffView: one file's unified diff, line numbers, words changed, unchanged lines folded, highlighted by the file's name, side by side on request; only rows in view are made), `output` (Terminal: a program's output with its colours, scrolled back, following the end), `code_editor` (Editor: TOML and other code, growing to a cap), `day_bars` (plot: two stacked numbers per day, hover names the day), `file_tree` (Tree: files under folders, a folder of one folder joined), `suggest_field` (Combobox: free text with suggestions) and `with_preview` (HoverCard: more about a row while the pointer rests on it; never on touch or in a terminal).
 
+Long lists (`paged.rs`): a list that can run to hundreds of rows (the sidebar's conversations, memories, a folder's files) is made a page at a time with `Paged`: 60 rows, then 60 more each time scrolling brings the end of what is made within two screens; another view, tab or filter starts again at one. The web lays out and places every element itself, so a list made whole costs its full length each time it shows (Back to Home: 180 ms at ~450 conversations; Memory: a second at 2,000). A conversation's transcript is a `virtual_list` (only rows in view are made).
+
 Features compose these and layout primitives only. A missing look becomes a variant here first.
 
 ## Motion (`src/ui/motion.rs`)

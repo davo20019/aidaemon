@@ -60,15 +60,12 @@ pub fn sidebar(store: Store) -> View {
         });
     });
     let searching = move || !store.filter().trim().is_empty();
-    // How many of a long list's rows are made: the web lays out and places
-    // every row itself, so a list of every conversation (~450) made at
-    // once took a long frame each time it showed (Back from a project:
-    // 180 ms on a desktop browser, more on a phone). Nearing the end of
-    // what is made makes the next page; a new view starts again at one.
-    let room = signal(LIST_PAGE);
+    // Long lists are made a page at a time (`ui::Paged`); a new view
+    // starts again at one.
+    let room = ui::Paged::new();
     effect(move || {
         let _ = (store.sidebar_view(), searching(), store.showing_archived());
-        untracked(|| room.set(LIST_PAGE));
+        room.reset();
     });
     // On touch, All projects shows its drag handles only while the owner
     // has turned on Reorder (a handle on every row would take the scrolls
@@ -125,12 +122,7 @@ pub fn sidebar(store: Store) -> View {
         .child(ui::refreshable(
             scroll()
                 .flex_1()
-                .on_scroll(move |e: &ScrollEvent| {
-                    let left = e.content_size.height - (e.offset.y + e.size.height);
-                    if left < e.size.height * 2.0 {
-                        room.update(|room| *room += LIST_PAGE);
-                    }
-                })
+                .on_scroll(move |e: &ScrollEvent| room.on_scroll(e))
                 .child(
                     view()
                         .px(px(ui::fit::sidebar_list_inset()))
@@ -715,12 +707,7 @@ const HOME_PROJECTS: usize = 4;
 
 /// Home: what needs the owner, the pinned, the projects
 /// used last, then every other conversation, newest first.
-fn home(
-    store: Store,
-    needs: Memo<Vec<String>>,
-    rest: Memo<Vec<String>>,
-    room: Signal<usize>,
-) -> View {
+fn home(store: Store, needs: Memo<Vec<String>>, rest: Memo<Vec<String>>, room: ui::Paged) -> View {
     let pinned = computed(move || {
         rest.with(|ids| {
             ids.iter()
@@ -1455,7 +1442,7 @@ fn all_projects(store: Store, _ids: Memo<Vec<String>>, reordering: Signal<bool>)
 /// Conversations header's plus does, as the Projects and Terminals
 /// headers' do, and with none yet a labelled row stands in for the list so
 /// a new project shows the way plainly.
-fn project_page(store: Store, id: String, ids: Memo<Vec<String>>, room: Signal<usize>) -> View {
+fn project_page(store: Store, id: String, ids: Memo<Vec<String>>, room: ui::Paged) -> View {
     let mine = {
         let id = id.clone();
         computed(move || {
@@ -1523,10 +1510,10 @@ fn project_page(store: Store, id: String, ids: Memo<Vec<String>>, room: Signal<u
 
 /// Conversations newest first, each with when it last moved; no day
 /// headings, nothing held back but what scrolling has not reached yet
-/// ([`made`]).
-fn listed(store: Store, ids: Memo<Vec<String>>, room: Signal<usize>) -> View {
+/// ([`ui::Paged`]).
+fn listed(store: Store, ids: Memo<Vec<String>>, room: ui::Paged) -> View {
     view().gap(px(1.0)).child(each(
-        made(ids, room),
+        room.of(ids),
         |id: &String| id.clone(),
         move |id, _| session_row(store, id.get_untracked(), true),
     ))
@@ -2292,7 +2279,7 @@ fn settings_button(store: Store, size: ui::Size) -> impl IntoElement {
 }
 
 /// A titled group of conversations, shown only when it has any.
-fn group(store: Store, title: &'static str, ids: Memo<Vec<String>>, room: Signal<usize>) -> View {
+fn group(store: Store, title: &'static str, ids: Memo<Vec<String>>, room: ui::Paged) -> View {
     view()
         .gap(px(1.0))
         .child(when(
@@ -2300,22 +2287,10 @@ fn group(store: Store, title: &'static str, ids: Memo<Vec<String>>, room: Signal
             move || sidebar_section_header(title, None),
         ))
         .child(each(
-            made(ids, room),
+            room.of(ids),
             |id: &String| id.clone(),
             move |id, _| session_row(store, id.get_untracked(), false),
         ))
-}
-
-/// Rows a long list makes at first, and how many more each time scrolling
-/// nears the end of what is made.
-const LIST_PAGE: usize = 60;
-
-/// The first `room` of `ids`: the rows a list makes now.
-fn made(ids: Memo<Vec<String>>, room: Signal<usize>) -> Memo<Vec<String>> {
-    computed(move || {
-        let room = room.get();
-        ids.with(|ids| ids.iter().take(room).cloned().collect::<Vec<_>>())
-    })
 }
 
 /// Messages matching the search, from every conversation the daemon has.
@@ -2497,7 +2472,7 @@ fn archived_page(
     store: Store,
     project: Option<String>,
     ids: Memo<Vec<String>>,
-    room: Signal<usize>,
+    room: ui::Paged,
 ) -> View {
     let ids = computed(move || {
         ids.with(|ids| {

@@ -143,6 +143,13 @@ fn folder_view(
     ignored: Signal<bool>,
     open: Signal<Option<String>>,
 ) -> View {
+    // A folder lists up to 2,000 entries, made a page at a time
+    // (`ui::Paged`); another folder starts again at one.
+    let room = ui::Paged::new();
+    effect(move || {
+        let _ = (folder.get(), ignored.get());
+        room.reset();
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -150,11 +157,14 @@ fn folder_view(
         .child(
             scroll()
                 .flex_1()
+                .on_scroll(move |e: &ScrollEvent| room.on_scroll(e))
                 .child(view().px_2().pb_4().gap(px(2.0)).child(dynamic(move || {
                     let read = store.folder();
                     let id = id.clone();
+                    // Scrolling that makes more rows makes the list again.
+                    let _ = room.room();
                     Some(untracked(move || {
-                        listing(read, folder, open, move || {
+                        listing(read, folder, open, room, move || {
                             store.list_project_files(
                                 &id,
                                 &folder.get_untracked(),
@@ -274,6 +284,7 @@ fn listing(
     read: FolderRead,
     folder: Signal<String>,
     open: Signal<Option<String>>,
+    room: ui::Paged,
     retry: impl Fn() + 'static,
 ) -> View {
     match read {
@@ -307,7 +318,8 @@ fn listing(
                         ),
                 );
             }
-            for entry in dir.entries {
+            let made = room.take(dir.entries.len());
+            for entry in dir.entries.into_iter().take(made) {
                 let path = if dir.path.is_empty() {
                     entry.name.clone()
                 } else {

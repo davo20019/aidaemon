@@ -5,6 +5,7 @@ pub mod controls;
 pub mod face;
 pub mod kit;
 pub mod motion;
+pub mod paged;
 pub mod pull;
 pub mod qr;
 pub mod rich;
@@ -14,6 +15,7 @@ pub mod time;
 
 pub use controls::*;
 pub use kit::*;
+pub use paged::Paged;
 pub use pull::{refreshable, refreshable_at_end};
 pub use qr::qr_code;
 pub use rich::*;
