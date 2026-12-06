@@ -155,6 +155,12 @@ pub struct Message {
     voice: Option<FileMeta>,
     #[serde(default)]
     web_app_data: Option<WebAppData>,
+    /// Set in a forum supergroup when the message belongs to a topic.
+    #[serde(default)]
+    is_topic_message: bool,
+    /// The topic (or, outside forums, the reply thread) the message is in.
+    #[serde(default)]
+    message_thread_id: Option<i64>,
 }
 
 fn epoch() -> chrono::DateTime<chrono::Utc> {
@@ -185,6 +191,50 @@ impl Message {
     }
     pub fn web_app_data(&self) -> Option<&WebAppData> {
         self.web_app_data.as_ref()
+    }
+
+    /// The forum topic the message was sent in, the same rule the SDK's
+    /// conversation mapping uses: only a topic message carries one (outside
+    /// forums `message_thread_id` names a reply thread, not a topic), a
+    /// forum's General topic carries none, and a private chat is one
+    /// conversation however the client shows it.
+    pub fn topic(&self) -> Option<i64> {
+        if self.chat.is_private() || !self.is_topic_message {
+            return None;
+        }
+        self.message_thread_id
+    }
+}
+
+/// Where a message goes: a chat and, in a forum supergroup, the topic.
+/// Without a topic a message lands in the chat itself (a forum's General
+/// topic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub chat: ChatId,
+    pub topic: Option<i64>,
+}
+
+impl Place {
+    pub fn new(chat: ChatId, topic: Option<i64>) -> Self {
+        Self { chat, topic }
+    }
+}
+
+/// A whole chat, no topic.
+impl From<ChatId> for Place {
+    fn from(chat: ChatId) -> Self {
+        Self { chat, topic: None }
+    }
+}
+
+/// The chat and topic a message came from, so a reply goes back beside it.
+impl From<&Message> for Place {
+    fn from(msg: &Message) -> Self {
+        Self {
+            chat: msg.chat.id,
+            topic: msg.topic(),
+        }
     }
 }
 
@@ -380,11 +430,21 @@ impl Bot {
         }
     }
 
-    pub fn send_message(&self, chat_id: ChatId, text: impl Into<String>) -> Request<Message> {
-        self.request(
-            "sendMessage",
-            json!({ "chat_id": chat_id, "text": text.into() }),
-        )
+    /// The body every call aimed at a place starts from: its chat and, for a
+    /// forum topic, the topic, so the message lands there and not in General.
+    fn place_body(to: impl Into<Place>) -> Value {
+        let place = to.into();
+        let mut body = json!({ "chat_id": place.chat });
+        if let Some(topic) = place.topic {
+            body["message_thread_id"] = json!(topic);
+        }
+        body
+    }
+
+    pub fn send_message(&self, to: impl Into<Place>, text: impl Into<String>) -> Request<Message> {
+        let mut body = Self::place_body(to);
+        body["text"] = json!(text.into());
+        self.request("sendMessage", body)
     }
 
     pub fn edit_message_text(
@@ -406,12 +466,11 @@ impl Bot {
         )
     }
 
-    pub fn send_chat_action(&self, chat_id: ChatId, action: ChatAction) -> Request<Value> {
+    pub fn send_chat_action(&self, to: impl Into<Place>, action: ChatAction) -> Request<Value> {
         let ChatAction::Typing = action;
-        self.request(
-            "sendChatAction",
-            json!({ "chat_id": chat_id, "action": "typing" }),
-        )
+        let mut body = Self::place_body(to);
+        body["action"] = json!("typing");
+        self.request("sendChatAction", body)
     }
 
     pub fn answer_callback_query(&self, id: impl Into<String>) -> Request<Value> {
@@ -580,6 +639,59 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(query.message.unwrap().id, MessageId(3));
+    }
+
+    fn message_in(chat: Value, topic: Value) -> Message {
+        let mut message = json!({ "message_id": 5, "date": 0, "chat": chat, "text": "hi" });
+        if let Value::Object(topic) = topic {
+            message.as_object_mut().unwrap().extend(topic);
+        }
+        serde_json::from_value(message).unwrap()
+    }
+
+    /// A reply goes where its message came from: a forum topic's reply into
+    /// that topic; General, a reply thread outside forums and a private chat
+    /// keep to the chat.
+    #[test]
+    fn a_reply_targets_the_topic_its_message_came_from() {
+        let bot = Bot::new(Arc::new(Adapter::new("000000:SYNTHETIC".to_string())));
+        let forum = json!({ "id": -1001, "type": "supergroup" });
+        let topic = message_in(
+            forum.clone(),
+            json!({ "is_topic_message": true, "message_thread_id": 42 }),
+        );
+        assert_eq!(topic.topic(), Some(42));
+        assert_eq!(
+            bot.send_message(&topic, "x").body,
+            json!({ "chat_id": -1001, "message_thread_id": 42, "text": "x" })
+        );
+        assert_eq!(
+            bot.send_chat_action(&topic, ChatAction::Typing).body,
+            json!({ "chat_id": -1001, "message_thread_id": 42, "action": "typing" })
+        );
+
+        let general = message_in(forum, Value::Null);
+        let reply_thread = message_in(
+            json!({ "id": -1002, "type": "supergroup" }),
+            json!({ "message_thread_id": 7 }),
+        );
+        let private = message_in(
+            json!({ "id": 7, "type": "private" }),
+            json!({ "is_topic_message": true, "message_thread_id": 9 }),
+        );
+        for message in [&general, &reply_thread, &private] {
+            assert_eq!(message.topic(), None);
+            assert!(
+                bot.send_message(message, "x")
+                    .body
+                    .get("message_thread_id")
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            bot.send_message(ChatId(7), "x").body,
+            json!({ "chat_id": 7, "text": "x" })
+        );
     }
 
     #[test]

@@ -25,8 +25,8 @@ use tracing::warn;
 
 use crate::bot::{TelegramBot, determine_role, send_markdown_chunks_or_fallback};
 use crate::bot_api::{
-    Bot, ButtonRequest, CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup,
-    KeyboardButton, KeyboardMarkup, Message, ParseMode, WebAppInfo,
+    Bot, ButtonRequest, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
+    KeyboardMarkup, Message, ParseMode, Place, WebAppInfo,
 };
 use crate::format::html_escape;
 use bootstrap::{
@@ -212,7 +212,7 @@ impl TelegramTerminal {
             .await;
         if let Some(m) = &q.message {
             self.cx(tg)
-                .send_agent_share_code(&bot, m.chat.id, user_id, explicit_relay_session_id)
+                .send_agent_share_code(&bot, Place::from(m), user_id, explicit_relay_session_id)
                 .await;
         } else {
             let _ = bot
@@ -251,14 +251,14 @@ impl TelegramTerminal {
         if !shares_terminal(tg.owner_user_ids(), user_id) {
             let _ = bot
                 .send_message(
-                    msg.chat.id,
+                    msg,
                     "Only the owner can continue a session on the computer.",
                 )
                 .await;
             return;
         }
         self.cx(tg)
-            .send_agent_share_code(&bot, msg.chat.id, user_id, relay_session_id)
+            .send_agent_share_code(&bot, Place::from(msg), user_id, relay_session_id)
             .await;
     }
 
@@ -290,8 +290,10 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
-    async fn session_id(&self, chat_id: i64) -> String {
-        self.tg.session_id(chat_id).await
+    /// The session of a chat, or of its forum topic, so a terminal handed
+    /// off from a topic stays bound to that topic.
+    async fn session_id_in(&self, place: Place) -> String {
+        self.tg.session_id_in(place).await
     }
 
     async fn session_namespace(&self) -> String {
@@ -402,7 +404,7 @@ impl Cx<'_> {
         if args.is_empty() {
             let _ = bot
                 .send_message(
-                    msg.chat.id,
+                    msg,
                     "Usage: /agent flags <agent> [refresh]\nExamples:\n/agent flags codex\n/agent flags codex refresh\n\nSupported agents: codex, claude, gemini, opencode",
                 )
                 .await;
@@ -425,10 +427,7 @@ impl Cx<'_> {
 
         let Some(agent) = cli_agent_flags::normalize_terminal_agent_name(&agent_raw) else {
             let _ = bot
-                .send_message(
-                    msg.chat.id,
-                    "Unknown agent. Use codex/claude/gemini/opencode.",
-                )
+                .send_message(msg, "Unknown agent. Use codex/claude/gemini/opencode.")
                 .await;
             return;
         };
@@ -443,14 +442,14 @@ impl Cx<'_> {
             if (0..=AGENT_FLAGS_CACHE_TTL_SECS).contains(&age) {
                 let pages = cli_agent_flags::format_agent_flag_docs(&agent, &cached.docs, true);
                 for page in pages {
-                    send_markdown_chunks_or_fallback(bot, msg.chat.id, &page).await;
+                    send_markdown_chunks_or_fallback(bot, msg, &page).await;
                 }
                 return;
             }
         }
 
         let _ = bot
-            .send_message(msg.chat.id, format!("Discovering flags for {}...", agent))
+            .send_message(msg, format!("Discovering flags for {}...", agent))
             .await;
 
         match cli_agent_flags::discover_agent_flags(&agent).await {
@@ -465,13 +464,13 @@ impl Cx<'_> {
                 .await;
                 let pages = cli_agent_flags::format_agent_flag_docs(&agent, &docs, false);
                 for page in pages {
-                    send_markdown_chunks_or_fallback(bot, msg.chat.id, &page).await;
+                    send_markdown_chunks_or_fallback(bot, msg, &page).await;
                 }
             }
             Err(err) => {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         format!("Failed to discover flags for {}: {}", agent, err),
                     )
                     .await;
@@ -498,19 +497,13 @@ impl Cx<'_> {
         if subcommand == "set" {
             let Some(agent_raw) = args.first() else {
                 let _ = bot
-                    .send_message(
-                        msg.chat.id,
-                        "Usage: /agent defaults set <agent> [agent_flags...]",
-                    )
+                    .send_message(msg, "Usage: /agent defaults set <agent> [agent_flags...]")
                     .await;
                 return;
             };
             let Some(agent) = cli_agent_flags::normalize_terminal_agent_name(agent_raw) else {
                 let _ = bot
-                    .send_message(
-                        msg.chat.id,
-                        "Unknown agent. Use codex/claude/gemini/opencode.",
-                    )
+                    .send_message(msg, "Unknown agent. Use codex/claude/gemini/opencode.")
                     .await;
                 return;
             };
@@ -522,7 +515,7 @@ impl Cx<'_> {
             if cleaned.is_empty() {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         "No flags provided. Example: /agent defaults set codex --chrome",
                     )
                     .await;
@@ -560,13 +553,11 @@ impl Cx<'_> {
                             cleaned.join(" ")
                         )
                     };
-                    let _ = bot.send_message(msg.chat.id, saved_message).await;
+                    let _ = bot.send_message(msg, saved_message).await;
                 }
                 Err(err) => {
                     warn!(error = %err, "Failed to save /agent defaults");
-                    let _ = bot
-                        .send_message(msg.chat.id, "Failed to save defaults.")
-                        .await;
+                    let _ = bot.send_message(msg, "Failed to save defaults.").await;
                 }
             }
             return;
@@ -582,7 +573,7 @@ impl Cx<'_> {
             )
             .await;
             if defaults.is_empty() {
-                let _ = bot.send_message(msg.chat.id, "No saved defaults.").await;
+                let _ = bot.send_message(msg, "No saved defaults.").await;
                 return;
             }
 
@@ -602,13 +593,9 @@ impl Cx<'_> {
                 .await
                 .is_ok()
                 {
-                    let _ = bot
-                        .send_message(msg.chat.id, "Cleared all agent defaults.")
-                        .await;
+                    let _ = bot.send_message(msg, "Cleared all agent defaults.").await;
                 } else {
-                    let _ = bot
-                        .send_message(msg.chat.id, "Failed to clear defaults.")
-                        .await;
+                    let _ = bot.send_message(msg, "Failed to clear defaults.").await;
                 }
                 return;
             }
@@ -616,7 +603,7 @@ impl Cx<'_> {
             let Some(agent) = cli_agent_flags::normalize_terminal_agent_name(&target) else {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         "Usage: /agent defaults clear [agent|all]\nAgents: codex/claude/gemini/opencode",
                     )
                     .await;
@@ -624,7 +611,7 @@ impl Cx<'_> {
             };
             if defaults.remove(&agent).is_none() {
                 let _ = bot
-                    .send_message(msg.chat.id, format!("No saved defaults for {}.", agent))
+                    .send_message(msg, format!("No saved defaults for {}.", agent))
                     .await;
                 return;
             }
@@ -639,12 +626,10 @@ impl Cx<'_> {
             .is_ok()
             {
                 let _ = bot
-                    .send_message(msg.chat.id, format!("Cleared defaults for {}.", agent))
+                    .send_message(msg, format!("Cleared defaults for {}.", agent))
                     .await;
             } else {
-                let _ = bot
-                    .send_message(msg.chat.id, "Failed to clear defaults.")
-                    .await;
+                let _ = bot.send_message(msg, "Failed to clear defaults.").await;
             }
             return;
         }
@@ -660,7 +645,7 @@ impl Cx<'_> {
         if defaults.is_empty() {
             let _ = bot
                 .send_message(
-                    msg.chat.id,
+                    msg,
                     "No saved agent defaults yet.\nUse `/agent defaults set <agent> [flags...]`.",
                 )
                 .await;
@@ -673,7 +658,7 @@ impl Cx<'_> {
             }
         }
         lines.push("Clear with `/agent defaults clear [agent|all]`.".to_string());
-        let _ = bot.send_message(msg.chat.id, lines.join("\n")).await;
+        let _ = bot.send_message(msg, lines.join("\n")).await;
     }
 
     async fn handle_terminal_lite_command(
@@ -687,7 +672,7 @@ impl Cx<'_> {
             .terminal_lite
             .start_session(msg.chat.id.0, user_id, args)
             .await;
-        let _ = bot.send_message(msg.chat.id, reply).await;
+        let _ = bot.send_message(msg, reply).await;
     }
 
     async fn handle_terminal_command(
@@ -701,7 +686,7 @@ impl Cx<'_> {
         if determine_role(&self.owner_user_ids, user_id) != UserRole::Owner {
             let _ = bot
                 .send_message(
-                    msg.chat.id,
+                    msg,
                     format!("Only the owner can use {} in this chat.", invoked_cmd),
                 )
                 .await;
@@ -751,7 +736,7 @@ impl Cx<'_> {
             if invoked_cmd == "/agent" {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         "Lite mode stays under `/terminal lite`.\nUse `/agent ...` for full Codex/Claude/Gemini sessions.",
                     )
                     .await;
@@ -768,7 +753,7 @@ impl Cx<'_> {
             if first == "help" {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         if invoked_cmd == "/agent" {
                             Self::agent_help_text()
                         } else {
@@ -781,7 +766,7 @@ impl Cx<'_> {
             if matches!(first.as_str(), "status" | "interrupt" | "stop") {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         format!(
                             "Use the Mini App toolbar for status/interrupt/stop in v1.\nRun {} open to reconnect.",
                             invoked_cmd
@@ -804,7 +789,7 @@ impl Cx<'_> {
                 .map(|v| v.trim())
                 .filter(|v| !v.is_empty())
                 .map(|v| v.to_string());
-            self.send_agent_resume_prompt(bot, msg.chat.id, user_id, code)
+            self.send_agent_resume_prompt(bot, Place::from(msg), user_id, code)
                 .await;
             return;
         }
@@ -821,7 +806,7 @@ impl Cx<'_> {
                 .map(|v| v.trim())
                 .filter(|v| !v.is_empty())
                 .map(|v| v.to_string());
-            self.send_agent_share_code(bot, msg.chat.id, user_id, relay_session_id)
+            self.send_agent_share_code(bot, Place::from(msg), user_id, relay_session_id)
                 .await;
             return;
         }
@@ -874,7 +859,7 @@ impl Cx<'_> {
             } else {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         format!(
                             "Unknown terminal agent: `{}`\n\n{}",
                             first,
@@ -1041,7 +1026,7 @@ impl Cx<'_> {
             Err(err) => {
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        msg,
                         format!(
                             "Terminal web app URL is invalid in config: {}\nCurrent value: {}",
                             err, self.terminal_web_app_url
@@ -1055,7 +1040,7 @@ impl Cx<'_> {
         if web_app_url.scheme() != "https" {
             let _ = bot
                 .send_message(
-                    msg.chat.id,
+                    msg,
                     format!(
                         "Terminal web app URL must use HTTPS. Current value: {}",
                         self.terminal_web_app_url
@@ -1065,7 +1050,7 @@ impl Cx<'_> {
             return;
         }
 
-        let telegram_session_id = self.session_id(msg.chat.id.0).await;
+        let telegram_session_id = self.session_id_in(Place::from(msg)).await;
         {
             let mut query = web_app_url.query_pairs_mut();
             query.append_pair("telegram_session_id", &telegram_session_id);
@@ -1202,14 +1187,14 @@ impl Cx<'_> {
         );
 
         if bot
-            .send_message(msg.chat.id, html_message)
+            .send_message(msg, html_message)
             .parse_mode(ParseMode::Html)
             .reply_markup(keyboard.clone())
             .await
             .is_err()
         {
             let _ = bot
-                .send_message(msg.chat.id, plain_message)
+                .send_message(msg, plain_message)
                 .reply_markup(keyboard)
                 .await;
         }
@@ -1227,7 +1212,7 @@ impl Cx<'_> {
 
             let _ = bot
                 .send_message(
-                    msg.chat.id,
+                    msg,
                     "Tip: if in-app handoff buttons look disabled, open from this keyboard button. Telegram only enables Mini App send-back in keyboard launch mode.",
                 )
                 .reply_markup(reply_keyboard)
@@ -1295,7 +1280,7 @@ impl Cx<'_> {
 
     async fn resolve_continue_relay_session_id(
         &self,
-        chat_id: i64,
+        place: Place,
         relay_session_id: Option<String>,
     ) -> Option<String> {
         if let Some(value) = relay_session_id
@@ -1305,7 +1290,7 @@ impl Cx<'_> {
             return Some(value);
         }
 
-        let telegram_session_id = self.session_id(chat_id).await;
+        let telegram_session_id = self.session_id_in(place).await;
         match handoff::resolve_relay_for_telegram_session(self.state.as_ref(), &telegram_session_id)
             .await
         {
@@ -1325,7 +1310,7 @@ impl Cx<'_> {
     async fn send_agent_share_code(
         &self,
         bot: &Bot,
-        chat_id: ChatId,
+        to: Place,
         user_id: u64,
         relay_session_id: Option<String>,
     ) {
@@ -1335,9 +1320,7 @@ impl Cx<'_> {
         {
             Some(value)
         } else {
-            let mapped = self
-                .resolve_continue_relay_session_id(chat_id.0, None)
-                .await;
+            let mapped = self.resolve_continue_relay_session_id(to, None).await;
             if mapped.is_some() {
                 mapped
             } else {
@@ -1358,7 +1341,7 @@ impl Cx<'_> {
         let Some(relay_session_id) = resolved_relay else {
             let _ = bot
                 .send_message(
-                    chat_id,
+                    to,
                     "Could not identify the active terminal session. Keep the Mini App session open and try Continue on Computer again.",
                 )
                 .await;
@@ -1371,7 +1354,7 @@ impl Cx<'_> {
         {
             Ok(reply) => {
                 let _ = bot
-                    .send_message(chat_id, reply)
+                    .send_message(to, reply)
                     .parse_mode(ParseMode::Html)
                     .await;
             }
@@ -1379,7 +1362,7 @@ impl Cx<'_> {
                 warn!(error = %err, "Failed to create terminal attach handoff code");
                 let _ = bot
                     .send_message(
-                        chat_id,
+                        to,
                         "Failed to create continue-on-computer code. Please try again.",
                     )
                     .await;
@@ -1390,14 +1373,12 @@ impl Cx<'_> {
     async fn send_agent_resume_prompt(
         &self,
         bot: &Bot,
-        chat_id: ChatId,
+        to: Place,
         user_id: u64,
         code: Option<String>,
     ) {
         let Some(code) = code.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
-            let _ = bot
-                .send_message(chat_id, "Usage: /agent resume <code>")
-                .await;
+            let _ = bot.send_message(to, "Usage: /agent resume <code>").await;
             return;
         };
 
@@ -1406,7 +1387,7 @@ impl Cx<'_> {
             Err(err) => {
                 let _ = bot
                         .send_message(
-                            chat_id,
+                            to,
                             format!(
                                 "Resume code is invalid or expired: {}. Generate a fresh code from your computer with `aidaemon share`.",
                                 err
@@ -1419,26 +1400,20 @@ impl Cx<'_> {
 
         if handoff.owner_user_id != user_id {
             let _ = bot
-                .send_message(
-                    chat_id,
-                    "That resume code belongs to a different Telegram user.",
-                )
+                .send_message(to, "That resume code belongs to a different Telegram user.")
                 .await;
             return;
         }
 
         if let Err(err) = handoff::consume_handoff_code(self.state.as_ref(), &code).await {
             let _ = bot
-                .send_message(
-                    chat_id,
-                    format!("Resume code could not be consumed: {}.", err),
-                )
+                .send_message(to, format!("Resume code could not be consumed: {}.", err))
                 .await;
             return;
         }
 
         let relay_session_id = handoff.relay_session_id.trim().to_string();
-        let telegram_session_id = self.session_id(chat_id.0).await;
+        let telegram_session_id = self.session_id_in(to).await;
         if let Err(err) = handoff::bind_telegram_session_to_relay(
             self.state.as_ref(),
             &telegram_session_id,
@@ -1454,7 +1429,7 @@ impl Cx<'_> {
             );
             let _ = bot
                 .send_message(
-                    chat_id,
+                    to,
                     "Failed to bind the resume session. Please generate a new code and retry.",
                 )
                 .await;
@@ -1487,7 +1462,7 @@ impl Cx<'_> {
                 warn!(error = %err, "Invalid terminal_web_app_url during /agent resume");
                 let _ = bot
                     .send_message(
-                        chat_id,
+                        to,
                         "Resume code accepted. Run `/agent open` to continue in Mini App.",
                     )
                     .await;
@@ -1516,7 +1491,7 @@ impl Cx<'_> {
 
         let _ = bot
             .send_message(
-                chat_id,
+                to,
                 format!(
                     "✅ <b>Resume Code Accepted</b>\n\nSession: <code>{}</code>\nTap Open in Mini App to continue on your phone.{}",
                     html_escape(&relay_session_id),
@@ -1540,7 +1515,7 @@ impl Cx<'_> {
 
         let _ = bot
             .send_message(
-                chat_id,
+                to,
                 "Tip: use this keyboard launch if Mini App send-back actions are unavailable in inline mode.",
             )
             .reply_markup(reply_keyboard)

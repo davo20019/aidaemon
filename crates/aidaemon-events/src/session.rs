@@ -18,15 +18,62 @@ fn find_platform_substring(session_id: &str) -> Option<(&'static str, &str)> {
     None
 }
 
+/// What follows a Telegram chat's session id when the session is one topic
+/// of a forum supergroup: `{chat session}#topic-{thread}`.
+///
+/// Each topic of a forum is its own conversation, so it gets its own
+/// session. The part before the marker is exactly the chat's session id, so
+/// every reader that wants the chat (its id, memory scope, group detection)
+/// still finds it, and a direct message or a group without topics keeps the
+/// session id it always had. `#` appears in no bot namespace (Telegram
+/// usernames and the token fallback are letters, digits, `_` and `-`) and in
+/// no chat id, and it is not the `:` that separates a namespace from the
+/// chat, so the suffix never changes how the chat part splits.
+pub const TELEGRAM_TOPIC_MARKER: &str = "#topic-";
+
+/// The chat session part of a session id and its forum topic, if it names
+/// one. A marker not followed by a whole number is not a topic.
+fn split_telegram_topic(session_id: &str) -> (&str, Option<i64>) {
+    match session_id.rsplit_once(TELEGRAM_TOPIC_MARKER) {
+        Some((chat_session, topic)) => match topic.parse::<i64>() {
+            Ok(topic) => (chat_session, Some(topic)),
+            Err(_) => (session_id, None),
+        },
+        None => (session_id, None),
+    }
+}
+
+/// The session id of a conversation in a Telegram chat: the chat's own
+/// session id, plus the topic when the message came from a forum topic.
+/// Without a topic (a direct message, a group without topics, a forum's
+/// General topic) it is the chat's session id unchanged.
+pub fn telegram_topic_session_id(chat_session_id: &str, topic: Option<i64>) -> String {
+    match topic {
+        Some(topic) => format!("{chat_session_id}{TELEGRAM_TOPIC_MARKER}{topic}"),
+        None => chat_session_id.to_string(),
+    }
+}
+
+/// The forum topic a Telegram session id names, if any: what a send for this
+/// session sets as `message_thread_id` so it lands in that topic.
+pub fn telegram_topic_from_session(session_id: &str) -> Option<i64> {
+    let (chat_session, topic) = split_telegram_topic(session_id);
+    // Only a Telegram chat session has topics.
+    telegram_session_namespace_and_chat_id(chat_session)?;
+    topic
+}
+
 /// Extract a Telegram chat ID from a session ID.
 ///
-/// Supports:
+/// Supports, each optionally followed by a forum topic
+/// ([`TELEGRAM_TOPIC_MARKER`]), which is not part of the chat:
 /// - "12345" (single-bot legacy/default)
 /// - "-10012345" (Telegram groups/supergroups are negative)
 /// - "telegram:12345"
 /// - "{bot}:12345" (multi-bot Telegram sessions)
 /// - "bot:telegram:12345" (legacy pattern)
 fn telegram_session_namespace_and_chat_id(session_id: &str) -> Option<(Option<&str>, i64)> {
+    let (session_id, _topic) = split_telegram_topic(session_id);
     if let Some((marker, rest)) = find_platform_substring(session_id) {
         if marker != "telegram:" {
             return None;
@@ -118,6 +165,9 @@ pub fn stored_channel_matches_current(stored_channel_id: &str, current_channel_i
 }
 
 /// Derive a Telegram channel_id that preserves multi-bot namespaces.
+///
+/// A forum topic's session maps to its chat's channel: topics share the
+/// chat's memory scope, as Slack threads share their channel's.
 ///
 /// Returns:
 /// - "telegram:{CHAT_ID}" for legacy/single-bot sessions
@@ -236,6 +286,81 @@ mod tests {
         assert_eq!(
             telegram_chat_id_from_session("bot:telegram:12345"),
             Some(12345)
+        );
+    }
+
+    #[test]
+    fn telegram_topic_sessions_keep_their_chat() {
+        // Every chat form, with a topic: the chat id is the chat's, the
+        // topic comes back, and the channel is the chat's.
+        for (chat_session, chat_id, channel) in [
+            ("-10012345", -10012345, "telegram:-10012345"),
+            ("mybot:-10012345", -10012345, "telegram:mybot:-10012345"),
+            ("telegram:-10012345", -10012345, "telegram:-10012345"),
+            (
+                "mybot:telegram:-10012345",
+                -10012345,
+                "telegram:mybot:-10012345",
+            ),
+            (
+                "bot:telegram:-10012345",
+                -10012345,
+                "telegram:bot:-10012345",
+            ),
+            (
+                "tg000000:-10012345",
+                -10012345,
+                "telegram:tg000000:-10012345",
+            ),
+        ] {
+            let topic_session = telegram_topic_session_id(chat_session, Some(42));
+            assert_eq!(topic_session, format!("{chat_session}#topic-42"));
+            assert_eq!(
+                telegram_chat_id_from_session(&topic_session),
+                Some(chat_id),
+                "{topic_session}"
+            );
+            assert_eq!(telegram_topic_from_session(&topic_session), Some(42));
+            assert_eq!(
+                derive_channel_id_from_session(&topic_session).as_deref(),
+                Some(channel),
+                "{topic_session}"
+            );
+            assert!(is_group_session(&topic_session), "{topic_session}");
+            // Without a topic nothing changes and no topic is read.
+            assert_eq!(telegram_topic_session_id(chat_session, None), chat_session);
+            assert_eq!(telegram_topic_from_session(chat_session), None);
+            assert_eq!(telegram_chat_id_from_session(chat_session), Some(chat_id));
+        }
+    }
+
+    #[test]
+    fn telegram_session_ids_without_topics_are_unchanged() {
+        for session in ["12345", "mybot:12345", "telegram:12345", "bot:12345"] {
+            assert_eq!(telegram_topic_session_id(session, None), session);
+            assert_eq!(telegram_topic_from_session(session), None);
+            assert_eq!(telegram_chat_id_from_session(session), Some(12345));
+        }
+    }
+
+    #[test]
+    fn a_topic_marker_needs_a_number_and_a_telegram_chat() {
+        assert_eq!(telegram_topic_from_session("mybot:-100#topic-x"), None);
+        assert_eq!(telegram_chat_id_from_session("mybot:-100#topic-x"), None);
+        assert_eq!(
+            telegram_topic_from_session("mybot:slack:C123#topic-4"),
+            None
+        );
+        assert_eq!(telegram_topic_from_session("app:synthetic-1#topic-4"), None);
+        assert_eq!(telegram_topic_from_session("#topic-4"), None);
+    }
+
+    #[test]
+    fn a_topic_session_is_never_an_owner_principal() {
+        // Topics live in supergroups, which are not people.
+        assert_eq!(
+            stable_private_owner_principal_id("mybot:-10012345#topic-42"),
+            None
         );
     }
 

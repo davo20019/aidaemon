@@ -36,7 +36,7 @@ use tracing::{debug, info, warn};
 
 use crate::bot_api::{
     Bot, BotCommand, CallbackQuery, ChatAction, ChatId, InlineKeyboardButton, InlineKeyboardMarkup,
-    LinkPreviewOptions, Message, MessageId, ParseMode, RequestError, Update,
+    LinkPreviewOptions, Message, MessageId, ParseMode, Place, RequestError, Update,
 };
 use crate::format::{
     markdown_to_html as markdown_to_telegram_html,
@@ -353,18 +353,21 @@ impl TelegramBot {
         })
     }
 
-    /// The chat a session's prompts go to (the first allowed user's private
-    /// chat when the session names none).
+    /// Where a session's messages go: its chat (see [`Self::chat_id_for`])
+    /// and, for a forum topic's session, that topic. Every send the bot makes
+    /// for a session goes through here, so none lands in the forum's General
+    /// topic by mistake.
+    fn place_for(&self, session_id: &str) -> Place {
+        Place::new(
+            ChatId(self.chat_id_for(session_id)),
+            aidaemon_events::session::telegram_topic_from_session(session_id),
+        )
+    }
+
+    /// The conversation a session's prompts and files go to through the SDK
+    /// transport, its topic included.
     fn conversation_for(&self, session_id: &str) -> aidaemon_channels::Conversation {
-        let chat_id = self.chat_id_for(session_id);
-        aidaemon_channels::Conversation {
-            id: chat_id.to_string(),
-            kind: if chat_id > 0 {
-                aidaemon_channels::ConversationKind::Direct
-            } else {
-                aidaemon_channels::ConversationKind::Group
-            },
-        }
+        conversation_for_place(self.place_for(session_id))
     }
 
     /// Set the channel hub reference for dynamic bot registration.
@@ -379,10 +382,10 @@ impl TelegramBot {
     pub async fn send_compact_or_full_reply(
         &self,
         bot: &Bot,
-        chat_id: ChatId,
+        to: impl Into<Place>,
         markdown: &str,
     ) -> anyhow::Result<()> {
-        send_full_or_expandable_reply(bot, chat_id, markdown)
+        send_full_or_expandable_reply(bot, to.into(), markdown)
             .await
             .map(|_| ())
     }
@@ -452,6 +455,20 @@ impl TelegramBot {
         } else {
             format!("{}:{}", namespace, chat_id)
         }
+    }
+
+    /// The session id of the conversation a message belongs to: its chat's
+    /// session, or in a forum topic that topic's own (the chat's session id
+    /// plus the topic), so topics keep separate context.
+    pub async fn session_id_for(&self, msg: &Message) -> String {
+        self.session_id_in(Place::from(msg)).await
+    }
+
+    /// The session id of a place: the chat's session, plus the topic for a
+    /// forum topic. The inverse of [`Self::place_for`].
+    pub async fn session_id_in(&self, place: Place) -> String {
+        let chat_session = self.session_id(place.chat.0).await;
+        aidaemon_events::session::telegram_topic_session_id(&chat_session, place.topic)
     }
 
     /// The stable prefix of this bot's session ids.
@@ -838,7 +855,7 @@ impl TelegramBot {
         let started = std::time::Instant::now();
         self.handle_command_inner(text, msg, bot).await;
         let latency_ms = started.elapsed().as_millis() as u64;
-        let session_id = self.session_id(msg.chat.id.0).await;
+        let session_id = self.session_id_for(msg).await;
         let command: String = text
             .split_whitespace()
             .next()
@@ -874,7 +891,7 @@ impl TelegramBot {
             HostCommand::Handled => return,
             HostCommand::Reply(reply) => Some(reply),
             HostCommand::NotMine => {
-                let session_id = self.session_id(msg.chat.id.0).await;
+                let session_id = self.session_id_for(msg).await;
                 let user_id = msg.from.as_ref().map(|user| user.id.0).unwrap_or(0);
                 let user_role = determine_role(&self.owner_user_ids, user_id);
                 let sender_id = msg.from.as_ref().map(|u| format!("telegram:{}", u.id.0));
@@ -891,7 +908,7 @@ impl TelegramBot {
                     "/",
                     aidaemon_channels::slash::HelpScope::from_args(arg),
                 );
-                send_markdown_chunks_or_fallback(bot, msg.chat.id, &help).await;
+                send_markdown_chunks_or_fallback(bot, msg, &help).await;
                 return;
             }
             None => aidaemon_channels::slash::unknown_command_reply(
@@ -902,7 +919,7 @@ impl TelegramBot {
         };
 
         for chunk in split_telegram_text(&reply, 4096) {
-            let _ = bot.send_message(msg.chat.id, chunk).await;
+            let _ = bot.send_message(msg, chunk).await;
         }
     }
 
@@ -912,14 +929,14 @@ impl TelegramBot {
         let user_id = msg.from.as_ref().map(|user| user.id.0).unwrap_or(0);
         if determine_role(&self.owner_user_ids, user_id) != UserRole::Owner {
             let _ = bot
-                .send_message(msg.chat.id, "Only the owner can change API keys.")
+                .send_message(msg, "Only the owner can change API keys.")
                 .await;
             return;
         }
         if !msg.chat.is_private() {
             let _ = bot
                 .send_message(
-                    msg.chat.id,
+                    msg,
                     "Use /setkey in a private chat with the bot, so the key is not shown to this group.",
                 )
                 .await;
@@ -932,13 +949,13 @@ impl TelegramBot {
         let targets = match self.host.key_choices().await {
             Ok(targets) => targets,
             Err(error) => {
-                let _ = bot.send_message(msg.chat.id, error).await;
+                let _ = bot.send_message(msg, error).await;
                 return;
             }
         };
         if targets.is_empty() {
             let _ = bot
-                .send_message(msg.chat.id, "No configured provider uses an API key.")
+                .send_message(msg, "No configured provider uses an API key.")
                 .await;
             return;
         }
@@ -956,10 +973,7 @@ impl TelegramBot {
             "setkey:cancel",
         )]);
         let _ = bot
-            .send_message(
-                msg.chat.id,
-                "Which provider's API key do you want to replace?",
-            )
+            .send_message(msg, "Which provider's API key do you want to replace?")
             .reply_markup(InlineKeyboardMarkup::new(rows))
             .await;
     }
@@ -1036,7 +1050,7 @@ impl TelegramBot {
         };
         let text = msg.text().map(str::trim).unwrap_or_default();
         if text.is_empty() || text.starts_with('/') {
-            let _ = bot.send_message(msg.chat.id, "Key entry cancelled.").await;
+            let _ = bot.send_message(msg, "Key entry cancelled.").await;
             return text.split('@').next() == Some("/cancel");
         }
         let delete_note = match bot.delete_message(msg.chat.id, msg.id).await {
@@ -1047,9 +1061,7 @@ impl TelegramBot {
             .host
             .install_key(&pending.id, &pending.label, text)
             .await;
-        let _ = bot
-            .send_message(msg.chat.id, format!("{reply}{delete_note}"))
-            .await;
+        let _ = bot.send_message(msg, format!("{reply}{delete_note}")).await;
         true
     }
 
@@ -1275,7 +1287,7 @@ impl TelegramBot {
                     welcome.push_str("\n\n");
                     welcome.push_str(&note);
                 }
-                let _ = bot.send_message(msg.chat.id, welcome).await;
+                let _ = bot.send_message(&msg, welcome).await;
                 // The message was the claim code: nothing for the agent.
                 return;
             }
@@ -1284,16 +1296,14 @@ impl TelegramBot {
                     user_id,
                     "Direct message to an unclaimed bot without its claim code"
                 );
-                let _ = bot
-                    .send_message(msg.chat.id, self.owner_claim.refusal())
-                    .await;
+                let _ = bot.send_message(&msg, self.owner_claim.refusal()).await;
                 return;
             }
             AuthResult::Unauthorized => {
                 warn!(user_id, "Unauthorized user attempted access");
                 let _ = bot
                     .send_message(
-                        msg.chat.id,
+                        &msg,
                         format!(
                             "Unauthorized. Your Telegram user ID is <code>{}</code>.\n\n\
                              To grant access, add it to <code>allowed_user_ids</code> in config.toml:\n\
@@ -1330,7 +1340,7 @@ impl TelegramBot {
                 None => {
                     let _ = bot
                         .send_message(
-                            msg.chat.id,
+                            &msg,
                             "Mini App payload was not recognized. Try opening a new terminal session with /agent open.",
                         )
                         .await;
@@ -1353,7 +1363,7 @@ impl TelegramBot {
             }
         } else if !self.deps.files_enabled {
             let _ = bot
-                .send_message(msg.chat.id, "I can only process text messages.")
+                .send_message(&msg, "I can only process text messages.")
                 .await;
             return;
         }
@@ -1368,9 +1378,7 @@ impl TelegramBot {
             match self.handle_file_message(&msg).await {
                 Ok(attachment) => inbound_attachments.push(attachment),
                 Err(e) => {
-                    let _ = bot
-                        .send_message(msg.chat.id, format!("File error: {}", e))
-                        .await;
+                    let _ = bot.send_message(&msg, format!("File error: {}", e)).await;
                     return;
                 }
             }
@@ -1381,7 +1389,7 @@ impl TelegramBot {
             }
         } else if body_text.is_empty() {
             let _ = bot
-                .send_message(msg.chat.id, "I can only process text messages.")
+                .send_message(&msg, "I can only process text messages.")
                 .await;
             return;
         }
@@ -1407,7 +1415,7 @@ impl TelegramBot {
         // "/private/private" is just `/private`.
         let text = match aidaemon_channels::slash::private_request(&text) {
             Some(aidaemon_channels::slash::PrivateRequest::With(message)) => {
-                let session_id = self.session_id(msg.chat.id.0).await;
+                let session_id = self.session_id_for(&msg).await;
                 let sender_id = format!("telegram:{user_id}");
                 if let Err(error) = self
                     .host
@@ -1417,7 +1425,7 @@ impl TelegramBot {
                     warn!(%error, "Could not keep a /private message out of memory");
                     let _ = bot
                         .send_message(
-                            msg.chat.id,
+                            &msg,
                             "I couldn't keep that message private, so I didn't read it. \
                              Please send it again.",
                         )
@@ -1425,7 +1433,7 @@ impl TelegramBot {
                     return;
                 }
                 let _ = bot
-                    .send_message(msg.chat.id, "🔒 I won't remember or learn from this one.")
+                    .send_message(&msg, "🔒 I won't remember or learn from this one.")
                     .await;
                 message.to_string()
             }
@@ -1439,7 +1447,7 @@ impl TelegramBot {
             // replies, a double `/cancel`. Apply the same msg.id-keyed dedup
             // here. Distinct sends (different message ids) are never deduped, so
             // intentional repeats still work.
-            let cmd_session_id = self.session_id(msg.chat.id.0).await;
+            let cmd_session_id = self.session_id_for(&msg).await;
             let cmd_dedup_key = msg.id.0.to_string();
             if !self
                 .deps
@@ -1475,13 +1483,14 @@ impl TelegramBot {
             .await
         {
             for chunk in split_telegram_text(&lite_reply, 4096) {
-                let _ = bot.send_message(msg.chat.id, chunk).await;
+                let _ = bot.send_message(&msg, chunk).await;
             }
             return;
         }
 
-        // Use chat ID as session ID, prefixed with bot name if multi-bot
-        let session_id = self.session_id(msg.chat.id.0).await;
+        // The chat's session (prefixed with the bot's namespace), or in a
+        // forum topic that topic's own.
+        let session_id = self.session_id_for(&msg).await;
         let channel_id = aidaemon_events::session::derive_channel_id_from_session(&session_id);
 
         // Build channel context from Telegram chat type
@@ -1540,7 +1549,7 @@ impl TelegramBot {
             .map(|hub| Arc::new(HubSurfaceSink::new(hub.clone(), session_id.clone())));
         let surface = TelegramSurface {
             bot,
-            chat_id: msg.chat.id,
+            place: Place::from(&msg),
             session_id: session_id.clone(),
             hub,
             card,
@@ -1567,7 +1576,9 @@ impl TelegramBot {
 /// One Telegram chat, as the turn runner shows it.
 struct TelegramSurface {
     bot: Bot,
-    chat_id: ChatId,
+    /// The chat, and the forum topic the turn came from, so every reply,
+    /// typing indicator and status lands in that topic.
+    place: Place,
     session_id: String,
     hub: Option<Arc<ChannelHub>>,
     /// Where the turn's status card goes; `None` without the hub, when
@@ -1582,7 +1593,7 @@ impl TurnSurface for TelegramSurface {
     }
 
     async fn say(&self, text: &str) -> anyhow::Result<Vec<String>> {
-        send_markdown_chunks_or_fallback_result(&self.bot, self.chat_id, text).await
+        send_markdown_chunks_or_fallback_result(&self.bot, self.place, text).await
     }
 
     async fn edit(&self, message_id: &str, text: &str) -> anyhow::Result<bool> {
@@ -1591,7 +1602,7 @@ impl TurnSurface for TelegramSurface {
         };
         Ok(self
             .bot
-            .edit_message_text(self.chat_id, MessageId(mid), text)
+            .edit_message_text(self.place.chat, MessageId(mid), text)
             .link_preview_options(disabled_link_preview())
             .await
             .is_ok())
@@ -1605,7 +1616,7 @@ impl TurnSurface for TelegramSurface {
         stale_secs: u64,
     ) {
         let bot = self.bot.clone();
-        let chat_id = self.chat_id;
+        let place = self.place;
         repeat_while_working(
             Duration::from_secs(3),
             stop,
@@ -1614,7 +1625,7 @@ impl TurnSurface for TelegramSurface {
             move || {
                 let bot = bot.clone();
                 async move {
-                    let _ = bot.send_chat_action(chat_id, ChatAction::Typing).await;
+                    let _ = bot.send_chat_action(place, ChatAction::Typing).await;
                 }
             },
         );
@@ -1642,7 +1653,7 @@ impl TurnSurface for TelegramSurface {
         Ok(tokio::spawn(run_legacy_status_consumer(
             updates,
             self.bot.clone(),
-            self.chat_id,
+            self.place,
             private,
         )))
     }
@@ -1651,7 +1662,7 @@ impl TurnSurface for TelegramSurface {
     /// (Telegram can acknowledge editMessageText while a client delays
     /// showing it).
     async fn deliver(&self, _envelope: &AgentResponseEnvelope, reply: &str) -> Delivered {
-        match send_full_or_expandable_reply(&self.bot, self.chat_id, reply).await {
+        match send_full_or_expandable_reply(&self.bot, self.place, reply).await {
             Ok(message_ids) => Delivered {
                 state: ResponseDeliveryState::PlatformAcknowledged,
                 message_ids,
@@ -1666,6 +1677,27 @@ impl TurnSurface for TelegramSurface {
                 }
             }
         }
+    }
+}
+
+/// The SDK conversation for a place: a forum topic is `{chat}:{topic}`, the
+/// id the adapter's own mapping gives a topic message and parses back to set
+/// `message_thread_id`; a chat alone is its id.
+fn conversation_for_place(place: Place) -> aidaemon_channels::Conversation {
+    use aidaemon_channels::ConversationKind;
+    match place.topic {
+        Some(topic) => aidaemon_channels::Conversation {
+            id: format!("{}:{}", place.chat.0, topic),
+            kind: ConversationKind::Thread,
+        },
+        None => aidaemon_channels::Conversation {
+            id: place.chat.0.to_string(),
+            kind: if place.chat.0 > 0 {
+                ConversationKind::Direct
+            } else {
+                ConversationKind::Group
+            },
+        },
     }
 }
 
@@ -1726,8 +1758,7 @@ impl HubChannel for TelegramBot {
     }
 
     async fn send_text(&self, session_id: &str, text: &str) -> anyhow::Result<()> {
-        let chat_id = self.chat_id_for(session_id);
-        self.send_compact_or_full_reply(&self.bot, ChatId(chat_id), text)
+        self.send_compact_or_full_reply(&self.bot, self.place_for(session_id), text)
             .await
     }
 
@@ -1736,7 +1767,7 @@ impl HubChannel for TelegramBot {
         session_id: &str,
         text: &str,
     ) -> anyhow::Result<Option<String>> {
-        let chat_id = self.chat_id_for(session_id);
+        let place = self.place_for(session_id);
         // Render markdown → Telegram HTML so the live surface displays formatted
         // content (the final reply is edited into this message at turn end, and it
         // carries markdown). Fall back to a plain send if Telegram rejects the
@@ -1744,7 +1775,7 @@ impl HubChannel for TelegramBot {
         let html = markdown_to_telegram_html(text);
         let msg = match self
             .bot
-            .send_message(ChatId(chat_id), &html)
+            .send_message(place, &html)
             .parse_mode(ParseMode::Html)
             .link_preview_options(disabled_link_preview())
             .await
@@ -1752,7 +1783,7 @@ impl HubChannel for TelegramBot {
             Ok(m) => m,
             Err(_) => {
                 self.bot
-                    .send_message(ChatId(chat_id), text)
+                    .send_message(place, text)
                     .link_preview_options(disabled_link_preview())
                     .await?
             }
@@ -1895,12 +1926,12 @@ impl HubChannel for TelegramBot {
 /// Send a message with HTML parse mode, falling back to plain text on failure.
 async fn send_html_or_fallback(
     bot: &Bot,
-    chat_id: ChatId,
+    to: Place,
     html: &str,
     plain: &str,
 ) -> Result<Message, RequestError> {
     match bot
-        .send_message(chat_id, html)
+        .send_message(to, html)
         .parse_mode(ParseMode::Html)
         .link_preview_options(disabled_link_preview())
         .await
@@ -1909,7 +1940,7 @@ async fn send_html_or_fallback(
         Err(e) => {
             warn!("HTML send failed, falling back to plain text: {}", e);
             let message = bot
-                .send_message(chat_id, plain)
+                .send_message(to, plain)
                 .link_preview_options(disabled_link_preview())
                 .await?;
             Ok(message)
@@ -1919,7 +1950,7 @@ async fn send_html_or_fallback(
 
 async fn send_markdown_chunks_or_fallback_result(
     bot: &Bot,
-    chat_id: ChatId,
+    to: Place,
     markdown: &str,
 ) -> anyhow::Result<Vec<String>> {
     let html = markdown_to_telegram_html(markdown);
@@ -1931,7 +1962,7 @@ async fn send_markdown_chunks_or_fallback_result(
         // The fallback is this chunk's own text, never a slice of a separate
         // split of the whole message (which need not line up with it).
         let plain_chunk = crate::format::html_to_plain(html_chunk);
-        match send_html_or_fallback(bot, chat_id, html_chunk, &plain_chunk).await {
+        match send_html_or_fallback(bot, to, html_chunk, &plain_chunk).await {
             Ok(message) => message_ids.push(message.id.to_string()),
             Err(e) => {
                 warn!("Failed to send Telegram message: {}", e);
@@ -1949,27 +1980,27 @@ async fn send_markdown_chunks_or_fallback_result(
 }
 
 /// Convert markdown to Telegram HTML and send with plain-text fallback.
-pub async fn send_markdown_chunks_or_fallback(bot: &Bot, chat_id: ChatId, markdown: &str) {
-    if let Err(e) = send_markdown_chunks_or_fallback_result(bot, chat_id, markdown).await {
+pub async fn send_markdown_chunks_or_fallback(bot: &Bot, to: impl Into<Place>, markdown: &str) {
+    if let Err(e) = send_markdown_chunks_or_fallback_result(bot, to.into(), markdown).await {
         warn!("Failed to send Telegram message: {}", e);
     }
 }
 
 async fn send_full_or_expandable_reply(
     bot: &Bot,
-    chat_id: ChatId,
+    to: Place,
     markdown: &str,
 ) -> anyhow::Result<Vec<String>> {
     let plain = markdown_to_telegram_plain_fallback(markdown);
     if plain.chars().count() > TELEGRAM_EXPANDABLE_TRIGGER_CHARS {
-        return send_expandable_blockquote_reply(bot, chat_id, markdown).await;
+        return send_expandable_blockquote_reply(bot, to, markdown).await;
     }
-    send_markdown_chunks_or_fallback_result(bot, chat_id, markdown).await
+    send_markdown_chunks_or_fallback_result(bot, to, markdown).await
 }
 
 async fn send_expandable_blockquote_reply(
     bot: &Bot,
-    chat_id: ChatId,
+    to: Place,
     markdown: &str,
 ) -> anyhow::Result<Vec<String>> {
     let html_body = markdown_to_telegram_html(markdown);
@@ -1980,7 +2011,7 @@ async fn send_expandable_blockquote_reply(
     for html_chunk in &html_chunks {
         let wrapped = format!("<blockquote expandable>{}</blockquote>", html_chunk);
         let plain_chunk = crate::format::html_to_plain(html_chunk);
-        match send_html_or_fallback(bot, chat_id, &wrapped, &plain_chunk).await {
+        match send_html_or_fallback(bot, to, &wrapped, &plain_chunk).await {
             Ok(message) => message_ids.push(message.id.to_string()),
             Err(e) => {
                 warn!("Failed to send expandable Telegram message: {}", e);
@@ -2044,7 +2075,7 @@ fn is_indicator_only_status(update: &StatusUpdate) -> bool {
 async fn run_legacy_status_consumer(
     mut rx: tokio::sync::mpsc::Receiver<StatusUpdate>,
     bot: Bot,
-    chat_id: ChatId,
+    to: Place,
     is_dm: bool,
 ) {
     let mut last_sent = tokio::time::Instant::now() - Duration::from_secs(10);
@@ -2053,7 +2084,7 @@ async fn run_legacy_status_consumer(
     const MAX_DM_STATUS_MESSAGES: u32 = 6;
     while let Some(update) = rx.recv().await {
         if is_indicator_only_status(&update) {
-            let _ = bot.send_chat_action(chat_id, ChatAction::Typing).await;
+            let _ = bot.send_chat_action(to, ChatAction::Typing).await;
             continue;
         }
         // In non-DM channels, suppress progress chatter.
@@ -2068,7 +2099,7 @@ async fn run_legacy_status_consumer(
         // Explicit user actions always bypass the cap.
         if !is_immediate && dm_status_count >= MAX_DM_STATUS_MESSAGES {
             // After the cap, just send typing indicator instead
-            let _ = bot.send_chat_action(chat_id, ChatAction::Typing).await;
+            let _ = bot.send_chat_action(to, ChatAction::Typing).await;
             continue;
         }
         if !is_immediate && now.duration_since(last_sent) < min_interval {
@@ -2077,13 +2108,13 @@ async fn run_legacy_status_consumer(
         let Some(text) = aidaemon_channels::turns::status_text(&update) else {
             continue;
         };
-        let _ = bot.send_message(chat_id, text).await;
+        let _ = bot.send_message(to, text).await;
         dm_status_count += 1;
         // Re-send typing indicator immediately after each status message.
         // Telegram clears the typing indicator when a message is sent, so
         // without this there's a visible gap until the typing loop's next
         // 4-second tick.
-        let _ = bot.send_chat_action(chat_id, ChatAction::Typing).await;
+        let _ = bot.send_chat_action(to, ChatAction::Typing).await;
         last_sent = tokio::time::Instant::now();
     }
 }
@@ -2124,7 +2155,7 @@ mod tests {
         let hub = Arc::new(ChannelHub::new(Vec::new(), Arc::default()));
         let surface = |hub: Option<Arc<ChannelHub>>| TelegramSurface {
             bot: Bot::new(Arc::new(crate::TelegramChannel::new("000000:SYNTHETIC"))),
-            chat_id: ChatId(1),
+            place: Place::from(ChatId(1)),
             session_id: "telegram:synthetic".into(),
             card: hub.as_ref().map(|hub| {
                 Arc::new(HubSurfaceSink::new(
@@ -2141,6 +2172,62 @@ mod tests {
         assert_eq!(
             hub.checklist_surface("telegram:synthetic").await.as_deref(),
             Some("41")
+        );
+    }
+
+    /// A forum topic's message gets its own session (the chat's plus the
+    /// topic), and everything sent for that session finds the topic again:
+    /// the bot's own sends and the SDK transport's conversation, which the
+    /// adapter parses back into `message_thread_id`. General and other chats
+    /// keep the chat's session and send without a topic.
+    #[test]
+    fn a_topic_session_sends_back_into_its_topic() {
+        use aidaemon_events::session::{telegram_topic_from_session, telegram_topic_session_id};
+        let message = |chat: serde_json::Value, topic: Option<i64>| -> Message {
+            let mut raw = serde_json::json!({ "message_id": 5, "date": 0, "chat": chat });
+            if let Some(topic) = topic {
+                raw["is_topic_message"] = true.into();
+                raw["message_thread_id"] = topic.into();
+            }
+            serde_json::from_value(raw).unwrap()
+        };
+        let forum = serde_json::json!({ "id": -1001, "type": "supergroup" });
+
+        let in_topic = message(forum.clone(), Some(42));
+        let session = telegram_topic_session_id("synthetic_bot:-1001", in_topic.topic());
+        assert_eq!(session, "synthetic_bot:-1001#topic-42");
+        let place = Place::new(
+            ChatId(aidaemon_events::session::telegram_chat_id_from_session(&session).unwrap()),
+            telegram_topic_from_session(&session),
+        );
+        assert_eq!(place, Place::from(&in_topic));
+        let conversation = conversation_for_place(place);
+        assert_eq!(
+            conversation.kind,
+            aidaemon_channels::ConversationKind::Thread
+        );
+        assert_eq!(
+            crate::mapping::parse_conversation_id(&conversation.id),
+            Some((-1001, Some(42)))
+        );
+
+        let in_general = message(forum, None);
+        let session = telegram_topic_session_id("synthetic_bot:-1001", in_general.topic());
+        assert_eq!(session, "synthetic_bot:-1001");
+        assert_eq!(telegram_topic_from_session(&session), None);
+        assert_eq!(
+            crate::mapping::parse_conversation_id(
+                &conversation_for_place(Place::from(&in_general)).id
+            ),
+            Some((-1001, None))
+        );
+
+        let direct = message(serde_json::json!({ "id": 7, "type": "private" }), None);
+        let session = telegram_topic_session_id("synthetic_bot:7", direct.topic());
+        assert_eq!(session, "synthetic_bot:7");
+        assert_eq!(
+            conversation_for_place(Place::from(&direct)).kind,
+            aidaemon_channels::ConversationKind::Direct
         );
     }
 
