@@ -209,7 +209,7 @@ impl PeerCoordinator {
         continuity: Option<TreeContinuity>,
     ) -> RootPeerSession {
         if let Some(c) = continuity.as_ref().filter(|c| !c.fresh) {
-            self.move_team_to(c);
+            self.move_team_to(c, root_ctx.working_dir.as_deref());
         }
         // The owner's own message (a chat turn of theirs started this run):
         // the conversation may be woken by other conversations again.
@@ -372,7 +372,7 @@ impl PeerCoordinator {
     /// by [`PeerTree::continue_root_as`]; its record follows its lead.
     /// Whether it moved. Load the earlier agent's team first
     /// ([`Self::load_conversation_tree`]) when the daemon may have restarted.
-    fn move_team_to(&self, continuity: &TreeContinuity) -> bool {
+    fn move_team_to(&self, continuity: &TreeContinuity, working_dir: Option<&str>) -> bool {
         let Some(from) = continuity
             .took_over_from
             .as_deref()
@@ -391,7 +391,19 @@ impl PeerCoordinator {
         let Some(tree) = kept.get(&from_lead).cloned() else {
             return false;
         };
-        if !tree.can_continue() {
+        // Only a team that can go on under this lead here moves: one whose
+        // lead worked in another folder stays its own agent's (moved, then
+        // replaced by a fresh tree, its members, board and questions were
+        // lost).
+        let same_folder = tree
+            .peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)
+            .is_some_and(|root| {
+                super::conversation_worktree::same_folder_of(
+                    root.working_dir.as_deref(),
+                    working_dir,
+                )
+            });
+        if !tree.can_continue() || !same_folder {
             return false;
         }
         kept.remove(&from_lead);
@@ -926,7 +938,8 @@ impl ActivePeerBinding {
         }
         // The agent the owner switched from has ended by now: its team is
         // this lead's from here.
-        plan.coord.move_team_to(&plan.continuity);
+        plan.coord
+            .move_team_to(&plan.continuity, plan.root_ctx.working_dir.as_deref());
         let kept = plan
             .coord
             .conversation_trees
@@ -1610,15 +1623,50 @@ impl PeerLauncher for RuntimePeerLauncher {
             format!("{}\n\n{note}", request.prompt.trim_end())
         };
 
-        // Optional session continuation when `message_peer(resume=true)` resumes a peer.
+        // Optional session continuation when `message_peer(resume=true)` resumes a peer:
+        // its thread's session, by the one rule follow-ups use (its latest
+        // run that kept one), and only in the folder that session ran in;
+        // in another folder the peer starts a new session, briefed as a new
+        // peer is.
         let continues = match request.continue_run.as_deref() {
-            Some(earlier_run_id) => match tool
-                .earlier_run(earlier_run_id, &self.root.session_id)
+            Some(earlier_run_id) => {
+                let thread = tool
+                    .state
+                    .cli_agent_run(earlier_run_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|found| found.thread)
+                    .unwrap_or_else(|| earlier_run_id.to_string());
+                let run = super::state::thread_session_run(
+                    tool.state.as_ref(),
+                    &self.root.session_id,
+                    &thread,
+                )
                 .await
-            {
-                Ok(earlier) => Some(earlier.continues),
-                Err(why) => return Err(format!("could not resume peer session: {why}")),
-            },
+                .unwrap_or_else(|_| earlier_run_id.to_string());
+                match tool.earlier_run(&run, &self.root.session_id).await {
+                    Ok(earlier)
+                        if super::conversation_worktree::same_folder_of(
+                            earlier.working_dir.as_deref(),
+                            working_dir.as_deref(),
+                        ) =>
+                    {
+                        Some(earlier.continues)
+                    }
+                    Ok(earlier) => {
+                        info!(
+                            peer = %request.peer_id,
+                            %run,
+                            ran_in = ?earlier.working_dir,
+                            now = ?working_dir,
+                            "A peer's session ran in another folder: it starts a new one here"
+                        );
+                        None
+                    }
+                    Err(why) => return Err(format!("could not resume peer session: {why}")),
+                }
+            }
             None => None,
         };
 
@@ -1650,7 +1698,7 @@ impl PeerLauncher for RuntimePeerLauncher {
         // A new peer starts with no context but its brief: it is told what
         // its lead was asked, so a thin brief is not all it knows. A message
         // to a peer that runs on already has it.
-        let briefed = match (&self.root.lead_task, &request.continue_run) {
+        let briefed = match (&self.root.lead_task, &continues) {
             (Some(task), None) => lead_context_header(task, &prompt),
             _ => prompt.clone(),
         };

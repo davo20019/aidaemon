@@ -2087,9 +2087,27 @@ async fn a_switched_conversations_team_goes_to_its_new_lead() {
     assert_ne!(early.tree.id(), first.tree.id());
     assert_eq!(first.tree.peer("peer-root").unwrap().agent, "codex");
 
-    // Once it ended, the new lead's run continues that team.
+    // Once it ended, the new lead's run continues that team; a run in
+    // another folder (the conversation's worktree) cannot go on with it,
+    // so the team stays its own agent's, nothing of it lost.
     first.tree.cancel_subtree("peer-root");
     end(&first.tree, "peer-root");
+    let elsewhere = coord.start_root_tree(
+        "claude",
+        "Lead",
+        peer_mod::PeerRootContext {
+            working_dir: Some("/w/heron-worktree".into()),
+            read_paths: vec!["/w/heron-worktree".into()],
+            ..root()
+        },
+        &[],
+        continuity("claude", "run-claude-0b", Some("codex")),
+    );
+    assert_ne!(elsewhere.tree.id(), first.tree.id());
+    assert_eq!(first.tree.peer("peer-root").unwrap().agent, "codex");
+    assert_eq!(first.tree.peer(&member).unwrap().agent, "agy");
+    elsewhere.tree.cancel_subtree("peer-root");
+    end(&elsewhere.tree, "peer-root");
     let switched = coord.start_root_tree(
         "claude",
         "Lead",
