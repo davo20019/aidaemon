@@ -590,12 +590,12 @@ See [CLAUDE.md](CLAUDE.md) for architecture details, module map, and contributor
 
 AIDaemon runs on your own computer and keeps its data there. It sends data only to services you configure, such as your model provider, chat channels, MCP servers and the sites you ask it to use. In addition it contacts:
 
-- **GitHub Releases**, to check for updates (`[updates] mode = "disable"` turns this off).
+- **aidaemon.ai**, to check for updates (a minute after it starts, then once a day). This check is how the project counts installs: per day, it records the AIDaemon version, the OS (macos, linux, windows) and the CPU type (aarch64, x86_64), and whether it was this install's first check that day. No IP address, install id or anything else is kept. `[updates] count_install = false` asks GitHub Releases directly instead and nothing is counted; `[updates] mode = "disable"` stops update checks altogether.
 - **relay.aidaemon.ai and dns.aidaemon.ai**, for remote access from your phone and other devices. Traffic is end-to-end encrypted, and the relay sees only this computer's network address. Set your own relays under `[client_gateway.remote]`, or `enabled = false` to turn remote access off.
 - **terminal.aidaemon.ai**, for Telegram's `/terminal` and `/agent`, only when a Telegram bot is set up (`[terminal] bridge_enabled = false` turns it off).
 - **bridge.aidaemon.ai**, only if you turn on e-ink access with the project's bridge. It relays end-to-end encrypted frames.
 
-The project collects no telemetry or analytics.
+Apart from that count, AIDaemon collects no telemetry or analytics. The project's websites (aidaemon.ai, docs.aidaemon.ai) use Cloudflare Web Analytics, which sets no cookies.
 
 ## License
 

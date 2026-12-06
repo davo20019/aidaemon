@@ -1,8 +1,12 @@
 //! Self-update system for aidaemon.
 //!
-//! Checks GitHub Releases for new versions and either auto-updates
-//! or notifies the user for confirmation, depending on configuration.
+//! Checks for new versions and either auto-updates or notifies the user for
+//! confirmation, depending on configuration. The daemon's scheduled check
+//! asks aidaemon.ai for the latest version ([`CheckRoute::Site`]), which
+//! counts it; `[updates] count_install = false`, the `check-update` command
+//! and any failure there ask GitHub Releases directly instead.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +33,88 @@ pub(crate) const RELEASE_SIGNING_PUBLIC_KEY: [u8; 32] = [
     0x99, 0x97, 0x3c, 0x5c, 0xdc, 0xb7, 0xc2, 0x82, 0x87, 0x93, 0xf1, 0xf2, 0x6b, 0x24, 0x99, 0xa0,
     0x29, 0xe7, 0xc4, 0xb8, 0xd3, 0xa1, 0xfa, 0x00, 0x4b, 0x60, 0x83, 0xef, 0x89, 0x1f, 0x0e, 0x31,
 ];
+
+/// The project's update-check endpoint (the aidaemon.ai site's Worker). It
+/// answers `{"version": "X.Y.Z", ...}` and counts the check by UTC day,
+/// version, OS and CPU, plus whether it is this install's first check that
+/// day. It keeps no IP address or id.
+const UPDATE_CHECK_URL: &str = "https://aidaemon.ai/api/update-check";
+
+/// How a check learns the latest version.
+#[derive(Debug, Clone)]
+pub enum CheckRoute {
+    /// Ask GitHub Releases directly; nothing is counted.
+    GitHub,
+    /// Ask aidaemon.ai, which counts the check. `day_file` holds the UTC day
+    /// of this install's last counted check, so only the first check of a
+    /// day says `first=1` (restarts do not count twice).
+    Site { day_file: PathBuf },
+}
+
+impl CheckRoute {
+    /// The route the daemon's scheduled check takes for `config`, with the
+    /// day file in `home` (the daemon's folder).
+    pub fn for_daemon(config: &UpdateConfig, home: &Path) -> Self {
+        if config.count_install {
+            CheckRoute::Site {
+                day_file: home.join("update-check-day"),
+            }
+        } else {
+            CheckRoute::GitHub
+        }
+    }
+}
+
+fn utc_day() -> String {
+    Utc::now().format("%Y-%m-%d").to_string()
+}
+
+/// Whether a check on `today` is the first one counted that day.
+fn first_check_of(today: &str, day_file: &Path) -> bool {
+    std::fs::read_to_string(day_file)
+        .map(|last| last.trim() != today)
+        .unwrap_or(true)
+}
+
+fn is_newer(latest: &str) -> bool {
+    matches!(
+        (semver::Version::parse(CURRENT_VERSION), semver::Version::parse(latest)),
+        (Ok(current), Ok(latest)) if latest > current
+    )
+}
+
+/// The latest version from aidaemon.ai's update check.
+fn latest_version_from_site(day_file: &Path) -> anyhow::Result<String> {
+    let today = utc_day();
+    let first = first_check_of(&today, day_file);
+    let mut query = vec![
+        ("version", CURRENT_VERSION),
+        ("os", std::env::consts::OS),
+        ("arch", std::env::consts::ARCH),
+    ];
+    if first {
+        query.push(("first", "1"));
+    }
+    let answer: serde_json::Value = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(concat!("aidaemon/", env!("CARGO_PKG_VERSION")))
+        .build()?
+        .get(UPDATE_CHECK_URL)
+        .query(&query)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let version = answer
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .map(|version| version.trim_start_matches('v').to_string())
+        .filter(|version| semver::Version::parse(version).is_ok())
+        .ok_or_else(|| anyhow::anyhow!("the update check answered no version"))?;
+    if first && let Err(error) = std::fs::write(day_file, &today) {
+        warn!(%error, "Could not record the day of the update check");
+    }
+    Ok(version)
+}
 
 /// A release archive is a few tens of MB; anything far past that is not one.
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -90,6 +176,7 @@ fn download_asset(url: &str, dest: &std::path::Path, max_bytes: u64) -> anyhow::
 
 pub struct Updater {
     config: UpdateConfig,
+    route: CheckRoute,
     hub: Arc<ChannelHub>,
     notify_session_ids: Vec<String>,
     approval_tx: ApprovalBroker,
@@ -98,11 +185,13 @@ pub struct Updater {
 impl Updater {
     pub fn new(
         config: UpdateConfig,
+        home: &Path,
         hub: Arc<ChannelHub>,
         notify_session_ids: Vec<String>,
         approval_tx: ApprovalBroker,
     ) -> Self {
         Self {
+            route: CheckRoute::for_daemon(&config, home),
             config,
             hub,
             notify_session_ids,
@@ -125,9 +214,34 @@ impl Updater {
         }
     }
 
-    /// Check GitHub Releases for a newer version.
+    /// Check for a newer version by `route`.
     /// Returns `Some((new_version, release_notes))` if an update is available.
-    pub fn check_for_update() -> anyhow::Result<Option<(String, String)>> {
+    pub fn check_for_update(route: &CheckRoute) -> anyhow::Result<Option<(String, String)>> {
+        if let CheckRoute::Site { day_file } = route {
+            match latest_version_from_site(day_file) {
+                Ok(latest) if !is_newer(&latest) => return Ok(None),
+                // Newer: GitHub has the release notes.
+                Ok(latest) => {
+                    return Ok(Some(match Self::check_github() {
+                        Ok(Some(found)) => found,
+                        _ => (
+                            latest.clone(),
+                            format!(
+                                "https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/tag/v{latest}"
+                            ),
+                        ),
+                    }));
+                }
+                Err(error) => {
+                    warn!(%error, "aidaemon.ai's update check failed; asking GitHub");
+                }
+            }
+        }
+        Self::check_github()
+    }
+
+    /// Check GitHub Releases for a newer version.
+    fn check_github() -> anyhow::Result<Option<(String, String)>> {
         let releases = self_update::backends::github::ReleaseList::configure()
             .repo_owner(REPO_OWNER)
             .repo_name(REPO_NAME)
@@ -136,11 +250,7 @@ impl Updater {
 
         if let Some(latest) = releases.latest() {
             let latest_version = latest.version().trim_start_matches('v');
-            if let (Ok(current), Ok(latest_parsed)) = (
-                semver::Version::parse(CURRENT_VERSION),
-                semver::Version::parse(latest_version),
-            ) && latest_parsed > current
-            {
+            if is_newer(latest_version) {
                 let notes = latest.body().unwrap_or("No release notes.");
                 return Ok(Some((latest_version.to_string(), notes.to_string())));
             }
@@ -150,8 +260,8 @@ impl Updater {
     }
 
     /// Async wrapper for version check (runs blocking GitHub API call off-thread).
-    async fn check_for_update_async() -> anyhow::Result<Option<(String, String)>> {
-        tokio::task::spawn_blocking(Self::check_for_update)
+    async fn check_for_update_async(route: CheckRoute) -> anyhow::Result<Option<(String, String)>> {
+        tokio::task::spawn_blocking(move || Self::check_for_update(&route))
             .await
             .map_err(|e| anyhow::anyhow!("Update check task panicked: {}", e))?
     }
@@ -185,11 +295,7 @@ impl Updater {
             .latest()
             .ok_or_else(|| anyhow::anyhow!("No release found"))?;
         let version = latest.version().trim_start_matches('v').to_string();
-        let is_newer = matches!(
-            (semver::Version::parse(CURRENT_VERSION), semver::Version::parse(&version)),
-            (Ok(current), Ok(latest)) if latest > current
-        );
-        if !is_newer {
+        if !is_newer(&version) {
             anyhow::bail!("v{version} is not newer than v{CURRENT_VERSION}");
         }
         let asset_url = |name: &str| {
@@ -366,17 +472,18 @@ impl Updater {
     async fn tick(&self) {
         info!("Checking for aidaemon updates...");
 
-        let (new_version, release_notes) = match Self::check_for_update_async().await {
-            Ok(Some(info)) => info,
-            Ok(None) => {
-                info!("aidaemon is up to date (v{})", CURRENT_VERSION);
-                return;
-            }
-            Err(e) => {
-                warn!("Update check failed: {}", e);
-                return;
-            }
-        };
+        let (new_version, release_notes) =
+            match Self::check_for_update_async(self.route.clone()).await {
+                Ok(Some(info)) => info,
+                Ok(None) => {
+                    info!("aidaemon is up to date (v{})", CURRENT_VERSION);
+                    return;
+                }
+                Err(e) => {
+                    warn!("Update check failed: {}", e);
+                    return;
+                }
+            };
 
         info!(
             current = CURRENT_VERSION,
@@ -476,6 +583,43 @@ mod tests {
     use super::*;
     use base64::Engine as _;
     use ed25519_dalek::Signer as _;
+
+    #[test]
+    fn only_the_first_check_of_a_utc_day_is_counted_as_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let day_file = dir.path().join("update-check-day");
+        assert!(first_check_of("2026-12-06", &day_file));
+        std::fs::write(&day_file, "2026-12-06").unwrap();
+        assert!(!first_check_of("2026-12-06", &day_file));
+        assert!(first_check_of("2026-12-07", &day_file));
+    }
+
+    #[test]
+    fn counting_follows_the_setting() {
+        let home = Path::new("/synthetic/aidaemon");
+        let config = UpdateConfig::default();
+        assert!(config.count_install);
+        assert!(matches!(
+            CheckRoute::for_daemon(&config, home),
+            CheckRoute::Site { day_file } if day_file == home.join("update-check-day")
+        ));
+        let off = UpdateConfig {
+            count_install: false,
+            ..UpdateConfig::default()
+        };
+        assert!(matches!(
+            CheckRoute::for_daemon(&off, home),
+            CheckRoute::GitHub
+        ));
+    }
+
+    #[test]
+    fn only_a_later_version_is_newer() {
+        assert!(is_newer("999.0.0"));
+        assert!(!is_newer(CURRENT_VERSION));
+        assert!(!is_newer("0.0.1"));
+        assert!(!is_newer("not a version"));
+    }
 
     #[test]
     fn only_an_archive_signed_with_the_key_passes() {

@@ -2099,6 +2099,12 @@ pub struct UpdateConfig {
     /// How long to wait for user confirmation in check_only mode, in minutes. Default: 60.
     #[serde(default = "default_update_confirmation_timeout_mins")]
     pub confirmation_timeout_mins: u64,
+    /// Ask aidaemon.ai for the latest version, which counts installs: per
+    /// UTC day, the version, OS and CPU, and whether it is this install's
+    /// first check that day (no IP address or id is kept). `false` asks
+    /// GitHub Releases directly and nothing is counted. Default: true.
+    #[serde(default = "default_true")]
+    pub count_install: bool,
 }
 
 impl Default for UpdateConfig {
@@ -2108,6 +2114,7 @@ impl Default for UpdateConfig {
             check_interval_hours: default_update_check_interval_hours(),
             check_at_utc_hour: None,
             confirmation_timeout_mins: default_update_confirmation_timeout_mins(),
+            count_install: true,
         }
     }
 }

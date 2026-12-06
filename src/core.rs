@@ -609,6 +609,7 @@ pub async fn run(
     if config.updates.mode != crate::config::UpdateMode::Disable {
         let updater = Arc::new(crate::updater::Updater::new(
             config.updates.clone(),
+            config_path.parent().unwrap_or(std::path::Path::new(".")),
             hub.clone(),
             notify_session_ids.clone(),
             approval_tx.clone(),

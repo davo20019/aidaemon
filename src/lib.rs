@@ -377,7 +377,8 @@ pub fn run() -> anyhow::Result<()> {
             }
             "check-update" => {
                 println!("Checking for updates...");
-                match updater::Updater::check_for_update() {
+                // A check typed by hand asks GitHub and is not counted.
+                match updater::Updater::check_for_update(&updater::CheckRoute::GitHub) {
                     Ok(Some((version, _notes))) => {
                         println!(
                             "Update available: v{} -> v{}",

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Update checks go to aidaemon.ai and count installs.** The daily update check asks aidaemon.ai for the latest version instead of GitHub's API. The site counts each check by day, AIDaemon version, OS and CPU type, and whether it was the install's first check that day, so the project can see how many installs are in use. No IP address or install id is kept. `[updates] count_install = false` asks GitHub directly and nothing is counted; if aidaemon.ai doesn't answer, the check falls back to GitHub. `aidaemon check-update` always asks GitHub. The README's Privacy section says what is counted.
+
 ### Fixed
 
 - **A coding agent goes on when one of its commands is refused.** A command that opens aidaemon's own database stopped a Claude Code run outright, so the agent never learned why and could not try another way. Now the command is stopped, the agent is told why, and its run continues; a run that tries it a third time is still stopped. Agents that can't take a message mid-run are stopped as before.
