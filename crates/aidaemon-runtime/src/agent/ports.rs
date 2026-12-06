@@ -413,6 +413,19 @@ impl AgentIngress for Agent {
 
 #[async_trait]
 impl ChannelAgentRuntime for Agent {
+    async fn complete_pasted_sign_in(&self, text: &str) -> Option<String> {
+        let outcome = self
+            .oauth_gateway
+            .get()?
+            .complete_pasted_callback(text)
+            .await?;
+        Some(if outcome.is_connected() {
+            format!("✅ {}", outcome.message())
+        } else {
+            format!("❌ Sign-in not finished: {}", outcome.message())
+        })
+    }
+
     async fn needs_missing_model(&self, session_id: &str) -> bool {
         use crate::host::TurnHost as _;
         !self.llm_runtime().has_model()

@@ -327,6 +327,16 @@ pub trait ChannelAgentRuntime: AgentIngress {
         false
     }
 
+    /// Finish a sign-in whose browser ended on a page this device could not
+    /// load, from that page's address the owner sent as `text`. `Some` is
+    /// the reply, and the message goes no further: no turn, no model, no
+    /// history, since the address carries a one-time code. `None` (the
+    /// default, or when `text` is not such an address) leaves the message as
+    /// it was.
+    async fn complete_pasted_sign_in(&self, _text: &str) -> Option<String> {
+        None
+    }
+
     /// Read a message the owner sent while `work` runs in `session_id`.
     /// `None` (the default, or when the reading failed) hands it to the
     /// running work, as a steering message.

@@ -226,6 +226,9 @@ pub struct Agent {
     /// Who sees every turn (the Client Gateway): the background follow-ups
     /// this agent runs are reported there too. Set after channel startup.
     turn_watch: std::sync::OnceLock<aidaemon_channels::turns::TurnWatch>,
+    /// The OAuth gateway, for finishing a sign-in from its callback address
+    /// pasted as a message. Set after tool startup; absent on sub-agents.
+    oauth_gateway: std::sync::OnceLock<aidaemon_tools::services::oauth::OAuthGateway>,
     /// Configured path alias roots (for example, `projects/...`).
     path_aliases: PathAliasConfig,
     /// Where received attachments are saved: daemon storage, never a project.
@@ -433,6 +436,7 @@ impl Agent {
             self_ref: RwLock::new(None),
             task_registry: std::sync::OnceLock::new(),
             turn_watch: std::sync::OnceLock::new(),
+            oauth_gateway: std::sync::OnceLock::new(),
             path_aliases,
             inbox_dir,
             inherited_project_scope,
@@ -507,6 +511,12 @@ impl Agent {
     /// messages the same sender queues behind it (mid-turn steering).
     pub fn set_task_registry(&self, registry: Arc<aidaemon_channels::tasks::TaskRegistry>) {
         let _ = self.task_registry.set(registry);
+    }
+
+    /// The gateway a pasted sign-in address is finished with
+    /// ([`aidaemon_channels::ports::ChannelAgentRuntime::complete_pasted_sign_in`]).
+    pub fn set_oauth_gateway(&self, gateway: aidaemon_tools::services::oauth::OAuthGateway) {
+        let _ = self.oauth_gateway.set(gateway);
     }
 
     /// Report this agent's background follow-up turns where channel turns

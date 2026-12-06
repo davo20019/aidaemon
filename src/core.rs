@@ -510,6 +510,9 @@ pub async fn run(
     // active checklist for soft verification + recap (deferred to avoid touching
     // the large Agent::new signature and all subagent spawn call sites).
     agent.set_plan_store(plan_store.clone()).await;
+    if let Some(gateway) = &oauth_gateway {
+        agent.set_oauth_gateway(gateway.clone());
+    }
 
     // Start the heartbeat coordinator now that hub and agent are available.
     let shutdown = aidaemon_core::CancellationToken::new();

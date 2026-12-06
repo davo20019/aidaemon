@@ -580,6 +580,52 @@ impl OAuthGateway {
         is_loopback_url(&self.callback_url())
     }
 
+    /// Finish a sign-in from the address its browser ended on, sent by the
+    /// owner as a message. A loopback callback approved on another device (a
+    /// phone) lands on a page that cannot load there; its address still
+    /// carries the state and the one-time code, and the code is only good
+    /// with the verifier and client secret this gateway holds.
+    ///
+    /// `None` when `text` is not this gateway's callback address, so the
+    /// message goes on as an ordinary one. Any message that is that address
+    /// is answered here, even for a flow that is unknown or used, so a code
+    /// never reaches a model or the chat history.
+    pub async fn complete_pasted_callback(&self, text: &str) -> Option<OAuthCallbackOutcome> {
+        let pasted = Self::parse_pasted_callback(&self.callback_url(), text)?;
+        let query: HashMap<String, String> = pasted.query_pairs().into_owned().collect();
+        let Some(state) = query.get("state") else {
+            return Some(OAuthCallbackOutcome::failed(INVALID_OR_USED_FLOW_MESSAGE));
+        };
+        let outcome = self
+            .handle_callback(
+                state,
+                query.get("code").map(String::as_str),
+                query.get("error").map(String::as_str),
+            )
+            .await;
+        Some(outcome.unwrap_or_else(|error| OAuthCallbackOutcome::failed(error.to_string())))
+    }
+
+    /// `text` as this gateway's callback address: one URL alone in the
+    /// message with the callback's host, port and path. Machine format: a
+    /// URL, compared parsed, never as a substring of prose.
+    fn parse_pasted_callback(callback_url: &str, text: &str) -> Option<reqwest::Url> {
+        let text = text.trim().trim_matches(|c| matches!(c, '<' | '>' | '`'));
+        if text.is_empty() || text.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let callback = reqwest::Url::parse(callback_url).ok()?;
+        // Some browsers copy the address without its scheme.
+        let pasted = reqwest::Url::parse(text)
+            .ok()
+            .filter(|url| url.has_host())
+            .or_else(|| reqwest::Url::parse(&format!("{}://{text}", callback.scheme())).ok())?;
+        let same_place = pasted.host_str() == callback.host_str()
+            && pasted.port_or_known_default() == callback.port_or_known_default()
+            && pasted.path().trim_end_matches('/') == callback.path().trim_end_matches('/');
+        (same_place && pasted.query().is_some()).then_some(pasted)
+    }
+
     fn normalize_callback_url(callback_base_url: &str) -> String {
         let trimmed = callback_base_url.trim().trim_end_matches('/');
         if trimmed.ends_with("/oauth/callback") {
@@ -1947,6 +1993,89 @@ mod tests {
             }
         );
         assert_eq!(second, first);
+    }
+
+    #[test]
+    fn a_pasted_address_counts_only_when_it_is_the_callback_alone() {
+        let callback = "http://localhost:8080/oauth/callback";
+        let accepted = [
+            "http://localhost:8080/oauth/callback?state=s1&code=c1",
+            "  http://localhost:8080/oauth/callback/?state=s1&code=c1\n",
+            "localhost:8080/oauth/callback?state=s1&code=c1",
+            "<http://localhost:8080/oauth/callback?state=s1&code=c1>",
+        ];
+        for text in accepted {
+            assert!(
+                OAuthGateway::parse_pasted_callback(callback, text).is_some(),
+                "{text}"
+            );
+        }
+        let refused = [
+            "http://localhost:9090/oauth/callback?state=s1&code=c1",
+            "http://example.invalid:8080/oauth/callback?state=s1&code=c1",
+            "http://localhost:8080/other?state=s1&code=c1",
+            "http://localhost:8080/oauth/callback",
+            "here it is http://localhost:8080/oauth/callback?state=s1&code=c1",
+            "connect my calendar",
+        ];
+        for text in refused {
+            assert!(
+                OAuthGateway::parse_pasted_callback(callback, text).is_none(),
+                "{text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pasted_callback_address_finishes_the_waiting_flow() {
+        let isolation = TestSecrets::new();
+        let gateway = test_gateway(&isolation).await.unwrap();
+        gateway
+            .register_provider(OAuthProvider {
+                name: "linear".to_string(),
+                display_name: "Linear".to_string(),
+                auth_type: OAuthType::OAuth2AuthorizationCode,
+                authorize_url: "https://linear.app/oauth/authorize".to_string(),
+                token_url: "https://api.linear.app/oauth/token".to_string(),
+                scopes: vec!["read".to_string()],
+                allowed_domains: vec!["api.linear.app".to_string()],
+            })
+            .await;
+        std::fs::write(
+            isolation.env_file_path(),
+            "OAUTH_LINEAR_CLIENT_ID=abc\nOAUTH_LINEAR_CLIENT_SECRET=def\n",
+        )
+        .unwrap();
+        let (authorize_url, result_rx) = gateway.start_oauth2_flow("linear", "test").await.unwrap();
+        let state = state_from_authorize_url(&authorize_url);
+
+        assert!(
+            gateway
+                .complete_pasted_callback("connect my calendar")
+                .await
+                .is_none()
+        );
+        let pasted = format!(
+            "{}?state={state}&error=access_denied",
+            gateway.callback_url()
+        );
+        let outcome = gateway.complete_pasted_callback(&pasted).await.unwrap();
+        let denied = OAuthCallbackOutcome::Failed {
+            message: "OAuth authorization denied: access_denied".to_string(),
+        };
+        assert_eq!(outcome, denied);
+        assert_eq!(result_rx.await.unwrap().message, denied.message());
+
+        // The address of a flow this gateway never started is still kept
+        // from the model: answered here, as an expired or used flow.
+        let stray = format!("{}?state=never-issued&code=c1", gateway.callback_url());
+        assert!(
+            !gateway
+                .complete_pasted_callback(&stray)
+                .await
+                .unwrap()
+                .is_connected()
+        );
     }
 
     #[tokio::test]

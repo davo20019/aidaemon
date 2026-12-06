@@ -596,7 +596,7 @@ impl ManageOAuthTool {
         }
 
         Some(
-            "callback_url points at localhost. This OAuth flow must be completed in a browser on the same machine running aidaemon. It will not finish from a phone or another device unless you expose the callback server and set `oauth.callback_url` to a reachable public URL.".to_string(),
+            "This sign-in returns to the computer running aidaemon. If you approve it on another device (a phone), its last page will not load: copy that page's address from the address bar and send it here as a message to finish.".to_string(),
         )
     }
 
@@ -2062,15 +2062,14 @@ allowed_domains = ["api.linear.app"]
 
     #[test]
     fn callback_access_warning_detects_localhost_callback_urls() {
-        let warning =
+        assert!(
             ManageOAuthTool::callback_access_warning("http://localhost:8080/oauth/callback")
-                .expect("localhost warning");
-        assert!(warning.contains("same machine running aidaemon"));
-
-        let warning =
+                .is_some()
+        );
+        assert!(
             ManageOAuthTool::callback_access_warning("http://127.0.0.1:8080/oauth/callback")
-                .expect("loopback warning");
-        assert!(warning.contains("reachable public URL"));
+                .is_some()
+        );
 
         assert!(
             ManageOAuthTool::callback_access_warning("https://auth.example.com/oauth/callback")
@@ -2095,7 +2094,10 @@ allowed_domains = ["api.linear.app"]
             .unwrap();
 
         assert!(result.contains("callback_url: http://localhost:8080/oauth/callback"));
-        assert!(result.contains("same machine running aidaemon"));
+        let warning =
+            ManageOAuthTool::callback_access_warning("http://localhost:8080/oauth/callback")
+                .unwrap();
+        assert!(result.contains(&warning));
     }
 
     #[test]

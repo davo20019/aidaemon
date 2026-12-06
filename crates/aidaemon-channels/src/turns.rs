@@ -887,6 +887,18 @@ impl TurnRunner {
         let registry = &self.deps.task_registry;
         let session_id = turn.session_id.clone();
         let dedup_key = turn.dedup_key.as_deref();
+        // A sign-in's callback address the owner pasted (its page would not
+        // load on their phone): finished here, before any model reads it,
+        // and even while the turn that started the sign-in waits for it.
+        if turn.user_role == UserRole::Owner
+            && turn.attachments.is_empty()
+            && let Some(reply) = self.deps.agent.complete_pasted_sign_in(&turn.text).await
+        {
+            if registry.mark_seen(&session_id, &turn.text, dedup_key).await {
+                let _ = surface.say(&reply).await;
+            }
+            return;
+        }
         // No model connected and the conversation needs one: one fixed line,
         // no turn and no model call.
         if self.deps.agent.needs_missing_model(&session_id).await {
@@ -1975,8 +1987,14 @@ mod tests {
         }
     }
 
+    /// A sign-in callback address the scripted agent finishes.
+    const PASTED_SIGN_IN: &str = "http://localhost:8080/oauth/callback?state=s1&code=c1";
+
     #[async_trait]
     impl ChannelAgentRuntime for ScriptedAgent {
+        async fn complete_pasted_sign_in(&self, text: &str) -> Option<String> {
+            (text == PASTED_SIGN_IN).then(|| "Connected.".to_string())
+        }
         async fn read_mid_run_message(
             &self,
             _session_id: &str,
@@ -2860,6 +2878,41 @@ mod tests {
         }
         assert!(registry.has_running_task(session).await);
         agent.release.notify_one();
+    }
+
+    /// A pasted sign-in address is answered by the sign-in alone: no turn
+    /// reads it and history does not keep it (it carries a one-time code).
+    #[tokio::test]
+    async fn a_pasted_sign_in_address_finishes_without_a_turn() {
+        let agent = Arc::new(ScriptedAgent {
+            release: tokio::sync::Notify::new(),
+            reading: std::sync::Mutex::new(None),
+            work: Default::default(),
+            recorded: Default::default(),
+            turns: Default::default(),
+        });
+        let registry = Arc::new(TaskRegistry::new(10));
+        let runner = TurnRunner::new(TurnDeps {
+            agent: agent.clone(),
+            session_map: Arc::default(),
+            sessions: Arc::new(NoSessions),
+            task_registry: registry.clone(),
+            watchdog_stale_threshold_secs: 0,
+            watch: TurnWatch::default(),
+        });
+        let surface = Arc::new(Said::default());
+        runner
+            .submit(surface.clone(), owner_turn(PASTED_SIGN_IN, "p1"))
+            .await;
+
+        assert_eq!(*surface.0.lock().unwrap(), vec!["Connected.".to_string()]);
+        assert!(agent.turns.lock().unwrap().is_empty());
+        assert!(agent.recorded.lock().unwrap().is_empty());
+        assert!(
+            !registry
+                .has_running_task(&owner_turn("", "").session_id)
+                .await
+        );
     }
 
     /// Work from two requests: a bare stop lists it to pick from and stops
