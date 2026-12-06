@@ -1645,6 +1645,10 @@ fn the_details_open_inside_a_window_of_any_width() -> Result<(), String> {
         } else {
             "label:Changes and steps"
         };
+        // The conversation's page is up (a slow machine can still be
+        // building it once the screen has held still for a moment).
+        app.wait_for(open)
+            .map_err(|e| format!("no way to the details at {width} pt: {e}"))?;
         for round in 0..2 {
             app.press(open)
                 .map_err(|e| format!("no way to the details at {width} pt: {e}"))?;
