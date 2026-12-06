@@ -65,6 +65,40 @@ pub struct SessionModelSetting {
     /// agent's next run is told whose work it takes over, then cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_over_from: Option<String>,
+    /// When the owner last cleared the conversation's context (`/clear`),
+    /// as the run store writes a run's start (`YYYY-MM-DD HH:MM:SS`, UTC): a
+    /// coding agent's session from before it holds what was cleared, so the
+    /// conversation's next message starts a new one ([`started_before_clear`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_at: Option<String>,
+}
+
+/// `cleared_at` as the conversation's setting keeps it: now.
+pub fn clear_mark_now() -> String {
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// Whether a run that started at `started_at` (the run store's format)
+/// started before the conversation's last clear (`cleared_at`): its
+/// session holds the cleared conversation. A run with no start on record is
+/// read as before it.
+pub fn started_before_clear(cleared_at: Option<&str>, started_at: Option<&str>) -> bool {
+    // Machine formats: the run store's `datetime('now')`, or RFC 3339.
+    let parse = |at: &str| {
+        chrono::DateTime::parse_from_rfc3339(at)
+            .map(|at| at.naive_utc())
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S"))
+            .ok()
+    };
+    let Some(cleared) = cleared_at else {
+        return false;
+    };
+    match (parse(cleared), started_at.and_then(parse)) {
+        (Some(cleared), Some(started)) => started < cleared,
+        // A start not on record (or unreadable): its session may hold what
+        // was cleared.
+        _ => true,
+    }
 }
 
 impl SessionModelSetting {
@@ -75,6 +109,7 @@ impl SessionModelSetting {
             && self.start_from.is_none()
             && self.worktree.is_none()
             && self.took_over_from.is_none()
+            && self.cleared_at.is_none()
     }
 }
 
@@ -213,6 +248,31 @@ pub fn effort_valid(kind: ProviderKind, effort: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run's session holds what `/clear` cleared when the run started
+    /// before it, in either format the stores write; a conversation never
+    /// cleared keeps every session.
+    #[test]
+    fn a_session_from_before_the_clear_holds_what_was_cleared() {
+        let cleared = Some("2026-12-06 15:48:00");
+        assert!(started_before_clear(cleared, Some("2026-12-06 15:47:59")));
+        assert!(started_before_clear(
+            cleared,
+            Some("2026-12-06T15:30:00+00:00")
+        ));
+        assert!(!started_before_clear(cleared, Some("2026-12-06 15:48:00")));
+        assert!(!started_before_clear(cleared, Some("2026-12-06T16:00:00Z")));
+        assert!(started_before_clear(cleared, None));
+        assert!(!started_before_clear(None, Some("2026-12-06 15:00:00")));
+        assert!(
+            SessionModelSetting {
+                cleared_at: cleared.map(str::to_owned),
+                ..Default::default()
+            }
+            .is_auto()
+                == false
+        );
+    }
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -244,6 +304,7 @@ mod tests {
             start_from: None,
             worktree: None,
             took_over_from: None,
+            cleared_at: None,
         };
         set(&settings, "app:s1", &pinned).await.unwrap();
         assert_eq!(get(&settings, "app:s1").await, pinned);

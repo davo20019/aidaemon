@@ -4512,6 +4512,20 @@ impl Client {
         if matches!(command.to_lowercase().as_str(), "model" | "auto") {
             self.model_commands.insert(id, session.to_owned());
         }
+        // Exact command word: `/clear` starts the conversation fresh, so its
+        // next message goes to a new session of its agent, not to the
+        // thread of one that holds what was cleared.
+        if command.eq_ignore_ascii_case("clear") {
+            match self.model_of(Some(session)).0 {
+                ModelChoice::Agent { agent } => {
+                    self.composer_targets
+                        .insert(session.to_owned(), ComposerTarget::NewAgent { agent });
+                }
+                _ => {
+                    self.composer_targets.remove(session);
+                }
+            }
+        }
     }
 
     /// Send the last message of `session` again, with its files.
@@ -8171,6 +8185,41 @@ mod tests {
         );
         client.update(Update::Connected, &cx(Some("app:s1")));
         assert_eq!(history(&mut client), 1);
+    }
+
+    /// `/clear` starts a conversation set to a coding agent fresh: its
+    /// next message goes to a new session of the agent, not to the thread
+    /// of one that holds what was cleared.
+    #[test]
+    fn clear_points_the_composer_at_a_new_session() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(Some("app:cleared")));
+        client.session_models.insert(
+            "app:cleared".into(),
+            Read::Ready(SessionModel {
+                session_id: "app:cleared".into(),
+                model: ModelChoice::Agent {
+                    agent: "Codex".into(),
+                },
+                effort: Effort::Auto,
+            }),
+        );
+        client.set_composer_target(
+            "app:cleared",
+            ComposerTarget::Session {
+                thread: "run-old".into(),
+            },
+        );
+        assert_eq!(
+            client.submit(Some("app:cleared"), "/clear", None, None),
+            Ok(true)
+        );
+        assert_eq!(
+            client.composer_targets.get("app:cleared"),
+            Some(&ComposerTarget::NewAgent {
+                agent: "Codex".into()
+            })
+        );
     }
 
     /// A conversation's agent is its lead: the composer's default never

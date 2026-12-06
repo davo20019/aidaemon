@@ -806,6 +806,15 @@ impl Agent {
     /// tools again.
     pub async fn clear_session_context(&self, session_id: &str) -> anyhow::Result<()> {
         self.state.clear_session_context(session_id).await?;
+        // A coding agent's session from before the clear holds what was
+        // cleared: the conversation's next message starts a new one.
+        let mut setting = crate::session_model::get(self.state.as_ref(), session_id).await;
+        setting.cleared_at = Some(crate::session_model::clear_mark_now());
+        if let Err(error) =
+            crate::session_model::set(self.state.as_ref(), session_id, &setting).await
+        {
+            warn!(%session_id, %error, "Could not mark when the conversation was cleared");
+        }
         self.runtime.turn_anchors.write().await.remove(session_id);
         crate::engine::loaded_tools::clear(session_id);
         Ok(())

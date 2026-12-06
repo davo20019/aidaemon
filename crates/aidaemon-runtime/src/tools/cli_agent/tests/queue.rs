@@ -1012,6 +1012,90 @@ async fn a_message_to_a_working_agent_goes_on_after_its_run() {
     assert_eq!(tool.conversation_working_run(chat, "claude").await, None);
 }
 
+/// After the owner clears the conversation (`/clear`), its agent's session
+/// from before holds what was cleared: the next message neither goes on
+/// from it nor waits to go on in it. A session started after the clear does.
+#[tokio::test]
+async fn a_session_from_before_a_clear_does_not_go_on() {
+    let (tool, runs, _watcher, _db) = one_slot_tool().await;
+    let chat = "app:synthetic-cleared";
+    {
+        let mut tools = tool.tools.write().unwrap();
+        tools.insert(
+            "claude".to_string(),
+            CliToolEntry {
+                command: "claude".to_string(),
+                args: vec!["-p".to_string()],
+                description: "Synthetic Claude".to_string(),
+                timeout: Duration::from_secs(10),
+                max_output_chars: 10_000,
+                is_dynamic: false,
+            },
+        );
+    }
+    let kept = |task: &'static str| {
+        let tool = &tool;
+        async move {
+            let id = tool
+                .state
+                .log_cli_agent_start(Some(task), chat, "claude", "a message", None)
+                .await
+                .unwrap();
+            tool.state
+                .note_cli_agent_run(id, &cli_run_id(task), None)
+                .await
+                .unwrap();
+            tool.state
+                .set_cli_agent_session(id, &format!("session-{task}"))
+                .await
+                .unwrap();
+            tool.state
+                .set_cli_agent_keeps_session(id, true)
+                .await
+                .unwrap();
+            id
+        }
+    };
+    let id = kept("before1").await;
+    tool.state
+        .log_cli_agent_complete(id, Some(0), "done", true, 1.0)
+        .await
+        .unwrap();
+    let set = |cleared_at: Option<&str>| crate::session_model::SessionModelSetting {
+        agent: Some("claude".to_string()),
+        cleared_at: cleared_at.map(str::to_owned),
+        ..Default::default()
+    };
+    crate::session_model::set(tool.state.as_ref(), chat, &set(None))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool.conversation_session_run(chat, "claude").await.unwrap(),
+        Some(cli_run_id("before1"))
+    );
+    // Cleared after it started (a clear in the far future stands for
+    // "after every run so far").
+    crate::session_model::set(tool.state.as_ref(), chat, &set(Some("2999-01-01 00:00:00")))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool.conversation_session_run(chat, "claude").await.unwrap(),
+        None
+    );
+    // Nor does a run of it still working take the next message.
+    kept("working2").await;
+    runs.begin(&cli_run_id("working2"), chat, "a message", None);
+    assert_eq!(tool.conversation_working_run(chat, "claude").await, None);
+    // Cleared before: it goes on.
+    crate::session_model::set(tool.state.as_ref(), chat, &set(Some("2000-01-01 00:00:00")))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool.conversation_working_run(chat, "claude").await,
+        Some(cli_run_id("working2"))
+    );
+}
+
 /// A launch of the synthetic `claude` prepared for `text` in `dir`, as a
 /// queued run holds it.
 fn prepared_claude_run(tool: &CliAgentTool, dir: &str, text: &str) -> PreparedRun {

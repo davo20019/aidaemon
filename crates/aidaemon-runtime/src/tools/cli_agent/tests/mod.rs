@@ -266,7 +266,7 @@ impl crate::tools::traits::DynamicCliAgentStore for TestStore {
             agent_name: agent_name.to_string(),
             prompt_summary: prompt_summary.to_string(),
             working_dir: working_dir.map(str::to_string),
-            started_at: String::new(),
+            started_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             completed_at: None,
             exit_code: None,
             output_summary: None,

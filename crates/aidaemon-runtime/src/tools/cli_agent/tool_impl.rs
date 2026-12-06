@@ -260,6 +260,11 @@ impl CliAgentTool {
         else {
             return Ok(None);
         };
+        // A session from before the owner cleared the conversation holds
+        // what was cleared: none goes on.
+        if self.started_before_clear(session_id, &run).await {
+            return Ok(None);
+        }
         if !self.run_is_team_member(session_id, &[run.as_str()]).await {
             return Ok(Some(run));
         }
@@ -311,13 +316,32 @@ impl CliAgentTool {
                 .ok()
                 .flatten()
                 .is_some_and(|found| found.output_summary.is_none());
-        if !working {
+        if !working || self.started_before_clear(session_id, &run).await {
             return None;
         }
         if self.run_is_team_member(session_id, &[run.as_str()]).await {
             return None;
         }
         Some(run)
+    }
+
+    /// Whether run `run` of conversation `session_id` started before the
+    /// owner last cleared the conversation (`/clear`).
+    async fn started_before_clear(&self, session_id: &str, run: &str) -> bool {
+        let cleared_at = crate::session_model::get(self.state.as_ref(), session_id)
+            .await
+            .cleared_at;
+        if cleared_at.is_none() {
+            return false;
+        }
+        let started_at = self
+            .state
+            .cli_agent_run(run)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|found| found.started_at);
+        crate::session_model::started_before_clear(cleared_at.as_deref(), started_at.as_deref())
     }
 
     /// Whether one of `runs` is a member's run in one of conversation

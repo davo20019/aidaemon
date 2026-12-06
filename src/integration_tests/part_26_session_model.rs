@@ -27,6 +27,7 @@ async fn a_pinned_conversation_answers_with_its_model_and_effort() {
             start_from: None,
             worktree: None,
             took_over_from: None,
+            cleared_at: None,
         },
     )
     .await
@@ -77,6 +78,7 @@ async fn a_pin_the_runtime_lost_answers_automatically() {
             start_from: None,
             worktree: None,
             took_over_from: None,
+            cleared_at: None,
         },
     )
     .await
@@ -123,6 +125,7 @@ async fn a_pin_beats_a_daemon_wide_model() {
             start_from: None,
             worktree: None,
             took_over_from: None,
+            cleared_at: None,
         },
     )
     .await
