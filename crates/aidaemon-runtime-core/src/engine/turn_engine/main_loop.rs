@@ -658,7 +658,7 @@ impl TurnEngine<'_> {
             .then_some(turn_context.visible_antecedent_user_message_id.as_deref())
             .flatten()
             && let Some(projection) = project_required_antecedent_context(
-                &turn_context.assessment_recent_messages,
+                &turn_context.antecedent_messages,
                 antecedent_user_message_id,
             ) {
                 if !task_context_tail.is_empty() {

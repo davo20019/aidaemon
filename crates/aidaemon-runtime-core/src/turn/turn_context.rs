@@ -38,6 +38,11 @@ pub struct TurnContext {
     /// carry stable message IDs so a continuation must select an exact
     /// antecedent. They never enter a fresh task's provider transcript.
     pub assessment_recent_messages: Vec<Value>,
+    /// Every prior message the turn read (the same rows, over the whole
+    /// history read rather than its last few): where the exact antecedent a
+    /// continuation selected is projected from, an owed request older than
+    /// the assessor's window included.
+    pub antecedent_messages: Vec<Value>,
     /// Exact prior user message selected by the semantic relationship
     /// assessment. This binds any provider-visible conversational evidence to
     /// one persisted antecedent instead of treating the whole recent tail as
@@ -670,21 +675,27 @@ pub trait TurnHistory: TurnHost {
             bound_workspace.as_deref(),
         )
         .await;
+        let prior = history
+            .iter()
+            .rposition(|message| {
+                message.role == "user"
+                    && message
+                        .content
+                        .as_deref()
+                        .is_some_and(|content| content.trim() == stored_current)
+            })
+            .map(|index| &history[..index])
+            .unwrap_or(history.as_slice());
         TurnContext {
             goal_user_text,
             assessment_recent_messages: extract_recent_parent_messages(
-                history
-                    .iter()
-                    .rposition(|message| {
-                        message.role == "user"
-                            && message
-                                .content
-                                .as_deref()
-                                .is_some_and(|content| content.trim() == stored_current)
-                    })
-                    .map(|index| &history[..index])
-                    .unwrap_or(history.as_slice()),
+                prior,
                 GOAL_CONTEXT_RECENT_MESSAGES_LIMIT,
+                |name| self.registered_tool_facts(name),
+            ),
+            antecedent_messages: extract_recent_parent_messages(
+                prior,
+                GOAL_CONTEXT_HINT_HISTORY_LIMIT,
                 |name| self.registered_tool_facts(name),
             ),
             visible_antecedent_user_message_id: None,
