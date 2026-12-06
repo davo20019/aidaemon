@@ -2949,8 +2949,14 @@ impl Store {
 
     /// Send a message of `session` again, with its files: a new message
     /// at the end, so the conversation keeps everything since.
-    pub fn resend(&self, session: &str, text: &str, files: Vec<AttachmentRef>) {
-        if let Err(note) = self.act(|c| c.resend(session, text, files)) {
+    pub fn resend(
+        &self,
+        session: &str,
+        text: &str,
+        files: Vec<AttachmentRef>,
+        thread: Option<String>,
+    ) {
+        if let Err(note) = self.act(|c| c.resend(session, text, files, thread.as_deref())) {
             self.say(note);
         }
     }

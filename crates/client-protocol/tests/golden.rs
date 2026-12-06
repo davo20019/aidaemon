@@ -1096,6 +1096,7 @@ fn server_samples() -> Vec<ServerFrame> {
                 text: "Post the synthetic report for Alice Rivera".into(),
                 attachments: Vec::new(),
                 origin: "app".into(),
+                in_run: Some("cli-agent-synthetic-1".into()),
             },
         ),
         event(
@@ -1306,6 +1307,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     from_conversation: None,
                     to_conversation: None,
                     lead_change: None,
+                    in_run: None,
                 },
                 HistoryMessage {
                     attachments: Vec::new(),
@@ -1326,6 +1328,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     from_conversation: None,
                     to_conversation: None,
                     lead_change: None,
+                    in_run: None,
                 },
                 HistoryMessage {
                     attachments: Vec::new(),
@@ -1340,6 +1343,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     from_conversation: None,
                     to_conversation: None,
                     lead_change: None,
+                    in_run: None,
                 },
             ],
             more: true,

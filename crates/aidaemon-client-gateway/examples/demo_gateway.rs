@@ -776,6 +776,7 @@ impl ClientHost for Host {
             .enumerate()
             .map(|(n, (role, text))| HistoryMessage {
                 from_conversation: None,
+                in_run: None,
                 to_conversation: None,
                 lead_change: None,
                 attachments: Vec::new(),
@@ -1728,6 +1729,7 @@ mod team_demo {
         .enumerate()
         .map(|(n, (text, at_ms))| HistoryMessage {
             from_conversation: None,
+            in_run: None,
             to_conversation: None,
             lead_change: None,
             attachments: Vec::new(),

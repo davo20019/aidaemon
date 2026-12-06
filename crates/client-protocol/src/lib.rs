@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 86;
+pub const PROTOCOL_MINOR: u16 = 87;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -2897,6 +2897,11 @@ pub enum Event {
         attachments: Vec<AttachmentRef>,
         /// Where it was said: `app`, `telegram`, `slack`...
         origin: String,
+        /// The coding agent's thread (the run it answered) the owner sent
+        /// it to (protocol 1.87): a client shows it there and sends it
+        /// again there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_run: Option<String>,
     },
     /// A message from the daemon outside a turn's reply: a queued-message
     /// notice, an answer about running work, a background job's report.
@@ -3745,6 +3750,11 @@ pub struct HistoryMessage {
     /// (protocol 1.82); `text` says so in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_change: Option<LeadChange>,
+    /// For the owner's message: the coding agent's thread (the run it
+    /// answered) it was sent to (protocol 1.87), as
+    /// [`Event::UserMessage::in_run`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_run: Option<String>,
 }
 
 /// The other conversation of a message between conversations: who sent

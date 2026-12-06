@@ -4594,17 +4594,21 @@ impl Client {
             .rev()
             .find_map(|line| match line {
                 Line::User {
-                    text, attachments, ..
-                } => Some((text.clone(), attachments.clone())),
+                    text,
+                    attachments,
+                    thread,
+                    ..
+                } => Some((text.clone(), attachments.clone(), thread.clone())),
                 _ => None,
             });
-        if let Some((text, attachments)) = last {
+        if let Some((text, attachments, thread)) = last {
             // A turn that failed or was stopped is not running.
-            let _ = self.resend(session, &text, attachments);
+            let _ = self.resend(session, &text, attachments, thread.as_deref());
         }
     }
 
-    /// Say a message of `session` again, with the files it had: a new
+    /// Say a message of `session` again, with the files it had, to the
+    /// agent's thread it was sent to (`thread`, protocol 1.87): a new
     /// message at the end, so nothing said or done since is lost (the
     /// agent's work after the first one already happened). A slash
     /// command runs again. `Err` with what to tell the owner while the
@@ -4614,6 +4618,7 @@ impl Client {
         session: &str,
         text: &str,
         attachments: Vec<AttachmentRef>,
+        thread: Option<&str>,
     ) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() && attachments.is_empty() {
@@ -4633,7 +4638,8 @@ impl Client {
                     project_id: None,
                     model: None,
                     effort: None,
-                    in_run: None,
+                    // The thread it was sent to: it goes there again.
+                    in_run: thread.map(str::to_owned),
                     fresh_agent_session: false,
                     start_from: None,
                     worktree: None,
@@ -5945,6 +5951,39 @@ mod tests {
             );
             assert_eq!(client.settings_unsupported(), unsupported, "1.{minor}");
         }
+    }
+
+    /// A message the owner sent to an agent's thread is sent there again
+    /// (Retry, Send again), shown live or read back from history; one
+    /// sent to the conversation goes to the conversation.
+    #[test]
+    fn retry_sends_again_to_the_thread_it_was_sent_to() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(Some("app:s1")));
+        client.update(
+            frame(
+                r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:s1","event":{"type":"user_message","session_id":"app:s1","text":"Fix the parser","origin":"app","in_run":"cli-agent-codex1"}}"#,
+            ),
+            &cx(Some("app:s1")),
+        );
+        client.take_outgoing();
+        client.retry("app:s1");
+        assert!(matches!(
+            &client.take_outgoing()[..],
+            [(_, Command::SendMessage { in_run: Some(run), text, .. })]
+                if run == "cli-agent-codex1" && text == "Fix the parser"
+        ));
+        client.update(
+            frame(
+                r#"{"type":"event","seq":2,"at_ms":2,"session_id":"app:s1","event":{"type":"user_message","session_id":"app:s1","text":"Summarize it","origin":"app"}}"#,
+            ),
+            &cx(Some("app:s1")),
+        );
+        client.retry("app:s1");
+        assert!(matches!(
+            &client.take_outgoing()[..],
+            [(_, Command::SendMessage { in_run: None, .. })]
+        ));
     }
 
     #[test]
@@ -8162,10 +8201,10 @@ mod tests {
             serde_json::from_str(r#"{"id":"f1","name":"plan.pdf"}"#).expect("a file");
         let mut client = Client::new();
         client
-            .resend("app:a", " Read the plan ", vec![file.clone()])
+            .resend("app:a", " Read the plan ", vec![file.clone()], None)
             .expect("it goes");
         client
-            .resend("app:a", "/model fast", Vec::new())
+            .resend("app:a", "/model fast", Vec::new(), None)
             .expect("it runs");
         let sent = client.take_outgoing();
         assert!(matches!(
@@ -8188,7 +8227,11 @@ mod tests {
             frame(r#"{"type":"event","seq":2,"at_ms":2,"session_id":"app:a","event":{"type":"turn_started","turn_id":"t1","session_id":"app:a","origin":"app"}}"#),
             &cx(Some("app:a")),
         );
-        assert!(client.resend("app:a", "Read the plan", Vec::new()).is_err());
+        assert!(
+            client
+                .resend("app:a", "Read the plan", Vec::new(), None)
+                .is_err()
+        );
         assert!(
             client
                 .take_outgoing()

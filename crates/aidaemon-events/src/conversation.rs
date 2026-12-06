@@ -119,6 +119,13 @@ pub enum MessageAnnotation {
         from: String,
         to: String,
     },
+    /// The owner's message was sent to a coding agent's thread: the run it
+    /// answered, as the client that showed the thread named it
+    /// (`ChannelContext::in_run`). A client shows it there, and sends it
+    /// again (Retry, Send again) to the same thread.
+    SentToThread {
+        run: String,
+    },
 }
 
 /// How a coding agent run ended ([`MessageAnnotation::AgentRunResult`]).
@@ -274,6 +281,16 @@ fn strip_known_appended_blocks<'a>(content: &'a str, annotations: &[MessageAnnot
     }
 }
 
+/// The coding agent's thread an owner's message was sent to
+/// ([`MessageAnnotation::SentToThread`]), from its annotations: the one
+/// reader of it.
+pub fn sent_to_thread(annotations: &[MessageAnnotation]) -> Option<&str> {
+    annotations.iter().find_map(|annotation| match annotation {
+        MessageAnnotation::SentToThread { run } => Some(run.as_str()),
+        _ => None,
+    })
+}
+
 fn annotation_appended_marker(annotation: &MessageAnnotation) -> Option<&'static str> {
     match annotation {
         MessageAnnotation::AppendedDiagnostic => Some(APPENDED_DIAGNOSTIC_MARKER),
@@ -290,7 +307,8 @@ fn annotation_appended_marker(annotation: &MessageAnnotation) -> Option<&'static
         | MessageAnnotation::AgentRunResult { .. }
         | MessageAnnotation::ConversationMessage { .. }
         | MessageAnnotation::ConversationMessageSent { .. }
-        | MessageAnnotation::LeadChange { .. } => None,
+        | MessageAnnotation::LeadChange { .. }
+        | MessageAnnotation::SentToThread { .. } => None,
     }
 }
 
@@ -530,6 +548,27 @@ pub fn truncate_with_anchor(messages: Vec<Message>, limit: usize) -> Vec<Message
 
 #[cfg(test)]
 mod tests {
+
+    /// A message sent to an agent's thread keeps which one, and reads it
+    /// back; any other message has none.
+    #[test]
+    fn a_message_keeps_the_thread_it_was_sent_to() {
+        let sent = vec![
+            MessageAnnotation::IdentityCritical,
+            MessageAnnotation::SentToThread {
+                run: "cli-agent-synthetic-1".to_string(),
+            },
+        ];
+        assert_eq!(super::sent_to_thread(&sent), Some("cli-agent-synthetic-1"));
+        assert_eq!(
+            super::sent_to_thread(&[MessageAnnotation::InternalContinuation]),
+            None
+        );
+        let json = serde_json::to_string(&sent[1]).unwrap();
+        let back: MessageAnnotation = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, sent[1]);
+    }
+
     use super::*;
 
     /// A receipt stored before receipts named their run still reads, as

@@ -22,7 +22,9 @@ use crate::ui::{self, Glyph, Size, Variant, colors, radius, size, working};
 enum Row {
     /// A day break: "Today", "Yesterday", "Mar 3".
     Day(String),
-    User(String, u64, Vec<AttachmentRef>),
+    /// The owner's message: its text, when, its files, and the agent's
+    /// thread it was sent to (where Send again sends it).
+    User(String, u64, Vec<AttachmentRef>, Option<String>),
     /// A message sent that the daemon has not shown back yet: shown at
     /// once, marked as sending, then as sent once the daemon has it (it
     /// may wait there for its turn).
@@ -104,8 +106,9 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
                 text,
                 at_ms,
                 attachments,
+                thread,
                 ..
-            } => Row::User(text, at_ms, attachments),
+            } => Row::User(text, at_ms, attachments, thread),
             // A turn its agents answered ships no reply: nothing to show.
             Line::Assistant {
                 text, attachments, ..
@@ -400,7 +403,7 @@ fn place_runs(rows: &mut Vec<Row>, runs: &[RunSummary]) -> Vec<String> {
     for (key, at, end) in groups.into_iter().rev() {
         let place = rows.iter().position(|row| match row {
             Row::Assistant(_, reply_at, ..) => *reply_at >= at,
-            Row::User(_, asked_at, _) => *asked_at > at,
+            Row::User(_, asked_at, ..) => *asked_at > at,
             _ => false,
         });
         match place {
@@ -2685,18 +2688,24 @@ fn transcript_list(
                         };
                         let at = move || {
                             row.with(|r| match r.as_ref() {
-                                Some(Row::User(_, at, _) | Row::Assistant(_, at, ..)) => *at,
+                                Some(Row::User(_, at, ..) | Row::Assistant(_, at, ..)) => *at,
                                 _ => 0,
                             })
                         };
                         let attached = move || {
                             row.with(|r| match r {
                                 Some(
-                                    Row::User(_, _, files)
+                                    Row::User(_, _, files, _)
                                     | Row::Sending(_, files, _)
                                     | Row::Assistant(_, _, files, ..),
                                 ) => files.clone(),
                                 _ => Vec::new(),
+                            })
+                        };
+                        let thread = move || {
+                            row.with(|r| match r {
+                                Some(Row::User(_, _, _, thread)) => thread.clone(),
+                                _ => None,
                             })
                         };
                         match kind {
@@ -2708,7 +2717,9 @@ fn transcript_list(
                                     move || !content().trim().is_empty(),
                                     move || user_bubble(content),
                                 ))
-                                .child(message_footer(store, session, content, attached, at)),
+                                .child(message_footer(
+                                    store, session, content, attached, at, thread,
+                                )),
                             11 => column
                                 .items_end()
                                 .gap_1()
@@ -3107,6 +3118,7 @@ fn message_footer(
     content: impl Fn() -> String + Clone + 'static,
     attached: impl Fn() -> Vec<AttachmentRef> + Clone + 'static,
     at: impl Fn() -> u64 + 'static,
+    thread: impl Fn() -> Option<String> + Clone + 'static,
 ) -> View {
     let (copied, edited, edited_files) = (content.clone(), content.clone(), attached.clone());
     let running = session.clone();
@@ -3130,10 +3142,14 @@ fn message_footer(
         .child(when(
             move || !store.is_running(&running),
             move || {
-                let (session, content, attached) =
-                    (session.clone(), content.clone(), attached.clone());
+                let (session, content, attached, thread) = (
+                    session.clone(),
+                    content.clone(),
+                    attached.clone(),
+                    thread.clone(),
+                );
                 ui::icon_btn(Glyph::Retry, "Send again", Size::Sm, move || {
-                    store.resend(&session, &content(), attached());
+                    store.resend(&session, &content(), attached(), thread());
                 })
             },
         ))
@@ -4573,8 +4589,8 @@ mod tests {
     fn answered_requests_before_one_message_keep_their_order() {
         let runs = [run("a", Some("task-a"), 110), run("b", Some("task-b"), 120)];
         let mut rows = vec![
-            Row::User("first".into(), 100, Vec::new()),
-            Row::User("next".into(), 300, Vec::new()),
+            Row::User("first".into(), 100, Vec::new(), None),
+            Row::User("next".into(), 300, Vec::new(), None),
         ];
         let tail = place_runs(&mut rows, &runs);
         assert!(tail.is_empty());
@@ -4628,24 +4644,24 @@ mod tests {
             headed: true,
         };
         let rows = vec![
-            Row::User("fix it".into(), 100, Vec::new()),
+            Row::User("fix it".into(), 100, Vec::new(), None),
             activity(),
             first.clone(),
-            Row::User("explain it".into(), 300, Vec::new()),
+            Row::User("explain it".into(), 300, Vec::new(), None),
             activity(),
             Row::Runs {
                 key: "task-2".into(),
                 headed: true,
             },
-            Row::User("and you, aidaemon?".into(), 400, Vec::new()),
+            Row::User("and you, aidaemon?".into(), 400, Vec::new(), None),
         ];
         assert_eq!(
             threaded(rows, &runs),
             vec![
-                Row::User("fix it".into(), 100, Vec::new()),
+                Row::User("fix it".into(), 100, Vec::new(), None),
                 activity(),
                 first,
-                Row::User("and you, aidaemon?".into(), 400, Vec::new()),
+                Row::User("and you, aidaemon?".into(), 400, Vec::new(), None),
             ]
         );
         let (count, working, _, newest) = replies_of(&runs, "first").expect("a reply");
@@ -4656,11 +4672,11 @@ mod tests {
     #[test]
     fn a_requests_runs_sit_under_the_reply_that_started_them() {
         let mut rows = vec![
-            Row::User("first".into(), 100, Vec::new()),
+            Row::User("first".into(), 100, Vec::new(), None),
             reply(200),
-            Row::User("second".into(), 300, Vec::new()),
+            Row::User("second".into(), 300, Vec::new(), None),
             reply(400),
-            Row::User("third".into(), 500, Vec::new()),
+            Row::User("third".into(), 500, Vec::new(), None),
         ];
         let tail = place_runs(
             &mut rows,
@@ -4687,8 +4703,8 @@ mod tests {
     #[test]
     fn an_answer_only_request_s_runs_sit_before_the_next_message() {
         let mut rows = vec![
-            Row::User("first".into(), 100, Vec::new()),
-            Row::User("second".into(), 300, Vec::new()),
+            Row::User("first".into(), 100, Vec::new(), None),
+            Row::User("second".into(), 300, Vec::new(), None),
             reply(400),
         ];
         let tail = place_runs(&mut rows, &[run("a", Some("task-1"), 150)]);
@@ -4700,7 +4716,7 @@ mod tests {
                 headed: true,
             }
         );
-        assert_eq!(rows[2], Row::User("second".into(), 300, Vec::new()));
+        assert_eq!(rows[2], Row::User("second".into(), 300, Vec::new(), None));
     }
 
     /// Messages between conversations a run sent or got while it worked
@@ -4725,7 +4741,7 @@ mod tests {
         let mut ran = run("a", Some("task-1"), 105);
         ran.ended_at_ms = Some(400);
         let mut rows = vec![
-            Row::User("ask".into(), 100, Vec::new()),
+            Row::User("ask".into(), 100, Vec::new(), None),
             launch,
             Row::ToConversation("question".into(), 200, other()),
             Row::FromConversation("answer".into(), 300, other()),
@@ -4763,7 +4779,7 @@ mod tests {
             headed: true,
         };
         let rows = without_launch_lines(vec![
-            Row::User("go".into(), 100, Vec::new()),
+            Row::User("go".into(), 100, Vec::new(), None),
             launch.clone(),
             runs.clone(),
             // A launch line whose runs are not on record stays.
@@ -4773,7 +4789,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                Row::User("go".into(), 100, Vec::new()),
+                Row::User("go".into(), 100, Vec::new(), None),
                 runs,
                 launch,
                 reply(300)

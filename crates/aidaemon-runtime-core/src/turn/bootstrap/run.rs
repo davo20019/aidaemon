@@ -781,6 +781,19 @@ pub async fn run_bootstrap(
             .internal_continuation
             .then_some(aidaemon_events::traits::MessageAnnotation::InternalContinuation)
             .into_iter()
+            // The thread the owner sent it to, typed, so the message is
+            // shown and sent again there.
+            .chain(
+                channel_ctx
+                    .in_run
+                    .as_ref()
+                    .filter(|_| user_role == UserRole::Owner)
+                    .map(
+                        |thread| aidaemon_events::traits::MessageAnnotation::SentToThread {
+                            run: thread.run.clone(),
+                        },
+                    ),
+            )
             .collect(),
         ..Message::new_runtime(user_msg_id.clone(), session_id, "user")
     };

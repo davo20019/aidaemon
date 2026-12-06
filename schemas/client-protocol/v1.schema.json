@@ -4783,6 +4783,13 @@
               },
               "type": "array"
             },
+            "in_run": {
+              "description": "The coding agent's thread (the run it answered) the owner sent\nit to (protocol 1.87): a client shows it there and sends it\nagain there.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "origin": {
               "description": "Where it was said: `app`, `telegram`, `slack`...",
               "type": "string"
@@ -5811,6 +5818,13 @@
         },
         "id": {
           "type": "string"
+        },
+        "in_run": {
+          "description": "For the owner's message: the coding agent's thread (the run it\nanswered) it was sent to (protocol 1.87), as\n[`Event::UserMessage::in_run`].",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "lead_change": {
           "anyOf": [

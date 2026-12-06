@@ -355,6 +355,11 @@ impl TurnObserver for GatewayObserver {
                 },
                 attachments: shown_files(self.files.as_deref(), turn.attachments),
                 origin: turn.platform.to_string(),
+                in_run: turn
+                    .channel_ctx
+                    .in_run
+                    .as_ref()
+                    .map(|thread| thread.run.clone()),
             },
         );
         self.begin(turn.session_id, turn.turn, turn.description, turn.platform);
@@ -394,6 +399,7 @@ impl TurnObserver for GatewayObserver {
                     text: text.clone(),
                     attachments: Vec::new(),
                     origin: origin.clone(),
+                    in_run: None,
                 },
             );
             return;
@@ -558,6 +564,7 @@ impl TurnObserver for GatewayObserver {
                     from_conversation,
                     to_conversation,
                     lead_change,
+                    in_run: None,
                 },
             },
         );

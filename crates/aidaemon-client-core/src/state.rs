@@ -26,6 +26,10 @@ pub enum Line {
         /// Files sent with it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachmentRef>,
+        /// The coding agent's thread it was sent to (protocol 1.87): sent
+        /// again, it goes there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
     },
     Assistant {
         text: String,
@@ -521,6 +525,7 @@ impl State {
                     origin: String::new(),
                     at_ms: m.at_ms,
                     attachments: m.attachments,
+                    thread: m.in_run,
                 }),
                 _ if m.from_conversation.is_some()
                     || m.to_conversation.is_some()
@@ -584,6 +589,7 @@ impl State {
                 text,
                 origin,
                 attachments,
+                in_run,
             } => {
                 self.touch(&session_id);
                 let view = self.session(&session_id);
@@ -593,6 +599,7 @@ impl State {
                     origin,
                     at_ms,
                     attachments,
+                    thread: in_run,
                 });
             }
             Event::AssistantMessage {
@@ -1886,6 +1893,7 @@ mod tests {
                     text: "Draft the synthetic report".into(),
                     attachments: Vec::new(),
                     origin: "app".into(),
+                    in_run: None,
                 },
             ),
             event(
@@ -2096,6 +2104,7 @@ mod tests {
                 attachments: Vec::new(),
                 handed_off: false,
                 served_by: None,
+                in_run: None,
                 from_conversation: None,
                 to_conversation: None,
                 lead_change: None,
@@ -2223,6 +2232,7 @@ mod tests {
             origin: String::new(),
             at_ms,
             attachments: Vec::new(),
+            thread: None,
         }
     }
 
@@ -2279,6 +2289,7 @@ mod tests {
                 from: "Codex".into(),
                 to: "Claude Code".into(),
             }),
+            in_run: None,
         };
         state.set_history("app:s1", Vec::new());
         state.apply(event(
@@ -2317,6 +2328,7 @@ mod tests {
             from_conversation: None,
             to_conversation: None,
             lead_change: None,
+            in_run: None,
         };
         let mut from = message("m1", "Please take branch heron-fix.", 1);
         from.from_conversation = Some(aidaemon_client_protocol::ConversationFrom {

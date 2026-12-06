@@ -187,6 +187,7 @@ impl ClientHost for Host {
         Ok((1..=5)
             .map(|n| HistoryMessage {
                 from_conversation: None,
+                in_run: None,
                 to_conversation: None,
                 lead_change: None,
                 attachments: Vec::new(),

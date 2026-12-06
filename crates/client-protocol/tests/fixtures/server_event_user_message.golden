@@ -1,6 +1,7 @@
 {
   "at_ms": 1767225600000,
   "event": {
+    "in_run": "cli-agent-synthetic-1",
     "origin": "app",
     "session_id": "app:6c1f",
     "text": "Post the synthetic report for Alice Rivera",

@@ -1228,6 +1228,12 @@ impl ClientHost for DaemonClientHost {
                 }
                 _ => None,
             });
+            // The thread the owner sent it to (typed: the annotation its
+            // turn stored).
+            let in_run = (m.role == "user")
+                .then(|| aidaemon_events::conversation::sent_to_thread(&m.annotations))
+                .flatten()
+                .map(str::to_owned);
             let marked =
                 from_conversation.is_some() || to_conversation.is_some() || lead_change.is_some();
             let text = match (
@@ -1297,6 +1303,7 @@ impl ClientHost for DaemonClientHost {
                     super::client_models::served_by(&self.llm, config.as_ref(), model)
                 });
             out.push(HistoryMessage {
+                in_run,
                 served_by,
                 handed_off,
                 from_conversation,
