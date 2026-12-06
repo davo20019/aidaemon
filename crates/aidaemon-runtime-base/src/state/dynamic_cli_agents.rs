@@ -235,6 +235,27 @@ impl crate::state::types::DynamicCliAgentStore for SqliteStateStore {
         Ok(())
     }
 
+    async fn is_team_member_run(&self, session_id: &str, runs: &[&str]) -> anyhow::Result<bool> {
+        if runs.is_empty() {
+            return Ok(false);
+        }
+        let marks = vec!["?"; runs.len()].join(", ");
+        // `marks` is only placeholders; every value is bound.
+        let sql = format!(
+            "SELECT 1 FROM team_members m JOIN team_boards b ON b.tree_id = m.tree_id
+             WHERE b.session_id = ? AND m.peer_id != ?
+               AND json_extract(m.data, '$.run_id') IN ({marks})
+             LIMIT 1"
+        );
+        let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(session_id)
+            .bind(aidaemon_coding_agents::peer::ROOT_PEER_ID);
+        for run in runs {
+            query = query.bind(*run);
+        }
+        Ok(query.fetch_optional(&self.pool).await?.is_some())
+    }
+
     async fn conversation_team(
         &self,
         session_id: &str,

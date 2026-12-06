@@ -260,21 +260,12 @@ impl CliAgentTool {
         else {
             return Ok(None);
         };
-        let Some(coord) = self.peer_coord.get() else {
-            return Ok(Some(run));
-        };
-        let agents: Vec<String> = self
-            .tool_names
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if coord
-            .member_in_conversation(session_id, &agents, &[run.as_str()])
-            .await
-            .is_none()
-        {
+        if !self.run_is_team_member(session_id, &[run.as_str()]).await {
             return Ok(Some(run));
         }
+        let Some(coord) = self.peer_coord.get() else {
+            return Ok(None);
+        };
         let lead = super::peers::ConversationLead {
             session_id: session_id.to_string(),
             agent: agent.to_string(),
@@ -323,15 +314,38 @@ impl CliAgentTool {
         if !working {
             return None;
         }
-        if let Some(coord) = self.peer_coord.get()
-            && coord
-                .member_in_conversation(session_id, &[agent.to_string()], &[run.as_str()])
-                .await
-                .is_some()
-        {
+        if self.run_is_team_member(session_id, &[run.as_str()]).await {
             return None;
         }
         Some(run)
+    }
+
+    /// Whether one of `runs` is a member's run in one of conversation
+    /// `session_id`'s teams (typed: the teams kept in memory, and every team
+    /// the conversation kept on record, whichever lead and however old):
+    /// the one test of "a member's, not the conversation's own agent's".
+    pub(super) async fn run_is_team_member(&self, session_id: &str, runs: &[&str]) -> bool {
+        if let Some(coord) = self.peer_coord.get() {
+            let agents: Vec<String> = self
+                .tool_names
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if coord
+                .member_in_conversation(session_id, &agents, runs)
+                .await
+                .is_some()
+            {
+                return true;
+            }
+        }
+        self.state
+            .is_team_member_run(session_id, runs)
+            .await
+            .unwrap_or_else(|error| {
+                warn!(%session_id, %error, "Could not read whether a run is a team member's");
+                false
+            })
     }
 
     /// Whether `continues` goes on in a member of one of conversation
@@ -343,22 +357,11 @@ impl CliAgentTool {
         session_id: &str,
         continues: &crate::helper_run::Continues,
     ) -> bool {
-        let Some(coord) = self.peer_coord.get() else {
-            return false;
-        };
-        let agents: Vec<String> = self
-            .tool_names
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        coord
-            .member_in_conversation(
-                session_id,
-                &agents,
-                &[continues.run.as_str(), continues.thread.as_str()],
-            )
-            .await
-            .is_some()
+        self.run_is_team_member(
+            session_id,
+            &[continues.run.as_str(), continues.thread.as_str()],
+        )
+        .await
     }
 }
 

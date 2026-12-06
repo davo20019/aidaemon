@@ -140,14 +140,7 @@ impl CliAgentTool {
             {
                 continue;
             }
-            let member = match self.peer_coord.get() {
-                Some(coord) => coord
-                    .member_in_conversation(session_id, &[agent.to_string()], &[run])
-                    .await
-                    .is_some(),
-                None => false,
-            };
-            if !member {
+            if !self.run_is_team_member(session_id, &[run]).await {
                 return true;
             }
         }

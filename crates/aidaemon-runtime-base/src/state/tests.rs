@@ -5769,6 +5769,59 @@ async fn a_resumed_cli_run_records_its_own_cost() {
     assert_eq!(cost_of(other).await, (2.0, 2.0));
 }
 
+/// A member's run is known as a member's in every team its conversation
+/// kept, an older one of the same lead included (not only the newest), and
+/// a lead's run never is.
+#[tokio::test]
+async fn a_members_run_is_known_in_every_kept_team() {
+    use aidaemon_tools::services::{DynamicCliAgentStore, TeamRecord};
+    let (store, _db) = setup_test_store().await;
+    let team = |tree: &str, lead_run: &str, member_run: &str| TeamRecord {
+        tree_id: tree.to_string(),
+        session_id: "app:synthetic-teams".to_string(),
+        lead_agent: "claude".to_string(),
+        data: r#"{"next_peer_num":2,"next_seq":1,"owner_seen":0}"#.to_string(),
+        members: vec![
+            (
+                "peer-root".to_string(),
+                format!(r#"{{"peer_id":"peer-root","run_id":"{lead_run}"}}"#),
+            ),
+            (
+                "peer-1".to_string(),
+                format!(r#"{{"peer_id":"peer-1","run_id":"{member_run}"}}"#),
+            ),
+        ],
+    };
+    store
+        .save_team(&team("tree-old", "run-lead-1", "run-member-1"))
+        .await
+        .unwrap();
+    store
+        .save_team(&team("tree-new", "run-lead-2", "run-member-2"))
+        .await
+        .unwrap();
+    let member = |runs: &'static [&'static str]| {
+        let store = &store;
+        async move {
+            store
+                .is_team_member_run("app:synthetic-teams", runs)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(member(&["run-member-1"]).await, "the older team's member");
+    assert!(member(&["run-member-2"]).await);
+    assert!(member(&["run-other", "run-member-1"]).await);
+    assert!(!member(&["run-lead-1"]).await, "a lead is not a member");
+    assert!(!member(&[]).await);
+    assert!(
+        !store
+            .is_team_member_run("app:synthetic-elsewhere", &["run-member-1"])
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test]
 async fn a_team_is_kept_as_it_changes_and_erased_with_its_conversation() {
     use aidaemon_tools::services::{DynamicCliAgentStore, TeamPostRecord, TeamRecord};

@@ -300,6 +300,14 @@ pub trait DynamicCliAgentStore: Send + Sync {
         Ok(())
     }
 
+    /// Whether one of `runs` is a member's (not a lead's) latest run in any
+    /// team conversation `session_id` kept, whichever lead coordinated it
+    /// and however long ago: a member's thread goes on as the member's,
+    /// never as the conversation's own agent.
+    async fn is_team_member_run(&self, _session_id: &str, _runs: &[&str]) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
     /// The team conversation `session_id`'s lead `lead_agent` coordinated
     /// most recently, with its newest `max_posts` posts.
     async fn conversation_team(
