@@ -702,6 +702,7 @@ fn apply_semantic_user_turn_assessment(
     state: &mut DialogueState,
     text: &str,
     kind: UserTurnKind,
+    continues_request: Option<&str>,
     observed_at: chrono::DateTime<Utc>,
 ) {
     let Some(turn) = state
@@ -748,15 +749,58 @@ fn apply_semantic_user_turn_assessment(
         UserTurnKind::Followup => {
             // A topology-only ingress classification may have provisionally
             // opened a new request. The semantic relationship names this turn
-            // as a continuation, so restore the retained typed antecedent
-            // atomically before any task is bound to it.
-            if state
+            // as a continuation of an exact request (`continues_request`, as
+            // resolved: the antecedent, or an older owed one), so that
+            // request is open again, atomically, before any task is bound to
+            // it. With none named, the retained antecedent.
+            let provisional = state
                 .open_request
                 .as_ref()
-                .is_some_and(|request| request.user_message_id == message_id)
-                && let Some(antecedent) = state.antecedent_request.take()
-            {
-                state.open_request = Some(antecedent);
+                .is_some_and(|request| request.user_message_id == message_id);
+            let already_open = continues_request.is_some_and(|id| {
+                state
+                    .open_request
+                    .as_ref()
+                    .is_some_and(|request| request.user_message_id == id)
+            });
+            if !already_open {
+                let restored = match continues_request {
+                    Some(id)
+                        if state
+                            .antecedent_request
+                            .as_ref()
+                            .is_some_and(|request| request.user_message_id == id) =>
+                    {
+                        state.antecedent_request.take()
+                    }
+                    Some(id) => state
+                        .unfinished_requests
+                        .iter()
+                        .position(|request| request.user_message_id == id)
+                        .map(|index| state.unfinished_requests.remove(index)),
+                    None if provisional => state.antecedent_request.take(),
+                    None => None,
+                };
+                if let Some(request) = restored {
+                    // The request open before, when it is not this turn's
+                    // provisional one and is still owed, stays reachable.
+                    if !provisional
+                        && let Some(open) = state.open_request.take()
+                        && request_is_owed(&open)
+                        && !state
+                            .unfinished_requests
+                            .iter()
+                            .any(|owed| owed.user_message_id == open.user_message_id)
+                    {
+                        state.unfinished_requests.push(open);
+                        let excess = state
+                            .unfinished_requests
+                            .len()
+                            .saturating_sub(UNFINISHED_REQUEST_LIMIT);
+                        state.unfinished_requests.drain(..excess);
+                    }
+                    state.open_request = Some(request);
+                }
             }
             if let Some(request) = state.open_request.as_mut()
                 && state.active_task.is_some()
@@ -793,12 +837,13 @@ pub async fn record_dialogue_semantic_user_turn(
     session_id: &str,
     text: &str,
     relationship: &str,
+    continues_request: Option<&str>,
 ) -> anyhow::Result<Option<UserTurnKind>> {
     let Some(kind) = parse_semantic_relationship(relationship) else {
         return Ok(None);
     };
     let mut state = get_or_rebuild_dialogue_state(agent, session_id).await;
-    apply_semantic_user_turn_assessment(&mut state, text, kind, Utc::now());
+    apply_semantic_user_turn_assessment(&mut state, text, kind, continues_request, Utc::now());
     agent
         .dialogue_states()
         .upsert_dialogue_state(&state)
@@ -1344,6 +1389,7 @@ mod tests {
             &mut state,
             "What are your scheduled tasks?",
             UserTurnKind::NewRequest,
+            None,
             observed_at,
         );
 
@@ -1431,6 +1477,7 @@ mod tests {
             &mut state,
             "Return the values from that setup.",
             UserTurnKind::Followup,
+            None,
             now,
         );
         assert_eq!(
@@ -1465,6 +1512,7 @@ mod tests {
             &mut state,
             "Are there any uncommitted files?",
             UserTurnKind::Followup,
+            None,
             now,
         );
         assert_eq!(
@@ -1495,6 +1543,7 @@ mod tests {
             &mut state,
             "How can that be possible?",
             UserTurnKind::Followup,
+            None,
             now + chrono::Duration::seconds(1),
         );
         assert_eq!(
@@ -1638,6 +1687,7 @@ mod tests {
             &mut state,
             "Send me my Microsoft resume",
             UserTurnKind::NewRequest,
+            None,
             now,
         );
         assert_eq!(
@@ -1730,6 +1780,7 @@ mod tests {
             &mut state,
             "Check disk space on this Mac.",
             UserTurnKind::NewRequest,
+            None,
             now,
         );
 
@@ -1756,6 +1807,7 @@ mod tests {
             &mut state,
             "hmm the second folder maybe",
             UserTurnKind::Followup,
+            None,
             now,
         );
         assert_eq!(
@@ -1771,6 +1823,54 @@ mod tests {
         );
     }
 
+    /// A continuation of an older owed request (resolved exactly, from the
+    /// owed list) opens that request, not the one just before it: "deploy
+    /// the site" failed and is owed, "what's the weather?" was answered,
+    /// then "ok, finish the deploy" names the deploy.
+    #[test]
+    fn a_continuation_opens_the_exact_owed_request_it_names() {
+        let now = Utc::now();
+        let mut state = DialogueState::new("s1");
+        let mut deploy = request_with(OpenRequestStatus::PartiallyAnswered, now, None);
+        deploy.text = "Deploy the synthetic site".to_string();
+        state.open_request = Some(deploy);
+        apply_user_message(&mut state, "u2", "What's the weather?", &[], now);
+        apply_semantic_user_turn_assessment(
+            &mut state,
+            "What's the weather?",
+            UserTurnKind::NewRequest,
+            None,
+            now,
+        );
+        assert!(
+            state
+                .unfinished_requests
+                .iter()
+                .any(|request| request.user_message_id == "u1"),
+            "the deploy is owed"
+        );
+        state.open_request.as_mut().unwrap().status = OpenRequestStatus::Answered;
+
+        apply_user_message(&mut state, "u3", "ok, finish the deploy", &[], now);
+        apply_semantic_user_turn_assessment(
+            &mut state,
+            "ok, finish the deploy",
+            UserTurnKind::Followup,
+            Some("u1"),
+            now,
+        );
+        let open = state.open_request.as_ref().unwrap();
+        assert_eq!(open.user_message_id, "u1");
+        assert_eq!(open.text, "Deploy the synthetic site");
+        assert!(
+            !state
+                .unfinished_requests
+                .iter()
+                .any(|request| request.user_message_id == "u1"),
+            "no longer owed apart: it is the open request"
+        );
+    }
+
     #[test]
     fn semantic_edge_anchors_elliptical_question_to_unresolved_request() {
         let now = Utc::now();
@@ -1780,7 +1880,13 @@ mod tests {
         state.open_request = Some(request);
 
         apply_user_message(&mut state, "u2", "Fixed?", &[], now);
-        apply_semantic_user_turn_assessment(&mut state, "Fixed?", UserTurnKind::Followup, now);
+        apply_semantic_user_turn_assessment(
+            &mut state,
+            "Fixed?",
+            UserTurnKind::Followup,
+            None,
+            now,
+        );
 
         assert_eq!(
             state.last_user_turn.as_ref().map(|turn| turn.kind),
@@ -1815,6 +1921,7 @@ mod tests {
             &mut state,
             "Take another pass from the receipt we already have.",
             UserTurnKind::Followup,
+            None,
             now,
         );
 
@@ -1991,6 +2098,7 @@ mod tests {
                 &mut followup_state,
                 followup,
                 UserTurnKind::Followup,
+                None,
                 now,
             );
             assert_eq!(
@@ -2019,6 +2127,7 @@ mod tests {
             &mut separate_state,
             "Check disk space on this Mac.",
             UserTurnKind::NewRequest,
+            None,
             now,
         );
         assert_eq!(

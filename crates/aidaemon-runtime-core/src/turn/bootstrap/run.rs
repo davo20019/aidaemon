@@ -183,11 +183,18 @@ async fn finalize_turn_assessment(
             ("new_request", "assessment_unavailable_fresh_task")
         };
 
+        // The exact request a continuation resolved to (an older owed one
+        // included), so the dialogue state opens that one, not merely the
+        // request just before.
+        let continues_request = (relationship == "continuation")
+            .then_some(resolved_request_user_message_id.as_deref())
+            .flatten();
         if let Err(error) = crate::turn::dialogue_state::record_dialogue_semantic_user_turn(
             agent,
             session_id,
             user_text,
             relationship,
+            continues_request,
         )
         .await
         {
