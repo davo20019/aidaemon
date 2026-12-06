@@ -178,15 +178,36 @@ wait_for_unload() {
   done
 }
 
-# (Re)load the launchd agent.
-if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
-  launchctl bootout "gui/$(id -u)/$LABEL"
-  wait_for_unload
-  bootstrap_agent
-  echo "Reloaded existing launchd agent."
+reload_agent() {
+  if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+    launchctl bootout "gui/$(id -u)/$LABEL"
+    wait_for_unload
+    bootstrap_agent
+    echo "Reloaded existing launchd agent."
+  else
+    bootstrap_agent
+    echo "Bootstrapped launchd agent."
+  fi
+}
+
+# (Re)load the launchd agent, from a process the daemon does not stop.
+# Stopping the daemon (bootout) stops the processes of its own runs: a deploy
+# a coding agent it launched started (its process group, and the run's tag,
+# AIDAEMON_CLI_RUN, in its environment) was stopped between bootout and
+# bootstrap, and the agent stayed unloaded (live 2026-12-06). The reload runs
+# in its own session without that tag, so it finishes whoever started the
+# deploy; this script waits for its result and prints it.
+RELOAD_LOG="$LOG_DIR/deploy-reload.log"
+env -u AIDAEMON_CLI_RUN PLIST="$PLIST" LABEL="$LABEL" nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' \
+  /bin/bash -c "$(declare -f bootstrap_agent wait_for_unload reload_agent); reload_agent" \
+  >"$RELOAD_LOG" 2>&1 </dev/null &
+RELOAD_PID=$!
+if wait "$RELOAD_PID"; then
+  cat "$RELOAD_LOG"
 else
-  bootstrap_agent
-  echo "Bootstrapped launchd agent."
+  cat "$RELOAD_LOG" >&2
+  echo "error: the launchd reload failed (see $RELOAD_LOG)" >&2
+  exit 1
 fi
 
 # Best-effort: re-assert the flags the local llama-server must carry (e.g.
