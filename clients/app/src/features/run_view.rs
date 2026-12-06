@@ -1692,10 +1692,25 @@ fn body(
                         let first = row.with_untracked(|(first, _)| *first);
                         // The fold keeps its state while steps join it.
                         let open = fold_state(folds, (run_id.clone(), Fold::Work(first)), false);
+                        // A fold of work is made once and grows as steps
+                        // join it (each step made it again, every line of
+                        // an open fold with it); the other rows are made
+                        // again as they change.
+                        let is_work =
+                            computed(move || row.with(|(_, r)| matches!(r, Row::Work(_))));
                         dynamic(move || {
+                            if is_work.get() {
+                                let steps = computed(move || {
+                                    row.with(|(_, r)| match r {
+                                        Row::Work(steps) => steps.clone(),
+                                        _ => Vec::new(),
+                                    })
+                                });
+                                return Some(untracked(move || work(store, steps, coding, open)));
+                            }
                             let (_, row) = row.get();
                             Some(untracked(move || match row {
-                                Row::Work(group) => work(store, group, coding, open),
+                                Row::Work(_) => view(),
                                 Row::HandOffs(group) => hand_offs(store, group),
                                 Row::Alone(step) => step_row(store, &step, coding),
                             }))
@@ -2004,8 +2019,30 @@ fn step_row(store: Store, step: &RunStepItem, coding: bool) -> View {
 /// ("Changed 3 files · read 6 files · ran 2 commands") that opens them,
 /// the changed files first (one row per file, with how many edits it took,
 /// each opening its diff), then the rest in order.
-fn work(store: Store, steps: Vec<RunStepItem>, coding: bool, open: Signal<bool>) -> View {
-    let files = files_changed(&steps);
+/// How a fold of work shows: a lone changed file or a lone step as its own
+/// line, more as a fold that opens to them.
+#[derive(Clone, Copy, PartialEq)]
+enum WorkShape {
+    OneFile,
+    OneStep,
+    Fold,
+}
+
+fn work(store: Store, steps: Memo<Vec<RunStepItem>>, coding: bool, open: Signal<bool>) -> View {
+    let files = computed(move || steps.with(|steps| files_changed(steps)));
+    let rest = computed(move || {
+        steps.with(|steps| {
+            rest_of_work(steps)
+                .into_iter()
+                .enumerate()
+                .collect::<Vec<_>>()
+        })
+    });
+    let shape = computed(move || match (files.with(Vec::len), rest.with(Vec::len)) {
+        (1, 0) => WorkShape::OneFile,
+        (0, 1) => WorkShape::OneStep,
+        _ => WorkShape::Fold,
+    });
     let file_row = move |(path, count): &(String, usize)| {
         let mut words = format!("Changed {}", super::files::file_name(path));
         if *count > 1 {
@@ -2043,25 +2080,48 @@ fn work(store: Store, steps: Vec<RunStepItem>, coding: bool, open: Signal<bool>)
         };
         line(glyph, tone, step.words.clone(), step.by_helper)
     };
-    let rest = rest_of_work(&steps);
-    match (files.as_slice(), rest.as_slice()) {
-        ([file], []) => return file_row(file),
-        ([], [step]) => return other(step),
-        _ => {}
-    }
-    view()
-        .gap_1()
-        .child(ui::quiet_disclosure(work_summary(&steps), open))
-        .child(ui::unfold(open, move || {
-            let mut list = view().gap_1().pl(px(8.0));
-            for file in &files {
-                list = list.child(file_row(file));
-            }
-            for step in &rest {
-                list = list.child(other(step));
-            }
-            list
-        }))
+    view().child(dynamic(move || {
+        Some(match shape.get() {
+            // One line: made again as it changes (a file edited again).
+            WorkShape::OneFile => untracked(|| {
+                view().child(dynamic(move || {
+                    let file = files.with(|files| files.first().cloned())?;
+                    Some(untracked(|| file_row(&file)))
+                }))
+            }),
+            WorkShape::OneStep => untracked(|| {
+                view().child(dynamic(move || {
+                    let (_, step) = rest.with(|rest| rest.first().cloned())?;
+                    Some(untracked(|| other(&step)))
+                }))
+            }),
+            // A row per file and step, each made once (a file's row again
+            // when it takes another edit).
+            WorkShape::Fold => untracked(|| {
+                view()
+                    .gap_1()
+                    .child(ui::quiet_disclosure(
+                        move || SharedString::from(steps.with(|steps| work_summary(steps))),
+                        open,
+                    ))
+                    .child(ui::unfold(open, move || {
+                        view()
+                            .gap_1()
+                            .pl(px(8.0))
+                            .child(each(
+                                files,
+                                |file: &(String, usize)| file.clone(),
+                                move |file, _| file_row(&file.get_untracked()),
+                            ))
+                            .child(each(
+                                rest,
+                                |(at, step): &(usize, RunStepItem)| (*at, step.words.clone()),
+                                move |step, _| other(&step.get_untracked().1),
+                            ))
+                    }))
+            }),
+        })
+    }))
 }
 
 /// A fold's steps other than the edits [`files_changed`] counts: each is

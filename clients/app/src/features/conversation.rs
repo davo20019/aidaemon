@@ -2469,7 +2469,19 @@ fn project_card(store: Store) -> View {
 /// The transcript, and a "Jump to latest" pill while the owner reads back.
 fn transcript(store: Store, session: String) -> View {
     let id = session.clone();
-    let all = computed(move || rows(store, &id));
+    // A kept page, hidden, holds its rows as they were: they read the
+    // whole client, and every hidden conversation made all its rows again
+    // at each update (a step of an agent elsewhere, a streamed status).
+    // Shown again, they are made fresh.
+    let held = stored(Vec::<Row>::new());
+    let all = computed(move || {
+        if !ui::page_shown() {
+            return held.get();
+        }
+        let now = rows(store, &id);
+        held.replace(now.clone());
+        now
+    });
     let last_seen = signal(usize::MAX);
     let first_seen = signal(0usize);
     // The first request with agents still running, and how many run: when

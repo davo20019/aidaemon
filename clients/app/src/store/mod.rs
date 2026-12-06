@@ -358,6 +358,10 @@ struct Reads {
     approvals: Memo<Vec<Approval>>,
     running: Memo<Vec<TaskSummary>>,
     runs: Memo<Vec<RunSummary>>,
+    /// [`Reads::runs`] by conversation, oldest first: a row or page reads
+    /// its own runs without going through every run on record, and only
+    /// when a run changes (not on each streamed word).
+    runs_by_session: Memo<BTreeMap<String, Vec<RunSummary>>>,
     notice: Memo<Option<String>>,
     session_ids: Memo<Vec<String>>,
     unread: Memo<BTreeSet<String>>,
@@ -445,6 +449,8 @@ struct RowFacts {
     group: bool,
     needs_you: bool,
     running: bool,
+    /// A turn of its own runs (not counting tasks).
+    turn: bool,
     background: bool,
     archived: bool,
     project: Option<String>,
@@ -485,6 +491,7 @@ impl RowFacts {
             group: c.is_group(id),
             needs_you: c.needs_you(id),
             running: c.is_running(id),
+            turn: c.state.sessions.get(id).is_some_and(|v| v.live.is_some()),
             background: c.in_background(id),
             archived: c.is_archived(id),
             project: c.session_project(id),
@@ -498,6 +505,7 @@ impl RowFacts {
 
 impl Reads {
     fn new(client: ClientCell, list_rev: Signal<u64>) -> Self {
+        let runs = computed(move || client.with(Client::runs));
         Self {
             connection: computed(move || client.with(|c| c.connection.clone())),
             refreshing: computed(move || client.with(Client::is_refreshing)),
@@ -543,11 +551,26 @@ impl Reads {
             project_missing_folder: computed(move || {
                 client.with(|c| c.project_missing_folder.clone())
             }),
-            sources: computed(move || client.with(Client::sources)),
+            // Where the conversations came from changes only with the list.
+            sources: computed(move || {
+                list_rev.get();
+                client.with_untracked(Client::sources)
+            }),
             bots: computed(move || client.with(Client::bots)),
             approvals: computed(move || client.with(Client::approvals)),
             running: computed(move || client.with(Client::running)),
-            runs: computed(move || client.with(Client::runs)),
+            runs,
+            runs_by_session: computed(move || {
+                runs.with(|runs| {
+                    let mut by: BTreeMap<String, Vec<RunSummary>> = BTreeMap::new();
+                    for run in runs {
+                        by.entry(run.session_id.clone())
+                            .or_default()
+                            .push(run.clone());
+                    }
+                    by
+                })
+            }),
             notice: computed(move || client.with(|c| c.state.notice.clone())),
             session_ids: computed(move || {
                 list_rev.get();
@@ -1021,6 +1044,23 @@ impl Store {
         let touched = self.client.with_untracked(|c| c.touches(&update));
         if touched != Touched::Any {
             let effects = self.act_as(true, &touched, |client| client.update(update, &cx));
+            for effect in effects {
+                self.effect(effect);
+            }
+            return;
+        }
+        // A run's record, read for its view, sets only that view
+        // (`Client::run_view`), never a conversation or the list: an open
+        // agent's view reads it again at each step it takes, which read
+        // every conversation's row again (500 rows: most of a step's 7 ms).
+        if matches!(
+            &update,
+            Update::Frame(aidaemon_client_protocol::ServerFrame::Ack {
+                result: aidaemon_client_protocol::CommandResult::Run { .. },
+                ..
+            })
+        ) {
+            let effects = self.act_quietly(true, |client| client.update(update, &cx));
             for effect in effects {
                 self.effect(effect);
             }
@@ -2967,8 +3007,12 @@ impl Store {
     }
 
     pub fn in_source(&self, id: &str) -> bool {
-        let source = self.source.get();
-        self.read(|c| c.in_source(id, source))
+        // As `Client::in_source`, from the row: each Home row asks.
+        match self.source.get() {
+            Source::All => true,
+            Source::Groups => self.row(id, |r| r.group),
+            source => self.row(id, |r| r.source == source),
+        }
     }
 
     // ----- Search, unread, stopping ------------------------------------------
@@ -2988,12 +3032,22 @@ impl Store {
         let query = self.filter.get();
         let archived = self.show_archived.get();
         let everywhere = !query.trim().is_empty();
-        let mut ids = self.read(|c| {
+        let listed = |c: &Client| {
             c.session_ids()
                 .into_iter()
                 .filter(|id| (everywhere || c.is_archived(id) == archived) && c.matches(id, &query))
                 .collect::<Vec<_>>()
-        });
+        };
+        // Read again when the list may have changed (`list_rev`), not on
+        // every streamed word or open agent's step: the order, titles and
+        // archiving move only then. A search also looks in the messages,
+        // which a streamed reply grows: then on every change.
+        let mut ids = if everywhere {
+            self.read(listed)
+        } else {
+            self.list_rev.get();
+            self.client.with_untracked(listed)
+        };
         ids.sort_by_key(|id| !self.is_pinned(id));
         ids
     }
@@ -3538,16 +3592,22 @@ impl Store {
     /// Its turn runs, work it handed off runs, or a run of its runs.
     pub fn is_working(&self, id: &str) -> bool {
         self.row(id, |r| r.running || r.background)
-            || self.reads.runs.with(|runs| {
-                runs.iter()
-                    .any(|run| run.session_id == id && run.phase.is_running())
+            || self.reads.runs_by_session.with(|by| {
+                by.get(id)
+                    .is_some_and(|runs| runs.iter().any(|run| run.phase.is_running()))
             })
     }
 
     /// Its work only waits to start: no turn runs, and every run of its
     /// that runs is lined up behind another run, its folder or a free slot.
     pub fn waits_to_start(&self, id: &str) -> bool {
-        self.read(|c| c.waits_to_start(id))
+        // As `Client::waits_to_start`, from the row and its own runs: a
+        // sidebar row asks on each update.
+        !self.row(id, |r| r.turn)
+            && self.reads.runs_by_session.with(|by| {
+                by.get(id)
+                    .is_some_and(aidaemon_client_core::participants::lined_up)
+            })
     }
 
     pub fn in_background(&self, id: &str) -> bool {
@@ -3585,13 +3645,11 @@ impl Store {
 
     /// Conversation `session`'s helper runs, oldest first.
     pub fn runs_for(&self, session: &str) -> Vec<RunSummary> {
-        // Read in place, not copied whole for each caller (a sidebar row).
-        self.reads.runs.with(|runs| {
-            runs.iter()
-                .filter(|run| run.session_id == session)
-                .cloned()
-                .collect()
-        })
+        // Its own, not filtered from every run for each caller (a sidebar
+        // row, a kept page).
+        self.reads
+            .runs_by_session
+            .with(|by| by.get(session).cloned().unwrap_or_default())
     }
 
     pub fn notice(&self) -> Option<String> {
@@ -4076,11 +4134,7 @@ impl Store {
         let Some(session) = self.selected.get() else {
             return Vec::new();
         };
-        let runs: Vec<RunSummary> = self
-            .all_runs()
-            .into_iter()
-            .filter(|run| run.session_id == session)
-            .collect();
+        let runs = self.runs_for(&session);
         self.client.with(|c| {
             aidaemon_client_core::participants::participants(
                 &runs,
@@ -4099,9 +4153,9 @@ impl Store {
     /// A coding agent worked in the conversation on screen.
     pub fn has_participants(&self) -> bool {
         self.selected.get().is_some_and(|session| {
-            self.reads.runs.with(|runs| {
-                runs.iter()
-                    .any(|run| run.session_id == session && run.agent.is_some())
+            self.reads.runs_by_session.with(|by| {
+                by.get(&session)
+                    .is_some_and(|runs| runs.iter().any(|run| run.agent.is_some()))
             })
         })
     }
