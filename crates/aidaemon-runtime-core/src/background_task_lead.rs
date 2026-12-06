@@ -836,6 +836,27 @@ pub fn classify_trigger_finalization_loss(
     }
 }
 
+/// The goal run a task lead works for: the run its dispatched task belongs
+/// to (typed: the task's run), else, dispatched with no task, the goal's
+/// current run. The one answer for its task list, its previous result, its
+/// recovery and which run it finishes: a goal with several runs open (an
+/// `always_fire` schedule) has a lead per run, each its own.
+pub async fn task_lead_goal_run<S>(
+    state: &S,
+    goal_id: &str,
+    dispatch_task_id: Option<&str>,
+) -> Option<aidaemon_work::traits::GoalRun>
+where
+    S: aidaemon_work::traits::WorkCoordinationStore + ?Sized,
+{
+    if let Some(task_id) = dispatch_task_id
+        && let Ok(Some(run)) = state.get_goal_run_for_task(task_id).await
+    {
+        return Some(run);
+    }
+    state.get_current_goal_run(goal_id).await.ok().flatten()
+}
+
 /// Reads the state [`classify_trigger_finalization_loss`] needs.
 pub async fn probe_trigger_finalization_loss<S>(
     state: &S,
@@ -1379,13 +1400,19 @@ pub fn spawn_background_task_lead(
         // the scheduled-run teardown below runs afterward.
         let teardown_goal_id = goal.id.clone();
         let teardown_state = state.clone();
+        let teardown_dispatch_task_id = dispatch_trigger_task_id.clone();
         let teardown_goal_token_registry = goal_token_registry.clone();
         let finalize_scheduled_run = Arc::new(AtomicBool::new(false));
         let body_finalize_scheduled_run = finalize_scheduled_run.clone();
 
         let body = async move {
             let goal_id = goal.id.clone();
-            let goal_run = state.get_current_goal_run(&goal_id).await.ok().flatten();
+            let goal_run = task_lead_goal_run(
+                state.as_ref(),
+                &goal_id,
+                dispatch_trigger_task_id.as_deref(),
+            )
+            .await;
             let goal_run_id = goal_run.as_ref().map(|run| run.id.clone());
             // What the last finished run reported: a quiet automation's run
             // compares itself with it.
@@ -3125,11 +3152,8 @@ pub fn spawn_background_task_lead(
                         )
                         .await;
                     }
-                    state
-                        .get_current_goal_run(&goal_id)
+                    task_lead_goal_run(state.as_ref(), &goal_id, Some(&recovery_task_id))
                         .await
-                        .ok()
-                        .flatten()
                         .map(|run| run.id)
                         .or_else(|| goal_run_id.clone())
                 } else {
@@ -3574,12 +3598,13 @@ pub fn spawn_background_task_lead(
         // stays false for duplicate spawns that returned before acquiring the
         // per-goal run guard, so they cannot disrupt the active owner.
         if finalize_scheduled_run.load(Ordering::Acquire) {
-            let run_still_open = teardown_state
-                .get_current_goal_run(&teardown_goal_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|run| run.status == "running");
+            let run_still_open = task_lead_goal_run(
+                teardown_state.as_ref(),
+                &teardown_goal_id,
+                teardown_dispatch_task_id.as_deref(),
+            )
+            .await
+            .is_some_and(|run| run.status == "running");
             if !run_still_open {
                 if let Some(registry) = teardown_goal_token_registry.as_ref() {
                     registry.clear_run_budget(&teardown_goal_id).await;
@@ -3816,6 +3841,41 @@ mod tests {
             started_at: None,
             completed_at: None,
         }
+    }
+
+    /// A task lead works for the run its dispatched task belongs to, not
+    /// the goal's newest open run: with two runs open, the lead of the first
+    /// run's task reads and finishes the first run.
+    #[tokio::test]
+    async fn a_task_lead_works_for_its_own_tasks_run() {
+        use aidaemon_work::traits::{GoalStore, TaskStore, WorkCoordinationStore};
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = aidaemon_work::sqlite::open_for_tests(database.path().to_str().unwrap()).await;
+        let goal = Goal::new_continuous("synthetic recurrence", "session-a", None, None);
+        store.create_goal(&goal).await.unwrap();
+        let first_task = synthetic_trigger(&goal.id);
+        let first = store
+            .start_goal_run(&goal.id, "scheduled", None, Some(&first_task.id))
+            .await
+            .unwrap();
+        store.create_task(&first_task).await.unwrap();
+        let second_task = synthetic_trigger(&goal.id);
+        let second = store
+            .start_goal_run(&goal.id, "scheduled", None, Some(&second_task.id))
+            .await
+            .unwrap();
+        store.create_task(&second_task).await.unwrap();
+        assert_ne!(first.id, second.id);
+        for (task, run) in [(&first_task, &first), (&second_task, &second)] {
+            assert_eq!(
+                task_lead_goal_run(&store, &goal.id, Some(&task.id))
+                    .await
+                    .map(|found| found.id),
+                Some(run.id.clone())
+            );
+        }
+        // Dispatched with no task: the goal's current run.
+        assert!(task_lead_goal_run(&store, &goal.id, None).await.is_some());
     }
 
     /// A failed run's handoff (what it changed, its report) reaches every
