@@ -971,7 +971,7 @@ async fn plan_agent_jobs(
 /// session: its agent kept one, and the record of what it did shows no
 /// step that was cut off part way and reaches outside the machine.
 async fn resumable(deps: &ResumeDeps, invocation: &aidaemon_tools::services::CliAgentRun) -> bool {
-    if !invocation.keeps_session || invocation.agent_session.is_none() {
+    if invocation.kept_session().is_none() {
         return false;
     }
     match deps.state.get_cli_agent_events(invocation.invocation).await {

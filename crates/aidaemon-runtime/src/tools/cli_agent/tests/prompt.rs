@@ -1344,7 +1344,7 @@ mod agent_runs_in_the_transcript {
         let thread = "cli-agent-synthetic-first";
         add(thread, None, Some("session-first")).await;
         let thread_session = async || {
-            crate::tools::cli_agent::state::thread_session_run(store.as_ref(), chat, thread)
+            crate::tools::cli_agent::continuity::thread_session_run(store.as_ref(), chat, thread)
                 .await
                 .unwrap()
         };

@@ -137,258 +137,6 @@ impl Tool for CliAgentTool {
     }
 }
 
-/// An earlier run a follow-up goes on from ([`CliAgentArgs::continue_run`]).
-pub(super) struct EarlierRun {
-    /// Its agent's configured name.
-    pub(super) agent: String,
-    pub(super) working_dir: Option<String>,
-    pub(super) continues: crate::helper_run::Continues,
-    /// For a run that ended before it finished (a restart stopped it, it
-    /// failed part way): what it had done, by the events kept as it ran,
-    /// for the follow-up's agent ([`super::RunProgress::note`]).
-    pub(super) progress: Option<String>,
-}
-
-impl CliAgentTool {
-    /// Run `run` of conversation `session_id`, when a follow-up can go on
-    /// from it: it ended, and its agent kept its session. `Err`: why not,
-    /// in plain words.
-    pub(super) async fn earlier_run(
-        &self,
-        run: &str,
-        session_id: &str,
-    ) -> Result<EarlierRun, String> {
-        let found = self
-            .state
-            .cli_agent_run(run)
-            .await
-            .map_err(|error| format!("run `{run}` could not be read: {error}"))?
-            .filter(|found| found.session_id == session_id)
-            .ok_or_else(|| format!("this conversation has no coding agent run `{run}`"))?;
-        if self
-            .run_handles()
-            .runs
-            .get(run)
-            .is_some_and(|state| state.ended_at.is_none())
-            && found.output_summary.is_none()
-        {
-            let finished_in_table = if let Some(id) = cli_agent_task_id(run) {
-                self.running
-                    .lock()
-                    .await
-                    .get(id)
-                    .is_some_and(|agent| agent.finished.load(Ordering::Acquire))
-            } else {
-                false
-            };
-            if !finished_in_table {
-                return Err(format!(
-                    "run `{run}` is still working: wait for it to end, or stop it, before following up"
-                ));
-            }
-        }
-        // A marker the daemon itself writes: the run's processes outlived
-        // the last restart. Two agents in one session (and folder) must
-        // never race, so a follow-up waits until a scan finds none left.
-        if found.output_summary.as_deref() == Some(super::LEFT_RUNNING_AT_RESTART)
-            && let Some(tag) = found.run_tag.clone()
-            && let Some(left) = super::tagged_alive(tag).await
-            && !left.is_empty()
-        {
-            let pids: Vec<String> = left
-                .processes
-                .iter()
-                .map(|process| process.pid.to_string())
-                .collect();
-            return Err(format!(
-                "run `{run}`'s agent is still running from before the daemon restarted (pid {}); \
-                 it must stop (or be stopped with `kill <pid>`) before a follow-up goes on \
-                 from its session",
-                pids.join(", ")
-            ));
-        }
-        let Some(agent_session) = found.agent_session.filter(|_| found.keeps_session) else {
-            return Err(format!(
-                "{} didn't keep run `{run}`'s session, so nothing can go on from it; start a new \
-                 run instead",
-                found.agent_name
-            ));
-        };
-        let progress = match found.success {
-            Some(false) => {
-                let events = self
-                    .state
-                    .get_cli_agent_events(found.invocation)
-                    .await
-                    .unwrap_or_default();
-                Some(
-                    super::RunProgress::of(&events)
-                        .note(run, super::why_unfinished(found.output_summary.as_deref())),
-                )
-            }
-            _ => None,
-        };
-        Ok(EarlierRun {
-            progress,
-            agent: found.agent_name,
-            working_dir: found.working_dir,
-            continues: crate::helper_run::Continues {
-                run: run.to_string(),
-                agent_session,
-                thread: found.thread.unwrap_or_else(|| run.to_string()),
-            },
-        })
-    }
-}
-
-impl CliAgentTool {
-    /// The run of `agent` that conversation `session_id`'s next message to
-    /// it goes on from: its latest run there that kept its session. When
-    /// that run is a team member's (a peer some lead of the conversation
-    /// started; typed: the kept teams' records), its session is the
-    /// member's, not the conversation's own with that agent: then the
-    /// agent's own lead run there, if it has one.
-    pub(super) async fn conversation_session_run(
-        &self,
-        session_id: &str,
-        agent: &str,
-    ) -> anyhow::Result<Option<String>> {
-        let Some(run) = self
-            .state
-            .latest_kept_cli_agent_run(session_id, agent)
-            .await?
-        else {
-            return Ok(None);
-        };
-        // A session from before the owner cleared the conversation holds
-        // what was cleared: none goes on.
-        if self.started_before_clear(session_id, &run).await {
-            return Ok(None);
-        }
-        if !self.run_is_team_member(session_id, &[run.as_str()]).await {
-            return Ok(Some(run));
-        }
-        let Some(coord) = self.peer_coord.get() else {
-            return Ok(None);
-        };
-        let lead = super::peers::ConversationLead {
-            session_id: session_id.to_string(),
-            agent: agent.to_string(),
-        };
-        let own = coord.lead_run(&lead).await;
-        info!(%session_id, %agent, member_run = %run, own_run = ?own, "Coding agent conversation: its agent's latest session here is a team member's, not its own");
-        Ok(own)
-    }
-
-    /// The run of `agent` in conversation `session_id` that still works
-    /// (queued, or running), when its latest run there does and is the
-    /// conversation's own (not a member of one of its teams): a message to
-    /// the agent goes on after it, in its session.
-    pub(super) async fn conversation_working_run(
-        &self,
-        session_id: &str,
-        agent: &str,
-    ) -> Option<String> {
-        // Only an agent that goes on in a session it started can take the
-        // message after its run (typed: its kind's `resumes`); any other
-        // starts each run anew, so its message starts beside it.
-        if !self
-            .agent_named(agent)
-            .is_some_and(|coding_agent| coding_agent.resumes())
-        {
-            return None;
-        }
-        let run = self
-            .state
-            .latest_cli_agent_run_by(session_id, agent)
-            .await
-            .ok()
-            .flatten()?;
-        let working = self
-            .run_handles()
-            .runs
-            .get(&run)
-            .is_some_and(|state| state.ended_at.is_none())
-            && self
-                .state
-                .cli_agent_run(&run)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|found| found.output_summary.is_none());
-        if !working || self.started_before_clear(session_id, &run).await {
-            return None;
-        }
-        if self.run_is_team_member(session_id, &[run.as_str()]).await {
-            return None;
-        }
-        Some(run)
-    }
-
-    /// Whether run `run` of conversation `session_id` started before the
-    /// owner last cleared the conversation (`/clear`).
-    async fn started_before_clear(&self, session_id: &str, run: &str) -> bool {
-        let cleared_at = crate::session_model::get(self.state.as_ref(), session_id)
-            .await
-            .cleared_at;
-        if cleared_at.is_none() {
-            return false;
-        }
-        let started_at = self
-            .state
-            .cli_agent_run(run)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|found| found.started_at);
-        crate::session_model::started_before_clear(cleared_at.as_deref(), started_at.as_deref())
-    }
-
-    /// Whether one of `runs` is a member's run in one of conversation
-    /// `session_id`'s teams (typed: the teams kept in memory, and every team
-    /// the conversation kept on record, whichever lead and however old):
-    /// the one test of "a member's, not the conversation's own agent's".
-    pub(super) async fn run_is_team_member(&self, session_id: &str, runs: &[&str]) -> bool {
-        if let Some(coord) = self.peer_coord.get() {
-            let agents: Vec<String> = self
-                .tool_names
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if coord
-                .member_in_conversation(session_id, &agents, runs)
-                .await
-                .is_some()
-            {
-                return true;
-            }
-        }
-        self.state
-            .is_team_member_run(session_id, runs)
-            .await
-            .unwrap_or_else(|error| {
-                warn!(%session_id, %error, "Could not read whether a run is a team member's");
-                false
-            })
-    }
-
-    /// Whether `continues` goes on in a member of one of conversation
-    /// `session_id`'s teams (typed: the kept teams' records, read back after
-    /// a restart), by the lookup the owner's follow-up is routed with
-    /// ([`super::peers::PeerCoordinator::member_in_conversation`]).
-    pub(super) async fn continues_team_member(
-        &self,
-        session_id: &str,
-        continues: &crate::helper_run::Continues,
-    ) -> bool {
-        self.run_is_team_member(
-            session_id,
-            &[continues.run.as_str(), continues.thread.as_str()],
-        )
-        .await
-    }
-}
-
 /// Direct calls from tests, without the dispatcher's native-access checks.
 #[cfg(test)]
 impl CliAgentTool {
@@ -971,12 +719,12 @@ impl CliAgentTool {
                 // In a conversation set to this agent, each message goes on
                 // from the agent's latest run here that kept its session,
                 // so the agent has the conversation so far.
-                let direct_agent_conversation = args.tool.as_deref().is_some()
-                    && crate::session_model::get(self.state.as_ref(), &session_id)
-                        .await
-                        .agent
-                        .as_deref()
-                        == args.tool.as_deref();
+                let direct_agent_conversation = super::continuity::is_conversation_agent(
+                    self.state.as_ref(),
+                    &session_id,
+                    args.tool.as_deref(),
+                )
+                .await;
                 if args.continue_run.is_none()
                     && !args.fresh_session
                     && direct_agent_conversation
@@ -1215,7 +963,7 @@ impl CliAgentTool {
                         } else {
                             // The thread's session, by the one rule a
                             // follow-up that waited uses too.
-                            let latest_run = super::state::thread_session_run(
+                            let latest_run = super::continuity::thread_session_run(
                                 self.state.as_ref(),
                                 &session_id,
                                 &canonical_thread,
@@ -1394,16 +1142,16 @@ impl CliAgentTool {
                 // keeps working there until its branch is merged.
                 // Asked again now: a follow-up to one of its runs names its
                 // agent only once that run is found (above).
-                let conversation_agent =
-                    crate::session_model::get(self.state.as_ref(), &session_id)
-                        .await
-                        .agent;
                 // The conversation's own agent's run, not a member of one of
                 // its teams of the same agent (typed: the kept teams'
                 // records): a member's thread goes on in the member's session
                 // and folder, through its team.
-                let in_agent_conversation = conversation_agent.is_some()
-                    && conversation_agent.as_deref() == args.tool.as_deref()
+                let in_agent_conversation = super::continuity::is_conversation_agent(
+                    self.state.as_ref(),
+                    &session_id,
+                    args.tool.as_deref(),
+                )
+                .await
                     && match continues.as_ref() {
                         Some(continues) => {
                             !self.continues_team_member(&session_id, continues).await
@@ -1455,7 +1203,7 @@ impl CliAgentTool {
                     && continues.is_some()
                     && let (Some(before), Some(now)) =
                         (continued_in.as_deref(), args.working_dir.as_deref())
-                    && !super::conversation_worktree::same_folder(before, now)
+                    && !super::continuity::same_folder(before, now)
                 {
                     info!(%session_id, dir = %now, ran_in = %before, "Coding agent conversation: a new session (it works in another folder now)");
                     continues = None;
@@ -1507,36 +1255,22 @@ impl CliAgentTool {
                 // read before that run was found, is false for it. A follow-up
                 // whose session was dropped above (it works in another folder
                 // now) still gets the conversation so far.
-                let prompt =
-                    if in_agent_conversation && spec.continues.is_none() && thread_wait.is_none() {
-                        let with_context = self
-                            .prepend_direct_conversation_context(&session_id, &tool, &prompt)
-                            .await;
-                        spec.prior_context = with_context
-                            .strip_suffix(prompt.as_str())
-                            .filter(|prefix| !prefix.is_empty())
-                            .map(str::to_string);
-                        with_context
-                    } else if in_agent_conversation
-                        && !spec.owner_follow_up
-                        && thread_wait.is_none()
-                        && let Some(continues) = spec.continues.clone()
-                    {
-                        // The conversation's own agent going on in its earlier
-                        // session (not a follow-up the owner addressed to one
-                        // thread): after a switch the conversation went on with
-                        // another agent, and its session has none of that.
-                        let with_context = self
-                            .catch_up_direct_session(&session_id, &tool, &continues, &prompt)
-                            .await;
-                        spec.prior_context = with_context
-                            .strip_suffix(prompt.as_str())
-                            .filter(|prefix| !prefix.is_empty())
-                            .map(str::to_string);
-                        with_context
-                    } else {
-                        prompt
-                    };
+                let brief = if super::continuity::is_briefed(
+                    in_agent_conversation,
+                    thread_wait.is_some(),
+                    spec.owner_follow_up,
+                    spec.continues.is_some(),
+                ) {
+                    self.conversation_brief(&session_id, &tool, spec.continues.as_ref(), &prompt)
+                        .await
+                } else {
+                    None
+                };
+                spec.prior_context.clone_from(&brief);
+                let prompt = match brief {
+                    Some(brief) => format!("{brief}{prompt}"),
+                    None => prompt,
+                };
                 // Going on from a run that never finished: the agent is told
                 // where it stopped, from the daemon's record, whatever its
                 // own session kept.

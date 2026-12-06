@@ -616,19 +616,8 @@ fn apply_user_message(
             // Owed work is not answered by a later message. Keep it in the
             // bounded owed list before the open slot is superseded, so a
             // continuation can still reach the owner's earlier request.
-            if let Some(open_request) = state.open_request.as_ref()
-                && request_is_owed(open_request)
-                && !state
-                    .unfinished_requests
-                    .iter()
-                    .any(|owed| owed.user_message_id == open_request.user_message_id)
-            {
-                state.unfinished_requests.push(open_request.clone());
-                let excess = state
-                    .unfinished_requests
-                    .len()
-                    .saturating_sub(UNFINISHED_REQUEST_LIMIT);
-                state.unfinished_requests.drain(..excess);
+            if let Some(open_request) = state.open_request.clone() {
+                keep_owed(state, open_request);
             }
             if let Some(open_request) = state.open_request.as_mut()
                 && !matches!(
@@ -698,6 +687,26 @@ fn parse_semantic_relationship(value: &str) -> Option<UserTurnKind> {
 
 /// Commit semantic relationship/scope classification after task assessment.
 /// Bootstrap's topology-only classification is deliberately provisional.
+/// Keep `request` in the bounded owed list when it is still owed (and not
+/// there yet), so a later continuation can still reach it: the one way a
+/// request becomes owed apart, whatever replaced it as the open one.
+fn keep_owed(state: &mut DialogueState, request: OpenRequest) {
+    if !request_is_owed(&request)
+        || state
+            .unfinished_requests
+            .iter()
+            .any(|owed| owed.user_message_id == request.user_message_id)
+    {
+        return;
+    }
+    state.unfinished_requests.push(request);
+    let excess = state
+        .unfinished_requests
+        .len()
+        .saturating_sub(UNFINISHED_REQUEST_LIMIT);
+    state.unfinished_requests.drain(..excess);
+}
+
 fn apply_semantic_user_turn_assessment(
     state: &mut DialogueState,
     text: &str,
@@ -784,20 +793,8 @@ fn apply_semantic_user_turn_assessment(
                 if let Some(request) = restored {
                     // The request open before, when it is not this turn's
                     // provisional one and is still owed, stays reachable.
-                    if !provisional
-                        && let Some(open) = state.open_request.take()
-                        && request_is_owed(&open)
-                        && !state
-                            .unfinished_requests
-                            .iter()
-                            .any(|owed| owed.user_message_id == open.user_message_id)
-                    {
-                        state.unfinished_requests.push(open);
-                        let excess = state
-                            .unfinished_requests
-                            .len()
-                            .saturating_sub(UNFINISHED_REQUEST_LIMIT);
-                        state.unfinished_requests.drain(..excess);
+                    if !provisional && let Some(open) = state.open_request.take() {
+                        keep_owed(state, open);
                     }
                     state.open_request = Some(request);
                 }

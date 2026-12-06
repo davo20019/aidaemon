@@ -681,15 +681,17 @@ impl CliAgentTool {
         // A background launch the owner sent directly (a direct-agent
         // conversation, an explicit session follow-up, or "New <Agent>") waits
         // for its folder rather than being refused.
-        let conversation_agent = if session_id.trim().is_empty() {
-            None
-        } else {
-            crate::session_model::get(self.state.as_ref(), session_id)
+        let direct_agent = !session_id.trim().is_empty()
+            && crate::session_model::get(self.state.as_ref(), session_id)
                 .await
                 .agent
-        };
-        let direct_agent = conversation_agent.is_some();
-        let own_agent = conversation_agent.as_deref() == Some(tool_name);
+                .is_some();
+        let own_agent = super::continuity::is_conversation_agent(
+            self.state.as_ref(),
+            session_id,
+            Some(tool_name),
+        )
+        .await;
         let waits_for_folder =
             async_mode && (direct_agent || spec.owner_follow_up || fresh_session);
 
@@ -1683,7 +1685,7 @@ impl CliAgentTool {
             .await
             .ok()
             .flatten()
-            .is_some_and(|r| r.keeps_session && r.agent_session.is_some());
+            .is_some_and(|r| r.kept_session().is_some());
 
         Ok(peers::PeerLaunched {
             run_id,

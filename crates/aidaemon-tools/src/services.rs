@@ -248,6 +248,15 @@ pub struct CliAgentRun {
     pub started_at: Option<String>,
 }
 
+impl CliAgentRun {
+    /// The agent's session a follow-up can go on in: the run kept it
+    /// ([`Self::keeps_session`]) and its agent gave its id. The one test of
+    /// "did this run keep its session".
+    pub fn kept_session(&self) -> Option<&str> {
+        self.agent_session.as_deref().filter(|_| self.keeps_session)
+    }
+}
+
 /// A coding agents' team (one coordination tree of a conversation's lead)
 /// as kept: the tree's own bookkeeping and each member, as JSON the
 /// coordinating code writes and reads back
@@ -448,7 +457,7 @@ pub trait DynamicCliAgentStore: Send + Sync {
         Ok(self
             .cli_agent_run(&run)
             .await?
-            .filter(|found| found.keeps_session && found.agent_session.is_some())
+            .filter(|found| found.kept_session().is_some())
             .map(|_| run))
     }
 

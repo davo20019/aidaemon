@@ -736,7 +736,7 @@ pub(super) async fn watch_run(
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|r| r.keeps_session && r.agent_session.is_some());
+                .is_some_and(|r| r.kept_session().is_some());
             binding.tree.update_peer(
                 &binding.peer_id,
                 aidaemon_coding_agents::peer::PeerUpdate {

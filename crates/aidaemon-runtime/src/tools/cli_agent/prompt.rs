@@ -264,30 +264,44 @@ impl CliAgentTool {
         if request.is_empty() {
             return;
         }
-        let with_context = match prep.continues.clone() {
+        let brief = self
+            .conversation_brief(
+                &call.session_id,
+                &call.tool_name,
+                prep.continues.as_ref(),
+                &request,
+            )
+            .await;
+        prep.set_prior_context(brief);
+    }
+
+    /// The brief put before `request`, a message of direct conversation
+    /// `session_id` to its own agent `agent`: the conversation so far for a
+    /// new session ([`Self::prepend_direct_conversation_context`]), what an
+    /// earlier session it goes on in (`continues`) missed
+    /// ([`Self::catch_up_direct_session`]); `None` when nothing is due. Who
+    /// is briefed is [`super::continuity::is_briefed`].
+    pub(super) async fn conversation_brief(
+        &self,
+        session_id: &str,
+        agent: &str,
+        continues: Option<&crate::helper_run::Continues>,
+        request: &str,
+    ) -> Option<String> {
+        let with_context = match continues {
             None => {
-                self.prepend_direct_conversation_context(
-                    &call.session_id,
-                    &call.tool_name,
-                    &request,
-                )
-                .await
+                self.prepend_direct_conversation_context(session_id, agent, request)
+                    .await
             }
             Some(continues) => {
-                self.catch_up_direct_session(
-                    &call.session_id,
-                    &call.tool_name,
-                    &continues,
-                    &request,
-                )
-                .await
+                self.catch_up_direct_session(session_id, agent, continues, request)
+                    .await
             }
         };
-        let brief = with_context
-            .strip_suffix(request.as_str())
+        with_context
+            .strip_suffix(request)
             .filter(|prefix| !prefix.is_empty())
-            .map(str::to_string);
-        prep.set_prior_context(brief);
+            .map(str::to_string)
     }
 
     /// The name the owner reads for the agent configured as `tool_name`.

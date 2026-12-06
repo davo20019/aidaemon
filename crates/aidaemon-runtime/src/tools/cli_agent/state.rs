@@ -299,37 +299,6 @@ impl std::error::Error for CliAgentUnavailableError {}
 /// writes itself ([`cli_run_id`]), read back by [`is_cli_agent_run`].
 const CLI_RUN_PREFIX: &str = "cli-agent-";
 
-/// The run of conversation `session_id`'s thread `thread` a follow-up goes
-/// on from: the thread's latest run, unless that one ended without keeping
-/// its agent's session (it failed before the agent started), then the
-/// thread's latest run that kept one (an agent whose session id changes as
-/// it goes on has its newest there). One rule for the owner's follow-up
-/// sent now and one that waited behind the thread's working run.
-pub(super) async fn thread_session_run(
-    store: &dyn CliAgentStore,
-    session_id: &str,
-    thread: &str,
-) -> anyhow::Result<String> {
-    let latest = store
-        .latest_cli_agent_run_in_thread(session_id, thread)
-        .await?
-        .unwrap_or_else(|| thread.to_string());
-    let ended_unkept = store.cli_agent_run(&latest).await?.is_some_and(|run| {
-        run.success.is_some() && !(run.keeps_session && run.agent_session.is_some())
-    });
-    if ended_unkept
-        && let Some(kept) = store
-            .latest_kept_cli_agent_run_in_thread(session_id, thread)
-            .await?
-    {
-        if kept != latest {
-            info!(%session_id, %thread, skipped = %latest, run = %kept, "A follow-up goes on from its thread's latest run that kept its session");
-        }
-        return Ok(kept);
-    }
-    Ok(latest)
-}
-
 /// The id of a launched agent's background run in the runtime's records.
 pub(super) fn cli_run_id(task_id: &str) -> String {
     format!("{CLI_RUN_PREFIX}{task_id}")

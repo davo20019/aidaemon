@@ -267,7 +267,7 @@ fn cut_off(
                 run.edited.push(path);
             }
         }
-        run.can_continue = invocation.keeps_session && invocation.agent_session.is_some();
+        run.can_continue = invocation.kept_session().is_some();
     }
     run
 }

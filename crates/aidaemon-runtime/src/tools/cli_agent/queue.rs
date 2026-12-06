@@ -157,13 +157,10 @@ impl CliAgentTool {
         // The tool itself, for what a waiting run reads again as it starts
         // (reached through its coordinator, which holds it weakly).
         let tool = self.peer_coord.get().map(|coord| coord.tool());
-        // The owner's message to the conversation's own agent, not one
-        // addressed to a thread: it carries what the conversation did
-        // without the agent's session, told again when it starts.
-        // The owner's follow-up in a thread goes on in that thread's
-        // session and is not briefed, unless it starts a new session (its
-        // conversation works in another folder now): read as it starts.
-        let briefed = call.own_agent && !call.is_peer_run && thread_wait.is_none();
+        // Whether it waits behind its thread's working run: a run that does
+        // is not briefed (`continuity::is_briefed`); one that is gets its
+        // brief read again as it starts.
+        let waits_behind_thread = thread_wait.is_some();
         tokio::spawn(async move {
             let mut folder_wait = folder_wait;
             if let Some(tw) = thread_wait {
@@ -436,8 +433,13 @@ impl CliAgentTool {
             // It waited: the conversation went on meanwhile (the agent it
             // takes over from ended its run), so what it is told of it is
             // read again now.
-            if briefed
-                && (!call.owner_follow_up || prep.continues.is_none())
+            if !call.is_peer_run
+                && super::continuity::is_briefed(
+                    call.own_agent,
+                    waits_behind_thread,
+                    call.owner_follow_up,
+                    prep.continues.is_some(),
+                )
                 && let Some(tool) = tool.as_ref().and_then(std::sync::Weak::upgrade)
             {
                 tool.refresh_conversation_brief(&call, &mut prep).await;
@@ -592,9 +594,9 @@ pub(super) async fn refresh_direct_session(
     }
     // A session kept in another folder never goes on here: the run keeps
     // its new session and the conversation brief it was prepared with, as
-    // the send path does ([`super::conversation_worktree::same_folder`]).
+    // the send path does ([`super::continuity::same_folder`]).
     if let (Some(ran_in), Some(now)) = (found.working_dir.as_deref(), prep.working_dir.as_deref())
-        && !super::conversation_worktree::same_folder(ran_in, now)
+        && !super::continuity::same_folder(ran_in, now)
     {
         info!(
             task_id = %call.task_id,
@@ -606,91 +608,27 @@ pub(super) async fn refresh_direct_session(
         );
         return;
     }
-    // Check whether the earlier run has actually finished: its process may
-    // have exited and persisted durable completion (`output_summary.is_some()`
-    // / `finished == true`) while `deliver_end` is still waiting to stamp
-    // `RunState::ended_at`. Only bail if it is genuinely still working.
-    let still_working_in_runs = handles
-        .runs
-        .get(&run)
-        .is_some_and(|state| state.ended_at.is_none());
-    if still_working_in_runs && found.output_summary.is_none() {
-        let finished_in_table = if let Some(id) = cli_agent_task_id(&run) {
-            running
-                .lock()
-                .await
-                .get(id)
-                .is_some_and(|agent| agent.finished.load(Ordering::Acquire))
-        } else {
-            false
-        };
-        if !finished_in_table {
-            return;
-        }
-    }
-    let Some(agent_session) = found.agent_session.filter(|_| found.keeps_session) else {
+    // Only from a run that ended (its outcome may be on record before its
+    // run state is stamped).
+    if super::continuity::run_still_working(&handles.runs, running, &run, &found).await {
         return;
-    };
-    let mut launch = prep.base_launch.clone();
-    let plan = match prep.coding_agent.prepare(
-        &aidaemon_coding_agents::RunRequest {
-            mode: prep.mode,
-            enforce: prep.enforce_native_access,
-            read_only: prep.workspace_mode == CliWorkspaceMode::ReadOnly,
-            working_dir: prep.working_dir.as_deref(),
-            read_paths: &prep.read_paths,
-            write_paths: &prep.write_paths,
-            can_host: prep.can_host,
-            stdin_open: handles.backend.kind() == aidaemon_tools::backend::BackendKind::Local,
-            model: prep.model.as_deref(),
-            effort: prep.effort.as_deref(),
-            resume: Some(agent_session.as_str()),
-            report: !call.direct_agent,
-            mcp_servers: &prep.mcp_servers,
-        },
-        &mut launch,
-    ) {
-        Ok(plan) => plan,
-        Err(why) => {
-            info!(
-                task_id = %call.task_id,
-                session_id = %call.session_id,
-                earlier_run = %run,
-                %why,
-                "Queued coding agent run could not continue the newly finished session; keeping prepared launch"
-            );
-            return;
-        }
-    };
-    let thread = found.thread.unwrap_or_else(|| run.clone());
-    let continues = crate::helper_run::Continues {
-        run: run.clone(),
-        agent_session,
-        thread: thread.clone(),
-    };
-    info!(
-        task_id = %call.task_id,
-        session_id = %call.session_id,
-        earlier_run = %run,
-        "Queued coding agent run continuing the session that finished in its folder"
-    );
-    prep.args = launch.args;
-    prep.prompt_placement = plan.prompt;
-    prep.env = plan.env;
-    prep.env_remove = plan.env_remove;
-    // Its sign-in, as its first launch had it.
-    prep.args.extend(prep.signed.args.iter().cloned());
-    prep.env.extend(prep.signed.env.iter().cloned());
-    prep.env_remove
-        .extend(prep.signed.env_remove.iter().cloned());
-    prep.host = plan.host;
-    prep.keep_alive = plan.keep_alive;
-    prep.keeps_session = plan.keeps_session;
-    prep.continues = Some(continues);
-    prep.drop_prior_context();
-    let run_id = cli_run_id(&call.task_id);
-    handles.runs.continues(&run_id, &run, &thread);
-    handles.runs.keeps_session(&run_id, prep.keeps_session);
+    }
+    let thread = found.thread.clone().unwrap_or_else(|| run.clone());
+    match super::continuity::resume_prepared(handles, call, prep, &run, &found, &thread) {
+        Ok(()) => info!(
+            task_id = %call.task_id,
+            session_id = %call.session_id,
+            earlier_run = %run,
+            "Queued coding agent run continuing the session that finished in its folder"
+        ),
+        Err(why) => info!(
+            task_id = %call.task_id,
+            session_id = %call.session_id,
+            earlier_run = %run,
+            %why,
+            "Queued coding agent run could not continue the newly finished session; keeping prepared launch"
+        ),
+    }
 }
 
 /// After waiting for a specific thread's active run to finish, resolve the
@@ -705,17 +643,20 @@ async fn refresh_thread_session(
     thread: &str,
 ) -> Result<(), String> {
     // The thread's session, by the one rule the send path uses.
-    let run =
-        match super::state::thread_session_run(handles.state.as_ref(), &call.session_id, thread)
-            .await
-        {
-            Ok(run) => run,
-            Err(error) => {
-                return Err(format!(
-                    "Could not read thread `{thread}` after its run ended: {error}"
-                ));
-            }
-        };
+    let run = match super::continuity::thread_session_run(
+        handles.state.as_ref(),
+        &call.session_id,
+        thread,
+    )
+    .await
+    {
+        Ok(run) => run,
+        Err(error) => {
+            return Err(format!(
+                "Could not read thread `{thread}` after its run ended: {error}"
+            ));
+        }
+    };
     let found = handles
         .state
         .cli_agent_run(&run)
@@ -723,77 +664,13 @@ async fn refresh_thread_session(
         .map_err(|error| format!("Could not read run `{run}`: {error}"))?
         .filter(|found| found.session_id == call.session_id)
         .ok_or_else(|| format!("This conversation has no coding agent run `{run}`"))?;
-    let still_working_in_runs = handles
-        .runs
-        .get(&run)
-        .is_some_and(|state| state.ended_at.is_none());
-    if still_working_in_runs && found.output_summary.is_none() {
-        let finished_in_table = if let Some(id) = cli_agent_task_id(&run) {
-            running
-                .lock()
-                .await
-                .get(id)
-                .is_some_and(|agent| agent.finished.load(Ordering::Acquire))
-        } else {
-            false
-        };
-        if !finished_in_table {
-            return Err(format!(
-                "Run `{run}` is still working; cannot continue its session yet"
-            ));
-        }
-    }
-    let Some(agent_session) = found.agent_session.filter(|_| found.keeps_session) else {
+    if super::continuity::run_still_working(&handles.runs, running, &run, &found).await {
         return Err(format!(
-            "{} didn't keep run `{run}`'s session, so the queued follow-up couldn't continue it.",
-            found.agent_name
+            "Run `{run}` is still working; cannot continue its session yet"
         ));
-    };
-    let mut launch = prep.base_launch.clone();
-    let plan = prep
-        .coding_agent
-        .prepare(
-            &aidaemon_coding_agents::RunRequest {
-                mode: prep.mode,
-                enforce: prep.enforce_native_access,
-                read_only: prep.workspace_mode == CliWorkspaceMode::ReadOnly,
-                working_dir: prep.working_dir.as_deref(),
-                read_paths: &prep.read_paths,
-                write_paths: &prep.write_paths,
-                can_host: prep.can_host,
-                stdin_open: handles.backend.kind() == aidaemon_tools::backend::BackendKind::Local,
-                model: prep.model.as_deref(),
-                effort: prep.effort.as_deref(),
-                resume: Some(agent_session.as_str()),
-                report: !call.direct_agent,
-                mcp_servers: &prep.mcp_servers,
-            },
-            &mut launch,
-        )
-        .map_err(|why| format!("{} could not continue its session: {why}", found.agent_name))?;
-    let canonical_thread = found.thread.unwrap_or_else(|| thread.to_string());
-    let continues = crate::helper_run::Continues {
-        run: run.clone(),
-        agent_session,
-        thread: canonical_thread.clone(),
-    };
-    prep.args = launch.args;
-    prep.prompt_placement = plan.prompt;
-    prep.env = plan.env;
-    prep.env_remove = plan.env_remove;
-    prep.args.extend(prep.signed.args.iter().cloned());
-    prep.env.extend(prep.signed.env.iter().cloned());
-    prep.env_remove
-        .extend(prep.signed.env_remove.iter().cloned());
-    prep.host = plan.host;
-    prep.keep_alive = plan.keep_alive;
-    prep.keeps_session = plan.keeps_session;
-    prep.continues = Some(continues);
-    prep.drop_prior_context();
-    let run_id = cli_run_id(&call.task_id);
-    handles.runs.continues(&run_id, &run, &canonical_thread);
-    handles.runs.keeps_session(&run_id, prep.keeps_session);
-    Ok(())
+    }
+    let canonical_thread = found.thread.clone().unwrap_or_else(|| thread.to_string());
+    super::continuity::resume_prepared(handles, call, prep, &run, &found, &canonical_thread)
 }
 
 /// End a queued run that never started: stopped while it waited, or its

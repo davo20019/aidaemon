@@ -224,7 +224,7 @@ impl PeerCoordinator {
                 .get(&c.lead)
                 .cloned()?;
             let same_folder = kept.peer("peer-root").is_some_and(|root| {
-                super::conversation_worktree::same_folder_of(
+                super::continuity::same_folder_of(
                     root.working_dir.as_deref(),
                     root_ctx.working_dir.as_deref(),
                 )
@@ -398,10 +398,7 @@ impl PeerCoordinator {
         let same_folder = tree
             .peer(aidaemon_coding_agents::peer::ROOT_PEER_ID)
             .is_some_and(|root| {
-                super::conversation_worktree::same_folder_of(
-                    root.working_dir.as_deref(),
-                    working_dir,
-                )
+                super::continuity::same_folder_of(root.working_dir.as_deref(), working_dir)
             });
         if !tree.can_continue() || !same_folder {
             return false;
@@ -966,7 +963,7 @@ impl ActivePeerBinding {
             return Adoption::LeadTookMessage;
         }
         let same_folder = kept.peer("peer-root").is_some_and(|root| {
-            super::conversation_worktree::same_folder_of(
+            super::continuity::same_folder_of(
                 root.working_dir.as_deref(),
                 plan.root_ctx.working_dir.as_deref(),
             )
@@ -1638,7 +1635,7 @@ impl PeerLauncher for RuntimePeerLauncher {
                     .flatten()
                     .and_then(|found| found.thread)
                     .unwrap_or_else(|| earlier_run_id.to_string());
-                let run = super::state::thread_session_run(
+                let run = super::continuity::thread_session_run(
                     tool.state.as_ref(),
                     &self.root.session_id,
                     &thread,
@@ -1647,7 +1644,7 @@ impl PeerLauncher for RuntimePeerLauncher {
                 .unwrap_or_else(|_| earlier_run_id.to_string());
                 match tool.earlier_run(&run, &self.root.session_id).await {
                     Ok(earlier)
-                        if super::conversation_worktree::same_folder_of(
+                        if super::continuity::same_folder_of(
                             earlier.working_dir.as_deref(),
                             working_dir.as_deref(),
                         ) =>
@@ -1844,7 +1841,7 @@ impl PeerLauncher for RuntimePeerLauncher {
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|r| r.keeps_session && r.agent_session.is_some());
+                .is_some_and(|r| r.kept_session().is_some());
             return Ok(PeerRunStatus {
                 run_id: cli_run_id(task_id),
                 state,
@@ -1875,7 +1872,7 @@ impl PeerLauncher for RuntimePeerLauncher {
             };
             let resumable = recorded
                 .as_ref()
-                .is_some_and(|r| r.keeps_session && r.agent_session.is_some());
+                .is_some_and(|r| r.kept_session().is_some());
             return Ok(PeerRunStatus {
                 run_id: cli_run_id(task_id),
                 state,
@@ -1895,13 +1892,14 @@ impl PeerLauncher for RuntimePeerLauncher {
                 Some(false) => PeerState::Failed,
                 None => PeerState::Cancelled,
             };
+            let resumable = found.kept_session().is_some();
             return Ok(PeerRunStatus {
                 run_id: cli_run_id(task_id),
                 state,
                 output: found.output_summary,
+                resumable,
                 working_dir: found.working_dir,
                 branch: None,
-                resumable: found.keeps_session && found.agent_session.is_some(),
                 out_of_usage: out_of_usage(&tool, task_id),
             });
         }
