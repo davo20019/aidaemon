@@ -465,6 +465,8 @@ pub struct RunPulse {
     /// What it last told the owner as it works (its progress line), as it
     /// wrote it.
     pub said: Option<String>,
+    /// When it said [`Self::said`].
+    pub said_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The work it left running while it waits for it, as it last listed
     /// it.
     pub background: Vec<RunBackground>,

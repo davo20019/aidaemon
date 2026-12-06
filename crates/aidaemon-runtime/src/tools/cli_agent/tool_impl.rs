@@ -986,10 +986,18 @@ impl CliAgentTool {
                                 {
                                     match host.send_note(&note_prompt).await {
                                         Ok(()) => {
-                                            handles
-                                                .runs
-                                                .note_delivered(&live.id, chrono::Utc::now());
+                                            let delivered = chrono::Utc::now();
+                                            handles.runs.note_delivered(&live.id, delivered);
                                             self.note_on_board(&handles, &live.id, &note_prompt);
+                                            // The owner's turn answers with
+                                            // the agent's own words when it
+                                            // reads the note now.
+                                            wait_for_note_answer(
+                                                &handles.runs,
+                                                &live.id,
+                                                delivered,
+                                            )
+                                            .await;
                                             let display =
                                                 live.agent.as_deref().unwrap_or(live_tool.as_str());
                                             return Ok(format!(
@@ -1662,5 +1670,63 @@ impl CliAgentTool {
         if let Err(why) = tree.post_owner_message_to(&team.peer, note) {
             tracing::warn!(%why, "Could not keep the owner's note on a team's board");
         }
+    }
+}
+
+/// How long a run that read a mid-run note may print nothing before its
+/// answer is given up on: it is in the middle of a step and reads the note
+/// when that step ends.
+const NOTE_ANSWER_QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait until run `id` says something after the owner's note `delivered`
+/// ([`aidaemon_channels::turns::RunPulse::said_at`]), its run ends, or it
+/// goes quiet for [`NOTE_ANSWER_QUIET`]: bound by its silence, not a clock,
+/// so an agent that answers keeps the owner's turn waiting only as long as
+/// it keeps working.
+async fn wait_for_note_answer(
+    runs: &crate::run_state::RunStates,
+    id: &str,
+    delivered: chrono::DateTime<chrono::Utc>,
+) {
+    let quiet = chrono::Duration::from_std(NOTE_ANSWER_QUIET).unwrap_or_default();
+    loop {
+        let Some(state) = runs.get(id) else {
+            return;
+        };
+        let answered = state.pulse.said_at.is_some_and(|at| at >= delivered);
+        let last_heard = state
+            .pulse
+            .output_at
+            .map_or(delivered, |at| at.max(delivered));
+        if answered || state.ended_at.is_some() || chrono::Utc::now() - last_heard >= quiet {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
+#[cfg(test)]
+mod note_answer_tests {
+    use super::wait_for_note_answer;
+    use crate::run_state::RunStates;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn the_wait_ends_when_the_agent_answers_or_its_run_ends() {
+        let runs = Arc::new(RunStates::default());
+        runs.begin("cli-agent-n", "app:synthetic-note", "Synthetic run", None);
+        let delivered = chrono::Utc::now();
+        runs.note_delivered("cli-agent-n", delivered);
+        let answering = runs.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            answering.said("cli-agent-n", "Still waiting on CI.".into());
+        });
+        wait_for_note_answer(&runs, "cli-agent-n", delivered).await;
+        let state = runs.get("cli-agent-n").unwrap();
+        assert_eq!(state.pulse.said.as_deref(), Some("Still waiting on CI."));
+        assert!(state.pulse.said_at.is_some_and(|at| at >= delivered));
+        // An unknown run has nothing to wait for.
+        wait_for_note_answer(&runs, "cli-agent-gone", delivered).await;
     }
 }

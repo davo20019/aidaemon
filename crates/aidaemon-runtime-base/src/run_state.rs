@@ -1375,11 +1375,11 @@ impl RunStates {
     /// works (its progress line). Ignored once it ended.
     pub fn said(&self, id: &str, text: String) {
         let set = match self.lock().get_mut(id) {
-            Some(entry)
-                if entry.state.phase == RunPhase::Running
-                    && entry.state.pulse.said.as_deref() != Some(text.as_str()) =>
-            {
+            // Said again in the same words is still news: it answers what
+            // it was just asked.
+            Some(entry) if entry.state.phase == RunPhase::Running => {
                 entry.state.pulse.said = Some(text);
+                entry.state.pulse.said_at = Some(Utc::now());
                 true
             }
             _ => false,

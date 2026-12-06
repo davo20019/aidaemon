@@ -182,11 +182,31 @@ fn follow_up_script(
                     && run.last_note_at.is_some_and(|at| at >= since)
             }) {
                 let agent = run.agent.clone().unwrap_or_else(|| "The agent".to_string());
+                // Its answer, when it said something after the note reached
+                // it (its own words, shown as written); else whether it is
+                // still in a step and reads the note when that step ends.
+                let delivered = run.last_note_at.unwrap_or(since);
+                let answer = run
+                    .pulse
+                    .said
+                    .clone()
+                    .filter(|_| run.pulse.said_at.is_some_and(|at| at >= delivered));
+                let text = match answer {
+                    Some(answer) => answer,
+                    None if run.pulse.step_open => match run.activity.as_deref() {
+                        Some(step) => format!(
+                            "{agent} has your note. It's in the middle of a step ({step}) and \
+                             reads it when that step ends."
+                        ),
+                        None => format!(
+                            "{agent} has your note. It's in the middle of a step and reads it \
+                             when that step ends."
+                        ),
+                    },
+                    None => format!("{agent} has your note; it hasn't answered yet."),
+                };
                 return Some(ScriptedReply {
-                    text: format!(
-                        "You sent this note directly to {agent} while it was working; aidaemon \
-                         didn't delegate it."
-                    ),
+                    text,
                     author: format!("{}{agent}", crate::session_model::CODING_AGENT_AUTHOR),
                     // A note starts no run: no row shows it reached the
                     // agent, so the chat keeps this acknowledgement.

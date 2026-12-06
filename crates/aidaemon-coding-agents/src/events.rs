@@ -246,7 +246,28 @@ impl StepTool {
             }
             Self::Search { .. } => "Searching files".into(),
             Self::Edit { path } => named("Editing", path),
-            Self::Run { program, .. } => named("Running", program),
+            // Every program its command line runs, not only the first (a
+            // `sed … && cargo doc` spends its time in cargo).
+            Self::Run { program, also, .. } => {
+                let mut names: Vec<String> = Vec::new();
+                let programs = program
+                    .iter()
+                    .map(String::as_str)
+                    .chain(also.iter().map(|(program, _)| program.as_str()));
+                for name in programs.map(file_name) {
+                    if !name.trim().is_empty() && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                match names.as_slice() {
+                    [] => "Running".to_string(),
+                    [one] => format!("Running {one}"),
+                    [first, second] => format!("Running {first} and {second}"),
+                    [first, second, rest @ ..] => {
+                        format!("Running {first}, {second} +{} more", rest.len())
+                    }
+                }
+            }
             Self::Fetch { host: Some(h) } if !h.is_empty() => format!("Looking at {h}"),
             Self::Fetch { .. } => "Looking things up online".into(),
             Self::Delegate { what: Some(w) } if !w.trim().is_empty() => {
@@ -719,6 +740,17 @@ pub(crate) fn text(value: &Value, pointer: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_command_lines_step_names_every_program_it_runs() {
+        let words = |line: &str| super::StepTool::run(Some(line)).words();
+        assert_eq!(words("cargo test -q"), "Running cargo");
+        assert_eq!(
+            words("sed -n 1p a.rs && cargo doc --no-deps"),
+            "Running sed and cargo"
+        );
+        assert_eq!(words("git status; git diff"), "Running git");
+    }
+
     #[test]
     fn a_multi_line_command_runs_each_line_past_a_here_document() {
         let command = "cat > tokens.py <<'EOF'\ndef tokenize(text):\n    return text.split()\nEOF\npython3 -m pytest -q 2>&1 | tail -5";
