@@ -641,6 +641,41 @@ mod turn_id_hydration_tests {
         assert_eq!(after[0].content.as_deref(), Some("after-clear"));
     }
 
+    /// `/clear` also leaves the conversation no open question or owed
+    /// request: the next message is a new request, never an answer to a
+    /// question asked before the clear.
+    #[tokio::test]
+    async fn clear_context_leaves_no_open_question_or_request() {
+        use crate::state::types::DialogueStateStore as _;
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("clear_dialogue.db");
+        let db_path = db_path.to_str().unwrap();
+        let embedding_service =
+            Arc::new(aidaemon_memory::embeddings::EmbeddingService::deterministic());
+        let store = SqliteStateStore::for_tests(db_path, 50, None, embedding_service)
+            .await
+            .unwrap();
+        let sess = "sess-clear-dialogue";
+        let mut state = aidaemon_events::dialogue::DialogueState::new(sess);
+        state.recent_user_messages = vec!["deploy the site".to_string()];
+        state.open_question = Some(aidaemon_events::dialogue::OpenQuestion {
+            assistant_message_id: "assistant-1".to_string(),
+            text: "Which branch?".to_string(),
+            kind: aidaemon_events::dialogue::QuestionKind::Clarification,
+            related_user_message_id: None,
+            mandate_id: None,
+            awaiting_user_reply: true,
+            asked_at: chrono::Utc::now(),
+        });
+        store.upsert_dialogue_state(&state).await.unwrap();
+
+        store.clear_session_context(sess).await.unwrap();
+        let cleared = store.get_dialogue_state(sess).await.unwrap().unwrap();
+        assert!(cleared.open_question.is_none());
+        assert!(cleared.recent_user_messages.is_empty());
+        assert!(cleared.revision > state.revision);
+    }
+
     #[tokio::test]
     async fn advanced_context_boundary_survives_hydration_and_excludes_late_old_turn_events() {
         let dir = tempfile::tempdir().unwrap();

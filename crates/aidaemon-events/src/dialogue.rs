@@ -628,6 +628,25 @@ impl DialogueState {
         self.updated_at = Utc::now();
     }
 
+    /// The state after the owner cleared the conversation's context
+    /// (`/clear`): every request, question and turn it knew of was in the
+    /// cleared conversation, so none of them is open, owed or an antecedent
+    /// any more (a message after the clear is a new request, never an answer
+    /// to a question asked before it). What is not the conversation's stays:
+    /// a task still running (work in flight), and a mandate's question to
+    /// the owner (the automation's obligation, typed `MandateInput`).
+    pub fn cleared(&self) -> Self {
+        let mut cleared = Self::new(self.session_id.clone());
+        cleared.revision = self.revision;
+        cleared.active_task = self.active_task.clone();
+        cleared.open_question = self
+            .open_question
+            .clone()
+            .filter(|question| question.kind == QuestionKind::MandateInput);
+        cleared.touch();
+        cleared
+    }
+
     /// Project the persisted dialogue lifecycle into the shared obligation
     /// graph. Relationships come exclusively from stable IDs and typed status;
     /// no response wording participates in whether work remains open.
@@ -722,6 +741,70 @@ impl DialogueState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(id: &str, text: &str) -> OpenRequest {
+        OpenRequest {
+            user_message_id: id.to_string(),
+            text: text.to_string(),
+            status: OpenRequestStatus::Open,
+            task_id: None,
+            project_scope: None,
+            completion_contract: None,
+            opened_at: Utc::now(),
+            resolved_at: None,
+        }
+    }
+
+    fn question(kind: QuestionKind) -> OpenQuestion {
+        OpenQuestion {
+            assistant_message_id: "assistant-1".to_string(),
+            text: "Which branch?".to_string(),
+            kind,
+            related_user_message_id: Some("user-1".to_string()),
+            mandate_id: None,
+            awaiting_user_reply: true,
+            asked_at: Utc::now(),
+        }
+    }
+
+    /// `/clear` leaves no request open, owed or antecedent and no question
+    /// awaiting a reply, so the next message is a new request; a running
+    /// task and a mandate's question to the owner are not the
+    /// conversation's and stay.
+    #[test]
+    fn a_cleared_conversation_keeps_no_request_or_question() {
+        let mut state = DialogueState::new("app:synthetic-clear");
+        state.open_request = Some(request("user-1", "deploy the site"));
+        state.antecedent_request = Some(request("user-0", "check the build"));
+        state.unfinished_requests = vec![request("user-00", "fix the tests")];
+        state.recent_user_messages = vec!["deploy the site".to_string()];
+        state.open_question = Some(question(QuestionKind::Clarification));
+        state.last_closed_question = Some(question(QuestionKind::Choice));
+        state.recent_request_bindings = vec![UserRequestBinding {
+            user_message_id: "user-1".to_string(),
+            request_user_message_id: "user-1".to_string(),
+        }];
+        state.active_task = Some(ActiveTaskRef {
+            task_id: "task-1".to_string(),
+            status: ActiveTaskStatus::Running,
+            started_at: Utc::now(),
+        });
+        let revision = state.revision;
+
+        let cleared = state.cleared();
+        assert!(cleared.open_request.is_none());
+        assert!(cleared.antecedent_request.is_none());
+        assert!(cleared.unfinished_requests.is_empty());
+        assert!(cleared.recent_user_messages.is_empty());
+        assert!(cleared.open_question.is_none());
+        assert!(cleared.last_closed_question.is_none());
+        assert!(cleared.recent_request_bindings.is_empty());
+        assert_eq!(cleared.active_task, state.active_task);
+        assert!(cleared.revision > revision);
+
+        state.open_question = Some(question(QuestionKind::MandateInput));
+        assert_eq!(state.cleared().open_question, state.open_question);
+    }
 
     #[test]
     fn non_success_terminal_condition_spans_rejection_and_dispatched_failure() {

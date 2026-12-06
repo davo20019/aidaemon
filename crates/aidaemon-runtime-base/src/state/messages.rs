@@ -474,6 +474,14 @@ impl crate::state::types::MessageStore for SqliteStateStore {
         {
             return Err(e.into());
         }
+
+        // The conversation's requests and questions were all before the
+        // boundary: none is open, owed or an antecedent of the next message
+        // any more (`DialogueState::cleared`).
+        use crate::state::types::DialogueStateStore as _;
+        if let Some(state) = self.get_dialogue_state(session_id).await? {
+            self.upsert_dialogue_state(&state.cleared()).await?;
+        }
         Ok(())
     }
 
