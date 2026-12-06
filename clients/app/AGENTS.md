@@ -102,6 +102,10 @@ projects, so the empty first screen (terminal, coding agent, chat) shows.
   taken once (protocol 1.48, `signin::socket_sign_in`); a refused one
   falls back to the challenge sign-in for the rest of the page's life.
 - Model output renders as Markdown with HTML off (`html: false`).
+- Pages are kept, not rebuilt: a hidden page still lives. A page's key
+  bindings and timers go in `ui::while_shown`; fresh data is asked for
+  where the store opens the page, not in the page's builder. Long lists
+  are made a page at a time (`ui::Paged`).
 - Nothing but drawing lives in the app. Connection state, the reducer,
   reads and their request ids, turns' activity, uploads, unread and
   stopping, coding detection, platform naming and sign-in are

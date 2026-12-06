@@ -11,13 +11,16 @@ use crate::store::{Store, SystemRead, now_ms};
 use crate::ui::{self, Size, Tone, badge, colors, section_label, size, status, time};
 
 pub fn page(store: Store) -> View {
-    // Fresh while open (the interval stops with the page).
-    set_interval(std::time::Duration::from_secs(30), move || {
-        store.refresh_system()
+    // Fresh while it shows (a kept page hidden stops asking).
+    let fresh = ui::while_shown(move || {
+        set_interval(std::time::Duration::from_secs(30), move || {
+            store.refresh_system()
+        });
     });
     view()
         .flex_1()
         .min_w(px(0.0))
+        .child(fresh)
         .child(header(store))
         .child(ui::refreshable(
             scroll()

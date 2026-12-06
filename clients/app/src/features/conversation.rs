@@ -3469,48 +3469,60 @@ fn composer(store: Store, session: Option<String>) -> View {
     let terminal = idiom() == nsh_core::platform::Idiom::Terminal;
     // While the conversation works, Enter adds the message to the work and
     // Mod+Enter queues it for after; Up on an empty composer brings back
-    // the last message sent here.
-    on_key_with(
-        "mod+enter",
-        KeyOptions {
-            when: nsh_core::keymap::When::Always,
-            ..KeyOptions::default()
-        },
-        move |_| {
-            let tv = target_view.get_untracked();
-            if tv.working {
-                steer_pending.replace(false);
-                if tv.accepts_mid_run {
-                    store.submit_placed(Some(MidRun::Queue));
+    // the last message sent here. Only while its page shows: a kept
+    // conversation's page, hidden, takes no keys.
+    let keys = ui::while_shown(move || {
+        on_key_with(
+            "mod+enter",
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                let tv = target_view.get_untracked();
+                if tv.working {
+                    steer_pending.replace(false);
+                    if tv.accepts_mid_run {
+                        store.submit_placed(Some(MidRun::Queue));
+                    } else {
+                        store.submit();
+                    }
+                } else if running.get_untracked() {
+                    // The field's own submit (see `on_submit`) does not send it.
+                    steer_pending.replace(false);
+                    store.submit_placed(Some(other_placement(store)));
                 } else {
                     store.submit();
                 }
-            } else if running.get_untracked() {
-                // The field's own submit (see `on_submit`) does not send it.
-                steer_pending.replace(false);
-                store.submit_placed(Some(other_placement(store)));
-            } else {
-                store.submit();
-            }
-        },
-    );
-    on_key_with(
-        "up",
-        KeyOptions {
-            when: nsh_core::keymap::When::Always,
-            pass_through: true,
-            ..KeyOptions::default()
-        },
-        move |_| {
-            store.recall_last();
-        },
-    );
+            },
+        );
+        on_key_with(
+            "up",
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                store.recall_last();
+            },
+        );
+    });
     // Back to the composer when a conversation is picked or a pane
     // closes: typing goes here, not to a list that is gone (a phone keeps
     // its keyboard down until the composer is tapped).
     if !touch {
         effect(move || {
             if store.composer_focus() > 0 {
+                untracked(|| field.focus());
+            }
+        });
+        // A kept page shown again: typing goes here, as on a page just
+        // built (its field's auto-focus).
+        let was_shown = std::cell::Cell::new(untracked(ui::page_shown));
+        effect(move || {
+            let shown = ui::page_shown();
+            if shown && !was_shown.replace(shown) {
                 untracked(|| field.focus());
             }
         });
@@ -3572,6 +3584,7 @@ fn composer(store: Store, session: Option<String>) -> View {
     // foot: every point it takes is a point of reading gone.
     let (pad_top, pad_bottom) = if touch { (4.0, 8.0) } else { (8.0, 16.0) };
     view()
+        .child(keys)
         .items_center()
         .px_4()
         .pb(px(pad_bottom))
@@ -4101,19 +4114,22 @@ fn queued_list(store: Store, session: String) -> View {
 
 /// The slash commands completing what is typed. Tab takes the first.
 fn slash_list(store: Store, matches: Memo<Vec<aidaemon_client_protocol::SlashCommand>>) -> View {
-    on_key_with(
-        "tab",
-        KeyOptions {
-            when: nsh_core::keymap::When::Always,
-            ..KeyOptions::default()
-        },
-        move |_| {
-            if let Some(first) = matches.with_untracked(|m| m.first().cloned()) {
-                store.complete_slash(&first.name);
-            }
-        },
-    );
+    let tab = ui::while_shown(move || {
+        on_key_with(
+            "tab",
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if let Some(first) = matches.with_untracked(|m| m.first().cloned()) {
+                    store.complete_slash(&first.name);
+                }
+            },
+        );
+    });
     ui::surface()
+        .child(tab)
         .w_full()
         .max_w(px(size::COLUMN))
         .mb_1()

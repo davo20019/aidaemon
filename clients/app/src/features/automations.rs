@@ -16,14 +16,18 @@ use crate::store::{AutomationsRead, Store, now_ms};
 use crate::ui::{self, Tone, badge, colors, size, time};
 
 pub fn page(store: Store) -> View {
-    set_interval(std::time::Duration::from_secs(30), move || {
-        if store.automation_editing().is_none() {
-            store.refresh_automations()
-        }
+    // Fresh while it shows (a kept page hidden stops asking).
+    let fresh = ui::while_shown(move || {
+        set_interval(std::time::Duration::from_secs(30), move || {
+            if store.automation_editing().is_none() {
+                store.refresh_automations()
+            }
+        });
     });
     view()
         .flex_1()
         .min_w(px(0.0))
+        .child(fresh)
         .child(header(store))
         .child(ui::refreshable(
             scroll()

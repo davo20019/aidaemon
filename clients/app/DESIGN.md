@@ -47,6 +47,8 @@ Over `nsh_base`'s larger views (`rich.rs`): `diff` (DiffView: one file's unified
 
 Long lists (`paged.rs`): a list that can run to hundreds of rows (the sidebar's conversations, memories, a folder's files) is made a page at a time with `Paged`: 60 rows, then 60 more each time scrolling brings the end of what is made within two screens; another view, tab or filter starts again at one. The web lays out and places every element itself, so a list made whole costs its full length each time it shows (Back to Home: 180 ms at ~450 conversations; Memory: a second at 2,000). A conversation's transcript is a `virtual_list` (only rows in view are made).
 
+Pages are kept (`shell.rs`, `ui::shown`): a page is built once and, when another shows, only hidden (`invisible`, still laid out), so going back shows it as it was, scrolled where it was, at the cost of two views changing; the last six conversations' pages are kept, setup and pairing are made fresh. A kept page lives on while hidden: what it does beyond its own views (key bindings, timers) is made in `ui::while_shown`, and data it needs fresh is asked for when the store opens the page (`Store::open_system`, ...), not when the page is built.
+
 Features compose these and layout primitives only. A missing look becomes a variant here first.
 
 ## Motion (`src/ui/motion.rs`)

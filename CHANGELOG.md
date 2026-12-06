@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pages switch at once.** Conversations and the Memory, Settings, Automations, Files, Terminal and System pages were built from scratch each time you went to them. They are now kept once built and only shown again, as you left them and scrolled where you were: going back to one changes about a hundred elements instead of thousands. The last six conversations stay kept.
 - **Back from a project is quick again, and Memory opens at once.** Long lists were made whole each time they showed: the sidebar's conversations (about 450 here: 180 ms in a desktop browser on Back from a project, longer on a phone), the Memory page's 2,000 memories (a one-second freeze, again on each filter keystroke or Edit) and a folder's files (up to 2,000). They now make 60 rows and the next ones as scrolling nears them: Back takes about 50 ms, Memory makes 4,700 elements instead of 56,000.
 - **A Claude Code run ends after its final answer when its task and a note arrived together.** Messages Claude Code takes between turns come back as one echo; the run counted it as one message, kept waiting for the other, and its row read "No output for 3m" with Stop after the agent had finished. Each message an echo carries is now counted as taken.
 

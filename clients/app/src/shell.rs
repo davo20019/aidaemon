@@ -372,7 +372,7 @@ fn toasts(store: Store) -> impl IntoElement {
 }
 
 /// Which page shows beside the panes.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 enum Shown {
     Where,
     Setup,
@@ -416,30 +416,122 @@ fn page(store: Store, in_setup: Memo<bool>) -> impl IntoElement {
             Page::Conversation => Shown::Conversation(store.selected()),
         }
     });
+    // The pages built so far, kept: going back to one only shows it again
+    // (as it was, scrolled where it was) instead of building it from
+    // scratch. Each stays laid out where it is and only the one in front
+    // shows (`invisible`), so a switch changes two views, not every view
+    // of two pages. A kept page's key bindings and timers run only while
+    // it shows (`ui::while_shown`). The last few conversations are kept;
+    // setup, pairing and the daemon's address are made again each time.
+    let pages = signal(Kept::default());
+    effect(move || {
+        let now = shown.get();
+        untracked(|| pages.update(|pages| pages.show(now)));
+    });
+    let kept = computed(move || pages.with(|pages| pages.order.clone()));
     // A row, as the page's own `flex_1` grows along it: in a column it would
     // take only the width its content asks for.
     view()
         .flex_1()
         .flex_row()
         .min_w(px(0.0))
-        .child(dynamic(move || {
-            let now = shown.get();
-            Some(untracked(move || match now {
-                Shown::Where => crate::features::setup::where_page(store).key("where"),
-                Shown::Setup => crate::features::setup::page(store).key("setup"),
-                Shown::Pairing => crate::features::pairing::pairing(store).key("pairing"),
-                Shown::Memory => crate::features::memory::page(store).key("memory"),
-                Shown::Settings => crate::features::settings::page(store).key("settings"),
-                Shown::Automations => crate::features::automations::page(store).key("automations"),
-                Shown::Files => crate::features::files::page(store).key("files"),
-                Shown::Terminal(opening) => {
-                    crate::features::terminals::page(store).key(format!("terminal-{opening}"))
-                }
-                Shown::System => crate::features::system::page(store).key("system"),
-                Shown::Conversation(selected) => conversation::page(store, selected.clone())
-                    .key(format!("conversation-{}", selected.unwrap_or_default())),
-            }))
+        .child(each(kept, Shown::key, move |item, _| {
+            let me = item.get_untracked();
+            let front = {
+                let me = me.clone();
+                computed(move || shown.with(|now| *now == me))
+            };
+            provide_context(ui::PageShown(front));
+            view()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .flex_row()
+                .style_when(move || !front.get(), |s| s.invisible())
+                .accessibility_elements_hidden(move || !front.get())
+                .child(build_page(store, me))
         }))
+}
+
+/// How many conversations' pages are kept besides the one in front.
+const KEPT_CONVERSATIONS: usize = 6;
+
+/// The pages kept, in the order they were built (moving one would move
+/// its views), and which was shown longest ago, for dropping.
+#[derive(Default, Clone, PartialEq)]
+struct Kept {
+    order: Vec<Shown>,
+    recent: Vec<Shown>,
+}
+
+impl Kept {
+    /// `now` in front: kept; the pages made fresh each time dropped, an
+    /// earlier opening of the Terminal page dropped (each opening is a new
+    /// view), and the conversations shown longest ago dropped past
+    /// [`KEPT_CONVERSATIONS`].
+    fn show(&mut self, now: Shown) {
+        let fresh = |page: &Shown| {
+            matches!(page, Shown::Where | Shown::Setup | Shown::Pairing)
+                || matches!(page, Shown::Terminal(_)) && matches!(now, Shown::Terminal(_))
+        };
+        self.order.retain(|page| *page == now || !fresh(page));
+        if !self.order.contains(&now) {
+            self.order.push(now.clone());
+        }
+        let order = &self.order;
+        self.recent
+            .retain(|page| *page != now && order.contains(page));
+        self.recent.push(now);
+        let conversation = |page: &Shown| matches!(page, Shown::Conversation(_));
+        while self.recent.iter().filter(|page| conversation(page)).count() > KEPT_CONVERSATIONS + 1
+        {
+            let at = self
+                .recent
+                .iter()
+                .position(conversation)
+                .expect("counted one");
+            let gone = self.recent.remove(at);
+            self.order.retain(|page| *page != gone);
+        }
+    }
+}
+
+impl Shown {
+    fn key(&self) -> String {
+        match self {
+            Shown::Where => "where".into(),
+            Shown::Setup => "setup".into(),
+            Shown::Pairing => "pairing".into(),
+            Shown::Memory => "memory".into(),
+            Shown::Settings => "settings".into(),
+            Shown::Automations => "automations".into(),
+            Shown::Files => "files".into(),
+            Shown::Terminal(opening) => format!("terminal-{opening}"),
+            Shown::System => "system".into(),
+            Shown::Conversation(selected) => {
+                format!("conversation-{}", selected.clone().unwrap_or_default())
+            }
+        }
+    }
+}
+
+fn build_page(store: Store, page: Shown) -> View {
+    let key = page.key();
+    match page {
+        Shown::Where => crate::features::setup::where_page(store),
+        Shown::Setup => crate::features::setup::page(store),
+        Shown::Pairing => crate::features::pairing::pairing(store),
+        Shown::Memory => crate::features::memory::page(store),
+        Shown::Settings => crate::features::settings::page(store),
+        Shown::Automations => crate::features::automations::page(store),
+        Shown::Files => crate::features::files::page(store),
+        Shown::Terminal(_) => crate::features::terminals::page(store),
+        Shown::System => crate::features::system::page(store),
+        Shown::Conversation(selected) => conversation::page(store, selected),
+    }
+    .key(key)
 }
 
 /// A binding that fires while the composer has the keyboard too.
@@ -828,5 +920,47 @@ fn picture_actions(store: Store) -> crate::ui::ViewerActions {
             opened: Rc::new(|_: &Viewed| {}),
             failed: Rc::new(move |_: &Viewed| store.viewed_failed()),
         }
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::{KEPT_CONVERSATIONS, Kept, Shown};
+
+    fn chat(n: usize) -> Shown {
+        Shown::Conversation(Some(format!("app:synthetic-{n}")))
+    }
+
+    #[test]
+    fn pages_stay_where_they_were_built_and_old_conversations_go() {
+        let mut kept = Kept::default();
+        kept.show(Shown::Memory);
+        kept.show(chat(0));
+        kept.show(Shown::Memory);
+        // Shown again, a page keeps its place (its views do not move).
+        assert_eq!(kept.order, vec![Shown::Memory, chat(0)]);
+        for n in 1..=KEPT_CONVERSATIONS + 1 {
+            kept.show(chat(n));
+        }
+        // The one in front and the last few: the one shown longest ago goes.
+        assert!(!kept.order.contains(&chat(0)));
+        assert!(kept.order.contains(&chat(1)));
+        assert!(kept.order.contains(&Shown::Memory));
+        // A conversation shown again is the newest, not the next to go.
+        kept.show(chat(1));
+        kept.show(chat(KEPT_CONVERSATIONS + 2));
+        assert!(kept.order.contains(&chat(1)));
+        assert!(!kept.order.contains(&chat(2)));
+    }
+
+    #[test]
+    fn setup_is_made_fresh_and_a_terminal_opening_replaces_the_last() {
+        let mut kept = Kept::default();
+        kept.show(Shown::Setup);
+        kept.show(Shown::Terminal(1));
+        assert_eq!(kept.order, vec![Shown::Terminal(1)]);
+        kept.show(Shown::Settings);
+        kept.show(Shown::Terminal(2));
+        assert_eq!(kept.order, vec![Shown::Settings, Shown::Terminal(2)]);
     }
 }
