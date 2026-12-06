@@ -32,12 +32,20 @@ pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 const MAX_LIST_PAGES: usize = 100;
 /// Header name for the negotiated protocol version.
 const PROTOCOL_HEADER: &str = "MCP-Protocol-Version";
+/// Header naming the request's JSON-RPC method (`2026-07-28`); servers such
+/// as Google's reject a request without it ("Header missing").
+const METHOD_HEADER: &str = "Mcp-Method";
+/// Header naming what a `tools/call`, `prompts/get` or `resources/read`
+/// targets (`2026-07-28`); it must match the body ("Header mismatch").
+const NAME_HEADER: &str = "Mcp-Name";
 /// `_meta` key carrying the protocol version.
 const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 /// `_meta` key carrying the client identity.
 const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 /// `_meta` key carrying the advertised client capabilities.
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+/// `_meta` key a stateless `server/discover` result carries the server identity in.
+const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 
 /// Supplies a bearer token just before each request.
 ///
@@ -180,13 +188,36 @@ pub struct HttpDiscovery {
 
 impl HttpDiscovery {
     fn from_value(value: &Value) -> Self {
+        Self::from_value_asked(value, "")
+    }
+
+    /// Read a `server/discover` or `initialize` result. A stateless
+    /// `server/discover` answer lists `supportedVersions` instead of one
+    /// `protocolVersion` and carries `serverInfo` in `_meta`; `asked` is the
+    /// version this client asked for, taken when the server lists it.
+    fn from_value_asked(value: &Value, asked: &str) -> Self {
+        let supported = value
+            .get("supportedVersions")
+            .and_then(Value::as_array)
+            .is_some_and(|versions| versions.iter().any(|v| v.as_str() == Some(asked)));
+        let protocol_version = value
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| supported.then(|| asked.to_string()))
+            .unwrap_or_default();
+        let server_info = value
+            .get("serverInfo")
+            .or_else(|| {
+                value
+                    .get("_meta")
+                    .and_then(|meta| meta.get(META_SERVER_INFO))
+            })
+            .cloned()
+            .unwrap_or(Value::Null);
         Self {
-            protocol_version: value
-                .get("protocolVersion")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            server_info: value.get("serverInfo").cloned().unwrap_or(Value::Null),
+            protocol_version,
+            server_info,
             capabilities: value.get("capabilities").cloned().unwrap_or(Value::Null),
             instructions: value
                 .get("instructions")
@@ -226,6 +257,9 @@ pub struct HttpMcpClient {
     config: Arc<HttpMcpConfig>,
     client: reqwest::Client,
     next_id: Arc<AtomicU64>,
+    /// The version requests carry: the configured one until a classic
+    /// `initialize` fallback negotiates another.
+    version: Arc<std::sync::RwLock<String>>,
 }
 
 impl fmt::Debug for HttpMcpClient {
@@ -245,10 +279,12 @@ impl HttpMcpClient {
             .timeout(config.request_timeout)
             .build()
             .map_err(|e| HttpMcpError::Http(e.to_string()))?;
+        let version = Arc::new(std::sync::RwLock::new(config.protocol_version.clone()));
         Ok(Self {
             config: Arc::new(config),
             client,
             next_id: Arc::new(AtomicU64::new(1)),
+            version,
         })
     }
 
@@ -270,8 +306,22 @@ impl HttpMcpClient {
     }
 
     /// The negotiated protocol version.
-    pub fn protocol_version(&self) -> &str {
-        &self.config.protocol_version
+    pub fn protocol_version(&self) -> String {
+        self.version()
+    }
+
+    fn version(&self) -> String {
+        self.version
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_version(&self, version: &str) {
+        *self
+            .version
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = version.to_string();
     }
 
     /// Ask the server about itself.
@@ -279,16 +329,27 @@ impl HttpMcpClient {
     /// `server/discover` is the stateless `2026-07-28` handshake. Servers that
     /// do not implement it fall back to the classic `initialize` handshake.
     pub async fn discover(&self) -> Result<HttpDiscovery, HttpMcpError> {
-        match self.request("server/discover", json!({})).await {
-            Ok(result) => Ok(HttpDiscovery::from_value(&result)),
+        let asked = self.version();
+        match self
+            .request("server/discover", self.params_with_meta(json!({})))
+            .await
+        {
+            Ok(result) => Ok(HttpDiscovery::from_value_asked(&result, &asked)),
             Err(error) if falls_back_to_initialize(&error) => self.initialize().await,
             Err(error) => Err(error),
         }
     }
 
     async fn initialize(&self) -> Result<HttpDiscovery, HttpMcpError> {
+        // `initialize` belongs to the classic protocol: a server that also
+        // speaks the stateless version refuses it under that version's header
+        // ("Method not supported"), so the fallback asks in the classic one
+        // and keeps whatever the server settles on.
+        if !crate::client::SUPPORTED_PROTOCOL_VERSIONS.contains(&self.version().as_str()) {
+            self.set_version(crate::client::PROTOCOL_VERSION);
+        }
         let params = json!({
-            "protocolVersion": self.config.protocol_version,
+            "protocolVersion": self.version(),
             "capabilities": self.client_capabilities(),
             "clientInfo": {
                 "name": self.config.client_name,
@@ -296,10 +357,14 @@ impl HttpMcpClient {
             },
         });
         let result = self.request("initialize", params).await?;
+        let discovery = HttpDiscovery::from_value(&result);
+        if !discovery.protocol_version.is_empty() {
+            self.set_version(&discovery.protocol_version);
+        }
         // Best effort: the stateless transport does not need the notification,
         // but stateful servers expect it after `initialize`.
         let _ = self.notify("notifications/initialized", json!({})).await;
-        Ok(HttpDiscovery::from_value(&result))
+        Ok(discovery)
     }
 
     /// List every tool, following cursor pagination (up to 100 pages).
@@ -441,17 +506,16 @@ impl HttpMcpClient {
     }
 
     fn meta(&self) -> Value {
-        let mut meta = json!({
-            META_PROTOCOL_VERSION: self.config.protocol_version,
+        // Capabilities are always sent, `{}` when there are none: a stateless
+        // server refuses a request whose `_meta` lacks them.
+        json!({
+            META_PROTOCOL_VERSION: self.version(),
             META_CLIENT_INFO: {
                 "name": self.config.client_name,
                 "version": self.config.client_version,
             },
-        });
-        if self.config.enable_form_elicitation {
-            meta[META_CLIENT_CAPABILITIES] = json!({ "elicitation": { "form": {} } });
-        }
-        meta
+            META_CLIENT_CAPABILITIES: self.client_capabilities(),
+        })
     }
 
     fn params_with_meta(&self, params: Value) -> Value {
@@ -469,8 +533,11 @@ impl HttpMcpClient {
             .post(&self.config.url)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
-            .header(PROTOCOL_HEADER, &self.config.protocol_version)
+            .header(PROTOCOL_HEADER, self.version())
             .json(body);
+        for (name, value) in routing_headers(body) {
+            request = request.header(name, value);
+        }
         if let Some(language) = &self.config.accept_language {
             request = request.header(ACCEPT_LANGUAGE, language);
         }
@@ -532,6 +599,29 @@ impl HttpMcpClient {
             None => Ok(None),
         }
     }
+}
+
+/// The `Mcp-Method` and `Mcp-Name` headers for a JSON-RPC message: the
+/// method, and for a call that targets one thing its name (a tool or prompt)
+/// or URI (a resource), copied from the body they must match.
+fn routing_headers(body: &Value) -> Vec<(&'static str, String)> {
+    let Some(method) = body.get("method").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let mut headers = vec![(METHOD_HEADER, method.to_string())];
+    let target = match method {
+        "tools/call" | "prompts/get" => "name",
+        "resources/read" => "uri",
+        _ => return headers,
+    };
+    if let Some(name) = body
+        .get("params")
+        .and_then(|params| params.get(target))
+        .and_then(Value::as_str)
+    {
+        headers.push((NAME_HEADER, name.to_string()));
+    }
+    headers
 }
 
 fn falls_back_to_initialize(error: &HttpMcpError) -> bool {
@@ -873,16 +963,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn omits_capabilities_when_elicitation_is_disabled() {
+    async fn sends_empty_capabilities_when_elicitation_is_disabled() {
         let (url, seen) =
             spawn_fake(|request| json_response(&request.body, json!({ "tools": [] }))).await;
         let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url)).unwrap();
         client.list_tools().await.expect("lists");
         let seen = seen.lock().unwrap();
-        assert!(
-            seen[0].body["params"]["_meta"]
-                .get(META_CLIENT_CAPABILITIES)
-                .is_none()
+        // A stateless server refuses `_meta` without capabilities; none is `{}`.
+        assert_eq!(
+            seen[0].body["params"]["_meta"][META_CLIENT_CAPABILITIES],
+            json!({})
         );
     }
 
@@ -1195,5 +1285,134 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, HttpMcpError::ElicitationRequired));
+    }
+
+    /// A server that, like Google's Workspace servers, speaks both protocol
+    /// versions and checks the stateless version's headers and `_meta`.
+    fn strict_stateless_server(request: FakeRequest) -> FakeResponse {
+        let body = &request.body;
+        let method = body["method"].as_str().unwrap_or_default();
+        let header = |name: &str| request.headers.get(name).cloned();
+        let bad = |message: &str| FakeResponse {
+            status: 400,
+            content_type: "application/json",
+            body: json!({
+                "jsonrpc": "2.0",
+                "id": id_of(body),
+                "error": { "code": -32020, "message": message },
+            })
+            .to_string(),
+        };
+        let stateless =
+            header("mcp-protocol-version").as_deref() == Some(STATELESS_PROTOCOL_VERSION);
+        if method == "initialize" && stateless {
+            return error_response(body, -32601, "Method not supported");
+        }
+        if !stateless {
+            return error_response(body, -32601, "classic path not expected");
+        }
+        if header("mcp-method").as_deref() != Some(method) {
+            return bad("Header missing");
+        }
+        let meta = &body["params"]["_meta"];
+        if meta[META_PROTOCOL_VERSION].is_null() || meta[META_CLIENT_CAPABILITIES].is_null() {
+            return bad("Missing or invalid _meta");
+        }
+        match method {
+            "server/discover" => json_response(
+                body,
+                json!({
+                    "_meta": { META_SERVER_INFO: { "name": "synthetic-mail", "version": "1" } },
+                    "capabilities": { "tools": {} },
+                    "supportedVersions": ["2025-06-18", STATELESS_PROTOCOL_VERSION],
+                }),
+            ),
+            "tools/list" => json_response(body, json!({ "tools": [{ "name": "list_labels" }] })),
+            "tools/call" => {
+                if header("mcp-name").as_deref() != body["params"]["name"].as_str() {
+                    return bad("Header mismatch");
+                }
+                json_response(
+                    body,
+                    json!({ "resultType": "complete", "content": [{ "type": "text", "text": "ok" }] }),
+                )
+            }
+            _ => error_response(body, -32601, "Method not supported"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_strict_stateless_server_is_discovered_listed_and_called() {
+        let (url, seen) = spawn_fake(strict_stateless_server).await;
+        let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url)).unwrap();
+        let discovery = client.discover().await.expect("discovers");
+        assert_eq!(discovery.protocol_version, STATELESS_PROTOCOL_VERSION);
+        assert_eq!(discovery.server_info["name"], "synthetic-mail");
+        assert_eq!(client.list_tools().await.expect("lists").len(), 1);
+        let result = client
+            .call_tool("list_labels", json!({}))
+            .await
+            .expect("calls");
+        assert_eq!(result["content"][0]["text"], "ok");
+        let methods: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                request.body["method"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(methods, vec!["server/discover", "tools/list", "tools/call"]);
+    }
+
+    #[tokio::test]
+    async fn the_initialize_fallback_asks_in_the_classic_version() {
+        let (url, seen) =
+            spawn_fake(
+                |request| match request.body["method"].as_str().unwrap_or_default() {
+                    "server/discover" => {
+                        error_response(&request.body, -32601, "Method not supported")
+                    }
+                    "initialize" => {
+                        if request
+                            .headers
+                            .get("mcp-protocol-version")
+                            .map(String::as_str)
+                            == Some(STATELESS_PROTOCOL_VERSION)
+                        {
+                            return error_response(&request.body, -32601, "Method not supported");
+                        }
+                        let asked = request.body["params"]["protocolVersion"].clone();
+                        json_response(
+                            &request.body,
+                            json!({
+                                "protocolVersion": asked,
+                                "serverInfo": { "name": "synthetic-people", "version": "1" },
+                                "capabilities": { "tools": {} }
+                            }),
+                        )
+                    }
+                    "tools/list" => json_response(&request.body, json!({ "tools": [] })),
+                    _ => FakeResponse {
+                        status: 202,
+                        content_type: "application/json",
+                        body: String::new(),
+                    },
+                },
+            )
+            .await;
+        let client = HttpMcpClient::new(HttpMcpConfig::new("people", &url)).unwrap();
+        let discovery = client.discover().await.expect("falls back");
+        assert_eq!(discovery.protocol_version, crate::client::PROTOCOL_VERSION);
+        assert_eq!(client.protocol_version(), crate::client::PROTOCOL_VERSION);
+        client.list_tools().await.expect("lists");
+        let last = seen.lock().unwrap().last().cloned().expect("a request");
+        assert_eq!(
+            last.headers.get("mcp-protocol-version").map(String::as_str),
+            Some(crate::client::PROTOCOL_VERSION)
+        );
     }
 }
