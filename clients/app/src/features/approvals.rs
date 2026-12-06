@@ -106,12 +106,30 @@ fn reason(reason: &AskReason) -> Option<String> {
 }
 
 fn expires(at: Option<u64>) -> Option<String> {
-    let left = at?.saturating_sub(now_ms()) / 1000;
-    Some(if left >= 120 {
-        format!("expires in {} min", left / 60)
+    Some(expires_in(at?.saturating_sub(now_ms()) / 1000))
+}
+
+/// How long a card stays open, in the largest unit that reads well: a
+/// week-long card says "7 days", not "10080 min".
+fn expires_in(left_secs: u64) -> String {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    let plural = |n: u64, unit: &str| {
+        if n == 1 {
+            format!("expires in 1 {unit}")
+        } else {
+            format!("expires in {n} {unit}s")
+        }
+    };
+    if left_secs >= 2 * DAY {
+        plural(left_secs.div_ceil(DAY), "day")
+    } else if left_secs >= 2 * HOUR {
+        plural(left_secs.div_ceil(HOUR), "hour")
+    } else if left_secs >= 120 {
+        format!("expires in {} min", left_secs / 60)
     } else {
-        format!("expires in {left}s")
-    })
+        format!("expires in {left_secs}s")
+    }
 }
 
 /// One approval, as a card.
@@ -579,5 +597,19 @@ mod fallback_tests {
         ));
         assert!(matches!(choice_variant(&deny, false), Variant::Danger));
         assert!(matches!(choice_variant(&deny, true), Variant::Danger));
+    }
+}
+
+#[cfg(test)]
+mod expiry_tests {
+    use super::expires_in;
+
+    #[test]
+    fn a_long_expiry_reads_in_days_or_hours() {
+        assert_eq!(expires_in(7 * 24 * 3600), "expires in 7 days");
+        assert_eq!(expires_in(7 * 24 * 3600 - 60), "expires in 7 days");
+        assert_eq!(expires_in(5 * 3600), "expires in 5 hours");
+        assert_eq!(expires_in(30 * 60), "expires in 30 min");
+        assert_eq!(expires_in(45), "expires in 45s");
     }
 }

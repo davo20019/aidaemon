@@ -552,11 +552,11 @@ pub trait ToolDispatch: TurnHost {
         let Some(timeout_dur) = self.turn_limits().llm_call_timeout else {
             return self.execute_tool_outcome(name, arguments, ctx).await;
         };
-        match tokio::time::timeout(timeout_dur, self.execute_tool_outcome(name, arguments, ctx))
+        match run_within_work_time(timeout_dur, self.execute_tool_outcome(name, arguments, ctx))
             .await
         {
-            Ok(result) => result,
-            Err(_) => {
+            Some(result) => result,
+            None => {
                 tracing::warn!(
                     session_id = ctx.session_id,
                     tool = name,
@@ -909,3 +909,61 @@ pub trait ToolDispatch: TurnHost {
 }
 
 impl<H: TurnHost + ?Sized> ToolDispatch for H {}
+
+/// Run `call` for at most `limit` of working time: while the turn waits on
+/// the owner (an approval card, or a server's confirmation asked inside the
+/// call) the limit does not run, so a card left open is never withdrawn and
+/// asked again. `None` once the limit has been worked. Outside a turn (no
+/// owner clock) the limit is wall time.
+async fn run_within_work_time<F: std::future::Future>(
+    limit: Duration,
+    call: F,
+) -> Option<F::Output> {
+    use aidaemon_channels::owner_wait::{OwnerWaitClock, WorkDeadline};
+    let Some(clock) = OwnerWaitClock::current() else {
+        return tokio::time::timeout(limit, call).await.ok();
+    };
+    let deadline = WorkDeadline::starting_now(limit, clock);
+    tokio::select! {
+        output = call => Some(output),
+        () = deadline.reached(Duration::from_secs(1)) => None,
+    }
+}
+
+#[cfg(test)]
+mod work_time_tests {
+    use super::run_within_work_time;
+    use aidaemon_channels::owner_wait::OwnerWaitClock;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_wait_on_the_owner_does_not_use_up_a_call_limit() {
+        let clock = OwnerWaitClock::default();
+        let call = async {
+            let _waiting = OwnerWaitClock::begin_waiting();
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            "answered"
+        };
+        let out = OwnerWaitClock::within(
+            Some(clock),
+            run_within_work_time(Duration::from_millis(200), call),
+        )
+        .await;
+        assert_eq!(out, Some("answered"));
+    }
+
+    #[tokio::test]
+    async fn working_past_the_limit_still_times_out() {
+        let clock = OwnerWaitClock::default();
+        let call = async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            "done"
+        };
+        let out = OwnerWaitClock::within(
+            Some(clock),
+            run_within_work_time(Duration::from_millis(200), call),
+        )
+        .await;
+        assert_eq!(out, None);
+    }
+}
