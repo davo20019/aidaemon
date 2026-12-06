@@ -442,6 +442,67 @@ pub(super) fn is_briefed(
     own_agent && !waits_behind_thread && !(owner_follow_up && continues)
 }
 
+/// What a run that ended settles about sessions, from its own record: the
+/// one place a run's end changes which session goes on next.
+/// - It started its session (typed: its agent reported one, so its record
+///   has the id): whose work its conversation's agent took over has been
+///   told to it ([`super::prompt::told_handover`]), so that record goes.
+/// - It was asked to go on in an earlier session (it continues a thread) and
+///   ended failed with no session reported, not for its sign-in: its agent
+///   could not load that session (an ACP `session/load` refused, a
+///   `--resume` with no such conversation, a `thread/resume` error), so the
+///   session is no longer offered to go on in, and the next message starts a
+///   new session, briefed, instead of failing the same way each time.
+pub(super) async fn settle_run_session(
+    state: &dyn CliAgentStore,
+    call: &RunCall,
+    auth_failed: bool,
+) {
+    let run = cli_run_id(&call.task_id);
+    let Ok(Some(found)) = state.cli_agent_run(&run).await else {
+        return;
+    };
+    // Typed: a run that went on in an earlier session records that
+    // session's thread as it starts (a queued run re-prepared to resume
+    // included), and only then.
+    let continued = found.thread.is_some();
+    if found.agent_session.is_some() {
+        if super::prompt::told_handover(call.is_peer_run, call.owner_follow_up, continued) {
+            super::prompt::clear_handover(state, &call.session_id, &call.tool_name).await;
+        }
+        return;
+    }
+    let Some(thread) = found.thread.clone() else {
+        return;
+    };
+    if auth_failed || found.success != Some(false) {
+        return;
+    }
+    let Ok(earlier) = thread_session_run(state, &call.session_id, &thread).await else {
+        return;
+    };
+    let Ok(Some(earlier_found)) = state.cli_agent_run(&earlier).await else {
+        return;
+    };
+    if earlier == run || earlier_found.kept_session().is_none() {
+        return;
+    }
+    match state
+        .set_cli_agent_keeps_session(earlier_found.invocation, false)
+        .await
+    {
+        Ok(()) => info!(
+            session_id = %call.session_id,
+            %run,
+            %earlier,
+            "A coding agent could not load its earlier session: it is no longer gone on from"
+        ),
+        Err(error) => {
+            warn!(%error, %earlier, "Could not set aside a session its agent cannot load")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_briefed;

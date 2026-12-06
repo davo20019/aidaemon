@@ -1982,15 +1982,10 @@ impl RunHandles {
             }
             return Err(anyhow::anyhow!(error));
         };
-        // Whose work the conversation's agent took over has been told to
-        // this run, or no longer applies ([`super::prompt::told_handover`]).
-        if super::prompt::told_handover(
-            call.is_peer_run,
-            call.owner_follow_up,
-            prep.continues.is_some(),
-        ) {
-            super::prompt::clear_handover(self.state.as_ref(), &call.session_id, tool_name).await;
-        }
+        // The handover (whose work the conversation's agent took over) is
+        // cleared once the run has started its session, as it ends
+        // ([`super::continuity::settle_run_session`]), not here: a session
+        // that fails to load told the agent nothing.
         Ok(StartedRun {
             child: spawned.into_child(),
             stdout,

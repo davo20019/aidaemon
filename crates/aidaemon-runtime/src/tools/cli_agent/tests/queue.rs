@@ -1096,6 +1096,100 @@ async fn a_session_from_before_a_clear_does_not_go_on() {
     );
 }
 
+/// What a run's end settles about sessions: a run asked to go on in an
+/// earlier session that failed with no session reported (its agent could
+/// not load it) sets that session aside, so the next message starts a new
+/// one instead of failing the same way; not when it failed to sign in. A
+/// run that started its session takes the switch handover off the record.
+#[tokio::test]
+async fn a_session_its_agent_cannot_load_is_set_aside() {
+    let (tool, _runs, _watcher, _db) = one_slot_tool().await;
+    let chat = "app:synthetic-unloadable";
+    let state = tool.state.clone();
+    let run = |task: &'static str, thread: Option<&'static str>, session: Option<&'static str>| {
+        let state = state.clone();
+        async move {
+            let id = state
+                .log_cli_agent_start(Some(task), chat, "claude", "a message", None)
+                .await
+                .unwrap();
+            state
+                .note_cli_agent_run(id, &cli_run_id(task), None)
+                .await
+                .unwrap();
+            if let Some(thread) = thread {
+                state.set_cli_agent_thread(id, thread).await.unwrap();
+            }
+            if let Some(session) = session {
+                state.set_cli_agent_session(id, session).await.unwrap();
+                state.set_cli_agent_keeps_session(id, true).await.unwrap();
+            }
+            state
+                .log_cli_agent_complete(id, Some(1), "done", session.is_some(), 1.0)
+                .await
+                .unwrap();
+        }
+    };
+    let earlier = cli_run_id("earlier1");
+    run("earlier1", None, Some("session-earlier")).await;
+    let kept = |run: String| {
+        let state = state.clone();
+        async move {
+            state
+                .cli_agent_run(&run)
+                .await
+                .unwrap()
+                .unwrap()
+                .kept_session()
+                .is_some()
+        }
+    };
+    // It failed to sign in: the session may still load next time.
+    run("signin2", Some("cli-agent-earlier1"), None).await;
+    super::super::continuity::settle_run_session(
+        state.as_ref(),
+        &direct_claude_call(chat, "signin2", "a message"),
+        true,
+    )
+    .await;
+    assert!(kept(earlier.clone()).await);
+    // It could not load the session.
+    run("resume3", Some("cli-agent-earlier1"), None).await;
+    super::super::continuity::settle_run_session(
+        state.as_ref(),
+        &direct_claude_call(chat, "resume3", "a message"),
+        false,
+    )
+    .await;
+    assert!(!kept(earlier).await, "set aside");
+
+    // A run that started its session takes the handover off.
+    crate::session_model::set(
+        state.as_ref(),
+        chat,
+        &crate::session_model::SessionModelSetting {
+            agent: Some("claude".to_string()),
+            took_over_from: Some("codex".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    run("fresh4", None, Some("session-fresh")).await;
+    super::super::continuity::settle_run_session(
+        state.as_ref(),
+        &direct_claude_call(chat, "fresh4", "a message"),
+        false,
+    )
+    .await;
+    assert_eq!(
+        crate::session_model::get(state.as_ref(), chat)
+            .await
+            .took_over_from,
+        None
+    );
+}
+
 /// A launch of the synthetic `claude` prepared for `text` in `dir`, as a
 /// queued run holds it.
 fn prepared_claude_run(tool: &CliAgentTool, dir: &str, text: &str) -> PreparedRun {

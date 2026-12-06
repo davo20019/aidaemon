@@ -702,6 +702,12 @@ pub(super) async fn watch_run(
         if drained && success {
             forget_background(&handles.state, &call).await;
         }
+        super::continuity::settle_run_session(
+            &*state_for_completion,
+            &call,
+            auth_failed_for_task.load(Ordering::Acquire),
+        )
+        .await;
 
         if let Some(ref delegated_task_id) = delegated_task_id_for_completion {
             CliAgentTool::persist_delegated_cli_result_with_state(
