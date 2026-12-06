@@ -19,6 +19,19 @@ pub mod card;
 pub mod delivery;
 pub mod folders;
 
+/// The store a helper run's result is delivered through: its notification
+/// queue, and the owed answers a restart gives ([`crate::owed_reports`],
+/// kept in settings).
+pub trait HelperResultStore:
+    aidaemon_work::stores::NotificationStore + aidaemon_tools::services::SettingsStore
+{
+}
+
+impl<T> HelperResultStore for T where
+    T: aidaemon_work::stores::NotificationStore + aidaemon_tools::services::SettingsStore + ?Sized
+{
+}
+
 /// What one helper call declared about the work it starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelperSpec {

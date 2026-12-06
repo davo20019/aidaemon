@@ -61,6 +61,7 @@ pub trait StateStore:
     + ManageGoalTasksStore
     + AutomationStore
     + aidaemon_work::scheduler::SchedulerStore
+    + crate::helper_run::HelperResultStore
     + McpRegistryStore
     + SkillsStore
     + ReportBlockerStore

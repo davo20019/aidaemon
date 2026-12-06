@@ -537,7 +537,7 @@ impl Notices {
     /// hours unless the owner was just there): one job as its own notice,
     /// several as one list.
     async fn send(self, deps: &ResumeDeps) {
-        let queue = deps.state.clone() as Arc<dyn crate::traits::NotificationStore>;
+        let queue = deps.state.clone() as Arc<dyn aidaemon_runtime::helper_run::HelperResultStore>;
         for ChatNotice {
             chat,
             jobs: lines,

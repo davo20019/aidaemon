@@ -4,9 +4,9 @@
 
 use std::sync::{Arc, Weak};
 
+use crate::helper_run::HelperResultStore as StateStore;
 use aidaemon_channels::ports::OutboundRouter;
 use aidaemon_core::SourceTrust;
-use aidaemon_work::stores::NotificationStore as StateStore;
 use futures::FutureExt as _;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -357,6 +357,26 @@ pub async fn deliver_when_run_ends(
                 job_id = %state.id,
                 "A helper's result waits for the rest of its group"
             );
+            // Held only in memory until the group ends: owed on record, so
+            // a restart before then still gives it (the boot's owed
+            // answers), and the group's answer pays it.
+            if let Some(store) = route.state.as_ref() {
+                crate::owed_reports::owe(
+                    &**store,
+                    crate::owed_reports::OwedReport {
+                        run: state.id.clone(),
+                        chat: state.chat.clone(),
+                        parent_task_id: route.parent_task_id.clone(),
+                        followup: group_followup(
+                            std::slice::from_ref(&end),
+                            route.max_response_chars,
+                            GroupWork::Helpers,
+                        ),
+                        capped: route.device_cap.as_ref().is_some_and(|cap| cap.is_capped()),
+                    },
+                )
+                .await;
+            }
         }
         crate::run_state::GroupTurn::Complete(ends) => {
             answer_group(&route, ends, plan_id.as_deref()).await
@@ -413,6 +433,13 @@ async fn answer_group(
         return;
     };
     let jobs: Vec<String> = ends.iter().map(|end| end.state.id.clone()).collect();
+    // The group's answer (or each result, below) gives what its runs held
+    // owed while they waited for one another.
+    if let Some(store) = route.state.as_ref() {
+        for job in &jobs {
+            crate::owed_reports::paid(&**store, job).await;
+        }
+    }
     let answered = route
         .agent
         .answer_after_runs(RunsAnswer {

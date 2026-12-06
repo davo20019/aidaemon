@@ -411,7 +411,7 @@ async fn background_notification_reaches_the_queue() {
     let state_dyn: Arc<dyn StateStore> = state.clone();
 
     enqueue_background_notification(
-        Some(&(state_dyn.clone() as Arc<dyn crate::stores::NotificationStore>)),
+        Some(&(state_dyn.clone() as Arc<dyn crate::helper_run::HelperResultStore>)),
         "goal_spawn_test",
         "sess_spawn_test",
         "completed",

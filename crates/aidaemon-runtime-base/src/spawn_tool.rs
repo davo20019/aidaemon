@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
 use tracing::{info, warn};
 
+use crate::helper_run::HelperResultStore as StateStore;
 use crate::helper_run::card::{HelperCard, record_waited_steps, show_helper_steps_on_card};
 use crate::helper_run::delivery::{ResultRoute, deliver_when_run_ends};
 use crate::helper_run::folders::{
@@ -32,7 +33,6 @@ use aidaemon_tools::OutcomeTool as Tool;
 use aidaemon_tools::semantics::UserRole;
 use aidaemon_tools::semantics::{ToolCallContext, ToolCallOutcome, ToolCapabilities};
 use aidaemon_tools::status::StatusUpdate;
-use aidaemon_work::stores::NotificationStore as StateStore;
 
 /// A tool that allows the LLM to spawn a sub-agent for a focused task.
 ///
@@ -2317,6 +2317,55 @@ mod group_tests {
         assert!(followup.contains("It waited 1m 24s of that"), "{followup}");
         assert!(followup.contains("Drupal is up.") && followup.contains("WordPress is up."));
         assert!(followup.contains("don't list them again"), "{followup}");
+    }
+
+    /// A helper's result held for the rest of its group is owed on record
+    /// until the group's answer gives it: a restart before the group ends
+    /// still gives it (the boot's owed answers), and a group answered in
+    /// one piece owes nothing after.
+    #[tokio::test]
+    async fn a_result_held_for_its_group_survives_a_restart() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let store: Arc<dyn crate::stores::StateStore> = Arc::new(
+            crate::state::SqliteStateStore::for_tests(
+                &db.path().display().to_string(),
+                100,
+                None,
+                Arc::new(aidaemon_memory::embeddings::EmbeddingService::deterministic()),
+            )
+            .await
+            .unwrap(),
+        );
+        let stored = |parent: &Arc<Parent>, name: &str| ResultRoute {
+            state: Some(store.clone()),
+            ..route(parent, name)
+        };
+        for group_ends in [true, false] {
+            let parent = Arc::new(Parent::default());
+            let runs = parent.runs.clone();
+            let (first_tx, first_rx) = mpsc::unbounded_channel();
+            let (second_tx, second_rx) = mpsc::unbounded_channel();
+            runs.begin("job-first", "chat", "Check the docs", Some(first_tx));
+            runs.begin("job-second", "chat", "Check the tests", Some(second_tx));
+            runs.join_group("job-first", "chat#task-1");
+            runs.join_group("job-second", "chat#task-1");
+            finish(&runs, "job-first", "HERON the docs are current.");
+            deliver_when_run_ends(first_rx, stored(&parent, "Check the docs")).await;
+            if group_ends {
+                finish(&runs, "job-second", "The tests pass.");
+                deliver_when_run_ends(second_rx, stored(&parent, "Check the tests")).await;
+                assert_eq!(parent.answers.lock().unwrap().len(), 1);
+            }
+            let owed = crate::owed_reports::take_all(&*store).await;
+            if group_ends {
+                assert!(owed.is_empty(), "the group's answer gave it: {owed:?}");
+            } else {
+                assert_eq!(owed.len(), 1, "{owed:?}");
+                assert_eq!(owed[0].run, "job-first");
+                assert_eq!(owed[0].chat, "chat");
+                assert!(owed[0].followup.contains("HERON the docs are current."));
+            }
+        }
     }
 
     /// Live 2026-11-14 (Drupal and WordPress in parallel, a folder check and
