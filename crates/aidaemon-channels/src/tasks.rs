@@ -120,7 +120,7 @@ impl QueuedMessage {
     /// long message, which this merging is for, are not placed).
     fn can_coalesce_with(&self, other: &Self) -> bool {
         self.user_role == other.user_role
-            && self.channel_ctx == other.channel_ctx
+            && self.channel_ctx.same_message_as(&other.channel_ctx)
             && self.steerable == other.steerable
             && !self.placed_for_later
             && !other.placed_for_later
@@ -1742,6 +1742,27 @@ mod queue_edit_tests {
             "the ceiling travels with the message"
         );
         assert_eq!(registry.queue_len(session).await, 1);
+        // The conversation's agents changed between the turn's message and
+        // the steer (the turn launched one): still the same sender.
+        let mut later = ctx.clone();
+        later.agents = vec![crate::context::ConversationAgent {
+            name: "Designer".to_string(),
+            agent: "Codex".to_string(),
+            latest_run: "cli-agent-synthetic-1".to_string(),
+            state: crate::context::AgentState::Working,
+            recent_results: Vec::new(),
+        }];
+        let session = "app:synthetic-agents-changed";
+        let steer = QueuedMessage::new("use the other branch", UserRole::Owner, later, Vec::new());
+        registry.queue_message(session, steer, None).await;
+        assert_eq!(
+            registry
+                .take_steering_messages(session, UserRole::Owner, &ctx)
+                .await
+                .len(),
+            1,
+            "a steer is not kept apart by the agents' state it read"
+        );
         // A capped turn takes the owner's own steer too.
         let phone = QueuedMessage::new("one more", UserRole::Owner, ctx.clone(), Vec::new());
         let session = "app:synthetic-capped-turn";

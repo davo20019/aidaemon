@@ -152,6 +152,18 @@ impl ChannelContext {
     pub fn same_sender_as(&self, other: &ChannelContext) -> bool {
         let mut other = other.clone();
         other.sender_ceiling = self.sender_ceiling;
+        self.same_message_as(&other)
+    }
+
+    /// The same sender, conversation and placement as `other`, whatever each
+    /// message read of the conversation as it was sent: `agents` is a
+    /// snapshot of its coding agents' state (one launched or ended between
+    /// the two messages changes it), not who sent the message or where it
+    /// goes, so a steer or a fragment of one long message is never kept
+    /// apart by it.
+    pub fn same_message_as(&self, other: &ChannelContext) -> bool {
+        let mut other = other.clone();
+        other.agents.clone_from(&self.agents);
         *self == other
     }
 }
