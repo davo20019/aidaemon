@@ -484,6 +484,9 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
     // What Enter does while the agent works is this device's choice.
     app.wait_for("On this device")?;
     app.wait_for("While the agent works, Enter >> nth=0")?;
+    // Update checks, and whether they count this install, are on General.
+    app.wait_for("Count this install")?;
+    app.wait_for("Ask before installing")?;
     // Providers name a model per job; a key in the file offers the keychain,
     // and a failover never offers the provider already in use.
     app.press("Models")?;

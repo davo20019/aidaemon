@@ -564,6 +564,18 @@ health_port = 8080
 # max_stale_task_starts = 0
 # max_missing_message_id_events = 0
 
+# Update checks. The daemon checks a minute after it starts, then every
+# check_interval_hours.
+[updates]
+mode = "check_only" # check_only: ask before installing | enable: install automatically | disable: no checks
+check_interval_hours = 24
+# check_at_utc_hour = 6 # check once a day at this UTC hour instead
+confirmation_timeout_mins = 60 # how long a check_only update waits for your answer
+# Ask aidaemon.ai for the latest version, which counts installs: per UTC day
+# the version, OS and CPU type, and whether it is this install's first check
+# that day. No IP address or id is kept. false asks GitHub and counts nothing.
+count_install = true
+
 [diagnostics]
 # Off by default: self_diagnose tool (~560 schema tokens). Event/decision recording stays on.
 # Set enabled = true when you want in-chat task failure forensics from Telegram/Slack.

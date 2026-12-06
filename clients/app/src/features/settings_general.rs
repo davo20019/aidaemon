@@ -116,6 +116,12 @@ const TRUST: &[(&str, &str)] = &[
     ("autonomous", "Autonomous: fewer checks"),
 ];
 
+const UPDATE_MODES: &[(&str, &str)] = &[
+    ("check_only", "Ask before installing"),
+    ("enable", "Install automatically"),
+    ("disable", "Don't check"),
+];
+
 /// The General tab, by section.
 const GENERAL: &[(&str, &[Item])] = &[
     (
@@ -207,6 +213,26 @@ const GENERAL: &[(&str, &[Item])] = &[
                 "0 keeps it forever.",
                 Control::Number("90"),
                 "90",
+            ),
+        ],
+    ),
+    (
+        "Updates",
+        &[
+            item(
+                "updates.mode",
+                "New versions",
+                "Checks a minute after starting, then once a day.",
+                Control::Pick(UPDATE_MODES),
+                "check_only",
+            ),
+            item(
+                "updates.count_install",
+                "Count this install",
+                "Update checks go to aidaemon.ai, which counts this AIDaemon's version, OS and \
+                 CPU type once a day. No IP address or ID is kept. Off asks GitHub instead.",
+                Control::Switch,
+                "true",
             ),
         ],
     ),

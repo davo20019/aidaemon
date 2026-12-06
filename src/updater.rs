@@ -7,10 +7,11 @@
 //! and any failure there ask GitHub Releases directly instead.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::Utc;
+use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use crate::channels::ChannelHub;
@@ -174,9 +175,21 @@ fn download_asset(url: &str, dest: &std::path::Path, max_bytes: u64) -> anyhow::
     Ok(())
 }
 
+/// The running updater's settings, so a change saved from Settings applies
+/// at once ([`apply`]).
+static LIVE: OnceLock<watch::Sender<UpdateConfig>> = OnceLock::new();
+
+/// Hand the running updater `config`, as saved: it checks, counts and waits
+/// by it from now on. Nothing happens when no updater runs (tests).
+pub(crate) fn apply(config: UpdateConfig) {
+    if let Some(live) = LIVE.get() {
+        live.send_replace(config);
+    }
+}
+
 pub struct Updater {
-    config: UpdateConfig,
-    route: CheckRoute,
+    live: watch::Sender<UpdateConfig>,
+    home: PathBuf,
     hub: Arc<ChannelHub>,
     notify_session_ids: Vec<String>,
     approval_tx: ApprovalBroker,
@@ -191,8 +204,8 @@ impl Updater {
         approval_tx: ApprovalBroker,
     ) -> Self {
         Self {
-            route: CheckRoute::for_daemon(&config, home),
-            config,
+            live: watch::Sender::new(config),
+            home: home.to_path_buf(),
             hub,
             notify_session_ids,
             approval_tx,
@@ -364,11 +377,16 @@ impl Updater {
         std::process::exit(75)
     }
 
+    /// The settings now: the daemon's at start, then each one saved since.
+    fn config(&self) -> UpdateConfig {
+        self.live.borrow().clone()
+    }
+
     /// Notify users that an update is available.
     async fn notify_update_available(&self, new_version: &str, release_notes: &str) {
         let truncated_notes = crate::utils::truncate_str(release_notes, 503);
 
-        let action_line = match self.config.mode {
+        let action_line = match self.config().mode {
             UpdateMode::Enable => "Update will be applied automatically.",
             UpdateMode::CheckOnly => "Reply to approve the update, or it will be skipped.",
             UpdateMode::Disable => return,
@@ -433,7 +451,7 @@ impl Updater {
             return false;
         }
 
-        let timeout = Duration::from_secs(self.config.confirmation_timeout_mins * 60);
+        let timeout = Duration::from_secs(self.config().confirmation_timeout_mins * 60);
         match tokio::time::timeout(timeout, response_rx).await {
             Ok(Ok(ApprovalResponse::AllowOnce))
             | Ok(Ok(ApprovalResponse::AllowSession))
@@ -452,14 +470,15 @@ impl Updater {
             Err(_) => {
                 info!(
                     "Update approval timed out after {} minutes",
-                    self.config.confirmation_timeout_mins
+                    self.config().confirmation_timeout_mins
                 );
                 self.hub
                     .broadcast_text(
                         &self.notify_session_ids,
                         &format!(
                             "Update to v{} skipped (no response within {} minutes).",
-                            new_version, self.config.confirmation_timeout_mins
+                            new_version,
+                            self.config().confirmation_timeout_mins
                         ),
                     )
                     .await;
@@ -473,7 +492,9 @@ impl Updater {
         info!("Checking for aidaemon updates...");
 
         let (new_version, release_notes) =
-            match Self::check_for_update_async(self.route.clone()).await {
+            match Self::check_for_update_async(CheckRoute::for_daemon(&self.config(), &self.home))
+                .await
+            {
                 Ok(Some(info)) => info,
                 Ok(None) => {
                     info!("aidaemon is up to date (v{})", CURRENT_VERSION);
@@ -494,7 +515,7 @@ impl Updater {
         self.notify_update_available(&new_version, &release_notes)
             .await;
 
-        match self.config.mode {
+        match self.config().mode {
             UpdateMode::Enable => match Self::perform_update_async().await {
                 Ok(version) => {
                     self.notify_update_applied(&version).await;
@@ -531,36 +552,68 @@ impl Updater {
                     }
                 }
             }
-            UpdateMode::Disable => unreachable!(),
+            // Turned off from Settings while this check ran.
+            UpdateMode::Disable => {}
         }
     }
 
-    /// Spawn the background update check loop.
+    /// Spawn the background update check loop. It runs whatever the mode,
+    /// so turning checks on from Settings needs no restart.
     pub fn spawn(self: Arc<Self>) {
-        if self.config.mode == UpdateMode::Disable {
-            info!("Self-update system disabled");
-            return;
+        let mut changes = self.live.subscribe();
+        if LIVE.set(self.live.clone()).is_err() {
+            warn!("An updater already runs; this one does not follow Settings");
         }
-
-        info!(mode = ?self.config.mode, "Self-update system started");
+        info!(mode = ?self.config().mode, "Self-update system started");
 
         tokio::spawn(async move {
             // Initial delay: wait 60 seconds after startup before first check.
             // Gives channels time to connect so notifications can be delivered.
             tokio::time::sleep(Duration::from_secs(60)).await;
 
+            let mut last_check: Option<std::time::Instant> = None;
             loop {
-                self.tick().await;
-
-                let sleep_duration = if let Some(hour) = self.config.check_at_utc_hour {
-                    Self::duration_until_utc_hour(hour)
-                } else {
-                    Duration::from_secs(self.config.check_interval_hours * 3600)
+                let config = changes.borrow_and_update().clone();
+                let wait = Self::wait_before_check(&config, last_check);
+                if wait == Some(Duration::ZERO) {
+                    self.tick().await;
+                    last_check = Some(std::time::Instant::now());
+                    continue;
+                }
+                // A saved change wakes the loop to wait by the new settings.
+                let changed = match wait {
+                    Some(wait) => tokio::select! {
+                        _ = tokio::time::sleep(wait) => Ok(()),
+                        changed = changes.changed() => changed,
+                    },
+                    None => changes.changed().await,
                 };
-
-                tokio::time::sleep(sleep_duration).await;
+                if changed.is_err() {
+                    return;
+                }
             }
         });
+    }
+
+    /// How long until the next check by `config` (`None`: checks are off),
+    /// given when the last one ran (`None`: none has yet, so one is due).
+    fn wait_before_check(
+        config: &UpdateConfig,
+        last_check: Option<std::time::Instant>,
+    ) -> Option<Duration> {
+        if config.mode == UpdateMode::Disable {
+            return None;
+        }
+        let Some(last_check) = last_check else {
+            return Some(Duration::ZERO);
+        };
+        if let Some(hour) = config.check_at_utc_hour {
+            return Some(Self::duration_until_utc_hour(hour).max(Duration::from_secs(1)));
+        }
+        Some(
+            Duration::from_secs(config.check_interval_hours.max(1) * 3600)
+                .saturating_sub(last_check.elapsed()),
+        )
     }
 
     /// Calculate how long to sleep until the next occurrence of a given UTC hour.
@@ -611,6 +664,35 @@ mod tests {
             CheckRoute::for_daemon(&off, home),
             CheckRoute::GitHub
         ));
+    }
+
+    #[test]
+    fn checks_wait_by_the_settings_now() {
+        let off = UpdateConfig {
+            mode: UpdateMode::Disable,
+            ..UpdateConfig::default()
+        };
+        assert_eq!(Updater::wait_before_check(&off, None), None);
+        let daily = UpdateConfig::default();
+        assert_eq!(
+            Updater::wait_before_check(&daily, None),
+            Some(Duration::ZERO)
+        );
+        let just_now = std::time::Instant::now();
+        let wait = Updater::wait_before_check(&daily, Some(just_now)).unwrap();
+        assert!(wait > Duration::from_secs(23 * 3600), "{wait:?}");
+        let hourly = UpdateConfig {
+            check_interval_hours: 1,
+            ..UpdateConfig::default()
+        };
+        let wait = Updater::wait_before_check(&hourly, Some(just_now)).unwrap();
+        assert!(wait <= Duration::from_secs(3600), "{wait:?}");
+        let at_hour = UpdateConfig {
+            check_at_utc_hour: Some(6),
+            ..UpdateConfig::default()
+        };
+        let wait = Updater::wait_before_check(&at_hour, Some(just_now)).unwrap();
+        assert!(wait <= Duration::from_secs(24 * 3600), "{wait:?}");
     }
 
     #[test]

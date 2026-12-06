@@ -201,6 +201,11 @@ fn kind_of_text(text: &str) -> SettingKind {
         .unwrap_or(SettingKind::Text)
 }
 
+/// A key of the `[updates]` table, which the running updater follows.
+fn updates_key(key: &str) -> bool {
+    key == "updates" || key.starts_with("updates.")
+}
+
 /// When a change to `key` takes effect: providers and models reload in
 /// place; the rest is read at start.
 fn applies_of(key: &str) -> Applies {
@@ -216,6 +221,10 @@ fn applies_of(key: &str) -> Applies {
         || key.starts_with("cli_agents.models")
         || key.starts_with("cli_agents.efforts")
     {
+        return Applies::Now;
+    }
+    // The updater follows a saved change at once (`updater::apply`).
+    if updates_key(key) {
         return Applies::Now;
     }
     match key.split(['.', '[']).next().unwrap_or_default() {
@@ -1668,6 +1677,14 @@ impl SettingsHost {
         {
             registry.set_config(config.surfaces.registry_config());
         }
+        // Update checks follow the saved file at once: mode, counting and
+        // when to check.
+        if updates_key(&key)
+            && let Ok(text) = std::fs::read_to_string(&self.config_path)
+            && let Ok(config) = toml::from_str::<UpdatesOnly>(&text)
+        {
+            crate::updater::apply(config.updates);
+        }
         // E-ink access follows the saved file at once: on dials the bridge,
         // off closes it.
         if key.starts_with("client_gateway.eink") {
@@ -2273,6 +2290,12 @@ impl SettingsHost {
 }
 
 /// The `[surfaces]` table of a config file, alone.
+#[derive(serde::Deserialize)]
+struct UpdatesOnly {
+    #[serde(default)]
+    updates: crate::config::UpdateConfig,
+}
+
 #[derive(serde::Deserialize)]
 struct SurfacesOnly {
     #[serde(default)]
@@ -3234,6 +3257,29 @@ default = "synthetic-model-1"
             .await
             .unwrap_err();
         assert!(refused.contains("does not read"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn update_settings_ask_and_apply_at_once() {
+        let (_dir, host) = host(CONFIG).await;
+        for (key, value) in [
+            ("updates.count_install", "false"),
+            ("updates.mode", "\"disable\""),
+        ] {
+            let change = set(key, Some(value));
+            // Updates replace the daemon's binary: the owner's call.
+            assert!(
+                matches!(host.gate(&change).await.unwrap(), SettingsGate::Ask { .. }),
+                "{key}"
+            );
+            let done = host.change(change, true).await.unwrap();
+            assert_eq!(done.applies, Some(Applies::Now), "{key}");
+        }
+        let text = std::fs::read_to_string(&host.config_path).unwrap();
+        let saved: UpdatesOnly = toml::from_str(&text).unwrap();
+        assert!(!saved.updates.count_install);
+        assert_eq!(saved.updates.mode, crate::config::UpdateMode::Disable);
+        assert!(!host.settings().await.unwrap().restart_pending);
     }
 
     #[tokio::test]

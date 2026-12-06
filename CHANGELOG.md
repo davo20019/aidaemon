@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Update checks go to aidaemon.ai and count installs.** The daily update check asks aidaemon.ai for the latest version instead of GitHub's API. The site counts each check by day, AIDaemon version, OS and CPU type, and whether it was the install's first check that day, so the project can see how many installs are in use. No IP address or install id is kept. `[updates] count_install = false` asks GitHub directly and nothing is counted; if aidaemon.ai doesn't answer, the check falls back to GitHub. `aidaemon check-update` always asks GitHub. The README's Privacy section says what is counted.
+- **Update checks go to aidaemon.ai and count installs.** The daily update check asks aidaemon.ai for the latest version instead of GitHub's API. The site counts each check by day, AIDaemon version, OS and CPU type, and whether it was the install's first check that day, so the project can see how many installs are in use. No IP address or install id is kept. Turning off **Count this install** (Settings → General → Updates, or `[updates] count_install = false`) asks GitHub directly and nothing is counted; if aidaemon.ai doesn't answer, the check falls back to GitHub. `aidaemon check-update` always asks GitHub. The README's Privacy section says what is counted.
+- **Update settings in the app.** Settings → General has an Updates section: whether new versions install automatically, wait for you, or aren't checked for, and Count this install. A change applies at once, with no restart.
 
 ### Fixed
 

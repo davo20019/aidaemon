@@ -605,8 +605,9 @@ pub async fn run(
         queue_policy: queue_policy.clone(),
     });
 
-    // 14b. Self-updater
-    if config.updates.mode != crate::config::UpdateMode::Disable {
+    // 14b. Self-updater. It runs even when checks are off, so Settings can
+    // turn them on without a restart.
+    {
         let updater = Arc::new(crate::updater::Updater::new(
             config.updates.clone(),
             config_path.parent().unwrap_or(std::path::Path::new(".")),
