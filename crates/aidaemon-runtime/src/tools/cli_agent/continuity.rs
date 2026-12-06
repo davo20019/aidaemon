@@ -30,6 +30,18 @@ pub(super) fn same_folder(ran_in: &str, now: &str) -> bool {
     }
 }
 
+/// Why a session that ran in `ran_in` cannot go on in `now`, when it
+/// cannot ([`same_folder`]); `None` when it can, or either folder is not
+/// known. The one folder test every path that continues a session asks.
+pub(super) fn other_folder(ran_in: Option<&str>, now: Option<&str>) -> Option<String> {
+    let (Some(ran_in), Some(now)) = (ran_in, now) else {
+        return None;
+    };
+    (!same_folder(ran_in, now)).then(|| {
+        format!("its session ran in {ran_in}, and an agent's session goes on only in the folder it ran in, not {now}")
+    })
+}
+
 /// [`same_folder`] for folders that may be unset: two unset ones are the
 /// same (the agent's default), an unset and a set one are not.
 pub(super) fn same_folder_of(ran_in: Option<&str>, now: Option<&str>) -> bool {

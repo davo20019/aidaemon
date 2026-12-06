@@ -594,17 +594,16 @@ pub(super) async fn refresh_direct_session(
     }
     // A session kept in another folder never goes on here: the run keeps
     // its new session and the conversation brief it was prepared with, as
-    // the send path does ([`super::continuity::same_folder`]).
-    if let (Some(ran_in), Some(now)) = (found.working_dir.as_deref(), prep.working_dir.as_deref())
-        && !super::continuity::same_folder(ran_in, now)
+    // the send path does ([`super::continuity::other_folder`]).
+    if let Some(why) =
+        super::continuity::other_folder(found.working_dir.as_deref(), prep.working_dir.as_deref())
     {
         info!(
             task_id = %call.task_id,
             session_id = %call.session_id,
             earlier_run = %run,
-            %ran_in,
-            %now,
-            "Queued coding agent run keeps its new session: the earlier one ran in another folder"
+            %why,
+            "Queued coding agent run keeps its new session"
         );
         return;
     }
@@ -667,6 +666,13 @@ async fn refresh_thread_session(
     if super::continuity::run_still_working(&handles.runs, running, &run, &found).await {
         return Err(format!(
             "Run `{run}` is still working; cannot continue its session yet"
+        ));
+    }
+    if let Some(why) =
+        super::continuity::other_folder(found.working_dir.as_deref(), prep.working_dir.as_deref())
+    {
+        return Err(format!(
+            "The queued follow-up could not continue run `{run}`: {why}."
         ));
     }
     let canonical_thread = found.thread.clone().unwrap_or_else(|| thread.to_string());

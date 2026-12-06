@@ -1643,24 +1643,16 @@ impl PeerLauncher for RuntimePeerLauncher {
                 .await
                 .unwrap_or_else(|_| earlier_run_id.to_string());
                 match tool.earlier_run(&run, &self.root.session_id).await {
-                    Ok(earlier)
-                        if super::continuity::same_folder_of(
-                            earlier.working_dir.as_deref(),
-                            working_dir.as_deref(),
-                        ) =>
-                    {
-                        Some(earlier.continues)
-                    }
-                    Ok(earlier) => {
-                        info!(
-                            peer = %request.peer_id,
-                            %run,
-                            ran_in = ?earlier.working_dir,
-                            now = ?working_dir,
-                            "A peer's session ran in another folder: it starts a new one here"
-                        );
-                        None
-                    }
+                    Ok(earlier) => match super::continuity::other_folder(
+                        earlier.working_dir.as_deref(),
+                        working_dir.as_deref(),
+                    ) {
+                        None => Some(earlier.continues),
+                        Some(why) => {
+                            info!(peer = %request.peer_id, %run, %why, "A peer starts a new session here");
+                            None
+                        }
+                    },
                     Err(why) => return Err(format!("could not resume peer session: {why}")),
                 }
             }

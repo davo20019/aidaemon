@@ -1193,19 +1193,26 @@ impl CliAgentTool {
                     args.write_paths = args.write_paths.iter().map(|p| place.rebase(p)).collect();
                     args.read_paths = args.read_paths.iter().map(|p| place.rebase(p)).collect();
                 }
-                // An agent's session is kept for the folder it ran in: a run
-                // of the conversation's own agent in another folder now (into
-                // or out of its worktree, its earlier folder gone, another
-                // folder asked for) starts a new one, with the conversation
-                // so far before its prompt (no brief exists for any other
-                // agent's run, so it goes on as asked).
-                if in_agent_conversation
-                    && continues.is_some()
-                    && let (Some(before), Some(now)) =
-                        (continued_in.as_deref(), args.working_dir.as_deref())
-                    && !super::continuity::same_folder(before, now)
+                // An agent's session is kept for the folder it ran in
+                // (`continuity::other_folder`). The conversation's own agent
+                // in another folder now (into or out of its worktree, its
+                // earlier folder gone, another folder asked for) starts a
+                // new session, with the conversation so far before its
+                // prompt; any other agent's run is refused with why, since
+                // no brief exists for it.
+                if continues.is_some()
+                    && let Some(why) = super::continuity::other_folder(
+                        continued_in.as_deref(),
+                        args.working_dir.as_deref(),
+                    )
                 {
-                    info!(%session_id, dir = %now, ran_in = %before, "Coding agent conversation: a new session (it works in another folder now)");
+                    if !in_agent_conversation {
+                        mark_refused_before_launch(PrelaunchRefusal::Policy);
+                        return Ok(format!(
+                            "Blocked: {why}. Continue it there (working_dir as its run had it), or start a new run in this folder."
+                        ));
+                    }
+                    info!(%session_id, %why, "Coding agent conversation: a new session (it works in another folder now)");
                     continues = None;
                     unfinished = None;
                 }

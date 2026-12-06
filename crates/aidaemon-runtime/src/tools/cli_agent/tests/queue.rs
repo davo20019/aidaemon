@@ -1190,6 +1190,62 @@ async fn a_session_its_agent_cannot_load_is_set_aside() {
     );
 }
 
+/// A session goes on only in the folder it ran in, for every agent: a
+/// model's follow-up to a run (an ordinary chat, not the conversation's own
+/// agent) that names another folder is refused with why, not resumed there.
+#[tokio::test]
+async fn a_follow_up_in_another_folder_is_refused_with_why() {
+    let (tool, _runs, _watcher, _db) = one_slot_tool().await;
+    let chat = "app:synthetic-other-folder";
+    let ran_in = tempfile::TempDir::new().unwrap();
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let ran_in_path = ran_in.path().to_string_lossy().to_string();
+    let id = tool
+        .state
+        .log_cli_agent_start(
+            Some("first1"),
+            chat,
+            "bash-agent",
+            "a task",
+            Some(&ran_in_path),
+        )
+        .await
+        .unwrap();
+    tool.state
+        .note_cli_agent_run(id, &cli_run_id("first1"), None)
+        .await
+        .unwrap();
+    tool.state
+        .set_cli_agent_session(id, "session-first")
+        .await
+        .unwrap();
+    tool.state
+        .set_cli_agent_keeps_session(id, true)
+        .await
+        .unwrap();
+    tool.state
+        .log_cli_agent_complete(id, Some(0), "done", true, 1.0)
+        .await
+        .unwrap();
+    let result = launch(
+        &tool,
+        chat,
+        &json!({
+            "action": "run",
+            "continue_run": cli_run_id("first1"),
+            "prompt": "echo more",
+            "working_dir": elsewhere.path().to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(result.starts_with("Blocked:"), "{result}");
+    assert!(
+        result.contains("goes on only in the folder it ran in"),
+        "{result}"
+    );
+}
+
 /// A launch of the synthetic `claude` prepared for `text` in `dir`, as a
 /// queued run holds it.
 fn prepared_claude_run(tool: &CliAgentTool, dir: &str, text: &str) -> PreparedRun {
