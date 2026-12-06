@@ -4304,6 +4304,8 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
     app.wait_for("Open sign-in page")?;
     app.wait_for("Copy sign-in link")?;
     app.wait_for("Waiting for you to finish in the browser")?;
+    // A server's callback loads anywhere: no address to paste.
+    assert!(!app.shows("Finish sign-in"));
 
     // Pressing Cancel sends cancel_google_workspace_sign_in.
     let before_cancel = nsh_app_aidaemon::settings_sent_ids().len();
@@ -4320,5 +4322,82 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     cancel.ok_or("no cancel_google_workspace_sign_in was sent")?;
+    Ok(())
+}
+
+/// A sign-in approved on a phone ends on the computer's localhost address,
+/// which does not load there: the waiting card takes that address pasted.
+#[test]
+fn google_sign_in_waiting_on_a_loopback_callback_finishes_from_a_pasted_address()
+-> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(r#"{"type":"welcome","version":{"major":1,"minor":88},"owner":{},"latest_seq":0}"#),
+    ]);
+    let before = sent("get_settings");
+    app.press("Settings: change how the daemon runs")?;
+    let id = wait_sent_new("get_settings", before)?;
+    let settings_json = serde_json::json!({
+        "type": "settings",
+        "settings": {
+            "config_path": "/home/synthetic/.aidaemon/config.toml",
+            "database_path": "/home/synthetic/.aidaemon/aidaemon.db",
+            "groups": [],
+            "connector_setup": {
+                "oauth_callback_url": "http://localhost:8080/oauth/callback",
+                "oauth_callback_is_loopback": true,
+                "google_personal_mode_url": aidaemon_client_protocol::GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL,
+                "google_scope_bundles": [
+                    {"name": "readonly", "description": "Read Gmail, Drive, Calendar, Tasks and Contacts", "default_selected": true}
+                ],
+                "google_profiles": [],
+                "google_credentials_saved": ["google:personal"],
+                "google_sign_in": {
+                    "profile": "google:personal",
+                    "url": "https://accounts.google.com/o/oauth2/v2/auth?state=synthetic-state",
+                    "scopes": ["readonly"]
+                }
+            }
+        }
+    });
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{settings_json}}}"#
+    ))]);
+    app.wait_for("On this device")?;
+    app.press("Connections")?;
+    app.wait_for("Connect Google Workspace")?;
+    app.press("Connect Google Workspace")?;
+    app.wait_for("Signing in to google:personal")?;
+    app.wait_for("Signing in on your phone or another device?")?;
+    app.type_text(
+        "label:Sign-in page address",
+        "http://localhost:8080/oauth/callback?state=synthetic-state&code=synthetic-code",
+    )?;
+    let before_finish = nsh_app_aidaemon::settings_sent_ids().len();
+    app.press("Finish sign-in")?;
+    let mut finish = None;
+    for _ in 0..100 {
+        finish = nsh_app_aidaemon::settings_sent_ids()
+            .into_iter()
+            .skip(before_finish)
+            .find(|(_, c)| c.contains("finish_google_workspace_sign_in"));
+        if finish.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (_, json) = finish.ok_or("no finish_google_workspace_sign_in was sent")?;
+    let sent_cmd: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    if sent_cmd["change"]
+        != serde_json::json!({
+            "kind": "finish_google_workspace_sign_in",
+            "address": "http://localhost:8080/oauth/callback?state=synthetic-state&code=synthetic-code"
+        })
+    {
+        return Err(format!("unexpected change sent: {}", sent_cmd["change"]));
+    }
     Ok(())
 }

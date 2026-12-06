@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 87;
+pub const PROTOCOL_MINOR: u16 = 88;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -2562,6 +2562,14 @@ pub enum SettingsChange {
     /// Cancel a Google Workspace sign-in currently waiting for browser
     /// completion (protocol 1.86).
     CancelGoogleWorkspaceSignIn,
+    /// Finish the Google Workspace sign-in waiting for its browser with the
+    /// address Google's last page opened, pasted from a device where that
+    /// page could not load (the daemon's loopback callback on a phone). It
+    /// carries a one-time code (protocol 1.88).
+    FinishGoogleWorkspaceSignIn {
+        /// The full address, `http://localhost:…/oauth/callback?state=…&code=…`.
+        address: SecretText,
+    },
     /// Disconnect a Google Workspace profile: remove its OAuth connection and
     /// tokens, purge its derived memory and redact tagged history, and remove
     /// its registered Google Workspace MCP servers (protocol 1.86).
@@ -5710,6 +5718,9 @@ mod tests {
 
         for variant in [
             SettingsChange::CancelGoogleWorkspaceSignIn,
+            SettingsChange::FinishGoogleWorkspaceSignIn {
+                address: SecretText("http://localhost:8080/oauth/callback?state=s1&code=c1".into()),
+            },
             SettingsChange::DisconnectGoogleWorkspace {
                 profile: "google:personal".into(),
             },

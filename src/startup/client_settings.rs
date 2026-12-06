@@ -1389,6 +1389,7 @@ impl SettingsHost {
                 SettingsGate::Free
             }
             SettingsChange::CancelGoogleWorkspaceSignIn
+            | SettingsChange::FinishGoogleWorkspaceSignIn { .. }
             | SettingsChange::RemoveBot { .. }
             | SettingsChange::Apply { .. }
             | SettingsChange::CheckKey { .. }
@@ -2203,6 +2204,26 @@ impl SettingsHost {
                 } else {
                     "No Google Workspace sign-in was under way.".to_string()
                 })
+            }
+            SettingsChange::FinishGoogleWorkspaceSignIn { address } => {
+                let gateway = self
+                    .oauth
+                    .as_ref()
+                    .ok_or("OAuth is not available on this daemon".to_string())?;
+                // The same finish as the address sent in a chat: the waiting
+                // sign-in above then turns the Workspace services on.
+                match gateway.complete_pasted_callback(&address.0).await {
+                    None => Err(format!(
+                        "That is not this sign-in's address. Copy the whole address of the page \
+                         Google opened after you allowed access; it starts with {}",
+                        gateway.callback_url()
+                    )),
+                    Some(outcome) if outcome.is_connected() => now(format!(
+                        "{} Turning on your Google services.",
+                        outcome.message()
+                    )),
+                    Some(outcome) => Err(format!("Sign-in not finished: {}", outcome.message())),
+                }
             }
             SettingsChange::DisconnectGoogleWorkspace { profile } => {
                 let profile = validate_google_profile(&profile)?;
@@ -3605,6 +3626,31 @@ api_key = "keychain"
             host.gate(&reconnect).await.unwrap(),
             SettingsGate::Ask { .. }
         ));
+
+        // A pasted address finishes only as this sign-in's callback: another
+        // address is refused, and an unknown state is not finished.
+        let paste = |address: &str| SettingsChange::FinishGoogleWorkspaceSignIn {
+            address: aidaemon_client_protocol::SecretText(address.into()),
+        };
+        assert!(matches!(
+            host.gate(&paste("https://example.invalid/?code=c1"))
+                .await
+                .unwrap(),
+            SettingsGate::Free
+        ));
+        let foreign = host
+            .change(paste("https://example.invalid/?code=c1"), false)
+            .await
+            .unwrap_err();
+        assert!(foreign.contains("http://localhost:8080"), "{foreign}");
+        let unknown = host
+            .change(
+                paste("http://localhost:8080/oauth/callback?state=unknown&code=c1"),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(unknown.starts_with("Sign-in not finished"), "{unknown}");
 
         // Cancelling clears the pending sign-in.
         let cancelled = host

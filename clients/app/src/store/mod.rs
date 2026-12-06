@@ -344,6 +344,7 @@ struct Reads {
     settings_unsupported: Memo<bool>,
     settings_waiting: Memo<usize>,
     can_connect_google_workspace: Memo<bool>,
+    can_finish_google_sign_in_from_address: Memo<bool>,
     search: Memo<SearchRead>,
     /// The settings approvals this device answers itself, in order.
     settings_asking_here: Memo<Vec<String>>,
@@ -534,6 +535,9 @@ impl Reads {
             settings_error: computed(move || client.with(|c| c.settings_error.clone())),
             settings_unsupported: computed(move || client.with(|c| c.settings_unsupported())),
             settings_waiting: computed(move || client.with(|c| c.settings_waiting.len())),
+            can_finish_google_sign_in_from_address: computed(move || {
+                client.with(Client::can_finish_google_sign_in_from_address)
+            }),
             can_connect_google_workspace: computed(move || {
                 client.with(Client::can_connect_google_workspace)
             }),
@@ -2208,6 +2212,17 @@ impl Store {
     /// cancel and disconnect from Settings (protocol 1.86).
     pub fn can_connect_google_workspace(&self) -> bool {
         self.reads.can_connect_google_workspace.get()
+    }
+
+    /// Whether the daemon finishes a waiting Google sign-in from the address
+    /// its browser ended on, pasted here.
+    pub fn can_finish_google_sign_in_from_address(&self) -> bool {
+        self.reads.can_finish_google_sign_in_from_address.get()
+    }
+
+    /// Finish the waiting Google sign-in with the pasted address.
+    pub fn finish_google_workspace_sign_in(&self, address: String) {
+        self.act(|c| c.finish_google_workspace_sign_in(&address));
     }
 
     /// Save Google Workspace Personal Mode OAuth client credentials (when

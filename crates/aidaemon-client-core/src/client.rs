@@ -149,6 +149,9 @@ const TEAMS_MINOR: u16 = 73;
 /// The protocol minor that adds in-app Google Workspace connect/cancel/disconnect
 /// from Settings without CLI keychain commands or chat prompts.
 const GOOGLE_WORKSPACE_CONNECT_MINOR: u16 = 86;
+/// Protocol minor from which a waiting Google Workspace sign-in finishes
+/// from its pasted callback address.
+const GOOGLE_SIGN_IN_PASTE_MINOR: u16 = 88;
 
 /// Something read from the daemon, as last asked.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2607,6 +2610,26 @@ impl Client {
             scopes,
             client_id,
             client_secret,
+        });
+    }
+
+    /// Whether the daemon finishes a waiting Google Workspace sign-in from the
+    /// address Google's last page opened, pasted here (protocol 1.88).
+    pub fn can_finish_google_sign_in_from_address(&self) -> bool {
+        self.daemon_version
+            .is_none_or(|v| v.major == 1 && v.minor >= GOOGLE_SIGN_IN_PASTE_MINOR)
+    }
+
+    /// Finish the waiting Google Workspace sign-in with the address its
+    /// browser ended on, from a device where that page could not load
+    /// (protocol 1.88). Nothing is sent for an empty address.
+    pub fn finish_google_workspace_sign_in(&mut self, address: &str) {
+        let address = address.trim();
+        if address.is_empty() || !self.can_finish_google_sign_in_from_address() {
+            return;
+        }
+        self.change_settings(SettingsChange::FinishGoogleWorkspaceSignIn {
+            address: SecretText(address.to_owned()),
         });
     }
 
@@ -6635,6 +6658,34 @@ mod tests {
             cancel_cmd,
             Command::ChangeSettings {
                 change: SettingsChange::CancelGoogleWorkspaceSignIn,
+            }
+        );
+
+        // 1.86 cannot finish from a pasted address; 1.88 can.
+        assert!(!current.can_finish_google_sign_in_from_address());
+        current.finish_google_workspace_sign_in("http://localhost:8080/oauth/callback?state=s1");
+        assert!(current.take_outgoing().is_empty());
+        let mut pasting = Client {
+            daemon_version: Some(aidaemon_client_protocol::ProtocolVersion {
+                major: 1,
+                minor: 88,
+            }),
+            ..Client::default()
+        };
+        pasting.finish_google_workspace_sign_in("   ");
+        assert!(pasting.take_outgoing().is_empty());
+        pasting.finish_google_workspace_sign_in(
+            " http://localhost:8080/oauth/callback?state=s1&code=c1 ",
+        );
+        let (_, finish_cmd) = pasting.take_outgoing().pop().unwrap();
+        assert_eq!(
+            finish_cmd,
+            Command::ChangeSettings {
+                change: SettingsChange::FinishGoogleWorkspaceSignIn {
+                    address: SecretText(
+                        "http://localhost:8080/oauth/callback?state=s1&code=c1".into()
+                    ),
+                },
             }
         );
 

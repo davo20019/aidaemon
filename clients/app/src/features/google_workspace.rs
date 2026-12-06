@@ -33,6 +33,9 @@ pub struct GoogleWorkspaceForm {
     /// The owner chose to replace the keys already saved for this account, so
     /// the key fields show again.
     replace_keys: Signal<bool>,
+    /// The address Google's last page opened, pasted on a device where that
+    /// page could not load (it carries a one-time code; cleared once sent).
+    pasted_address: Signal<String>,
     /// This device pressed "Sign in with Google": once the daemon returns the
     /// Google authorization URL, open it in the browser automatically and
     /// clear the pasted credential fields.
@@ -55,6 +58,7 @@ impl GoogleWorkspaceForm {
             client_id: signal(String::new()),
             client_secret: signal(String::new()),
             replace_keys: signal(false),
+            pasted_address: signal(String::new()),
             open_sign_in: signal(false),
         }
     }
@@ -308,7 +312,12 @@ fn connected_profiles_section(store: Store, profiles: &[String]) -> View {
     list
 }
 
-fn active_sign_in_card(store: Store, sign_in: GoogleWorkspaceSignIn) -> View {
+fn active_sign_in_card(
+    store: Store,
+    form: GoogleWorkspaceForm,
+    sign_in: GoogleWorkspaceSignIn,
+    is_loopback: bool,
+) -> View {
     let open_url = sign_in.url.clone();
     let copy_url = sign_in.url.clone();
     let scope_summary = if sign_in.scopes.is_empty() {
@@ -359,7 +368,47 @@ fn active_sign_in_card(store: Store, sign_in: GoogleWorkspaceSignIn) -> View {
                     .disabled(move || store.settings_busy()),
                 ),
         )
+        .child(when(
+            move || is_loopback && store.can_finish_google_sign_in_from_address(),
+            move || paste_address_step(store, form),
+        ))
         .child(ui::working("Waiting for you to finish in the browser"))
+}
+
+/// A sign-in approved on another device (a phone) ends on this computer's
+/// address, which does not load there: the owner pastes it here instead.
+fn paste_address_step(store: Store, form: GoogleWorkspaceForm) -> View {
+    let finish = move || {
+        let address = form.pasted_address.get_untracked();
+        form.pasted_address.set(String::new());
+        store.finish_google_workspace_sign_in(address);
+    };
+    view()
+        .gap_2()
+        .child(ui::separator())
+        .child(ui::caption("Signing in on your phone or another device?"))
+        .child(ui::note(
+            "After you allow access, Google opens a page starting with http://localhost that \
+             will not load there. That is expected: copy that page's whole address from the \
+             address bar and paste it here.",
+        ))
+        .child(ui::labeled(
+            "Address of the page that did not load",
+            ui::field(
+                "http://localhost:8080/oauth/callback?…",
+                form.pasted_address,
+            )
+            .auto_correct(false)
+            .label("Sign-in page address")
+            .w_full(),
+        ))
+        .child(
+            view()
+                .flex_row()
+                .child(ui::submit("Finish sign-in", finish).disabled(move || {
+                    store.settings_busy() || form.pasted_address.with(|v| v.trim().is_empty())
+                })),
+        )
 }
 
 fn in_app_credentials_step(
@@ -712,7 +761,7 @@ fn expanded_card(store: Store, form: GoogleWorkspaceForm, setup: EffectiveSetup)
         }));
 
     if let Some(sign_in) = setup.active_sign_in {
-        card = card.child(active_sign_in_card(store, sign_in));
+        card = card.child(active_sign_in_card(store, form, sign_in, setup.is_loopback));
     } else if store.can_connect_google_workspace() {
         card = card.child(in_app_credentials_step(
             store,

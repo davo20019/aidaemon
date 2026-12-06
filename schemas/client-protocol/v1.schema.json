@@ -9506,6 +9506,24 @@
           "type": "object"
         },
         {
+          "description": "Finish the Google Workspace sign-in waiting for its browser with the\naddress Google's last page opened, pasted from a device where that\npage could not load (the daemon's loopback callback on a phone). It\ncarries a one-time code (protocol 1.88).",
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SecretText",
+              "description": "The full address, `http://localhost:…/oauth/callback?state=…&code=…`."
+            },
+            "kind": {
+              "const": "finish_google_workspace_sign_in",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "address"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Disconnect a Google Workspace profile: remove its OAuth connection and\ntokens, purge its derived memory and redact tagged history, and remove\nits registered Google Workspace MCP servers (protocol 1.86).",
           "properties": {
             "kind": {
