@@ -1221,20 +1221,15 @@ impl ManageGoalTasksTool {
                 .finish_goal_run(run_id, "completed", Some(summary))
                 .await?;
         }
-        // "Nothing new" is this run's typed verdict, kept with the run it
-        // belongs to: an automation set to tell only changes stays quiet.
-        if is_continuous
-            && args.nothing_new == Some(true)
-            && let Some(run_id) = run_id.as_deref()
-        {
-            let mut context = goal
-                .context
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .filter(Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({}));
-            context[crate::automations::NOTHING_NEW_RUN_KEY] = Value::String(run_id.to_string());
-            goal.context = Some(context.to_string());
+        // The run's typed verdict, kept with the goal: nothing new (an
+        // automation set to tell only changes stays quiet), or its report is
+        // the one later runs compare with.
+        if is_continuous && let Some(run_id) = run_id.as_deref() {
+            goal.context = Some(crate::automations::record_run_verdict(
+                goal.context.as_deref(),
+                run_id,
+                args.nothing_new == Some(true),
+            ));
         }
         self.state.update_goal(&goal).await?;
         info!(

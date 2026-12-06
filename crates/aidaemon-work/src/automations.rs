@@ -188,6 +188,64 @@ mod spend_tests {
 /// nothing new (`manage_goal_tasks complete_goal` with `nothing_new`).
 pub const NOTHING_NEW_RUN_KEY: &str = "nothing_new_run";
 
+/// The goal-context key naming the latest run that reported what it found
+/// (not nothing new): the report a quiet automation's next run compares
+/// itself with, however many runs after it found nothing new.
+pub const REPORT_RUN_KEY: &str = "report_run";
+
+/// Goal `context` with a completed run's verdict recorded: that it found
+/// nothing new ([`NOTHING_NEW_RUN_KEY`]), or that its report is now the one
+/// later runs compare with ([`REPORT_RUN_KEY`]). The one writer of both.
+pub fn record_run_verdict(context: Option<&str>, run_id: &str, nothing_new: bool) -> String {
+    let mut context = context
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let key = if nothing_new {
+        NOTHING_NEW_RUN_KEY
+    } else {
+        REPORT_RUN_KEY
+    };
+    context[key] = serde_json::Value::String(run_id.to_string());
+    context.to_string()
+}
+
+/// The report a run of a goal compares itself with: the latest completed
+/// run that reported what it found ([`REPORT_RUN_KEY`]), never one that
+/// found nothing new (its one line holds no baseline); not `current`, the
+/// run asking. `runs` newest first, as the store lists them.
+pub fn previous_report(
+    context: Option<&str>,
+    runs: &[crate::traits::GoalRun],
+    current: Option<&str>,
+) -> Option<String> {
+    let completed = |run: &&crate::traits::GoalRun| {
+        run.status == "completed" && Some(run.id.as_str()) != current
+    };
+    let recorded = context
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|context| {
+            context
+                .get(REPORT_RUN_KEY)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+    match recorded {
+        Some(report_run) => runs
+            .iter()
+            .filter(completed)
+            .find(|run| run.id == report_run)
+            .and_then(|run| run.outcome_summary.clone()),
+        // A goal from before reports were recorded: its latest completed
+        // run that did not say nothing new.
+        None => runs
+            .iter()
+            .filter(completed)
+            .find(|run| !run_found_nothing_new(context, &run.id))
+            .and_then(|run| run.outcome_summary.clone()),
+    }
+}
+
 /// Whether goal `context` records run `run_id` as having found nothing new.
 pub fn run_found_nothing_new(context: Option<&str>, run_id: &str) -> bool {
     context
@@ -326,6 +384,41 @@ mod notify_tests {
         assert_eq!(
             super::run_mission("Read the synthetic file", None, Some("v1")),
             "Read the synthetic file"
+        );
+    }
+
+    #[test]
+    fn a_quiet_run_compares_with_the_last_report_not_a_nothing_new_line() {
+        let run = |id: &str, summary: &str| crate::traits::GoalRun {
+            id: id.to_string(),
+            status: "completed".to_string(),
+            outcome_summary: Some(summary.to_string()),
+            ..crate::traits::GoalRun::new("goal-1", "project-1", "scheduled")
+        };
+        // Run 1 reports; runs 2 and 3 find nothing new; run 4 asks.
+        let mut context = super::record_run_verdict(None, "run-1", false);
+        context = super::record_run_verdict(Some(&context), "run-2", true);
+        context = super::record_run_verdict(Some(&context), "run-3", true);
+        let runs = vec![
+            run("run-3", "Nothing new."),
+            run("run-2", "Nothing new."),
+            run("run-1", "HERON-1 two new listings: A and B"),
+        ];
+        assert_eq!(
+            super::previous_report(Some(&context), &runs, Some("run-4")).as_deref(),
+            Some("HERON-1 two new listings: A and B")
+        );
+        assert!(super::run_found_nothing_new(Some(&context), "run-3"));
+        // A goal from before reports were recorded: its latest run that did
+        // not say nothing new.
+        let legacy = r#"{"nothing_new_run":"run-3"}"#;
+        let runs = vec![
+            run("run-3", "Nothing new."),
+            run("run-2", "HERON-2 one change"),
+        ];
+        assert_eq!(
+            super::previous_report(Some(legacy), &runs, None).as_deref(),
+            Some("HERON-2 one change")
         );
     }
 

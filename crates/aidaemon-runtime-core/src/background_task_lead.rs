@@ -1417,14 +1417,11 @@ pub fn spawn_background_task_lead(
             // What the last finished run reported: a quiet automation's run
             // compares itself with it.
             let previous_result = if goal.goal_type == "continuous" {
-                state
-                    .get_goal_runs(&goal_id)
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|run| Some(&run.id) != goal_run_id.as_ref())
-                    .find(|run| run.status == "completed")
-                    .and_then(|run| run.outcome_summary)
+                aidaemon_work::automations::previous_report(
+                    goal.context.as_deref(),
+                    &state.get_goal_runs(&goal_id).await.unwrap_or_default(),
+                    goal_run_id.as_deref(),
+                )
             } else {
                 None
             };
