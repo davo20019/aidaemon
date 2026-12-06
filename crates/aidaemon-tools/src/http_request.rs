@@ -1736,9 +1736,11 @@ impl HttpRequestTool {
 
     /// Whether one URL path segment or query value names a single resource
     /// rather than a kind of action (machine format: a URL part, never
-    /// prose): all digits, or at least 8 characters of letters, digits, `-`
-    /// and `_` with at least one digit (an opaque id such as a message id or
-    /// a UUID), but not an API version (`v1`, `v1beta2`).
+    /// prose): all digits, or at least 4 characters of letters, digits, `-`
+    /// and `_` with at least one digit (a message id, a UUID, an issue key
+    /// such as `ENG-123`), but not an API version (`v1`, `v1beta2`) or a
+    /// name with a version digit (`oauth2`). Action
+    /// and collection names (`trash`, `send`, `messages`) carry no digit.
     fn is_identifier(part: &str) -> bool {
         if part.is_empty() {
             return false;
@@ -1746,7 +1748,7 @@ impl HttpRequestTool {
         if part.bytes().all(|byte| byte.is_ascii_digit()) {
             return true;
         }
-        let opaque = part.len() >= 8
+        let opaque = part.len() >= 4
             && part
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -1756,7 +1758,13 @@ impl HttpRequestTool {
                 .strip_prefix('v')
                 .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
             && part.bytes().all(|byte| byte.is_ascii_alphanumeric());
-        opaque && !version
+        // A name with a version digit (`oauth2`, `ipv6`) is a word too.
+        let versioned_name = part.len() >= 2
+            && part[..part.len() - 1]
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase())
+            && part.ends_with(|c: char| c.is_ascii_digit());
+        opaque && !version && !versioned_name
     }
 
     /// What a session approval of a write covers ([`Self::request_shape`]
@@ -3833,6 +3841,8 @@ mod tests {
             "123",
             "0f8fad5b-d9cb-469f-a165-70867728950e",
             "msg_01AbCdEf9",
+            "ENG-123",
+            "C0123ABCD",
         ] {
             assert!(HttpRequestTool::is_identifier(id), "{id}");
         }
