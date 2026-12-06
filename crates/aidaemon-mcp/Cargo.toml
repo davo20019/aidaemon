@@ -23,6 +23,11 @@ test-server = []
 # The registry of running servers (`registry::McpRegistry`): their tools as
 # `aidaemon-tools` tools, environment values in a `SecretStore`.
 registry = ["dep:aidaemon-tools", "dep:aidaemon-secrets", "dep:tracing"]
+# Stateless Streamable HTTP transport for remote MCP servers
+# (`http::HttpMcpClient`), with form elicitation and Base64-to-disk spill.
+http = ["dep:reqwest", "dep:base64", "dep:tracing"]
+# Declarative catalog of verified remote MCP servers (`presets`).
+presets = []
 
 [dependencies]
 aidaemon-core = { version = "0.29.1", path = "../aidaemon-core" }
@@ -30,6 +35,8 @@ aidaemon-secrets = { version = "0.29.1", path = "../aidaemon-secrets", default-f
 aidaemon-tools = { version = "0.29.1", path = "../aidaemon-tools", optional = true }
 anyhow = "1"
 async-trait = "0.1"
+base64 = { version = "0.23", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"

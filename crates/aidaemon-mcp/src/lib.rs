@@ -37,9 +37,17 @@
 use workspace_hack as _;
 
 mod client;
+pub mod elicitation;
 pub mod registry;
 pub mod server;
 mod tool;
+
+#[cfg(feature = "http")]
+pub mod binary_spill;
+#[cfg(feature = "http")]
+pub mod http;
+#[cfg(feature = "presets")]
+pub mod presets;
 
 pub use client::{
     MAX_STDERR_LINE_BYTES, McpError, McpOptions, McpServer, McpServerSpec, PROTOCOL_VERSION,
@@ -51,3 +59,24 @@ pub use server::{
     run_stdio_bridge_from_args, serve_io, serve_stdio,
 };
 pub use tool::{McpTool, map_annotations, normalize_schema, render_result, tool_name};
+
+pub use elicitation::{
+    ElicitationChoice, ElicitationDecision, ElicitationFailure, ElicitationFailureReason,
+    ElicitationFormPrompt, ElicitationHandler, MISSING_REQUIRED_CLIENT_CAPABILITY,
+    build_retry_params, is_elicitation_complete_error, is_input_required,
+    is_missing_capability_error, parse_elicitation_failure, parse_input_required,
+};
+
+#[cfg(feature = "http")]
+pub use binary_spill::{BinarySpillConfig, BinarySpillError, SpillRecord, spill_base64_fields};
+#[cfg(feature = "http")]
+pub use http::{
+    BearerTokenProvider, HttpDiscovery, HttpMcpClient, HttpMcpConfig, HttpMcpError,
+    STATELESS_PROTOCOL_VERSION,
+};
+#[cfg(feature = "presets")]
+pub use presets::{
+    RemoteMcpPreset, RemoteMcpServerEntry, all_presets, find_preset,
+    google_workspace_personal_mode_desktop_url, google_workspace_personal_mode_web_url,
+    google_workspace_preset, is_verified_elicitation_host,
+};
