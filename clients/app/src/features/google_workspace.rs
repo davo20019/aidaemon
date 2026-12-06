@@ -30,6 +30,9 @@ pub struct GoogleWorkspaceForm {
     selected_bundles: Signal<Vec<String>>,
     client_id: Signal<String>,
     client_secret: Signal<String>,
+    /// The owner chose to replace the keys already saved for this account, so
+    /// the key fields show again.
+    replace_keys: Signal<bool>,
     /// This device pressed "Sign in with Google": once the daemon returns the
     /// Google authorization URL, open it in the browser automatically and
     /// clear the pasted credential fields.
@@ -51,6 +54,7 @@ impl GoogleWorkspaceForm {
             selected_bundles: signal(vec!["readonly".to_string()]),
             client_id: signal(String::new()),
             client_secret: signal(String::new()),
+            replace_keys: signal(false),
             open_sign_in: signal(false),
         }
     }
@@ -69,6 +73,7 @@ impl GoogleWorkspaceForm {
                 self.open_sign_in.set(false);
                 self.client_id.set(String::new());
                 self.client_secret.set(String::new());
+                self.replace_keys.set(false);
                 crate::features::links::open_https(url);
             }
         });
@@ -361,32 +366,98 @@ fn in_app_credentials_step(
     store: Store,
     form: GoogleWorkspaceForm,
     bundle_names: Vec<String>,
-    credentials_saved: Vec<String>,
+    keys_saved: Memo<bool>,
 ) -> View {
-    let saved_for_hint = credentials_saved.clone();
-    let saved_for_disable = credentials_saved.clone();
     let names_for_disable = bundle_names.clone();
     let names_for_submit = bundle_names;
+    // The saved keys are used unless the owner chose to replace them.
+    let use_saved = move || keys_saved.get() && !form.replace_keys.get();
 
     let connect = move || {
         let profile = form.current_profile_untracked();
         let bundles = form.ordered_selected_bundles(&names_for_submit, false);
-        let client_id = form.client_id.get_untracked();
-        let client_secret = form.client_secret.get_untracked();
-        let id_opt = (!client_id.trim().is_empty()).then_some(client_id);
-        let secret_opt = (!client_secret.trim().is_empty()).then_some(client_secret);
+        let (id_opt, secret_opt) =
+            if keys_saved.get_untracked() && !form.replace_keys.get_untracked() {
+                (None, None)
+            } else {
+                let client_id = form.client_id.get_untracked();
+                let client_secret = form.client_secret.get_untracked();
+                (
+                    (!client_id.trim().is_empty()).then_some(client_id),
+                    (!client_secret.trim().is_empty()).then_some(client_secret),
+                )
+            };
         form.open_sign_in.set(true);
         store.connect_google_workspace(profile, bundles, id_opt, secret_opt);
     };
 
     view()
         .gap_3()
+        .child(when(use_saved, move || saved_keys_row(form)))
+        .child(when(
+            move || !use_saved(),
+            move || key_fields(form, keys_saved),
+        ))
+        .child(view().flex_row().flex_wrap().items_center().gap_2().child(
+            ui::submit("Sign in with Google", connect).disabled(move || {
+                if store.settings_busy() {
+                    return true;
+                }
+                if form
+                    .ordered_selected_bundles(&names_for_disable, true)
+                    .is_empty()
+                {
+                    return true;
+                }
+                if use_saved() {
+                    return false;
+                }
+                let id_empty = form.client_id.with(|v| v.trim().is_empty());
+                let secret_empty = form.client_secret.with(|v| v.trim().is_empty());
+                id_empty || secret_empty
+            }),
+        ))
+}
+
+/// The keys this account already has: said plainly, so the owner does not
+/// look for them in empty fields (saved secrets never come back to the app).
+fn saved_keys_row(form: GoogleWorkspaceForm) -> View {
+    ui::inset()
+        .p_3()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(ui::badge("Keys saved", Tone::Success))
+                        .child(ui::caption(move || {
+                            format!("Client ID and Client Secret for {}", form.current_profile())
+                        })),
+                )
+                .child(ui::row_action("Replace keys", move || {
+                    form.replace_keys.set(true);
+                })),
+        )
+        .child(ui::note(
+            "They are kept in the keychain of the computer running AIDaemon, and the app \
+             never shows them again. Press Sign in with Google; you do not need to paste them.",
+        ))
+}
+
+fn key_fields(form: GoogleWorkspaceForm, keys_saved: Memo<bool>) -> View {
+    view()
+        .gap_3()
         .child(ui::note(move || {
-            let profile = form.current_profile();
-            if saved_for_hint.iter().any(|p| p == &profile) {
-                "Your Client ID and Client Secret for this account are already saved. Press \
-                 Sign in with Google, or paste both again to replace them."
-                    .to_string()
+            if keys_saved.get() {
+                "Paste both new keys to replace the saved ones.".to_string()
             } else {
                 "Paste the Client ID and Client Secret Google showed you in step 1. They are \
                  kept in the keychain of the computer running AIDaemon, never in a chat. Then \
@@ -407,26 +478,17 @@ fn in_app_credentials_step(
                 .label("Google OAuth Client Secret")
                 .w_full(),
         ))
-        .child(view().flex_row().flex_wrap().items_center().gap_2().child(
-            ui::submit("Sign in with Google", connect).disabled(move || {
-                if store.settings_busy() {
-                    return true;
-                }
-                let bundles = form.ordered_selected_bundles(&names_for_disable, true);
-                if bundles.is_empty() {
-                    return true;
-                }
-                let profile = form.current_profile();
-                let has_saved = saved_for_disable.iter().any(|p| p == &profile);
-                let id_empty = form.client_id.with(|v| v.trim().is_empty());
-                let secret_empty = form.client_secret.with(|v| v.trim().is_empty());
-                if has_saved {
-                    // Reuse both saved credentials, or replace with both new ones.
-                    id_empty != secret_empty
-                } else {
-                    id_empty || secret_empty
-                }
-            }),
+        .child(when(
+            move || keys_saved.get(),
+            move || {
+                view()
+                    .flex_row()
+                    .child(ui::row_action("Keep saved keys", move || {
+                        form.client_id.set(String::new());
+                        form.client_secret.set(String::new());
+                        form.replace_keys.set(false);
+                    }))
+            },
         ))
 }
 
@@ -503,6 +565,12 @@ fn expanded_card(store: Store, form: GoogleWorkspaceForm, setup: EffectiveSetup)
          Client Secret: keep that page open, you paste both in step 3."
     };
 
+    let saved_profiles = setup.credentials_saved.clone();
+    let keys_saved = computed(move || {
+        let profile = form.current_profile();
+        saved_profiles.iter().any(|p| p == &profile)
+    });
+
     let mut card = ui::surface().p_4().gap_3().child(
         view()
             .flex_row()
@@ -534,7 +602,15 @@ fn expanded_card(store: Store, form: GoogleWorkspaceForm, setup: EffectiveSetup)
         .child(ui::separator())
         // Step 1: Personal Mode deep-link (and, for a server, its callback address).
         .child(ui::caption("1. Create your Google connection"))
-        .child(ui::note(step_one_note))
+        .child(ui::note(move || {
+            if keys_saved.get() {
+                "Done for this account: its Client ID and Client Secret are saved. Open it \
+                 again only to make a new connection."
+                    .to_string()
+            } else {
+                step_one_note.to_string()
+            }
+        }))
         .child(
             view()
                 .flex_row()
@@ -627,7 +703,13 @@ fn expanded_card(store: Store, form: GoogleWorkspaceForm, setup: EffectiveSetup)
         .child(bundle_list)
         .child(ui::separator())
         // Step 3: in-app credentials and one browser sign-in (no terminal, no chat).
-        .child(ui::caption("3. Paste your keys and sign in"));
+        .child(ui::caption(move || {
+            if keys_saved.get() {
+                "3. Sign in"
+            } else {
+                "3. Paste your keys and sign in"
+            }
+        }));
 
     if let Some(sign_in) = setup.active_sign_in {
         card = card.child(active_sign_in_card(store, sign_in));
@@ -636,7 +718,7 @@ fn expanded_card(store: Store, form: GoogleWorkspaceForm, setup: EffectiveSetup)
             store,
             form,
             bundle_names,
-            setup.credentials_saved,
+            keys_saved,
         ));
     } else {
         card = card.child(legacy_cli_fallback(store, form, bundle_names));

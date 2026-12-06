@@ -4203,7 +4203,21 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
     app.wait_for("Open Google Cloud")?;
     app.wait_for("text:https://agent.example.invalid/oauth/callback")?;
     app.wait_for("Connected accounts")?;
-    app.wait_for("text:Your Client ID and Client Secret for this account are already saved. Press Sign in with Google, or paste both again to replace them.")?;
+    // Saved keys are said plainly, with no empty key fields to fill again.
+    app.wait_for("text:3. Sign in")?;
+    app.wait_for("Keys saved")?;
+    app.wait_for("text:Client ID and Client Secret for google:personal")?;
+    assert!(!app.shows("label:Google OAuth Client ID"));
+    // Replace keys shows the fields; Keep saved keys hides them again.
+    app.press("Replace keys")?;
+    app.wait_for("label:Google OAuth Client ID")?;
+    app.wait_for("text:Paste both new keys to replace the saved ones.")?;
+    app.press("Keep saved keys")?;
+    app.wait_for_gone(
+        "label:Google OAuth Client ID",
+        std::time::Duration::from_secs(5),
+    )?;
+    app.wait_for("Keys saved")?;
     // Zero terminal CLI instructions on protocol 1.86+.
     assert!(
         !app.screen()
