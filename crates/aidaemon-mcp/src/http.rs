@@ -991,16 +991,18 @@ mod tests {
             "inputRequests": {
                 "approval_choice": {
                     "method": "elicitation/create",
-                    "mode": "form",
-                    "message": "Allow Gmail to send this message?",
-                    "requestedSchema": {
-                        "type": "object",
-                        "properties": {
-                            "approval_choice": {
-                                "type": "string",
-                                "title": "Approve send",
-                                "enum": ["approve", "decline"],
-                                "enumNames": ["Approve", "Decline"]
+                    "params": {
+                        "mode": "form",
+                        "message": "Allow Gmail to send this message?",
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": {
+                                "approval_choice": {
+                                    "type": "string",
+                                    "title": "Approve send",
+                                    "enum": ["approve", "decline"],
+                                    "enumNames": ["Approve", "Decline"]
+                                }
                             }
                         }
                     }

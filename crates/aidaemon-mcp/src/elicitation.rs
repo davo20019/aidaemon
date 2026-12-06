@@ -155,8 +155,8 @@ pub fn parse_input_required(
     // `elicitation/create` form for servers that use another key.
     let request = requests
         .get("approval_choice")
-        .filter(|value| is_form_elicitation(value))
-        .or_else(|| requests.values().find(|value| is_form_elicitation(value)))
+        .and_then(form_elicitation_params)
+        .or_else(|| requests.values().find_map(form_elicitation_params))
         .ok_or_else(|| "input_required result has no form elicitation request".to_string())?;
 
     let message = request
@@ -220,9 +220,24 @@ pub fn parse_input_required(
     })
 }
 
-fn is_form_elicitation(value: &Value) -> bool {
-    value.get("method").and_then(Value::as_str) == Some("elicitation/create")
-        && value.get("mode").and_then(Value::as_str) == Some("form")
+/// The body of a form `elicitation/create` request: its `params` object, which
+/// carries `mode`, `message` and `requestedSchema` (Google's servers send this
+/// JSON-RPC request shape). A request with those fields beside `method` instead
+/// is accepted too. A missing `mode` means form, as in the MCP spec; any other
+/// mode (for example `url`) is not a form.
+fn form_elicitation_params(request: &Value) -> Option<&Value> {
+    if request.get("method").and_then(Value::as_str) != Some("elicitation/create") {
+        return None;
+    }
+    let body = request
+        .get("params")
+        .filter(|params| params.is_object())
+        .unwrap_or(request);
+    match body.get("mode") {
+        None => Some(body),
+        Some(mode) if mode.as_str() == Some("form") => Some(body),
+        Some(_) => None,
+    }
 }
 
 /// Build the retried `params` for a `tools/call`.
@@ -322,16 +337,18 @@ mod tests {
             "inputRequests": {
                 "approval_choice": {
                     "method": "elicitation/create",
-                    "mode": "form",
-                    "message": "Allow Gmail to send this message?",
-                    "requestedSchema": {
-                        "type": "object",
-                        "properties": {
-                            "approval_choice": {
-                                "type": "string",
-                                "title": "Approve send",
-                                "enum": ["approve", "decline"],
-                                "enumNames": ["Approve", "Decline"]
+                    "params": {
+                        "mode": "form",
+                        "message": "Allow Gmail to send this message?",
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": {
+                                "approval_choice": {
+                                    "type": "string",
+                                    "title": "Approve send",
+                                    "enum": ["approve", "decline"],
+                                    "enumNames": ["Approve", "Decline"]
+                                }
                             }
                         }
                     }
@@ -359,6 +376,41 @@ mod tests {
             ]
         );
         assert_eq!(prompt.exact_arguments, args);
+    }
+
+    #[test]
+    fn parses_form_fields_beside_method() {
+        let mut result = input_required_result();
+        let request = &mut result["inputRequests"]["approval_choice"];
+        let body = request["params"].take();
+        let request = request.as_object_mut().unwrap();
+        request.remove("params");
+        for (key, value) in body.as_object().unwrap() {
+            request.insert(key.clone(), value.clone());
+        }
+        let prompt = parse_input_required(&result, "gmail", "send_message", &json!({}))
+            .expect("flat request parses");
+        assert_eq!(prompt.message, "Allow Gmail to send this message?");
+        assert_eq!(prompt.choices.len(), 2);
+    }
+
+    #[test]
+    fn missing_mode_is_a_form() {
+        let mut result = input_required_result();
+        result["inputRequests"]["approval_choice"]["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mode");
+        assert!(parse_input_required(&result, "gmail", "send_message", &json!({})).is_ok());
+    }
+
+    #[test]
+    fn url_mode_is_not_a_form() {
+        let mut result = input_required_result();
+        result["inputRequests"]["approval_choice"]["params"]["mode"] = json!("url");
+        let error = parse_input_required(&result, "gmail", "send_message", &json!({}))
+            .expect_err("url mode is not a form");
+        assert!(error.contains("no form elicitation request"));
     }
 
     #[test]
