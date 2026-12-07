@@ -65,6 +65,7 @@ const LOGGED: &[&str] = &[
     "get_session_model",
     "set_session_model",
     "edit_queued",
+    "list_queued",
     "archive_session",
     "delete_session",
     "revert_file",

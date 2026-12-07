@@ -293,6 +293,30 @@ pub struct RefusedDraft {
     pub text: String,
 }
 
+/// Where the ids of messages listed as sending to the waiting list start
+/// ([`Client::queued_for`]): far above the daemon's own, which count up
+/// from 1, so the two never meet.
+const SENDING_QUEUED_IDS: u64 = 1 << 62;
+
+/// Whether waiting message `id` is one this client is still sending: the
+/// daemon has not listed it yet, so it cannot be edited, removed or sent
+/// now.
+pub fn is_sending_queued(id: u64) -> bool {
+    id >= SENDING_QUEUED_IDS
+}
+
+/// A message sent while the work runs (to be read now or after), listed
+/// under the waiting messages from the moment it is sent until the daemon's
+/// own list, read once it accepted the message, takes its place.
+#[derive(Debug, Clone)]
+struct QueueSend {
+    session: String,
+    message: QueuedMessage,
+    /// The daemon accepted it: the next list it gives for the session has
+    /// it, or it was already read by the running work.
+    accepted: bool,
+}
+
 /// A message the owner sent that the daemon has not shown back yet (its
 /// turn's `UserMessage`): the conversation shows it at once, as sending,
 /// so a send that takes seconds to start a turn never looks lost.
@@ -652,9 +676,12 @@ pub struct Client {
     /// Each conversation's messages waiting for its running work, as last
     /// read.
     pub queued: BTreeMap<String, Vec<QueuedMessage>>,
-    /// Messages sent while the work runs (to be read now or after), until
-    /// accepted: the waiting list reads again then.
-    queue_sends: BTreeSet<String>,
+    /// Messages sent while the work runs (to be read now or after), by
+    /// request id: listed as waiting until the daemon's list, read once it
+    /// accepted them, shows them ([`QueueSend`]).
+    queue_sends: BTreeMap<String, QueueSend>,
+    /// The last id given a message listed as sending.
+    last_sending_id: u64,
     /// Each conversation's messages sent and not yet shown back, oldest
     /// first ([`Sending`]).
     sending: BTreeMap<String, Vec<Sending>>,
@@ -1584,13 +1611,27 @@ impl Client {
                 ..
             } => {
                 self.queued.insert(session_id.clone(), messages.clone());
+                // The daemon's list now shows what it accepted (or the
+                // running work already read it): it stops being listed here.
+                self.queue_sends
+                    .retain(|_, sent| !(sent.accepted && &sent.session == session_id));
                 return true;
             }
             ServerFrame::Ack {
                 request_id,
                 result: CommandResult::MessageAccepted { session_id, .. },
-            } if self.queue_sends.remove(request_id) => {
+            } if self.queue_sends.contains_key(request_id) => {
+                if let Some(sent) = self.queue_sends.get_mut(request_id) {
+                    sent.accepted = true;
+                }
                 self.refresh_queued(session_id);
+            }
+            // Refused: it never waited (the error says why).
+            ServerFrame::Error {
+                request_id: Some(request_id),
+                ..
+            } if self.queue_sends.contains_key(request_id) => {
+                self.queue_sends.remove(request_id);
             }
             ServerFrame::Ack {
                 request_id,
@@ -4073,6 +4114,10 @@ impl Client {
     /// teams' boards come with it, from a daemon that keeps them.
     fn read_history(&mut self, id: &str) -> String {
         self.fetched.insert(id.to_owned());
+        // What waits for its running work, with it: a message accepted while
+        // the page was away (or reloaded) is listed, not only one this
+        // client sent since.
+        self.refresh_queued(id);
         if self.has_teams() {
             self.send(Command::GetBoard {
                 session_id: id.to_owned(),
@@ -4111,9 +4156,6 @@ impl Client {
         ];
         if let Some(id) = &cx.selected {
             reads.push(self.read_history(id));
-            if self.queued.contains_key(id.as_str()) {
-                self.refresh_queued(id);
-            }
             self.refresh_changes(cx.selected.as_deref());
         }
         self.refreshing.extend(reads);
@@ -4359,6 +4401,11 @@ impl Client {
                 let queueing = effective_mid_run.is_some() && in_run.is_none();
                 // One that waits shows in the waiting list instead.
                 let echo = (!queueing).then(|| (text.clone(), attachments.clone(), in_run.clone()));
+                let text_sent = if queueing {
+                    text.clone()
+                } else {
+                    String::new()
+                };
                 let (start_from, worktree) = if session.is_none() {
                     (self.start_from.take(), self.new_worktree.take())
                 } else {
@@ -4379,8 +4426,9 @@ impl Client {
                     start_from,
                     worktree,
                 });
-                if queueing {
-                    self.queue_sends.insert(id.clone());
+                if queueing && let Some(session) = session {
+                    let after = effective_mid_run == Some(MidRun::Queue);
+                    self.list_sending(session, &id, &text_sent, after);
                 }
                 // The conversation answers with that agent from this
                 // message on: shown at once, and put back if it is refused.
@@ -4470,7 +4518,7 @@ impl Client {
             worktree: None,
         });
         if self.is_turn_running(session) {
-            self.queue_sends.insert(id);
+            self.list_sending(session, &id, text, false);
         } else {
             self.echo(
                 session,
@@ -4963,6 +5011,10 @@ impl Client {
 
     /// Change a waiting message's text (`Some`), or take it out (`None`).
     pub fn edit_queued(&mut self, session: &str, message_id: u64, text: Option<String>) {
+        // Not waiting at the daemon yet: nothing there to change.
+        if is_sending_queued(message_id) {
+            return;
+        }
         self.send(Command::EditQueued {
             session_id: session.to_owned(),
             message_id,
@@ -4981,7 +5033,7 @@ impl Client {
     /// Give a message waiting for its own turn to the running work, read at
     /// its next step. Nothing is sent to a daemon that predates it.
     pub fn send_queued_now(&mut self, session: &str, message_id: u64) {
-        if !self.can_send_queued_now() {
+        if !self.can_send_queued_now() || is_sending_queued(message_id) {
             return;
         }
         self.send(Command::EditQueued {
@@ -4992,12 +5044,41 @@ impl Client {
         });
     }
 
-    /// `session`'s waiting messages, oldest first.
-    pub fn queued_for(&self, session: &str) -> &[QueuedMessage] {
-        self.queued
-            .get(session)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+    /// `session`'s waiting messages, oldest first: the daemon's list as
+    /// last read, then what this client is still sending there
+    /// ([`is_sending_queued`]).
+    pub fn queued_for(&self, session: &str) -> Vec<QueuedMessage> {
+        let mut sending: Vec<QueuedMessage> = self
+            .queue_sends
+            .values()
+            .filter(|sent| sent.session == session)
+            .map(|sent| sent.message.clone())
+            .collect();
+        // In the order sent: their ids count up.
+        sending.sort_by_key(|m| m.id);
+        let mut list = self.queued.get(session).cloned().unwrap_or_default();
+        list.extend(sending);
+        list
+    }
+
+    /// List the message sent as `request_id` to wait in `session` until the
+    /// daemon's list shows it: a send is never invisible while it travels.
+    fn list_sending(&mut self, session: &str, request_id: &str, text: &str, after: bool) {
+        self.last_sending_id += 1;
+        let id = SENDING_QUEUED_IDS + self.last_sending_id;
+        self.queue_sends.insert(
+            request_id.to_owned(),
+            QueueSend {
+                session: session.to_owned(),
+                message: QueuedMessage {
+                    id,
+                    text: text.to_owned(),
+                    queued_at_ms: 0,
+                    after,
+                },
+                accepted: false,
+            },
+        );
     }
 
     // ----- Live surfaces (protocol 1.30) -------------------------------------
@@ -7306,6 +7387,92 @@ mod tests {
         assert_eq!(all[0].recent_runs[0].outcome, RunOutcome::Missed);
         assert_eq!(all[0].recent_runs[1].outcome, RunOutcome::Done);
         assert_eq!(client.automation_news(200), 1);
+    }
+
+    #[test]
+    fn a_mid_run_send_is_listed_until_the_daemons_list_shows_it() {
+        let mut client = Client::new();
+        let here = cx(Some("app:a"));
+        client
+            .submit(Some("app:a"), "also this", Some(MidRun::Steer), None)
+            .unwrap();
+        let (id, _) = client.take_outgoing().pop().unwrap();
+        // Listed at once, as sending: nothing to edit at the daemon yet.
+        let listed = client.queued_for("app:a");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].text, "also this");
+        assert!(!listed[0].after);
+        assert!(is_sending_queued(listed[0].id));
+        client.edit_queued("app:a", listed[0].id, None);
+        client.send_queued_now("app:a", listed[0].id);
+        assert!(client.take_outgoing().is_empty());
+
+        // Accepted: still listed until the list read on the ack comes.
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{id}","result":{{"type":"message_accepted","session_id":"app:a"}}}}"#
+            )),
+            &here,
+        );
+        let (_, list) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(list, Command::ListQueued { .. }));
+        assert_eq!(client.queued_for("app:a").len(), 1);
+        client.update(
+            frame(r#"{"type":"ack","request_id":"q","result":{"type":"queued","session_id":"app:a","messages":[{"id":7,"text":"also this","queued_at_ms":5}]}}"#),
+            &here,
+        );
+        let listed = client.queued_for("app:a");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, 7);
+    }
+
+    #[test]
+    fn a_mid_run_send_read_already_or_refused_stops_being_listed() {
+        let mut client = Client::new();
+        let here = cx(Some("app:a"));
+        client
+            .submit(Some("app:a"), "read at once", Some(MidRun::Steer), None)
+            .unwrap();
+        let (read, _) = client.take_outgoing().pop().unwrap();
+        client
+            .submit(Some("app:a"), "refused", Some(MidRun::Queue), None)
+            .unwrap();
+        let (refused, _) = client.take_outgoing().pop().unwrap();
+        assert_eq!(client.queued_for("app:a").len(), 2);
+        assert!(client.queued_for("app:a")[1].after);
+
+        client.update(
+            frame(&format!(
+                r#"{{"type":"error","request_id":"{refused}","error":{{"code":"invalid","message":"no","retryable":false}}}}"#
+            )),
+            &here,
+        );
+        assert_eq!(client.queued_for("app:a").len(), 1);
+
+        // Accepted, and the running work read it before the list came: the
+        // daemon's empty list is the truth.
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{read}","result":{{"type":"message_accepted","session_id":"app:a"}}}}"#
+            )),
+            &here,
+        );
+        client.update(
+            frame(r#"{"type":"ack","request_id":"q","result":{"type":"queued","session_id":"app:a","messages":[]}}"#),
+            &here,
+        );
+        assert!(client.queued_for("app:a").is_empty());
+    }
+
+    #[test]
+    fn reading_a_conversation_reads_its_waiting_messages() {
+        let mut client = Client::new();
+        client.load_history("app:a");
+        let sent = client.take_outgoing();
+        assert!(sent.iter().any(|(_, c)| matches!(
+            c,
+            Command::ListQueued { session_id } if session_id == "app:a"
+        )));
     }
 
     #[test]

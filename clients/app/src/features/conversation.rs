@@ -4044,6 +4044,8 @@ fn queued_list(store: Store, session: String) -> View {
             |m| m.id,
             move |message, _| {
                 let id = message.with_untracked(|m| m.id);
+                // Still on its way to the daemon: nothing there to change yet.
+                let sending = aidaemon_client_core::client::is_sending_queued(id);
                 let (save_session, remove_session) = (session.clone(), session.clone());
                 view().child(
                     when(
@@ -4088,6 +4090,12 @@ fn queued_list(store: Store, session: String) -> View {
                             .child(dynamic(move || {
                                 let after = message.with(|m| m.after);
                                 Some(untracked(move || {
+                                    if sending {
+                                        return ui::with_hint(
+                                            "On its way to AIDaemon",
+                                            ui::badge("Sending", ui::Tone::Neutral),
+                                        );
+                                    }
                                     ui::with_hint(
                                         if after {
                                             "Runs as its own turn when the work ends"
@@ -4117,7 +4125,11 @@ fn queued_list(store: Store, session: String) -> View {
                             // to the running work instead: read at its next
                             // step, nothing it is doing interrupted.
                             .child(when(
-                                move || message.with(|m| m.after) && store.can_send_queued_now(),
+                                move || {
+                                    !sending
+                                        && message.with(|m| m.after)
+                                        && store.can_send_queued_now()
+                                },
                                 move || {
                                     let now_session = now_session.clone();
                                     ui::with_hint(
@@ -4128,15 +4140,25 @@ fn queued_list(store: Store, session: String) -> View {
                                     )
                                 },
                             ))
-                            .child(ui::row_action("Edit", move || {
-                                draft.set(message.with_untracked(|m| m.text.clone()));
-                                editing.set(Some(id));
-                            }))
-                            .child(ui::icon_btn(
-                                Glyph::Close,
-                                "Remove from the queue",
-                                ui::Size::Sm,
-                                move || store.edit_queued(&remove_session, id, None),
+                            .child(when(
+                                move || !sending,
+                                move || {
+                                    let remove_session = remove_session.clone();
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(ui::row_action("Edit", move || {
+                                            draft.set(message.with_untracked(|m| m.text.clone()));
+                                            editing.set(Some(id));
+                                        }))
+                                        .child(ui::icon_btn(
+                                            Glyph::Close,
+                                            "Remove from the queue",
+                                            ui::Size::Sm,
+                                            move || store.edit_queued(&remove_session, id, None),
+                                        ))
+                                },
                             ))
                     }),
                 )

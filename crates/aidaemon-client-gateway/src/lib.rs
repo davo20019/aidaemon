@@ -2951,8 +2951,7 @@ impl ClientGateway {
             hub: self.hub.clone(),
             session_id: session_id.clone(),
         });
-        let runner = self.runner.clone();
-        tokio::spawn(async move { runner.submit_placed(surface, turn, placement).await });
+        self.submit(surface, turn, placement).await;
         Ok(CommandResult::MessageAccepted {
             session_id,
             new_session: false,
@@ -3251,14 +3250,35 @@ impl ClientGateway {
             publisher: self.publisher.clone(),
             session_id: session_id.clone(),
         });
-        // Submitting may first read the message against running work, which
-        // can take seconds: the ack does not wait for it.
-        let runner = self.runner.clone();
-        tokio::spawn(async move { runner.submit_placed(surface, turn, placement).await });
+        self.submit(surface, turn, placement).await;
         Ok(CommandResult::MessageAccepted {
             session_id,
             new_session,
         })
+    }
+
+    /// Hand `turn` to the session's turns before its ack when the app placed
+    /// it mid-run (`placement`): the ack then means it waits in the queue
+    /// (or its turn started), so the app's waiting list read on the ack
+    /// shows it, and a daemon stopping right after cannot lose a message the
+    /// app was told it accepted (the app sends again what was never acked).
+    /// Placed, it is not read against a running turn, so this is quick
+    /// (only a turn that ended meanwhile, with background work still
+    /// running, has it read, within that reading's limit). Unplaced,
+    /// submitting may first read it against running work, which can take
+    /// seconds: the ack does not wait for that.
+    async fn submit(
+        &self,
+        surface: Arc<dyn aidaemon_channels::turns::TurnSurface>,
+        turn: Turn,
+        placement: Option<MidRunPlacement>,
+    ) {
+        let runner = self.runner.clone();
+        if placement.is_some() {
+            Box::pin(runner.submit_placed(surface, turn, placement)).await;
+        } else {
+            tokio::spawn(async move { runner.submit_placed(surface, turn, placement).await });
+        }
     }
 
     async fn list_sessions(

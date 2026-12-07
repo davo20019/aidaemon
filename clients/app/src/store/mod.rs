@@ -4778,7 +4778,7 @@ impl Store {
 
     /// The messages waiting for `session`'s running work, oldest first.
     pub fn queued(&self, session: &str) -> Vec<aidaemon_client_protocol::QueuedMessage> {
-        self.read(|c| c.queued_for(session).to_vec())
+        self.read(|c| c.queued_for(session))
     }
 
     /// Change a waiting message's text, or take it out (`None`).

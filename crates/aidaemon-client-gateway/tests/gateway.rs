@@ -104,8 +104,19 @@ impl AgentIngress for ScriptedAgent {
     }
 }
 
+/// A session whose messages take a while to reach its turns (the check
+/// before a message is placed): a reply that went out before the message was
+/// placed is caught.
+const SLOW_TO_PLACE: &str = "app:synthetic-slow-to-place";
+
 #[async_trait]
 impl ChannelAgentRuntime for ScriptedAgent {
+    async fn needs_missing_model(&self, session_id: &str) -> bool {
+        if session_id == SLOW_TO_PLACE {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        false
+    }
     async fn terminalize_supervised_task(
         &self,
         _: &str,
@@ -500,6 +511,59 @@ fn send(text: &str) -> Command {
         start_from: None,
         worktree: None,
     }
+}
+
+/// A message the app placed mid-run is waiting in the queue by the time it
+/// is acknowledged: the waiting list the app reads on the ack shows it, and
+/// a daemon stopping right after the ack cannot drop a message the app was
+/// told it took (live 2026-12-07: a follow-up acked as the daemon restarted
+/// was never seen again).
+#[tokio::test]
+async fn a_message_placed_mid_run_is_queued_before_its_ack() {
+    let f = fixture(RiskLevel::Medium).await;
+    let session = SLOW_TO_PLACE;
+    let registry = f.deps.task_registry.clone();
+    let (task, _cancel) = registry.register(session, "a running turn").await;
+    for (request, text, placement) in [
+        ("r-steer", "Also check the archive", MidRun::Steer),
+        ("r-after", "Then tidy the labels", MidRun::Queue),
+    ] {
+        let mut placed = send(text);
+        if let Command::SendMessage {
+            session_id,
+            mid_run,
+            ..
+        } = &mut placed
+        {
+            *session_id = Some(session.into());
+            *mid_run = Some(placement);
+        }
+        let ack = f.post(&[], &command(request, placed)).await;
+        assert!(
+            matches!(
+                ack,
+                ServerFrame::Ack {
+                    result: CommandResult::MessageAccepted { .. },
+                    ..
+                }
+            ),
+            "{ack:?}"
+        );
+    }
+    let waiting: Vec<(String, bool)> = registry
+        .queued_messages(session)
+        .await
+        .into_iter()
+        .map(|(_, text, _, after)| (text, after))
+        .collect();
+    assert_eq!(
+        waiting,
+        [
+            ("Also check the archive".to_owned(), false),
+            ("Then tidy the labels".to_owned(), true),
+        ]
+    );
+    registry.complete(task).await;
 }
 
 /// A message the running turn took in reaches clients as what the owner

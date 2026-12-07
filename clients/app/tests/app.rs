@@ -2806,6 +2806,29 @@ fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed
         "Then add the event dates",
         std::time::Duration::from_secs(2),
     )?;
+    // One sent with Queue while the work runs is listed at once, as sending,
+    // with nothing to edit yet; the daemon's list takes its place.
+    feed([frame(
+        r#"{"type":"event","seq":31,"at_ms":31,"session_id":"app:synthetic-10","event":{"type":"turn_started","turn_id":"t-news","session_id":"app:synthetic-10","origin":"app"}}"#,
+    )]);
+    settle(&mut app)?;
+    app.type_text("label:Message", "Then proofread it")?;
+    let before = sent("send_message");
+    app.press("label:Queue: send after the running work")?;
+    let send_id = wait_sent_new("send_message", before)?;
+    app.wait_for("Then proofread it")?;
+    app.wait_for("Sending")?;
+    app.wait_for_gone("Remove from the queue", std::time::Duration::from_secs(2))?;
+    let before = sent("list_queued");
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{send_id}","result":{{"type":"message_accepted","session_id":"app:synthetic-10"}}}}"#
+    ))]);
+    let list_id = wait_sent_new("list_queued", before)?;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{list_id}","result":{{"type":"queued","session_id":"app:synthetic-10","messages":[{{"id":5,"text":"Then proofread it","queued_at_ms":2,"after":true}}]}}}}"#
+    ))]);
+    app.wait_for("Remove from the queue")?;
+    app.wait_for_gone("Sending", std::time::Duration::from_secs(2))?;
     Ok(())
 }
 
