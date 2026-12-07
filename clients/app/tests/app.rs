@@ -2222,8 +2222,7 @@ fn projects_can_be_pinned_dragged_into_order_and_deleted() -> Result<(), String>
 }
 
 #[test]
-fn a_conversation_is_deleted_after_asking_and_only_on_a_daemon_that_deletes() -> Result<(), String>
-{
+fn a_conversation_is_deleted_with_undo_and_only_on_a_daemon_that_deletes() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();
     app.wait_for("What can I help you with?")?;
@@ -2236,39 +2235,31 @@ fn a_conversation_is_deleted_after_asking_and_only_on_a_daemon_that_deletes() ->
     ]);
     app.wait_for("HERON plan")?;
     open_menu(&mut app, "HERON plan >> nth=0", "Rename")?;
-    assert!(!app.screen().shows("Delete…"), "no Delete on a 1.58 daemon");
+    assert!(!app.screen().shows("Delete"), "no Delete on a 1.58 daemon");
     app.press_key("Escape")?;
     feed([
         frame(r#"{"type":"welcome","version":{"major":1,"minor":59},"owner":{},"latest_seq":0}"#),
         frame(sessions),
     ]);
-    // Delete asks first and says what goes.
-    open_menu(&mut app, "HERON plan >> nth=0", "Delete…")?;
-    app.answer_dialogs_myself();
-    let before = sent("delete_session");
-    app.press("Delete…")?;
-    let asked = app
-        .pending_dialog()
-        .map(|d| (d.title.clone(), d.message.clone()));
+    // Delete takes it off the list at once, asks nothing (nothing of it
+    // runs), and its note's Undo brings it back: nothing went out.
+    let sent_before = sent_count("delete_session");
+    open_menu(&mut app, "HERON plan >> nth=0", "Delete")?;
+    app.press("Delete")?;
+    app.wait_for("Deleted")?;
+    app.wait_for_gone("label:/^HERON plan/", std::time::Duration::from_secs(5))?;
+    app.press("Undo")?;
+    app.wait_for("HERON plan")?;
     assert_eq!(
-        asked,
-        Some((
-            Some("Delete HERON plan?".to_owned()),
-            Some(
-                "Its messages, runs and summaries are erased for good, and its running work stops. Facts already saved to memory are kept."
-                    .to_owned()
-            )
-        ))
+        sent_count("delete_session"),
+        sent_before,
+        "an undone delete sends nothing"
     );
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Delete".into()))?;
-    wait_sent_new("delete_session", before)?;
-    feed([frame(
-        r#"{"type":"event","seq":3,"at_ms":3,"event":{"type":"session_deleted","session_id":"app:synthetic-21"}}"#,
-    )]);
-    app.wait_for_gone("HERON plan", std::time::Duration::from_secs(5))?;
-    app.wait_for("Kept notes")?;
-    // Deleting the open one leaves it at once, before the daemon's erase
-    // comes back.
+    // Deleted again: the delete goes out when the next one comes. Deleting
+    // the open one leaves it at once.
+    open_menu(&mut app, "HERON plan >> nth=0", "Delete")?;
+    app.press("Delete")?;
+    app.wait_for_gone("label:/^HERON plan/", std::time::Duration::from_secs(5))?;
     feed([frame(
         r#"{"type":"event","seq":4,"at_ms":4,"event":{"type":"session_created","session":{"id":"app:synthetic-23","channel":"app","title":"Open plan","writable":true}}}"#,
     )]);
@@ -2278,12 +2269,16 @@ fn a_conversation_is_deleted_after_asking_and_only_on_a_daemon_that_deletes() ->
         "What can I help you with?",
         std::time::Duration::from_secs(5),
     )?;
-    open_menu(&mut app, "Open plan >> nth=0", "Delete…")?;
-    let before = sent("delete_session");
-    app.press("Delete…")?;
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Delete".into()))?;
-    wait_sent_new("delete_session", before)?;
+    open_menu(&mut app, "Open plan >> nth=0", "Delete")?;
+    app.press("Delete")?;
+    wait_sent_count("delete_session", sent_before + 1)?;
     app.wait_for("What can I help you with?")?;
+    // Left alone, the waiting one goes out when its note's time is up.
+    wait_sent_count_for(
+        "delete_session",
+        sent_before + 2,
+        std::time::Duration::from_secs(30),
+    )?;
     // Erased while open (a `/wipe` sent in it, or deleted from another
     // device): the screen leaves it for a new conversation.
     app.press("Kept notes >> nth=0")?;
@@ -2816,7 +2811,13 @@ fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed
 
 /// Waits until `kind` has been sent `want` times in all.
 fn wait_sent_count(kind: &str, want: usize) -> Result<(), String> {
-    for _ in 0..100 {
+    wait_sent_count_for(kind, want, std::time::Duration::from_secs(2))
+}
+
+/// [`wait_sent_count`] for up to `limit`.
+fn wait_sent_count_for(kind: &str, want: usize, limit: std::time::Duration) -> Result<(), String> {
+    let end = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < end {
         if sent_count(kind) >= want {
             return Ok(());
         }
@@ -2835,6 +2836,7 @@ fn several_conversations_are_picked_and_archived_together() -> Result<(), String
     app.wait_for("What can I help you with?")?;
     feed([
         Update::Connected,
+        frame(r#"{"type":"welcome","version":{"major":1,"minor":59},"owner":{},"latest_seq":0}"#),
         frame(
             r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-21","channel":"app","title":"Plan the garden","writable":true},{"id":"app:synthetic-22","channel":"app","title":"Draft the invite","writable":true},{"id":"app:synthetic-23","channel":"app","title":"Sort the receipts","writable":true}]}}"#,
         ),
@@ -2851,7 +2853,7 @@ fn several_conversations_are_picked_and_archived_together() -> Result<(), String
     app.press("Select all 3")?;
     app.wait_for("3 selected")?;
     app.press("Select none")?;
-    app.wait_for("Select conversations")?;
+    app.wait_for("0 selected")?;
     app.press("Plan the garden >> nth=0")?;
     app.press("Sort the receipts >> nth=0")?;
     app.wait_for("2 selected")?;
@@ -2870,6 +2872,25 @@ fn several_conversations_are_picked_and_archived_together() -> Result<(), String
     app.wait_for("Select all 3")?;
     app.press("Cancel")?;
     app.wait_for_gone("Select all 3", std::time::Duration::from_secs(2))?;
+    // Search, then Select: Select all takes the search's matches.
+    app.press("Search conversations")?;
+    app.type_text("label:Search conversations", "receipts")?;
+    app.wait_for_gone("Plan the garden", std::time::Duration::from_secs(5))?;
+    app.press("Select conversations")?;
+    app.press("Select 1")?;
+    app.wait_for("1 selected")?;
+    // Delete asks nothing (none works): it leaves the list at once, and
+    // Undo brings it back with nothing sent.
+    let before = sent_count("delete_session");
+    app.press("Delete")?;
+    app.wait_for("Deleted")?;
+    app.wait_for_gone(
+        "label:/^Sort the receipts/",
+        std::time::Duration::from_secs(5),
+    )?;
+    app.press("Undo")?;
+    app.wait_for("label:/^Sort the receipts/")?;
+    assert_eq!(sent_count("delete_session"), before);
     Ok(())
 }
 

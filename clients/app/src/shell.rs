@@ -372,7 +372,7 @@ fn toasts(store: Store) -> impl IntoElement {
         move || store.toast(),
         move || store.dismiss_toast(),
         move |session: &str| store.select(Some(session.to_owned())),
-        move |sessions: &[String]| store.undo_archive(sessions),
+        move |sessions: &[String]| store.undo(sessions),
     )
 }
 

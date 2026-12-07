@@ -78,28 +78,44 @@ pub fn sidebar(store: Store) -> View {
         );
         untracked(|| store.stop_picking());
     });
-    // What Select all picks: every conversation the view lists, scrolled
-    // to or not (the client has them all; paging only draws them).
+    // What Select all picks and a Shift-click's range runs through: every
+    // conversation the view lists, in the order it shows them, scrolled to
+    // or not (the client has them all; paging only draws them).
     let scope = computed(move || {
         let flat = searching();
         let archived = store.showing_archived();
-        let shown = store.sidebar_view();
-        ids.with(|ids| {
-            ids.iter()
-                .filter(|id| match &shown {
-                    _ if flat => true,
-                    SidebarView::Project(p) => store.session_project(id).as_ref() == Some(p),
-                    SidebarView::Projects => false,
-                    SidebarView::Home => {
-                        archived
-                            || store.needs_you(id)
-                            || store.is_pinned(id)
-                            || store.in_source(id)
+        match store.sidebar_view() {
+            SidebarView::Projects if !flat => Vec::new(),
+            SidebarView::Project(p) if !flat => ids.with(|ids| {
+                ids.iter()
+                    .filter(|id| store.session_project(id).as_ref() == Some(&p))
+                    .cloned()
+                    .collect()
+            }),
+            _ if archived && !flat => ids.get(),
+            // Home and a search: Needs you first, then (Home) the pinned,
+            // then the rest under the source filter.
+            _ => {
+                let mut out = needs.get();
+                rest.with(|rest| {
+                    if flat {
+                        out.extend(rest.iter().cloned());
+                        return;
                     }
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        })
+                    out.extend(rest.iter().filter(|id| store.is_pinned(id)).cloned());
+                    out.extend(
+                        rest.iter()
+                            .filter(|id| !store.is_pinned(id) && store.in_source(id))
+                            .cloned(),
+                    );
+                });
+                out
+            }
+        }
+    });
+    effect(move || {
+        let order = scope.get();
+        untracked(|| store.set_pick_order(order));
     });
     // On touch, All projects shows its drag handles only while the owner
     // has turned on Reorder (a handle on every row would take the scrolls
@@ -515,7 +531,7 @@ fn menu_row(store: Store, id: String, dated: bool) -> View {
     {
         let session = id.clone();
         actions.push(
-            ui::MenuAction::new("Delete…", move || confirm_delete_session(store, &session))
+            ui::MenuAction::new("Delete", move || delete_session(store, &session))
                 .shown_when(move || store.can_delete_sessions()),
         );
     }
@@ -658,6 +674,19 @@ fn top_line(store: Store, query: Signal<String>) -> View {
                                 .auto_focus(true)
                                 .flex_1(),
                         )
+                        // Search, then select what it found: the way to
+                        // clear out many alike.
+                        .child(when(
+                            move || !query.get().trim().is_empty(),
+                            move || {
+                                ui::icon_btn(
+                                    Glyph::Select,
+                                    "Select conversations",
+                                    header_action_size,
+                                    move || store.start_picking(None),
+                                )
+                            },
+                        ))
                         .child(ui::row_action("Cancel", close))
                 },
             )
@@ -1193,6 +1222,16 @@ fn delete_question(name: &str) -> String {
 }
 
 /// Ask, then delete a conversation for good, as `/wipe` erases one.
+/// Delete one conversation: at once with Undo on the note, unless its
+/// work still runs, which a delete stops: then the dialog asks first.
+fn delete_session(store: Store, id: &str) {
+    if untracked(|| store.is_working(id)) {
+        confirm_delete_session(store, id);
+    } else {
+        store.delete_later(vec![id.to_owned()]);
+    }
+}
+
 fn confirm_delete_session(store: Store, id: &str) {
     let title = untracked(|| store.title(id));
     let id = id.to_owned();
@@ -1202,7 +1241,7 @@ fn confirm_delete_session(store: Store, id: &str) {
          Facts already saved to memory are kept."
             .to_owned(),
         "Delete",
-        move || store.delete_session(&id),
+        move || store.delete_later(vec![id]),
     );
 }
 
@@ -1226,7 +1265,7 @@ fn picking_head(store: Store, scope: Memo<Vec<String>>) -> View {
         .child(ui::row_action("Cancel", move || store.stop_picking()))
         .child(
             text(move || match count.get() {
-                0 => "Select conversations".to_owned(),
+                0 => "0 selected".to_owned(),
                 n => format!("{n} selected"),
             })
             .flex_1()
@@ -1239,10 +1278,15 @@ fn picking_head(store: Store, scope: Memo<Vec<String>>) -> View {
         )
         .child(dynamic(move || {
             // Rebuilt as the count or the scope changes: its words say it.
+            // Short, so the count beside it is never cut: the list under
+            // it already shows what "all" is (a search's matches, a project).
             let label = if all.get() {
                 "Select none".to_owned()
             } else {
-                format!("Select all {}", scope.with(Vec::len))
+                match scope.with(Vec::len) {
+                    1 => "Select 1".to_owned(),
+                    n => format!("Select all {n}"),
+                }
             };
             let empty = scope.with(Vec::is_empty);
             Some(untracked(move || {
@@ -1250,7 +1294,7 @@ fn picking_head(store: Store, scope: Memo<Vec<String>>) -> View {
                     if all.get_untracked() {
                         store.pick_only(Vec::new());
                     } else {
-                        store.pick_only(scope.get_untracked());
+                        store.pick_all();
                     }
                 })
                 .disabled(empty)
@@ -1309,21 +1353,26 @@ fn picking_bar(store: Store) -> View {
         )
         .child(when(
             move || store.can_delete_sessions(),
-            move || ui::row_action("Delete…", move || confirm_delete_picked(store)).disabled(none),
+            move || ui::row_action("Delete", move || delete_picked(store)).disabled(none),
         ))
 }
 
-/// Asks before deleting the picked conversations: how many, the first
-/// few by name, how many are still working (their work stops), and what
+/// Delete the picked conversations: at once, with Undo on the note for
+/// as long as it shows. When some still work (a delete stops it) a dialog
+/// asks first: how many, the first few by name, how many work, and what
 /// is kept.
-fn confirm_delete_picked(store: Store) {
+fn delete_picked(store: Store) {
     let ids = untracked(|| store.picked());
     if ids.is_empty() {
         return;
     }
+    let working = untracked(|| ids.iter().filter(|id| store.is_working(id)).count());
+    if working == 0 {
+        store.delete_picked();
+        return;
+    }
     let n = ids.len();
     let named: Vec<String> = untracked(|| ids.iter().take(3).map(|id| store.title(id)).collect());
-    let working = untracked(|| ids.iter().filter(|id| store.is_working(id)).count());
     ui::confirm(
         format!("Delete {}?", crate::store::conversations(n)),
         delete_many_detail(&named, n, working),
@@ -1332,7 +1381,7 @@ fn confirm_delete_picked(store: Store) {
     );
 }
 
-/// The body of [`confirm_delete_picked`]'s question.
+/// The body of [`delete_picked`]'s question.
 fn delete_many_detail(named: &[String], total: usize, working: usize) -> String {
     let mut out = named.join(", ");
     if total > named.len() {
@@ -2060,7 +2109,10 @@ fn session_button(store: Store, id: String, dated: bool) -> nsh_base::ButtonElem
     let (f, g, h) = (id.clone(), id.clone(), id.clone());
     let label_id = id.clone();
     let date_id = id.clone();
-    let (picked, mark) = (id.clone(), id.clone());
+    let (picked, mark, clicked) = (id.clone(), id.clone(), id.clone());
+    // A click with Cmd/Ctrl or Shift picks (the mouse's release says which
+    // keys were held); the press that follows it then opens nothing.
+    let by_keys = stored(false);
     let row = sidebar_row(
         // Lit only while the conversation is what the page shows, not
         // behind another page (Files, Memory, …); while picking, the
@@ -2072,6 +2124,9 @@ fn session_button(store: Store, id: String, dated: bool) -> nsh_base::ButtonElem
             store.page() == Page::Conversation && store.selected().as_deref() == Some(a.as_str())
         },
         move || {
+            if by_keys.replace(false) {
+                return;
+            }
             // While picking a press picks or unpicks; nothing opens.
             if untracked(|| store.picking()) {
                 store.toggle_picked(&b);
@@ -2082,6 +2137,19 @@ fn session_button(store: Store, id: String, dated: bool) -> nsh_base::ButtonElem
         },
     )
     .selected(move || store.picking() && store.is_picked(&picked))
+    .on_mouse_up(move |e: &MouseEvent| {
+        if e.button != Some(MouseButton::Left) {
+            return;
+        }
+        let keys = e.modifiers;
+        if keys.shift {
+            by_keys.replace(true);
+            store.pick_range(&clicked);
+        } else if keys.cmd || keys.ctrl {
+            by_keys.replace(true);
+            store.pick_toggle(&clicked);
+        }
+    })
     // One-line conversations sit at 44 pt on touch (matching Projects);
     // two-line rows grow naturally to ~54–56 pt from their content.
     .min_h(px(ui::fit::compact_row()))

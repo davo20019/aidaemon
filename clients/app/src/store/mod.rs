@@ -750,6 +750,19 @@ pub struct Store {
     /// The sidebar's selection mode: `Some` while the owner picks
     /// conversations to act on together, holding the ones picked.
     picked: Signal<Option<std::collections::BTreeSet<String>>>,
+    /// Where a Shift-click's range starts: the row last picked by itself.
+    pick_anchor: Stored<Option<String>>,
+    /// The conversations the sidebar's view lists, in the order it shows
+    /// them: what Select all takes and a range runs through.
+    pick_order: Stored<Vec<String>>,
+    /// Conversations deleted whose delete has not gone out yet: they are
+    /// out of every list, and Undo on their note brings them back. The
+    /// delete goes out when the note's time is up, the app goes to the
+    /// background, or another delete comes.
+    deleting: Signal<std::collections::BTreeSet<String>>,
+    delete_wait: Stored<Option<Spawned<()>>>,
+    /// The app's own owner: a wait started from a row outlives the row.
+    owner: Owner,
     moving_open: Signal<bool>,
     viewing: Signal<Option<crate::ui::Viewed>>,
     sidebar_view: Signal<SidebarView>,
@@ -875,6 +888,11 @@ impl Store {
             renaming: signal(None),
             moving: signal(Vec::new()),
             picked: signal(None),
+            pick_anchor: stored(None),
+            pick_order: stored(Vec::new()),
+            deleting: signal(Default::default()),
+            delete_wait: stored(None),
+            owner: Owner::current(),
             moving_open: signal(false),
             viewing: signal(None),
             sidebar_view: signal(SidebarView::Home),
@@ -1021,6 +1039,9 @@ impl Store {
         use nsh_core::platform::Lifecycle;
         match lifecycle {
             Lifecycle::Background => {
+                // A delete waiting on its Undo goes out now: a page in the
+                // background may never get its timer back.
+                self.finish_deleting();
                 let now = now_ms();
                 self.act(|client| client.went_away(now));
             }
@@ -3119,6 +3140,8 @@ impl Store {
             self.list_rev.get();
             self.client.with_untracked(listed)
         };
+        self.deleting
+            .with(|gone| ids.retain(|id| !gone.contains(id)));
         ids.sort_by_key(|id| !self.is_pinned(id));
         ids
     }
@@ -4398,6 +4421,80 @@ impl Store {
         self.act(|c| c.delete_session(id));
     }
 
+    /// Undo on a note: a delete still waiting is called off (its
+    /// conversations come back as they were), else archiving is taken back.
+    pub fn undo(&self, ids: &[String]) {
+        if self
+            .deleting
+            .with_untracked(|gone| ids.iter().any(|id| gone.contains(id)))
+        {
+            if let Some(wait) = self.delete_wait.replace(None) {
+                wait.cancel();
+            }
+            self.deleting.set(Default::default());
+            return;
+        }
+        self.undo_archive(ids);
+    }
+
+    /// Delete conversations `ids` for good, after a while: they leave
+    /// every list now, and a note says so with Undo, which calls it off
+    /// while it shows. The delete goes out when the note's time is up
+    /// ([`crate::ui::UNDO_SHOWN`]), the app goes to the background, or the
+    /// next delete comes.
+    pub fn delete_later(&self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.finish_deleting();
+        if self
+            .selected
+            .get_untracked()
+            .is_some_and(|open| ids.contains(&open))
+        {
+            self.select(None);
+        }
+        let one = (ids.len() == 1).then(|| untracked(|| self.title(&ids[0])));
+        self.deleting.set(ids.iter().cloned().collect());
+        let store = *self;
+        let wait = self.owner.run(|| {
+            set_timeout(crate::ui::UNDO_SHOWN, move || {
+                // Its own task: let it end rather than cancel it.
+                drop(store.delete_wait.replace(None));
+                store.send_deletes();
+            })
+        });
+        self.delete_wait.replace(Some(wait));
+        self.toast.set(Some(crate::ui::Note {
+            title: match one {
+                Some(_) => "Deleted".to_owned(),
+                None => format!("Deleted {}", conversations(ids.len())),
+            },
+            detail: one,
+            undo: Some(ids),
+            ..Default::default()
+        }));
+    }
+
+    /// Send a waiting delete now (another delete, the app going away).
+    pub fn finish_deleting(&self) {
+        if let Some(wait) = self.delete_wait.replace(None) {
+            wait.cancel();
+        }
+        self.send_deletes();
+    }
+
+    fn send_deletes(&self) {
+        let ids = self.deleting.get_untracked();
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.delete_session(id);
+        }
+        self.deleting.set(Default::default());
+    }
+
     /// Take back archiving conversations `ids`: they are in the list
     /// again, and the one on screen when they were archived is again.
     pub fn undo_archive(&self, ids: &[String]) {
@@ -4423,8 +4520,57 @@ impl Store {
     /// none (the header's Select).
     pub fn start_picking(&self, first: Option<&str>) {
         self.renaming.set(None);
+        self.pick_anchor.replace(first.map(str::to_owned));
         self.picked
             .set(Some(first.map(str::to_owned).into_iter().collect()));
+    }
+
+    /// What the sidebar's view lists, in its order (Select all, ranges).
+    pub fn set_pick_order(&self, ids: Vec<String>) {
+        self.pick_order.replace(ids);
+    }
+
+    /// Every conversation the view lists.
+    pub fn pick_all(&self) {
+        self.pick_only(self.pick_order.get());
+    }
+
+    /// Cmd/Ctrl-click: pick or unpick `id`, starting selection mode.
+    pub fn pick_toggle(&self, id: &str) {
+        if untracked(|| self.picking()) {
+            self.toggle_picked(id);
+        } else {
+            self.start_picking(Some(id));
+        }
+    }
+
+    /// Shift-click: pick every row from the anchor (the row last picked by
+    /// itself, else the open conversation) to `id`, as the view orders
+    /// them; the anchor stays, so another Shift-click moves the range's end.
+    pub fn pick_range(&self, id: &str) {
+        let anchor = self
+            .pick_anchor
+            .get()
+            .or_else(|| self.selected.get_untracked());
+        let order = self.pick_order.get();
+        let at = |x: &str| order.iter().position(|o| o == x);
+        let range: Vec<String> = match (anchor.as_deref().and_then(at), at(id)) {
+            (Some(a), Some(b)) => order[a.min(b)..=a.max(b)].to_vec(),
+            _ => vec![id.to_owned()],
+        };
+        if !untracked(|| self.picking()) {
+            self.renaming.set(None);
+            self.picked.set(Some(Default::default()));
+        }
+        if self.pick_anchor.get().is_none() {
+            self.pick_anchor
+                .replace(anchor.or_else(|| Some(id.to_owned())));
+        }
+        self.picked.update(|p| {
+            if let Some(p) = p {
+                p.extend(range);
+            }
+        });
     }
 
     /// Leave selection mode; nothing stays picked.
@@ -4441,6 +4587,7 @@ impl Store {
 
     /// Pick conversation `id`, or unpick it.
     pub fn toggle_picked(&self, id: &str) {
+        self.pick_anchor.replace(Some(id.to_owned()));
         self.picked.update(|p| {
             if let Some(p) = p
                 && !p.remove(id)
@@ -4523,11 +4670,8 @@ impl Store {
         if ids.is_empty() {
             return;
         }
-        for id in &ids {
-            self.delete_session(id);
-        }
         self.stop_picking();
-        self.say(format!("Deleted {}", conversations(ids.len())));
+        self.delete_later(ids);
     }
 
     /// How many conversations are archived.

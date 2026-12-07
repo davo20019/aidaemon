@@ -776,10 +776,14 @@ pub fn press_menu(
     view().child(menu)
 }
 
+/// How long a note with Undo shows: long enough to notice a slip and
+/// take it back (six seconds is gone first). A delete waits as long.
+pub const UNDO_SHOWN: Duration = Duration::from_secs(20);
+
 /// A short note for the owner: what happened, and (`detail`) what it was
 /// about. `done`: a finished piece of work, marked with a check. `opens`:
 /// the conversation a press on it opens. `undo`: it says something the
-/// owner just did that an Undo button on it takes back; the words are
+/// owner just did that an Undo button on it takes back; the ids are
 /// handed to the toasts' `undo`.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Note {
@@ -873,7 +877,11 @@ pub fn toasts(
             let id = next.replace(next.get() + 1);
             // A note with Undo stays long enough to take it back: six
             // seconds is gone before a slip is noticed.
-            let shown_for = Duration::from_secs(if note.undo.is_some() { 20 } else { 6 });
+            let shown_for = if note.undo.is_some() {
+                UNDO_SHOWN
+            } else {
+                Duration::from_secs(6)
+            };
             manager.with(|m| m.push(id, note, ToastOptions::timeout(Some(shown_for)), now()));
             untracked(&clear);
             sync();
