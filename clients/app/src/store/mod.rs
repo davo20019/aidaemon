@@ -744,9 +744,12 @@ pub struct Store {
     reading: Stored<Option<crate::link::Speaking>>,
     /// The conversation whose name is being edited in the sidebar.
     renaming: Signal<Option<String>>,
-    /// The conversation whose project is being chosen, and whether the
-    /// project picker for it shows.
-    moving: Signal<Option<String>>,
+    /// The conversations whose project is being chosen (one from its
+    /// menu, or the ones picked), and whether the project picker shows.
+    moving: Signal<Vec<String>>,
+    /// The sidebar's selection mode: `Some` while the owner picks
+    /// conversations to act on together, holding the ones picked.
+    picked: Signal<Option<std::collections::BTreeSet<String>>>,
     moving_open: Signal<bool>,
     viewing: Signal<Option<crate::ui::Viewed>>,
     sidebar_view: Signal<SidebarView>,
@@ -870,7 +873,8 @@ impl Store {
                 nsh_core::storage::Storage::get_item(ENTER_QUEUES_KEY).as_deref() == Some("1"),
             ),
             renaming: signal(None),
-            moving: signal(None),
+            moving: signal(Vec::new()),
+            picked: signal(None),
             moving_open: signal(false),
             viewing: signal(None),
             sidebar_view: signal(SidebarView::Home),
@@ -4280,16 +4284,48 @@ impl Store {
     /// project…"): the picker opens over the page (a phone's list closes
     /// for it).
     pub fn start_moving(&self, id: &str) {
-        self.moving.set(Some(id.to_owned()));
+        self.start_moving_all(vec![id.to_owned()]);
+    }
+
+    /// Choose one project for conversations `ids` (the picked ones'
+    /// Move…).
+    pub fn start_moving_all(&self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.moving.set(ids);
         if self.compact.get_untracked() {
             self.sidebar.set(false);
         }
         self.moving_open.set(true);
     }
 
-    /// The conversation being moved, if any.
-    pub fn moving(&self) -> Option<String> {
+    /// The conversations being moved (none when no move is asked).
+    pub fn moving(&self) -> Vec<String> {
         self.moving.get()
+    }
+
+    /// Put the conversations being moved in `project` (or in none). More
+    /// than one: a note says how many, and the selection they came from
+    /// ends.
+    pub fn finish_moving(&self, project: Option<String>) {
+        let ids = self.moving.get_untracked();
+        for id in &ids {
+            self.move_to_project(id, project.clone());
+        }
+        if ids.len() > 1 {
+            let place = match &project {
+                Some(p) => self
+                    .projects()
+                    .into_iter()
+                    .find(|x| &x.id == p)
+                    .map_or_else(|| "the project".to_owned(), |x| x.name),
+                None => "no project".to_owned(),
+            };
+            self.say(format!("Moved {} to {place}", conversations(ids.len())));
+            self.stop_picking();
+        }
+        self.moving.set(Vec::new());
     }
 
     /// Whether the project picker for a move shows.
@@ -4340,7 +4376,7 @@ impl Store {
         self.toast.set(Some(crate::ui::Note {
             title: "Archived".to_owned(),
             detail: Some(title),
-            undo: Some(id.to_owned()),
+            undo: Some(vec![id.to_owned()]),
             ..Default::default()
         }));
     }
@@ -4362,14 +4398,136 @@ impl Store {
         self.act(|c| c.delete_session(id));
     }
 
-    /// Take back archiving conversation `id`: it is in the list again,
-    /// and on screen if it was when it was archived.
-    pub fn undo_archive(&self, id: &str) {
-        self.act(|c| c.archive_session(id, false));
-        if self.archived_open.get_untracked().as_deref() == Some(id) {
-            self.archived_open.set(None);
-            self.select(Some(id.to_owned()));
+    /// Take back archiving conversations `ids`: they are in the list
+    /// again, and the one on screen when they were archived is again.
+    pub fn undo_archive(&self, ids: &[String]) {
+        for id in ids {
+            self.act(|c| c.archive_session(id, false));
         }
+        if let Some(open) = self.archived_open.get_untracked()
+            && ids.contains(&open)
+        {
+            self.archived_open.set(None);
+            self.select(Some(open));
+        }
+    }
+
+    // ----- Picking several conversations ------------------------------------
+
+    /// Whether the sidebar is in selection mode.
+    pub fn picking(&self) -> bool {
+        self.picked.with(Option::is_some)
+    }
+
+    /// Start selection mode, with `first` picked (from a row's Select) or
+    /// none (the header's Select).
+    pub fn start_picking(&self, first: Option<&str>) {
+        self.renaming.set(None);
+        self.picked
+            .set(Some(first.map(str::to_owned).into_iter().collect()));
+    }
+
+    /// Leave selection mode; nothing stays picked.
+    pub fn stop_picking(&self) {
+        if self.picked.with_untracked(Option::is_some) {
+            self.picked.set(None);
+        }
+    }
+
+    pub fn is_picked(&self, id: &str) -> bool {
+        self.picked
+            .with(|p| p.as_ref().is_some_and(|p| p.contains(id)))
+    }
+
+    /// Pick conversation `id`, or unpick it.
+    pub fn toggle_picked(&self, id: &str) {
+        self.picked.update(|p| {
+            if let Some(p) = p
+                && !p.remove(id)
+            {
+                p.insert(id.to_owned());
+            }
+        });
+    }
+
+    /// Pick exactly `ids` (Select all: every conversation the view lists),
+    /// or none.
+    pub fn pick_only(&self, ids: Vec<String>) {
+        self.picked.set(Some(ids.into_iter().collect()));
+    }
+
+    /// The picked conversations that still exist, in the list's order: one
+    /// deleted or gone elsewhere meanwhile drops out.
+    pub fn picked(&self) -> Vec<String> {
+        let Some(picked) = self.picked.get() else {
+            return Vec::new();
+        };
+        self.session_ids()
+            .into_iter()
+            .filter(|id| picked.contains(id))
+            .collect()
+    }
+
+    /// Archive the picked conversations (`archived`), or bring them back;
+    /// one note says how many, and Undo takes archiving back.
+    pub fn archive_picked(&self, archived: bool) {
+        let ids = untracked(|| self.picked());
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.act(|c| c.archive_session(id, archived));
+        }
+        self.stop_picking();
+        if !archived {
+            self.say(format!("Brought back {}", conversations(ids.len())));
+            return;
+        }
+        let open = self.selected.get_untracked().filter(|id| ids.contains(id));
+        self.archived_open.set(open.clone());
+        if open.is_some() {
+            self.select(None);
+        }
+        self.toast.set(Some(crate::ui::Note {
+            title: format!("Archived {}", conversations(ids.len())),
+            undo: Some(ids),
+            ..Default::default()
+        }));
+    }
+
+    /// Pin the picked conversations (`pin`) or unpin them, on this device.
+    pub fn pin_picked(&self, pin: bool) {
+        let ids = untracked(|| self.picked());
+        if ids.is_empty() {
+            return;
+        }
+        self.pins.update(|p| {
+            for id in &ids {
+                if pin {
+                    p.insert(id.clone());
+                } else {
+                    p.remove(id);
+                }
+            }
+            let text = p.iter().cloned().collect::<Vec<_>>().join("\n");
+            let _ = nsh_core::storage::Storage::set_item(PINS_KEY, text);
+        });
+        self.stop_picking();
+        let verb = if pin { "Pinned" } else { "Unpinned" };
+        self.say(format!("{verb} {}", conversations(ids.len())));
+    }
+
+    /// Delete the picked conversations for good (the owner confirmed).
+    pub fn delete_picked(&self) {
+        let ids = untracked(|| self.picked());
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.delete_session(id);
+        }
+        self.stop_picking();
+        self.say(format!("Deleted {}", conversations(ids.len())));
     }
 
     /// How many conversations are archived.
@@ -4883,6 +5041,15 @@ fn gateway_file_path(url: &str) -> Option<&str> {
         && !path.split(['/', '?']).any(|part| part == "..")
         && !url.chars().any(|c| c.is_control() || c == '@');
     clean.then_some(url)
+}
+
+/// "1 conversation", "3 conversations".
+pub fn conversations(n: usize) -> String {
+    if n == 1 {
+        "1 conversation".to_owned()
+    } else {
+        format!("{n} conversations")
+    }
 }
 
 #[cfg(test)]

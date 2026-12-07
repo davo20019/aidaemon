@@ -67,6 +67,40 @@ pub fn sidebar(store: Store) -> View {
         let _ = (store.sidebar_view(), searching(), store.showing_archived());
         room.reset();
     });
+    // A selection belongs to the view it was made in: another view, filter
+    // or search ends it, so nothing picked is ever out of sight.
+    effect(move || {
+        let _ = (
+            store.sidebar_view(),
+            store.filter(),
+            store.showing_archived(),
+            store.source_filter(),
+        );
+        untracked(|| store.stop_picking());
+    });
+    // What Select all picks: every conversation the view lists, scrolled
+    // to or not (the client has them all; paging only draws them).
+    let scope = computed(move || {
+        let flat = searching();
+        let archived = store.showing_archived();
+        let shown = store.sidebar_view();
+        ids.with(|ids| {
+            ids.iter()
+                .filter(|id| match &shown {
+                    _ if flat => true,
+                    SidebarView::Project(p) => store.session_project(id).as_ref() == Some(p),
+                    SidebarView::Projects => false,
+                    SidebarView::Home => {
+                        archived
+                            || store.needs_you(id)
+                            || store.is_pinned(id)
+                            || store.in_source(id)
+                    }
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
     // On touch, All projects shows its drag handles only while the owner
     // has turned on Reorder (a handle on every row would take the scrolls
     // meant for the list); leaving the page turns it off.
@@ -89,7 +123,10 @@ pub fn sidebar(store: Store) -> View {
         // The top line: the name, connection dot (opens System), Search,
         // (a phone's) New conversation and Close; Search turns the line into
         // the field, Cancel turns it back.
-        .child(top_line(store, query))
+        .child(
+            when(move || store.picking(), move || picking_head(store, scope))
+                .otherwise(move || top_line(store, query)),
+        )
         // Pinned subview header (All projects, a project, or Archived) so deep
         // scrolling never loses the Back button or page title.
         .child(subview_head(store, reordering))
@@ -158,7 +195,9 @@ pub fn sidebar(store: Store) -> View {
                                 }
                             }))
                         }))
-                        .child(search_hits(store))
+                        // Message hits open a message; picking acts on
+                        // conversations, so they step aside meanwhile.
+                        .child(when(move || !store.picking(), move || search_hits(store)))
                         // Only show a local empty-title message when message search
                         // has not run; once message search is Ready, `search_hits`
                         // owns the combined empty state so it never contradicts hits.
@@ -178,6 +217,7 @@ pub fn sidebar(store: Store) -> View {
             move || store.pull_refreshing(),
             move || store.pull_refresh(),
         ))
+        .child(when(move || store.picking(), move || picking_bar(store)))
         // The connection line shows only when something is wrong: the dot by
         // the name opens System when healthy.
         .child(
@@ -432,6 +472,10 @@ fn menu_row(store: Store, id: String, dated: bool) -> View {
             let open = open.clone();
             store.leave_drawer(move || store.select(Some(open)))
         }),
+        {
+            let first = id.clone();
+            ui::MenuAction::new("Select", move || store.start_picking(Some(&first)))
+        },
         ui::MenuAction::new(if pinned { "Unpin" } else { "Pin" }, move || {
             store.toggle_pin(&pin)
         }),
@@ -650,6 +694,19 @@ fn top_line(store: Store, query: Signal<String>) -> View {
                     )
                     .child(view().flex_1())
                     .child(settings_button(store, header_action_size))
+                    // Selection mode (All projects lists projects, not
+                    // conversations).
+                    .child(when(
+                        move || !matches!(store.sidebar_view(), SidebarView::Projects),
+                        move || {
+                            ui::icon_btn(
+                                Glyph::Select,
+                                "Select conversations",
+                                header_action_size,
+                                move || store.start_picking(None),
+                            )
+                        },
+                    ))
                     .child(ui::icon_btn(
                         Glyph::Search,
                         "Search conversations",
@@ -1147,6 +1204,150 @@ fn confirm_delete_session(store: Store, id: &str) {
         "Delete",
         move || store.delete_session(&id),
     );
+}
+
+/// The top line while picking: Cancel, how many are picked, and Select
+/// all (every conversation `scope` lists, scrolled to or not) or, once
+/// all are, Select none.
+fn picking_head(store: Store, scope: Memo<Vec<String>>) -> View {
+    let count = computed(move || store.picked().len());
+    let all = computed(move || {
+        let total = scope.with(Vec::len);
+        total > 0 && count.get() >= total && scope.with(|s| s.iter().all(|id| store.is_picked(id)))
+    });
+    view()
+        .min_h(px(ui::fit::bar()))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px(px(ui::fit::sidebar_list_inset()))
+        .border_b_1()
+        .border_color(colors::LINE)
+        .child(ui::row_action("Cancel", move || store.stop_picking()))
+        .child(
+            text(move || match count.get() {
+                0 => "Select conversations".to_owned(),
+                n => format!("{n} selected"),
+            })
+            .flex_1()
+            .min_w(px(0.0))
+            .number_of_lines(1)
+            .text_size(px(ui::fit::body()))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(colors::TEXT)
+            .accessibility_live_region(|| nsh_core::LiveRegion::Polite),
+        )
+        .child(dynamic(move || {
+            // Rebuilt as the count or the scope changes: its words say it.
+            let label = if all.get() {
+                "Select none".to_owned()
+            } else {
+                format!("Select all {}", scope.with(Vec::len))
+            };
+            let empty = scope.with(Vec::is_empty);
+            Some(untracked(move || {
+                ui::row_action(label, move || {
+                    if all.get_untracked() {
+                        store.pick_only(Vec::new());
+                    } else {
+                        store.pick_only(scope.get_untracked());
+                    }
+                })
+                .disabled(empty)
+            }))
+        }))
+}
+
+/// Under the list while picking: what to do with the picked ones. Archive
+/// (Bring back when all are archived), Move…, Pin (Unpin when all are
+/// pinned) and Delete…, last; none does anything with none picked.
+fn picking_bar(store: Store) -> View {
+    let none = move || store.picked().is_empty();
+    let all_archived = move || {
+        let picked = store.picked();
+        !picked.is_empty() && picked.iter().all(|id| store.is_archived(id))
+    };
+    let all_pinned = move || {
+        let picked = store.picked();
+        !picked.is_empty() && picked.iter().all(|id| store.is_pinned(id))
+    };
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .px(px(ui::fit::sidebar_list_inset()))
+        .py_2()
+        .pb_safe_area()
+        .border_t_1()
+        .border_color(colors::LINE)
+        .child(
+            when(all_archived, move || {
+                ui::row_action("Bring back", move || store.archive_picked(false)).disabled(none)
+            })
+            .otherwise(move || {
+                ui::row_action("Archive", move || store.archive_picked(true)).disabled(none)
+            }),
+        )
+        .child(when(
+            move || !store.projects().is_empty(),
+            move || {
+                ui::row_action("Move…", move || {
+                    store.start_moving_all(untracked(|| store.picked()))
+                })
+                .disabled(none)
+            },
+        ))
+        .child(
+            when(all_pinned, move || {
+                ui::row_action("Unpin", move || store.pin_picked(false)).disabled(none)
+            })
+            .otherwise(move || {
+                ui::row_action("Pin", move || store.pin_picked(true)).disabled(none)
+            }),
+        )
+        .child(when(
+            move || store.can_delete_sessions(),
+            move || ui::row_action("Delete…", move || confirm_delete_picked(store)).disabled(none),
+        ))
+}
+
+/// Asks before deleting the picked conversations: how many, the first
+/// few by name, how many are still working (their work stops), and what
+/// is kept.
+fn confirm_delete_picked(store: Store) {
+    let ids = untracked(|| store.picked());
+    if ids.is_empty() {
+        return;
+    }
+    let n = ids.len();
+    let named: Vec<String> = untracked(|| ids.iter().take(3).map(|id| store.title(id)).collect());
+    let working = untracked(|| ids.iter().filter(|id| store.is_working(id)).count());
+    ui::confirm(
+        format!("Delete {}?", crate::store::conversations(n)),
+        delete_many_detail(&named, n, working),
+        format!("Delete {n}"),
+        move || store.delete_picked(),
+    );
+}
+
+/// The body of [`confirm_delete_picked`]'s question.
+fn delete_many_detail(named: &[String], total: usize, working: usize) -> String {
+    let mut out = named.join(", ");
+    if total > named.len() {
+        out.push_str(&format!(" and {} more", total - named.len()));
+    }
+    out.push_str(
+        ". Their messages, runs and summaries are erased for good. \
+         Facts already saved to memory are kept.",
+    );
+    match working {
+        0 => {}
+        1 => out.push_str(" 1 is still working: its work stops."),
+        n => out.push_str(&format!(" {n} are still working: their work stops.")),
+    }
+    out
 }
 
 /// "New project": opens the form.
@@ -1759,13 +1960,17 @@ pub fn move_picker(store: Store) -> View {
         ui::Picker {
             title: "Move to project",
             items: move || {
-                let current = store.moving().and_then(|id| store.session_project(&id));
+                // Checked: the project all of them are in, if they share one.
+                let moving = store.moving();
+                let mut places = moving.iter().map(|id| store.session_project(id));
+                let current = places
+                    .next()
+                    .flatten()
+                    .filter(|first| places.all(|p| p.as_ref() == Some(first)));
                 project_choices(store, current, Some("No project"))
             },
             pick: move |project: String| {
-                if let Some(session) = store.moving() {
-                    store.move_to_project(&session, Some(project).filter(|p| !p.is_empty()));
-                }
+                store.finish_moving(Some(project).filter(|p| !p.is_empty()));
             },
             action: None,
         },
@@ -1855,17 +2060,28 @@ fn session_button(store: Store, id: String, dated: bool) -> nsh_base::ButtonElem
     let (f, g, h) = (id.clone(), id.clone(), id.clone());
     let label_id = id.clone();
     let date_id = id.clone();
+    let (picked, mark) = (id.clone(), id.clone());
     let row = sidebar_row(
         // Lit only while the conversation is what the page shows, not
-        // behind another page (Files, Memory, …).
+        // behind another page (Files, Memory, …); while picking, the
+        // picked ones are.
         move || {
+            if store.picking() {
+                return store.is_picked(&a);
+            }
             store.page() == Page::Conversation && store.selected().as_deref() == Some(a.as_str())
         },
         move || {
+            // While picking a press picks or unpicks; nothing opens.
+            if untracked(|| store.picking()) {
+                store.toggle_picked(&b);
+                return;
+            }
             let b = b.clone();
             store.leave_drawer(move || store.select(Some(b)))
         },
     )
+    .selected(move || store.picking() && store.is_picked(&picked))
     // One-line conversations sit at 44 pt on touch (matching Projects);
     // two-line rows grow naturally to ~54–56 pt from their content.
     .min_h(px(ui::fit::compact_row()))
@@ -1894,6 +2110,14 @@ fn session_button(store: Store, id: String, dated: bool) -> nsh_base::ButtonElem
     // conversation titles stay aligned at 40 pt, top-aligned to line 1 so the
     // dot shares line 1's baseline with the title and timestamp. On touch, the
     // dot tucks into the row's 12 pt left padding on line 1.
+    // While picking each row leads with its checkbox.
+    let row = row.child(when(
+        move || store.picking(),
+        move || {
+            let mark = std::rc::Rc::new(mark.clone());
+            ui::pick_mark(move || store.is_picked(&mark))
+        },
+    ));
     let row = if !ui::touch() {
         row.items_start().child(
             ui::state_dot(
@@ -2541,5 +2765,39 @@ mod delete_question_tests {
             "Delete What is my model?"
         );
         assert_eq!(delete_question("Ship it!"), "Delete Ship it!");
+    }
+}
+
+#[cfg(test)]
+mod delete_many_tests {
+    use super::delete_many_detail;
+
+    fn v(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn names_the_first_few_and_counts_the_rest() {
+        let said = delete_many_detail(&v(&["Notes", "Plans", "Trip"]), 23, 0);
+        assert!(
+            said.starts_with("Notes, Plans, Trip and 20 more. "),
+            "{said}"
+        );
+        assert!(!said.contains("working"), "{said}");
+    }
+
+    #[test]
+    fn says_how_many_are_still_working() {
+        let said = delete_many_detail(&v(&["Notes", "Plans"]), 2, 1);
+        assert!(said.starts_with("Notes, Plans. "), "{said}");
+        assert!(
+            said.ends_with(" 1 is still working: its work stops."),
+            "{said}"
+        );
+        let said = delete_many_detail(&v(&["Notes"]), 5, 3);
+        assert!(
+            said.ends_with(" 3 are still working: their work stops."),
+            "{said}"
+        );
     }
 }

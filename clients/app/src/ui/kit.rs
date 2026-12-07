@@ -787,7 +787,8 @@ pub struct Note {
     pub detail: Option<String>,
     pub done: bool,
     pub opens: Option<String>,
-    pub undo: Option<String>,
+    /// What Undo takes back (the conversations archived).
+    pub undo: Option<Vec<String>>,
 }
 
 impl From<String> for Note {
@@ -843,7 +844,7 @@ pub fn toasts(
     current: impl Fn() -> Option<Note> + 'static,
     clear: impl Fn() + 'static,
     open: impl Fn(&str) + Clone + 'static,
-    undo: impl Fn(&str) + Clone + 'static,
+    undo: impl Fn(&[String]) + Clone + 'static,
 ) -> impl IntoElement {
     let manager = stored(ToastManager::<u64, Note>::new(ToastMotion::sonner()));
     let shown = signal(Vec::new());
@@ -870,14 +871,10 @@ pub fn toasts(
     effect(move || {
         if let Some(note) = current() {
             let id = next.replace(next.get() + 1);
-            manager.with(|m| {
-                m.push(
-                    id,
-                    note,
-                    ToastOptions::timeout(Some(Duration::from_secs(6))),
-                    now(),
-                )
-            });
+            // A note with Undo stays long enough to take it back: six
+            // seconds is gone before a slip is noticed.
+            let shown_for = Duration::from_secs(if note.undo.is_some() { 20 } else { 6 });
+            manager.with(|m| m.push(id, note, ToastOptions::timeout(Some(shown_for)), now()));
             untracked(&clear);
             sync();
         }
@@ -954,7 +951,7 @@ pub fn toasts(
                                         manager.with(|m| m.dismiss(&id, now()));
                                         open(session);
                                     },
-                                    move |what: &str| {
+                                    move |what: &[String]| {
                                         manager.with(|m| m.dismiss(&id, now()));
                                         undo(what);
                                     },
@@ -976,7 +973,7 @@ pub fn toasts(
 fn note_body(
     note: Note,
     open: impl Fn(&str) + 'static,
-    undo: impl Fn(&str) + 'static,
+    undo: impl Fn(&[String]) + 'static,
     close: impl Fn() + 'static,
 ) -> View {
     let mut words = view().flex_1().min_w(px(0.0)).gap(px(2.0)).child(

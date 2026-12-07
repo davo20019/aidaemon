@@ -141,6 +141,13 @@ pub fn sent(kind: &str) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
+/// How many commands of `kind` the app has sent (of the [`LOGGED`] ones).
+pub fn sent_count(kind: &str) -> usize {
+    SENT.lock()
+        .map(|s| s.iter().filter(|(_, k)| k == kind).count())
+        .unwrap_or(0)
+}
+
 /// The shell over a store fed by [`feed`] instead of a link: tests and
 /// previews drive it with gateway frames.
 #[component]

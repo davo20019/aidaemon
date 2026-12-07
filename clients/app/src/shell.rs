@@ -91,6 +91,11 @@ pub fn shell(store: Store) -> View {
             }
             // A drawer (a pane of a window with no room for it beside the
             // page) is what is open over the page.
+            // Selection mode ends before the drawer it is in closes.
+            if untracked(|| store.picking()) {
+                store.stop_picking();
+                return;
+            }
             if store.drawer_open_untracked() {
                 close_drawer(store);
                 return;
@@ -367,7 +372,7 @@ fn toasts(store: Store) -> impl IntoElement {
         move || store.toast(),
         move || store.dismiss_toast(),
         move |session: &str| store.select(Some(session.to_owned())),
-        move |session: &str| store.undo_archive(session),
+        move |sessions: &[String]| store.undo_archive(sessions),
     )
 }
 

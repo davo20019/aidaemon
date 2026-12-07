@@ -395,6 +395,8 @@ pub enum Glyph {
     Undo,
     /// Write a new one.
     Compose,
+    /// Pick several to act on together.
+    Select,
     /// Back to where this came from.
     Back,
     /// More to do with it.
@@ -531,6 +533,7 @@ impl Glyph {
             Self::Pen => "✎",
             Self::Undo => "↶",
             Self::Compose => "✎",
+            Self::Select => "☑",
             Self::Back => "‹",
             Self::More => "⋮",
             Self::Expand => "⤢",
@@ -574,6 +577,9 @@ impl Glyph {
             Self::Undo => r#"<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
             Self::Compose => {
                 r#"<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.4 2.6a2.1 2.1 0 1 1 3 3L12 15l-4 1 1-4Z"/>"#
+            }
+            Self::Select => {
+                r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/>"#
             }
             Self::Back => r#"<path d="m15 18-6-6 6-6"/>"#,
             Self::Expand => r#"<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>"#,
@@ -1215,6 +1221,45 @@ pub fn start_card(
 /// The column a stack of [`start_card`]s sits in: centred, one width.
 pub fn start_stack() -> View {
     view().w_full().max_w(px(420.0)).gap_2()
+}
+
+/// A row's checkbox in selection mode: an empty square, filled with a
+/// check while `on`. The row it sits in takes the presses; screen readers
+/// hear the row's own selected state, so the mark is hidden from them.
+pub fn pick_mark(on: impl Fn() -> bool + Clone + 'static) -> View {
+    let (border, fill, check) = (on.clone(), on.clone(), on);
+    view()
+        .w(px(18.0))
+        .h(px(18.0))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::SMALL))
+        .border_1()
+        .border_color(move || {
+            if border() {
+                colors::ACCENT
+            } else {
+                colors::BORDER
+            }
+        })
+        .bg(move || {
+            if fill() {
+                colors::ACCENT
+            } else {
+                colors::TRANSPARENT
+            }
+        })
+        .transition_colors()
+        .duration(motion::FAST)
+        .accessibility_elements_hidden(true)
+        .child(icon(Glyph::Check).text_color(move || {
+            if check() {
+                colors::SURFACE
+            } else {
+                colors::TRANSPARENT
+            }
+        }))
 }
 
 /// A selectable row in the sidebar: uses the shared sidebar horizontal rail

@@ -3,7 +3,7 @@
 
 use aidaemon_client_core::Update;
 use aidaemon_client_protocol::ServerFrame;
-use nsh_app_aidaemon::{Offline, fed, feed, sent};
+use nsh_app_aidaemon::{Offline, fed, feed, sent, sent_count};
 use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
@@ -2814,6 +2814,65 @@ fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed
     Ok(())
 }
 
+/// Waits until `kind` has been sent `want` times in all.
+fn wait_sent_count(kind: &str, want: usize) -> Result<(), String> {
+    for _ in 0..100 {
+        if sent_count(kind) >= want {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err(format!(
+        "{kind} was sent {} times, not {want}",
+        sent_count(kind)
+    ))
+}
+
+#[test]
+fn several_conversations_are_picked_and_archived_together() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-21","channel":"app","title":"Plan the garden","writable":true},{"id":"app:synthetic-22","channel":"app","title":"Draft the invite","writable":true},{"id":"app:synthetic-23","channel":"app","title":"Sort the receipts","writable":true}]}}"#,
+        ),
+    ]);
+    app.wait_for("Sort the receipts")?;
+    // A row's menu starts the selection with that row picked.
+    open_menu(&mut app, "Plan the garden >> nth=0", "Select")?;
+    app.press("Select")?;
+    app.wait_for("1 selected")?;
+    // A press picks another; nothing opens meanwhile.
+    app.press("Draft the invite >> nth=0")?;
+    app.wait_for("2 selected")?;
+    // Select all takes every conversation listed, and then offers none.
+    app.press("Select all 3")?;
+    app.wait_for("3 selected")?;
+    app.press("Select none")?;
+    app.wait_for("Select conversations")?;
+    app.press("Plan the garden >> nth=0")?;
+    app.press("Sort the receipts >> nth=0")?;
+    app.wait_for("2 selected")?;
+    // Archive acts on both, leaves the selection, and one Undo takes
+    // both back.
+    let before = sent_count("archive_session");
+    app.press("Archive")?;
+    wait_sent_count("archive_session", before + 2)?;
+    app.wait_for("Archived 2 conversations")?;
+    app.wait_for_gone("2 selected", std::time::Duration::from_secs(2))?;
+    let before = sent_count("archive_session");
+    app.press("Undo")?;
+    wait_sent_count("archive_session", before + 2)?;
+    // The header's Select starts with none picked; Cancel leaves.
+    app.press("Select conversations")?;
+    app.wait_for("Select all 3")?;
+    app.press("Cancel")?;
+    app.wait_for_gone("Select all 3", std::time::Duration::from_secs(2))?;
+    Ok(())
+}
+
 #[test]
 fn the_terminal_build_shows_tool_output_as_text() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -4235,7 +4294,8 @@ fn notes_leave_by_themselves_one_after_another() -> Result<(), String> {
         app.press("Archive")?;
         wait_sent_new("archive_session", before)?;
         app.wait_for("Undo")?;
-        app.wait_for_gone("Undo", std::time::Duration::from_secs(10))?;
+        // A note with Undo stays 20 s.
+        app.wait_for_gone("Undo", std::time::Duration::from_secs(25))?;
         // Brought back for the next round.
         feed([frame(
             r#"{"type":"event","at_ms":3,"session_id":"app:synthetic-21","event":{"type":"session_updated","session":{"id":"app:synthetic-21","channel":"app","title":"Sort the synthetic photos","writable":true,"archived":false}}}"#,
