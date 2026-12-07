@@ -663,7 +663,8 @@ async fn background_run_without_notifier_keeps_the_run() {
     assert!(!outcome.metadata.completion_notifications_enabled);
     assert!(!outcome.metadata.background_handoff);
     assert!(outcome.finish.is_none());
-    assert!(!outcome.output.contains("do NOT wait or repeatedly check"));
+    assert!(!outcome.output.contains("This turn ends here"));
+    assert!(outcome.output.contains("timeout_s"));
     assert!(outcome.output.contains("action=\"check\""));
     let pid = outcome
         .output
@@ -713,7 +714,7 @@ async fn detached_service_shows_stderr_startup_and_is_listed_for_its_session() {
         outcome.output
     );
     assert!(
-        !outcome.output.contains("do NOT wait or repeatedly check"),
+        !outcome.output.contains("This turn ends here"),
         "{}",
         outcome.output
     );

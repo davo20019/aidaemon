@@ -7,6 +7,13 @@
 //! `tools/call` with the original `name`/`arguments` untouched plus a top-level
 //! `requestState` and `inputResponses` (never inside `_meta`).
 //!
+//! A URL-mode request (`mode: "url"`, MCP `2025-11-25`) asks the owner to
+//! open a link and finish something there (a sign-in, a consent): the owner
+//! is shown the message and the full URL through the same handler, and the
+//! call is retried with `{"action": "accept"}` once they say they are done.
+//! A JSON-RPC `URLElicitationRequired` error (`-32042`) is answered the same
+//! way and the call sent again unchanged.
+//!
 //! The shapes here follow the [`2026-07-28` elicitation guide][guide] Google
 //! publishes for its remote MCP servers. They are vendor-neutral: any server
 //! that speaks the same stateless form works.
@@ -19,6 +26,19 @@ use serde_json::{Map, Value, json};
 /// JSON-RPC error code a server returns when the client did not advertise the
 /// capability an action needs (`MissingRequiredClientCapability`).
 pub const MISSING_REQUIRED_CLIENT_CAPABILITY: i64 = -32021;
+
+/// JSON-RPC error code a server returns when a request cannot go on until
+/// the owner finishes a URL-mode elicitation (`URLElicitationRequiredError`,
+/// MCP `2025-11-25`).
+pub const URL_ELICITATION_REQUIRED: i64 = -32042;
+
+/// The answer id of the "I finished there" choice on a URL-mode card shown
+/// through [`ElicitationHandler::prompt`] (a host token, never sent to the
+/// server).
+pub const URL_DONE: &str = "AIDAEMON_URL_DONE";
+
+/// The answer id of the "Cancel" choice on a URL-mode card.
+pub const URL_CANCEL: &str = "AIDAEMON_URL_CANCEL";
 
 /// One selectable answer in a form prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +80,88 @@ pub struct ElicitationFormPrompt {
     pub exact_arguments: Value,
 }
 
+/// A link the owner must open to finish something with the server (a
+/// URL-mode elicitation) before the tool can continue.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ElicitationUrlPrompt {
+    /// Which MCP server asked (the client's own server name).
+    pub server_name: String,
+    /// Which tool asked.
+    pub tool_name: String,
+    /// The server's free-form explanation of why the link must be opened.
+    pub message: String,
+    /// The full URL to open, exactly as the server sent it. Never opened by
+    /// the client: the owner decides.
+    pub url: String,
+    /// The server's id for this elicitation, when it sent one.
+    pub elicitation_id: Option<String>,
+    /// The `inputRequests` key the answer goes back under; `None` for a
+    /// `URLElicitationRequired` error, which is answered by sending the call
+    /// again unchanged.
+    pub request_key: Option<String>,
+    /// Opaque server state that must be echoed on the retry, when the
+    /// request came as an `input_required` result.
+    pub request_state: Option<String>,
+    /// The tool arguments exactly as they were sent (for display only).
+    pub exact_arguments: Value,
+}
+
+impl ElicitationUrlPrompt {
+    /// The host part of [`Self::url`] (`accounts.example.com`), shown so the
+    /// owner sees where the link goes before opening it.
+    pub fn host(&self) -> &str {
+        // Machine format: the authority of an absolute URL, between `://`
+        // and the first `/`, `?` or `#`, without any `user@`.
+        let rest = self
+            .url
+            .split_once("://")
+            .map_or(self.url.as_str(), |(_, rest)| rest);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host)
+    }
+
+    /// The same request as a form card for a handler that only shows forms:
+    /// the server's message, where the link goes and the full URL, with the
+    /// choices [`URL_DONE`] and [`URL_CANCEL`].
+    pub fn as_form_prompt(&self) -> ElicitationFormPrompt {
+        let mut message = self.message.trim().to_string();
+        if !message.is_empty() {
+            message.push_str("\n\n");
+        }
+        message.push_str(&format!(
+            "The {} server asks you to open this link ({}) and finish there, then choose Done:\n{}",
+            self.server_name,
+            self.host(),
+            self.url
+        ));
+        ElicitationFormPrompt {
+            server_name: self.server_name.clone(),
+            tool_name: self.tool_name.clone(),
+            message,
+            question_title: format!("Open {} to continue", self.host()),
+            choices: vec![
+                ElicitationChoice::new(URL_DONE, "Done"),
+                ElicitationChoice::new(URL_CANCEL, "Cancel"),
+            ],
+            request_state: self.request_state.clone().unwrap_or_default(),
+            exact_arguments: self.exact_arguments.clone(),
+        }
+    }
+}
+
+/// What an `input_required` result asks for.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum InputRequest {
+    /// A form the owner fills.
+    Form(ElicitationFormPrompt),
+    /// A link the owner opens.
+    Url(ElicitationUrlPrompt),
+}
+
 /// What the owner decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -77,6 +179,20 @@ pub enum ElicitationDecision {
 pub trait ElicitationHandler: Send + Sync {
     /// Ask the owner. `Err` is a transport/UI failure, not a decision.
     async fn prompt(&self, req: ElicitationFormPrompt) -> Result<ElicitationDecision, String>;
+
+    /// Ask the owner to open a link and finish there. The default shows it
+    /// as a form card ([`ElicitationUrlPrompt::as_form_prompt`]) through
+    /// [`Self::prompt`]: choosing [`URL_DONE`] is an accept, [`URL_CANCEL`]
+    /// a cancel.
+    async fn prompt_url(&self, req: ElicitationUrlPrompt) -> Result<ElicitationDecision, String> {
+        Ok(match self.prompt(req.as_form_prompt()).await? {
+            ElicitationDecision::Accept { choice_id } if choice_id == URL_DONE => {
+                ElicitationDecision::Accept { choice_id }
+            }
+            ElicitationDecision::Decline => ElicitationDecision::Decline,
+            _ => ElicitationDecision::Cancel,
+        })
+    }
 }
 
 /// Why a server refused to complete an elicitation.
@@ -238,6 +354,183 @@ fn form_elicitation_params(request: &Value) -> Option<&Value> {
         Some(mode) if mode.as_str() == Some("form") => Some(body),
         Some(_) => None,
     }
+}
+
+/// Parse an `input_required` result into what the owner is asked: a form
+/// ([`parse_input_required`]) when the result holds one, else a URL-mode
+/// request. `Err` names what is missing; [`input_required_shape`] describes
+/// the result for a log.
+pub fn parse_input_request(
+    result: &Value,
+    server_name: &str,
+    tool_name: &str,
+    exact_arguments: &Value,
+) -> Result<InputRequest, String> {
+    let form_error = match parse_input_required(result, server_name, tool_name, exact_arguments) {
+        Ok(form) => return Ok(InputRequest::Form(form)),
+        Err(error) => error,
+    };
+    let Some(requests) = result.get("inputRequests").and_then(Value::as_object) else {
+        return Err(form_error);
+    };
+    let Some((key, body)) = requests
+        .iter()
+        .find_map(|(key, request)| url_elicitation_params(request).map(|body| (key, body)))
+    else {
+        return Err(form_error);
+    };
+    let request_state = result
+        .get("requestState")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "input_required result has no `requestState`".to_string())?;
+    let mut prompt = url_prompt(body, server_name, tool_name, exact_arguments)?;
+    prompt.request_key = Some(key.clone());
+    prompt.request_state = Some(request_state.to_string());
+    Ok(InputRequest::Url(prompt))
+}
+
+/// The URL-mode request a `URLElicitationRequired` error (`-32042`) carries
+/// in its `data.elicitations`, if any.
+pub fn parse_url_elicitation_required(
+    data: Option<&Value>,
+    server_name: &str,
+    tool_name: &str,
+    exact_arguments: &Value,
+) -> Option<ElicitationUrlPrompt> {
+    data?
+        .get("elicitations")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|body| body.get("mode").and_then(Value::as_str) == Some("url"))
+        .find_map(|body| url_prompt(body, server_name, tool_name, exact_arguments).ok())
+}
+
+/// The body of a URL-mode `elicitation/create` request, nested in `params`
+/// or beside `method` as for forms.
+fn url_elicitation_params(request: &Value) -> Option<&Value> {
+    if request.get("method").and_then(Value::as_str) != Some("elicitation/create") {
+        return None;
+    }
+    let body = request
+        .get("params")
+        .filter(|params| params.is_object())
+        .unwrap_or(request);
+    (body.get("mode").and_then(Value::as_str) == Some("url")).then_some(body)
+}
+
+fn url_prompt(
+    body: &Value,
+    server_name: &str,
+    tool_name: &str,
+    exact_arguments: &Value,
+) -> Result<ElicitationUrlPrompt, String> {
+    let url = body
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| "url elicitation request has no `url`".to_string())?;
+    // Machine format: only an absolute web URL is shown to the owner.
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || url.contains(char::is_whitespace)
+    {
+        return Err("url elicitation request has no absolute http(s) `url`".to_string());
+    }
+    Ok(ElicitationUrlPrompt {
+        server_name: server_name.to_string(),
+        tool_name: tool_name.to_string(),
+        message: body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        url: url.to_string(),
+        elicitation_id: body
+            .get("elicitationId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        request_key: None,
+        request_state: None,
+        exact_arguments: exact_arguments.clone(),
+    })
+}
+
+/// The structure of an `input_required` result for a log, with no values a
+/// server or owner wrote: the keys at each level, plus `method` and `mode`
+/// when they are short protocol tokens. Lets an unknown request shape be
+/// read from the logs without leaking messages, URLs or state.
+pub fn input_required_shape(result: &Value) -> String {
+    fn keys(value: &Value) -> String {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+                keys.sort_unstable();
+                format!("{{{}}}", keys.join(","))
+            }
+            Value::Array(items) => format!("array[{}]", items.len()),
+            Value::String(_) => "string".to_string(),
+            Value::Number(_) => "number".to_string(),
+            Value::Bool(_) => "bool".to_string(),
+            Value::Null => "null".to_string(),
+        }
+    }
+    fn token(value: Option<&Value>) -> &str {
+        // A protocol token (`elicitation/create`, `form`, `url`) is shown;
+        // anything else is not.
+        match value.and_then(Value::as_str) {
+            Some(text)
+                if text.len() <= 40
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "/_.-".contains(c)) =>
+            {
+                text
+            }
+            Some(_) => "<other>",
+            None => "-",
+        }
+    }
+    let mut out = format!("result={}", keys(result));
+    match result.get("inputRequests") {
+        Some(Value::Object(requests)) => {
+            let mut names: Vec<&String> = requests.keys().collect();
+            names.sort_unstable();
+            for name in names {
+                let request = &requests[name];
+                let params = request.get("params");
+                let body = params.filter(|p| p.is_object()).unwrap_or(request);
+                out.push_str(&format!(
+                    " request[{}]={} method={} mode={} params={}",
+                    token(Some(&Value::String(name.clone()))),
+                    keys(request),
+                    token(request.get("method")),
+                    token(body.get("mode")),
+                    params.map_or_else(|| "-".to_string(), keys),
+                ));
+            }
+        }
+        Some(other) => out.push_str(&format!(" inputRequests={}", keys(other))),
+        None => {}
+    }
+    out
+}
+
+/// Build the retried `params` for a `tools/call` after the owner finished a
+/// URL-mode request: `requestState` and `inputResponses` (the request's key
+/// with `{"action": "accept"}`, no content) added at the top level.
+pub fn build_url_retry_params(
+    params: &Value,
+    request_state: &str,
+    request_key: &str,
+) -> Result<Value, String> {
+    let mut object = params
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "tools/call params must be an object".to_string())?;
+    object.insert("requestState".to_string(), json!(request_state));
+    let mut responses = Map::new();
+    responses.insert(request_key.to_string(), json!({ "action": "accept" }));
+    object.insert("inputResponses".to_string(), Value::Object(responses));
+    Ok(Value::Object(object))
 }
 
 /// Build the retried `params` for a `tools/call`.
@@ -411,6 +704,122 @@ mod tests {
         let error = parse_input_required(&result, "gmail", "send_message", &json!({}))
             .expect_err("url mode is not a form");
         assert!(error.contains("no form elicitation request"));
+    }
+
+    fn url_input_required() -> Value {
+        json!({
+            "resultType": "input_required",
+            "inputRequests": {
+                "confirm_link": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "url",
+                        "message": "Confirm this action in your account.",
+                        "url": "https://accounts.example.com/confirm?state=synthetic-1",
+                        "elicitationId": "elic-synthetic-1"
+                    }
+                }
+            },
+            "requestState": "opaque-state-url"
+        })
+    }
+
+    #[test]
+    fn parses_url_mode_input_required() {
+        let args = json!({"thread_id": "synthetic-thread-1"});
+        let InputRequest::Url(prompt) =
+            parse_input_request(&url_input_required(), "gmail", "trash_thread", &args)
+                .expect("url request parses")
+        else {
+            panic!("expected a url request");
+        };
+        assert_eq!(prompt.message, "Confirm this action in your account.");
+        assert_eq!(
+            prompt.url,
+            "https://accounts.example.com/confirm?state=synthetic-1"
+        );
+        assert_eq!(prompt.host(), "accounts.example.com");
+        assert_eq!(prompt.elicitation_id.as_deref(), Some("elic-synthetic-1"));
+        assert_eq!(prompt.request_key.as_deref(), Some("confirm_link"));
+        assert_eq!(prompt.request_state.as_deref(), Some("opaque-state-url"));
+        assert_eq!(prompt.exact_arguments, args);
+
+        let card = prompt.as_form_prompt();
+        assert!(card.message.contains(&prompt.url));
+        assert!(card.message.contains("accounts.example.com"));
+        let ids: Vec<&str> = card.choices.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec![URL_DONE, URL_CANCEL]);
+        assert_eq!(card.request_state, "opaque-state-url");
+    }
+
+    #[test]
+    fn parses_flat_url_request_and_rejects_a_non_web_url() {
+        let mut result = url_input_required();
+        let request = &mut result["inputRequests"]["confirm_link"];
+        let body = request["params"].take();
+        let request = request.as_object_mut().unwrap();
+        request.remove("params");
+        for (key, value) in body.as_object().unwrap() {
+            request.insert(key.clone(), value.clone());
+        }
+        assert!(matches!(
+            parse_input_request(&result, "s", "t", &json!({})),
+            Ok(InputRequest::Url(_))
+        ));
+        result["inputRequests"]["confirm_link"]["url"] = json!("javascript:alert(1)");
+        assert!(parse_input_request(&result, "s", "t", &json!({})).is_err());
+    }
+
+    #[test]
+    fn a_form_is_still_parsed_as_a_form() {
+        assert!(matches!(
+            parse_input_request(&input_required_result(), "s", "t", &json!({})),
+            Ok(InputRequest::Form(_))
+        ));
+    }
+
+    #[test]
+    fn builds_url_retry_with_accept_under_the_request_key() {
+        let params = params_object("trash_thread", json!({"thread_id": "t1"}));
+        let retried = build_url_retry_params(&params, "state-u", "confirm_link").unwrap();
+        assert_eq!(retried["arguments"], params["arguments"]);
+        assert_eq!(retried["requestState"], "state-u");
+        assert_eq!(
+            retried["inputResponses"],
+            json!({"confirm_link": {"action": "accept"}})
+        );
+    }
+
+    #[test]
+    fn parses_url_elicitation_required_error_data() {
+        let data = json!({
+            "elicitations": [{
+                "mode": "url",
+                "elicitationId": "elic-2",
+                "url": "https://auth.example.com/connect",
+                "message": "Connect your account."
+            }]
+        });
+        let prompt = parse_url_elicitation_required(Some(&data), "s", "t", &json!({}))
+            .expect("url elicitation");
+        assert_eq!(prompt.url, "https://auth.example.com/connect");
+        assert!(prompt.request_key.is_none() && prompt.request_state.is_none());
+        assert!(parse_url_elicitation_required(None, "s", "t", &json!({})).is_none());
+    }
+
+    #[test]
+    fn shape_names_keys_and_protocol_tokens_but_no_values() {
+        let shape = input_required_shape(&url_input_required());
+        assert!(shape.contains("request[confirm_link]"), "{shape}");
+        assert!(shape.contains("method=elicitation/create"), "{shape}");
+        assert!(shape.contains("mode=url"), "{shape}");
+        assert!(
+            shape.contains("{elicitationId,message,mode,url}"),
+            "{shape}"
+        );
+        assert!(!shape.contains("accounts.example.com"), "{shape}");
+        assert!(!shape.contains("opaque-state-url"), "{shape}");
+        assert!(!shape.contains("Confirm this action"), "{shape}");
     }
 
     #[test]

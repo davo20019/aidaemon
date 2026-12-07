@@ -84,8 +84,11 @@ mod tests {
         );
     }
 
+    /// Evidence beats contract: a run whose contract expects a change but
+    /// so far only read (28 new distinct reads) is progressing, and gets
+    /// its one bounded extension.
     #[test]
-    fn scheduled_run_auto_extension_rejects_read_only_activity_for_mutation_task() {
+    fn scheduled_run_auto_extension_accepts_new_reads_for_mutation_task() {
         let status = crate::goal_tokens::GoalRunBudgetStatus {
             effective_budget_per_check: 400_000,
             tokens_used: 400_000,
@@ -105,6 +108,18 @@ mod tests {
 
         assert_eq!(
             budget::scheduled_run_auto_extension_candidate(&status, 1, 2_000_000),
+            Some(800_000)
+        );
+        // Nothing new done: no extension, whatever the contract says.
+        let stalled = crate::goal_tokens::GoalRunBudgetStatus {
+            health: crate::traits::ScheduledRunHealth {
+                evidence_gain_count: 0,
+                ..status.health.clone()
+            },
+            ..status
+        };
+        assert_eq!(
+            budget::scheduled_run_auto_extension_candidate(&stalled, 1, 2_000_000),
             None
         );
     }

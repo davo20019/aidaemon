@@ -54,7 +54,8 @@ mod untrusted;
 
 pub use approval::{ApprovalGrants, ApprovalMode, ApprovalPolicy, ApprovalRules, RuleDecision};
 pub use context_window::{
-    ContextWindow, RUN_METER_MARKER, estimate_text_tokens, estimate_tokens, tool_spec_chars,
+    CallKind, CallKinds, ContextWindow, RUN_METER_MARKER, call_kinds, estimate_text_tokens,
+    estimate_tokens, tool_spec_chars,
 };
 pub use conversation::{
     COMPACTED_STATE_HEADINGS, CompactionJobs, CompactionLimits, Compactor, ConversationCompaction,

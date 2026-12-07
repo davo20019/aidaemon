@@ -418,7 +418,7 @@ pub const DELEGATED_CLI_SANDBOX: CliSandbox = CliSandbox {
 
 impl CliSandbox {
     /// What it cannot do, in plain words; empty when nothing is withheld.
-    fn cannot(&self) -> Vec<&'static str> {
+    pub fn cannot(&self) -> Vec<&'static str> {
         let mut cannot = Vec::new();
         if !self.network {
             cannot.push("reach the network");

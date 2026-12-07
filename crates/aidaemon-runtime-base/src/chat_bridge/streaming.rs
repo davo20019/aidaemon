@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Liveness of the streaming call in flight: milliseconds since `started`
@@ -14,6 +14,7 @@ use std::time::Instant;
 pub struct StreamProgress {
     started: Instant,
     last_chunk_ms: Arc<AtomicU64>,
+    any_chunk: Arc<AtomicBool>,
 }
 
 impl Default for StreamProgress {
@@ -27,6 +28,7 @@ impl StreamProgress {
         Self {
             started: Instant::now(),
             last_chunk_ms: Arc::new(AtomicU64::new(0)),
+            any_chunk: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -35,9 +37,15 @@ impl StreamProgress {
         self.started + std::time::Duration::from_millis(self.last_chunk_ms.load(Ordering::Relaxed))
     }
 
+    /// Whether any chunk has arrived since the call started.
+    pub fn has_chunk(&self) -> bool {
+        self.any_chunk.load(Ordering::Relaxed)
+    }
+
     fn note(&self) {
         let elapsed = self.started.elapsed().as_millis() as u64;
         self.last_chunk_ms.fetch_max(elapsed, Ordering::Relaxed);
+        self.any_chunk.store(true, Ordering::Relaxed);
     }
 }
 

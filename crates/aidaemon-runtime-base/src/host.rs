@@ -101,6 +101,9 @@ pub struct TurnLimits {
     pub max_iterations_cap: usize,
     /// The longest timeout, in seconds, a specialist may declare for a child.
     pub timeout_cap_secs: u64,
+    /// Where a child's reply is cut before its parent reads it
+    /// (`[subagents] max_response_chars`): what the child is told.
+    pub child_reply_chars: usize,
 }
 
 /// The registries and per-run handles a turn uses.

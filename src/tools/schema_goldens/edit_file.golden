@@ -2,7 +2,7 @@
   "description": "Find and replace text in a file",
   "name": "edit_file",
   "schema": {
-    "description": "Find and replace text in a file. Use this instead of terminal sed/awk. Shows context around the change. Fails safely if the text isn't found or is ambiguous. On not-found/ambiguous text, read_file the same path and retry once before asking the user.",
+    "description": "Find and replace text in a file. Use this instead of terminal sed/awk. Shows context around the change. Fails safely if the text isn't found or is ambiguous. On not-found/ambiguous text, read_file the same path and retry with the exact current text; if it still fails, switch approach (several changes in one call with `edits`, or rewrite the file with write_file) instead of handing it back to the user.",
     "name": "edit_file",
     "parameters": {
       "additionalProperties": false,

@@ -18,6 +18,7 @@ pub mod hooks;
 pub mod loaded_tools;
 pub mod mandate_run;
 pub mod meter;
+pub mod progress;
 pub use crate::turn::run_outcome as outcome;
 pub mod provider;
 pub mod recovery;

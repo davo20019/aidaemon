@@ -123,17 +123,17 @@ pub fn scheduled_run_health_snapshot(
     }
 }
 
+/// Whether a scheduled run made progress its one autonomous extension may
+/// rest on: a new distinct successful operation (`evidence_gain_count`,
+/// from its receipts; `engine::progress`), the same progress the task
+/// budget extends on. Evidence beats contract: the completion contract's
+/// expectation of a change or a verification is a planning hint, so a run
+/// whose contract expects a change and is still reading what it needs is
+/// progressing, not stalled; the extension stays bounded by its count and
+/// the hard cap, and a clearly unproductive run is still refused.
 pub fn scheduled_run_has_structural_progress(
     health: &aidaemon_work::traits::ScheduledRunHealth,
 ) -> bool {
-    if health.completion_requires_mutation {
-        return health.required_mutation_progress;
-    }
-    if health.completion_requires_observation {
-        return health.verification_progress;
-    }
-    // Text-only scheduled work has no mutation/verification receipt to
-    // satisfy, so bounded result evidence remains its progress signal.
     health.evidence_gain_count > 0
 }
 

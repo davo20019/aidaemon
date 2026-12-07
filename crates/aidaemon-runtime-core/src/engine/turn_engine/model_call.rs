@@ -53,7 +53,7 @@ pub async fn with_idle_timeout<F: std::future::Future>(
     idle: Duration,
     hard: Duration,
     call: F,
-) -> Result<F::Output, Duration> {
+) -> Result<F::Output, ModelTimeout> {
     let progress = crate::chat_bridge::streaming::StreamProgress::new();
     let started = Instant::now();
     let call = crate::chat_bridge::streaming::with_stream_progress(progress.clone(), call);
@@ -66,10 +66,14 @@ pub async fn with_idle_timeout<F: std::future::Future>(
             _ = tokio::time::sleep_until(idle_deadline.min(hard_deadline).into()) => {
                 let now = Instant::now();
                 if now >= hard_deadline {
-                    return Err(hard);
+                    return Err(ModelTimeout::Total(hard));
                 }
                 if now >= progress.last_activity() + idle {
-                    return Err(idle);
+                    return Err(if progress.has_chunk() {
+                        ModelTimeout::Stalled(idle)
+                    } else {
+                        ModelTimeout::Silent(idle)
+                    });
                 }
             }
         }
@@ -99,9 +103,31 @@ pub fn interleave_directives<T: Clone>(run: Vec<T>, directives: &[(usize, T)]) -
     out
 }
 
+/// Which limit stopped a model call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelTimeout {
+    /// Nothing arrived from the provider for the idle limit: its queue or
+    /// prompt processing (longer for a large uncached context), or a
+    /// provider that does not stream generating the whole response.
+    Silent(Duration),
+    /// The stream started, then went quiet for the idle limit.
+    Stalled(Duration),
+    /// The stream kept going past the total limit: the response itself was
+    /// too long for one call.
+    Total(Duration),
+}
+
+impl ModelTimeout {
+    pub fn limit(self) -> Duration {
+        match self {
+            Self::Silent(limit) | Self::Stalled(limit) | Self::Total(limit) => limit,
+        }
+    }
+}
+
 /// A model call that ran past its per-call ceiling.
 #[derive(Debug)]
-pub struct ModelCallTimedOut(Duration);
+pub struct ModelCallTimedOut(ModelTimeout);
 
 /// What the model that took over a turn is told: who it took over from,
 /// and that the earlier model's reasoning did not reach it while its text
@@ -116,7 +142,11 @@ pub(crate) fn takeover_note(from: &str, to: &str) -> String {
 
 impl std::fmt::Display for ModelCallTimedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "model call timed out after {}s", self.0.as_secs())
+        write!(
+            f,
+            "model call timed out after {}s",
+            self.0.limit().as_secs()
+        )
     }
 }
 
@@ -175,6 +205,13 @@ impl TurnEngine<'_> {
         if !timed_out {
             return sdk::ModelErrorDecision::Fail;
         }
+        // Only a timeout says which limit fired; another transient error
+        // is retried without a note.
+        let timeout = scope
+            .last_model_timeout
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
         let retries = scope.model_call_timeouts.fetch_add(1, Ordering::Relaxed);
         if retries >= MAX_MODEL_CALL_TIMEOUT_RETRIES {
             return sdk::ModelErrorDecision::Fail;
@@ -185,10 +222,13 @@ impl TurnEngine<'_> {
             retry = retries + 1,
             "SDK engine: retrying a timed-out model call"
         );
-        if let Ok(mut extra) = scope.extra_system.lock() {
+        if let Some(timeout) = timeout
+            && let Ok(mut extra) = scope.extra_system.lock()
+        {
             extra.push(
                 crate::turn::system_directives::SystemDirective::ModelCallTimedOut {
-                    timeout_secs: self.sdk_model_call_timeout().as_secs(),
+                    timeout_secs: timeout.limit().as_secs(),
+                    response_too_long: matches!(timeout, ModelTimeout::Total(_)),
                 }
                 .render(),
             );
@@ -336,7 +376,12 @@ impl TurnEngine<'_> {
                 self.turn_runtime().context_window_config.run_context_tokens,
             ),
         );
-        let fitted = fit_request(&prefix, run, &request.tools, &window);
+        let call_kinds = scope
+            .call_kinds
+            .lock()
+            .map(|kinds| kinds.clone())
+            .unwrap_or_default();
+        let fitted = fit_request_knowing(&prefix, run, &request.tools, &window, &call_kinds);
         let messages = fitted.messages;
         self.observe_sent(scope.run_id, &messages);
         let mut options = to_chat_options(request);
@@ -367,8 +412,17 @@ impl TurnEngine<'_> {
         let mut telemetry = crate::turn::llm_calls::LlmCallTelemetry::default();
         // Mandate runs share one durable token balance across the task lead
         // and its executors: reserve before the call, settle after it.
+        // Reserved and settled by the same work rule the task budget
+        // charges, against this member's previous call.
+        let prior_call = scope.spawn_family.budget().prior_call(scope.session_id);
         let lease = match self
-            .sdk_mandate_token_lease(&mut options, est_input_tokens as u32)
+            .sdk_mandate_token_lease(
+                &mut options,
+                crate::engine::mandate_run::mandate_expected_input_tokens(
+                    est_input_tokens as u32,
+                    prior_call,
+                ),
+            )
             .await
         {
             Ok(lease) => lease,
@@ -423,8 +477,18 @@ impl TurnEngine<'_> {
         .await
         {
             Ok(result) => result,
-            Err(limit) => Err(anyhow::Error::new(ModelCallTimedOut(limit))),
+            Err(timeout) => {
+                if let Ok(mut slot) = scope.last_model_timeout.lock() {
+                    *slot = Some(timeout);
+                }
+                Err(anyhow::Error::new(ModelCallTimedOut(timeout)))
+            }
         };
+        if result.is_ok() {
+            // The retry allowance bounds failures in a row, not over the
+            // run: a long run meets a slow provider now and then.
+            scope.model_call_timeouts.store(0, Ordering::Relaxed);
+        }
         let latency_ms = started.elapsed().as_millis() as u64;
         if let Some(lease) = lease.as_ref() {
             match &result {
@@ -432,7 +496,9 @@ impl TurnEngine<'_> {
                     let delta = response
                         .usage
                         .as_ref()
-                        .map(|usage| i64::try_from(usage.budget_tokens()).unwrap_or(i64::MAX))
+                        .map(|usage| {
+                            i64::try_from(usage.work_tokens(prior_call)).unwrap_or(i64::MAX)
+                        })
                         .unwrap_or_else(|| {
                             lease
                                 .budget_per_cycle

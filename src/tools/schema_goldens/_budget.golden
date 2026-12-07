@@ -2,7 +2,7 @@
 browser 3628 907
 check_environment 430 108
 computer_use 4932 1233
-edit_file 1208 302
+edit_file 1363 341
 escalate_to_parent 614 154
 generate_image 921 231
 goal_trace 812 203
@@ -39,13 +39,13 @@ send_node_audio 584 146
 set_reminder 831 208
 shared_terminal 1185 297
 skill_resources 631 158
-spawn_agent 6608 1652
+spawn_agent 6930 1733
 system_info 267 67
-terminal 4333 1084
+terminal 4439 1110
 track_requirements 7263 1816
 use_skill 483 121
 web_fetch 647 162
-web_search 1326 332
-write_file 1068 267
-TOTAL 84669 21168 (48 tools)
-PER_CALL 36230 9058 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)
+web_search 1564 391
+write_file 1084 271
+TOTAL 85506 21377 (48 tools)
+PER_CALL 37067 9267 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)

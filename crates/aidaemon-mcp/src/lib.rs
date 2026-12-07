@@ -62,9 +62,12 @@ pub use tool::{McpTool, map_annotations, normalize_schema, render_result, tool_n
 
 pub use elicitation::{
     ElicitationChoice, ElicitationDecision, ElicitationFailure, ElicitationFailureReason,
-    ElicitationFormPrompt, ElicitationHandler, MISSING_REQUIRED_CLIENT_CAPABILITY,
-    build_retry_params, is_elicitation_complete_error, is_input_required,
-    is_missing_capability_error, parse_elicitation_failure, parse_input_required,
+    ElicitationFormPrompt, ElicitationHandler, ElicitationUrlPrompt, InputRequest,
+    MISSING_REQUIRED_CLIENT_CAPABILITY, URL_CANCEL, URL_DONE, URL_ELICITATION_REQUIRED,
+    build_retry_params, build_url_retry_params, input_required_shape,
+    is_elicitation_complete_error, is_input_required, is_missing_capability_error,
+    parse_elicitation_failure, parse_input_request, parse_input_required,
+    parse_url_elicitation_required,
 };
 
 #[cfg(feature = "http")]

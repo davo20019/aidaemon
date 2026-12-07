@@ -384,6 +384,18 @@ pub fn fit_request(
     tools: &[sdk::ToolSpec],
     window: &aidaemon_policies::ContextWindow,
 ) -> FittedRequest {
+    fit_request_knowing(prefix, run, tools, window, &Default::default())
+}
+
+/// [`fit_request`], knowing what each call did (`kinds`, from its
+/// receipt): a stubbed result offers a repeat only of a call that read.
+pub fn fit_request_knowing(
+    prefix: &[Value],
+    run: Vec<RunMessage>,
+    tools: &[sdk::ToolSpec],
+    window: &aidaemon_policies::ContextWindow,
+    kinds: &aidaemon_policies::CallKinds,
+) -> FittedRequest {
     let overhead =
         estimate_multimodal_message_tokens(prefix) * 4 + aidaemon_policies::tool_spec_chars(tools);
     let mut view: Vec<sdk::Message> = run
@@ -393,7 +405,7 @@ pub fn fit_request(
             RunMessage::Pinned(value) => pinned_stand_in(value),
         })
         .collect();
-    let kept = window.compact_with_overhead(&mut view, overhead);
+    let kept = window.compact_knowing(&mut view, overhead, kinds);
     let estimated_tokens = aidaemon_policies::estimate_tokens(&view) + overhead.div_ceil(4);
     let mut messages = prefix.to_vec();
     // Kernel messages convert together (a tool's images follow its block of

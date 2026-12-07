@@ -123,6 +123,9 @@ pub struct TurnScope<'a> {
     pub gate_outcomes: crate::engine::tool_calls::GateOutcomes,
     /// Calls that ran and wait for the after-tool hook to record them.
     pub executed_calls: crate::engine::tool_calls::ExecutedCalls,
+    /// What each call of this run did, from its receipt (read or acted),
+    /// so the context window's stubs offer a repeat only of a read.
+    pub call_kinds: Arc<std::sync::Mutex<aidaemon_policies::CallKinds>>,
     /// The run's declines as the kernel last showed them to the approval
     /// rules: a child spawned from this turn starts with them.
     pub run_declines: crate::approvals::RunDeclines,
@@ -187,8 +190,13 @@ pub struct TurnScope<'a> {
     pub unchecked_code: std::sync::Mutex<Vec<String>>,
     /// The one 80% budget warning (task or scheduled run) was given.
     pub budget_warning_sent: AtomicBool,
-    /// Timed-out model calls retried in this run.
+    /// Model calls retried in a row after a timeout or a transient error;
+    /// a call that answers sets it back to zero.
     pub model_call_timeouts: std::sync::atomic::AtomicU32,
+    /// Which limit stopped the latest timed-out model call, taken by the
+    /// retry decision to tell the model what happened.
+    pub last_model_timeout:
+        std::sync::Mutex<Option<crate::engine::turn_engine::model_call::ModelTimeout>>,
     /// The latest model call was rejected as too long for the model's
     /// window (now recorded); the call is retried once compacted.
     pub context_overflowed: AtomicBool,

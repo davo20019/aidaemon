@@ -1044,12 +1044,19 @@ impl TurnEngine<'_> {
                 .ok()
                 .and_then(|output| output.clone())
                 .unwrap_or_default();
+            // The change-not-made wording only for a run that attempted a
+            // change (typed mutating semantics); a failed lookup gets the
+            // neutral pass.
+            let mutation_attempted = aggregate
+                .operations
+                .values()
+                .any(|operation| operation.mutating);
             return sdk::StopDecision::Continue {
-                message:
-                    crate::turn::system_directives::SystemDirective::ExternalMutationRecoveryRequired(
-                        evidence.chars().take(600).collect(),
-                    )
-                    .render(),
+                message: crate::turn::system_directives::SystemDirective::failure_recovery(
+                    mutation_attempted,
+                    evidence.chars().take(600).collect(),
+                )
+                .render(),
             };
         }
         if reachable

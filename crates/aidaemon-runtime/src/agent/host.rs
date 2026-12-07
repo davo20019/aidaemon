@@ -192,6 +192,7 @@ impl TurnServices for Agent {
             max_depth: self.limits.max_depth,
             max_iterations_cap: self.limits.max_iterations_cap,
             timeout_cap_secs: self.limits.timeout_cap(),
+            child_reply_chars: self.limits.max_response_chars,
         }
     }
 }

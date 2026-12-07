@@ -27,9 +27,9 @@ impl Tool for CliAgentTool {
                  Runs can be checked or cancelled. The owner sees a run's reply as the agent's \
                  own message, its report checked against the run's record (the files it \
                  changed, the commands it ran); the result says whether the record bears out \
-                 every claim. That check is the verification: don't plan your own step to \
-                 verify what the agent changes, and when the record bears it out, don't \
-                 re-read or restate its work. If nothing else in the request remains, end your \
+                 every claim. When it does, that check is the verification: don't add your own \
+                 step to verify, re-read or restate the agent's work. When it doesn't, verify \
+                 the claims the record leaves unconfirmed yourself. If nothing else in the request remains, end your \
                  turn with no reply. {}",
                 tools_help,
                 CLI_SANDBOX.describe()
@@ -100,7 +100,7 @@ impl Tool for CliAgentTool {
                     "wait_s": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "For check: seconds to wait for the run to finish before reporting it still running (default 60). Set it to how long the work needs, to get the result in one check instead of many."
+                        "description": "For check: seconds to wait for the run to finish before reporting it still running: 60 by default and at least 60, at most 1500 (25 min). Set it to how long the work still needs, to get the result in one check instead of many."
                     },
                     "system_instruction": {
                         "type": "string",
@@ -108,7 +108,7 @@ impl Tool for CliAgentTool {
                     },
                     "async_mode": {
                         "type": "boolean",
-                        "description": "Run in background; use true to dispatch independent sub-tasks in parallel"
+                        "description": "Start the run in the background: the start ends your turn, and the run's result goes to the user's chat when it finishes, not back to you. Use it for long work the user need not wait for; leave it off for work you must combine or act on in this turn. To start several runs at once, make every cli_agent call in the same batch of tool calls. A call from a delegated run (a sub-agent, a goal's run) runs in the foreground."
                     },
                     "checklist_items": {
                         "type": "array",

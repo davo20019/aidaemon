@@ -265,12 +265,11 @@ mod tests {
         assert!(started_before_clear(cleared, None));
         assert!(!started_before_clear(None, Some("2026-12-06 15:00:00")));
         assert!(
-            SessionModelSetting {
+            !SessionModelSetting {
                 cleared_at: cleared.map(str::to_owned),
                 ..Default::default()
             }
             .is_auto()
-                == false
         );
     }
     use std::collections::HashMap;

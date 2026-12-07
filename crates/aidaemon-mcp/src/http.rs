@@ -21,9 +21,10 @@ use serde_json::{Map, Value, json};
 
 use crate::binary_spill::{BinarySpillConfig, spill_base64_fields};
 use crate::elicitation::{
-    ElicitationDecision, ElicitationHandler, MISSING_REQUIRED_CLIENT_CAPABILITY,
-    build_retry_params, is_elicitation_complete_error, is_input_required,
-    parse_elicitation_failure, parse_input_required,
+    ElicitationDecision, ElicitationHandler, ElicitationUrlPrompt, InputRequest,
+    MISSING_REQUIRED_CLIENT_CAPABILITY, URL_ELICITATION_REQUIRED, build_retry_params,
+    build_url_retry_params, input_required_shape, is_elicitation_complete_error, is_input_required,
+    parse_elicitation_failure, parse_input_request, parse_url_elicitation_required,
 };
 
 /// The stateless Streamable HTTP protocol version this client speaks.
@@ -245,10 +246,84 @@ pub enum HttpMcpError {
     ElicitationRejected(String),
     #[error("request timed out")]
     Timeout,
+    /// The server refused the request for now (HTTP 429 Too Many Requests
+    /// or 503 Service Unavailable): nothing ran, and the same call may
+    /// succeed later. `retry_after_secs` is the response's `Retry-After`
+    /// in seconds, when it sent one.
+    #[error("{}", throttled_text(*.status, *.retry_after_secs))]
+    Throttled {
+        status: u16,
+        retry_after_secs: Option<u64>,
+        detail: String,
+    },
+    /// The server needs the owner to open `url` and finish something there
+    /// (a URL-mode elicitation) and the owner was not asked or did not
+    /// finish. Sending the same call again gets the same request.
+    #[error(
+        "the server needs the owner to open a link and finish there before this call can run: {message} (link: {url}). Sending the same call again returns the same request"
+    )]
+    OwnerActionRequired { message: String, url: String },
+    /// The server asked for owner input in a shape this client cannot show
+    /// (`shape` names its keys, no values). Sending the same call again
+    /// gets the same request.
+    #[error(
+        "the server asked for owner input in a form this client cannot show ({shape}). Sending the same call again returns the same request"
+    )]
+    UnsupportedInputRequest { shape: String },
     #[error("protocol error: {0}")]
     Protocol(String),
     #[error("authentication failed: {0}")]
     Auth(String),
+}
+
+impl HttpMcpError {
+    /// Whether the server refused the request for now (HTTP 429 or 503),
+    /// so the same call may succeed later.
+    pub fn is_throttled(&self) -> bool {
+        matches!(self, Self::Throttled { .. })
+    }
+
+    /// How long the server asked the client to wait before retrying.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Throttled {
+                retry_after_secs, ..
+            } => retry_after_secs.map(Duration::from_secs),
+            _ => None,
+        }
+    }
+
+    /// The HTTP status the server answered with, when the error carries one.
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Throttled { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+}
+
+fn throttled_text(status: u16, retry_after_secs: Option<u64>) -> String {
+    let what = if status == 429 {
+        "rate limited by the server"
+    } else {
+        "the server is temporarily unavailable"
+    };
+    match retry_after_secs {
+        Some(secs) => format!("{what} (HTTP {status}); retry after {secs} s"),
+        None => format!("{what} (HTTP {status}); retry later"),
+    }
+}
+
+/// `Retry-After` as seconds: its delta-seconds form. The HTTP-date form is
+/// not read (no date parser here); the error then says to retry later.
+fn retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
 }
 
 /// A stateless Streamable HTTP MCP client.
@@ -409,6 +484,31 @@ impl HttpMcpClient {
                 {
                     return Err(HttpMcpError::ElicitationRequired);
                 }
+                // The call cannot go on until the owner finishes a URL-mode
+                // elicitation; once they have, it is sent again unchanged.
+                Err(HttpMcpError::Rpc {
+                    code,
+                    message,
+                    data,
+                }) if code == URL_ELICITATION_REQUIRED => {
+                    let exact_arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                    let Some(prompt) = parse_url_elicitation_required(
+                        data.as_ref(),
+                        &self.config.name,
+                        name,
+                        &exact_arguments,
+                    ) else {
+                        return Err(HttpMcpError::Rpc {
+                            code,
+                            message,
+                            data,
+                        });
+                    };
+                    self.check_elicitation_round(rounds)?;
+                    self.ask_owner_to_open(prompt).await?;
+                    rounds += 1;
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
 
@@ -421,24 +521,50 @@ impl HttpMcpClient {
             }
 
             if is_input_required(&result) {
-                if !self.config.enable_form_elicitation {
-                    return Err(HttpMcpError::ElicitationRequired);
-                }
-                if rounds >= self.config.max_elicitation_rounds {
-                    return Err(HttpMcpError::Protocol(format!(
-                        "elicitation exceeded {} rounds",
-                        self.config.max_elicitation_rounds
-                    )));
-                }
+                self.check_elicitation_round(rounds)?;
+                let exact_arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                let request = match parse_input_request(
+                    &result,
+                    &self.config.name,
+                    name,
+                    &exact_arguments,
+                ) {
+                    Ok(request) => request,
+                    Err(_) if !self.config.enable_form_elicitation => {
+                        return Err(HttpMcpError::ElicitationRequired);
+                    }
+                    Err(error) => {
+                        let shape = input_required_shape(&result);
+                        tracing::warn!(
+                            server = %self.config.name,
+                            tool = %name,
+                            %error,
+                            %shape,
+                            "MCP input_required result has a request shape this client cannot handle"
+                        );
+                        return Err(HttpMcpError::UnsupportedInputRequest { shape });
+                    }
+                };
+                let prompt = match request {
+                    InputRequest::Form(_) if !self.config.enable_form_elicitation => {
+                        return Err(HttpMcpError::ElicitationRequired);
+                    }
+                    InputRequest::Form(prompt) => prompt,
+                    InputRequest::Url(prompt) => {
+                        let request_state = prompt.request_state.clone().unwrap_or_default();
+                        let request_key = prompt.request_key.clone().unwrap_or_default();
+                        self.ask_owner_to_open(prompt).await?;
+                        params = build_url_retry_params(&params, &request_state, &request_key)
+                            .map_err(HttpMcpError::Protocol)?;
+                        rounds += 1;
+                        continue;
+                    }
+                };
                 let handler = self
                     .config
                     .elicitation_handler
                     .clone()
                     .ok_or(HttpMcpError::ElicitationRequired)?;
-                let exact_arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-                let prompt =
-                    parse_input_required(&result, &self.config.name, name, &exact_arguments)
-                        .map_err(HttpMcpError::Protocol)?;
                 let request_state = prompt.request_state.clone();
                 let decision = handler
                     .prompt(prompt)
@@ -478,6 +604,55 @@ impl HttpMcpClient {
         }
     }
 
+    fn check_elicitation_round(&self, rounds: u8) -> Result<(), HttpMcpError> {
+        if rounds >= self.config.max_elicitation_rounds {
+            return Err(HttpMcpError::Protocol(format!(
+                "elicitation exceeded {} rounds",
+                self.config.max_elicitation_rounds
+            )));
+        }
+        Ok(())
+    }
+
+    /// Show the owner a URL-mode request through the elicitation handler.
+    /// `Ok` once they say they finished there; a decline or cancel is
+    /// [`HttpMcpError::ElicitationRejected`]. With no handler, or one that
+    /// cannot reach the owner, the call ends with
+    /// [`HttpMcpError::OwnerActionRequired`], which carries the message and
+    /// the link.
+    async fn ask_owner_to_open(&self, prompt: ElicitationUrlPrompt) -> Result<(), HttpMcpError> {
+        let owner_action = || HttpMcpError::OwnerActionRequired {
+            message: prompt.message.clone(),
+            url: prompt.url.clone(),
+        };
+        let Some(handler) = self
+            .config
+            .elicitation_handler
+            .clone()
+            .filter(|_| self.config.enable_form_elicitation)
+        else {
+            return Err(owner_action());
+        };
+        match handler.prompt_url(prompt.clone()).await {
+            Ok(ElicitationDecision::Accept { .. }) => Ok(()),
+            Ok(ElicitationDecision::Decline) => Err(HttpMcpError::ElicitationRejected(
+                "owner declined the action".to_string(),
+            )),
+            Ok(ElicitationDecision::Cancel) => Err(HttpMcpError::ElicitationRejected(
+                "owner cancelled the action".to_string(),
+            )),
+            Err(error) => {
+                tracing::warn!(
+                    server = %self.config.name,
+                    tool = %prompt.tool_name,
+                    %error,
+                    "Could not show the owner an MCP URL elicitation"
+                );
+                Err(owner_action())
+            }
+        }
+    }
+
     /// Send an arbitrary JSON-RPC request.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, HttpMcpError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -499,7 +674,7 @@ impl HttpMcpClient {
 
     fn client_capabilities(&self) -> Value {
         if self.config.enable_form_elicitation {
-            json!({ "elicitation": { "form": {} } })
+            json!({ "elicitation": { "form": {}, "url": {} } })
         } else {
             json!({})
         }
@@ -554,6 +729,7 @@ impl HttpMcpClient {
             }
         })?;
         let status = response.status();
+        let retry_after = retry_after_secs(response.headers());
         let content_type = response
             .headers()
             .get(CONTENT_TYPE)
@@ -570,6 +746,17 @@ impl HttpMcpClient {
                 "HTTP {status}: {}",
                 snippet(&text)
             )));
+        }
+        // The status code is the typed signal: the server refused the
+        // request for now, whatever its body says.
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            return Err(HttpMcpError::Throttled {
+                status: status.as_u16(),
+                retry_after_secs: retry_after,
+                detail: snippet(&text),
+            });
         }
         if !status.is_success() {
             if let Ok(value) = serde_json::from_str::<Value>(&text)
@@ -1416,5 +1603,252 @@ mod tests {
             last.headers.get("mcp-protocol-version").map(String::as_str),
             Some(crate::client::PROTOCOL_VERSION)
         );
+    }
+
+    /// Records each URL card it is shown and answers with a fixed choice.
+    struct UrlCards {
+        answer: &'static str,
+        seen: Arc<Mutex<Vec<ElicitationFormPrompt>>>,
+    }
+
+    #[async_trait]
+    impl ElicitationHandler for UrlCards {
+        async fn prompt(&self, req: ElicitationFormPrompt) -> Result<ElicitationDecision, String> {
+            self.seen.lock().unwrap().push(req);
+            Ok(ElicitationDecision::Accept {
+                choice_id: self.answer.to_string(),
+            })
+        }
+    }
+
+    fn url_input_required() -> Value {
+        json!({
+            "resultType": "input_required",
+            "inputRequests": {
+                "confirm_link": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "url",
+                        "message": "Confirm in your account.",
+                        "url": "https://accounts.example.com/confirm?s=synthetic",
+                        "elicitationId": "elic-synthetic"
+                    }
+                }
+            },
+            "requestState": "state-url-1"
+        })
+    }
+
+    fn done_after_url_retry(request: FakeRequest) -> FakeResponse {
+        if request.body["params"].get("inputResponses").is_some() {
+            json_response(
+                &request.body,
+                json!({ "resultType": "complete", "content": [{"type": "text", "text": "moved"}] }),
+            )
+        } else {
+            json_response(&request.body, url_input_required())
+        }
+    }
+
+    /// A URL-mode request reaches the owner as a card with the message and
+    /// the full link; once they choose Done the call is retried with an
+    /// accept under the request's key and the original arguments.
+    #[tokio::test]
+    async fn url_mode_elicitation_asks_the_owner_and_retries_on_done() {
+        let (url, seen) = spawn_fake(done_after_url_retry).await;
+        let cards = Arc::new(Mutex::new(Vec::new()));
+        let config = HttpMcpConfig::new("gmail", &url)
+            .with_form_elicitation(true)
+            .with_elicitation_handler(Arc::new(UrlCards {
+                answer: crate::elicitation::URL_DONE,
+                seen: cards.clone(),
+            }));
+        let client = HttpMcpClient::new(config).unwrap();
+        let result = client
+            .call_tool("trash_thread", json!({"thread_id": "synthetic-thread"}))
+            .await
+            .expect("completes after the owner is done");
+        assert_eq!(result["content"][0]["text"], "moved");
+
+        let cards = cards.lock().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(
+            cards[0]
+                .message
+                .contains("https://accounts.example.com/confirm?s=synthetic")
+        );
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let retry = &requests[1].body["params"];
+        assert_eq!(retry["arguments"], json!({"thread_id": "synthetic-thread"}));
+        assert_eq!(retry["requestState"], "state-url-1");
+        assert_eq!(
+            retry["inputResponses"],
+            json!({"confirm_link": {"action": "accept"}})
+        );
+        let advertised = &requests[0].body["params"]["_meta"][META_CLIENT_CAPABILITIES];
+        assert!(advertised["elicitation"]["url"].is_object());
+    }
+
+    #[tokio::test]
+    async fn url_mode_cancel_ends_the_call_without_a_retry() {
+        let (url, seen) = spawn_fake(done_after_url_retry).await;
+        let config = HttpMcpConfig::new("gmail", &url)
+            .with_form_elicitation(true)
+            .with_elicitation_handler(Arc::new(UrlCards {
+                answer: crate::elicitation::URL_CANCEL,
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }));
+        let client = HttpMcpClient::new(config).unwrap();
+        let error = client
+            .call_tool("trash_thread", json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, HttpMcpError::ElicitationRejected(_)),
+            "{error}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// With nobody to ask, a URL-mode request ends the call with the
+    /// message and the link, typed, instead of a protocol error.
+    #[tokio::test]
+    async fn url_mode_without_a_handler_names_the_owner_action() {
+        let (url, _seen) = spawn_fake(done_after_url_retry).await;
+        let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url)).unwrap();
+        let error = client
+            .call_tool("trash_thread", json!({}))
+            .await
+            .unwrap_err();
+        match &error {
+            HttpMcpError::OwnerActionRequired { message, url } => {
+                assert_eq!(message, "Confirm in your account.");
+                assert_eq!(url, "https://accounts.example.com/confirm?s=synthetic");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(error.to_string().contains("returns the same request"));
+    }
+
+    /// A `URLElicitationRequired` error is shown to the owner and the call
+    /// sent again unchanged once they are done.
+    #[tokio::test]
+    async fn url_elicitation_required_error_retries_unchanged_after_done() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let (url, seen) = spawn_fake(move |request| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                FakeResponse {
+                    status: 200,
+                    content_type: "application/json",
+                    body: json!({
+                        "jsonrpc": "2.0",
+                        "id": id_of(&request.body),
+                        "error": {
+                            "code": URL_ELICITATION_REQUIRED,
+                            "message": "authorization required",
+                            "data": { "elicitations": [{
+                                "mode": "url",
+                                "elicitationId": "e-1",
+                                "url": "https://auth.example.com/connect",
+                                "message": "Connect your account."
+                            }]}
+                        }
+                    })
+                    .to_string(),
+                }
+            } else {
+                json_response(&request.body, json!({ "content": [] }))
+            }
+        })
+        .await;
+        let config = HttpMcpConfig::new("drive", &url)
+            .with_form_elicitation(true)
+            .with_elicitation_handler(Arc::new(UrlCards {
+                answer: crate::elicitation::URL_DONE,
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }));
+        let client = HttpMcpClient::new(config).unwrap();
+        client
+            .call_tool("list_files", json!({"q": "x"}))
+            .await
+            .expect("retried");
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].body["params"]["arguments"], json!({"q": "x"}));
+        assert!(requests[1].body["params"].get("inputResponses").is_none());
+    }
+
+    /// An input request this client cannot show is a typed error naming the
+    /// request's keys, with none of its values.
+    #[tokio::test]
+    async fn unknown_input_request_shape_is_typed_and_redacted() {
+        let (url, _seen) = spawn_fake(|request| {
+            json_response(
+                &request.body,
+                json!({
+                    "resultType": "input_required",
+                    "inputRequests": {
+                        "pick": {
+                            "method": "sampling/createMessage",
+                            "params": { "messages": [{"role": "user", "content": "secret-synthetic"}] }
+                        }
+                    },
+                    "requestState": "opaque"
+                }),
+            )
+        })
+        .await;
+        let config = HttpMcpConfig::new("gmail", &url)
+            .with_form_elicitation(true)
+            .with_elicitation_handler(Arc::new(FixedDecision(ElicitationDecision::Cancel)));
+        let client = HttpMcpClient::new(config).unwrap();
+        let error = client
+            .call_tool("trash_thread", json!({}))
+            .await
+            .unwrap_err();
+        let HttpMcpError::UnsupportedInputRequest { shape } = &error else {
+            panic!("unexpected {error:?}");
+        };
+        assert!(shape.contains("method=sampling/createMessage"), "{shape}");
+        assert!(!shape.contains("secret-synthetic"), "{shape}");
+    }
+
+    /// HTTP 429 and 503 are typed by their status, with `Retry-After` in
+    /// seconds when the server sends it.
+    #[tokio::test]
+    async fn throttled_responses_carry_status_and_retry_after() {
+        for (status, retry_after, expected) in
+            [(429u16, Some("30"), Some(30u64)), (503, None, None)]
+        {
+            let (url, _seen) = spawn_fake(move |_request| FakeResponse {
+                status,
+                // The fake writes this value after `Content-Type: `, so a
+                // header line can ride along.
+                content_type: match retry_after {
+                    Some(_) => "application/json\r\nRetry-After: 30",
+                    None => "application/json",
+                },
+                body: json!({"error": {"code": status, "message": "slow down"}}).to_string(),
+            })
+            .await;
+            let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url)).unwrap();
+            let error = client
+                .call_tool("trash_thread", json!({}))
+                .await
+                .unwrap_err();
+            assert!(error.is_throttled(), "{error:?}");
+            assert_eq!(error.http_status(), Some(status));
+            assert_eq!(
+                error.retry_after(),
+                expected.map(std::time::Duration::from_secs)
+            );
+            let text = error.to_string();
+            match expected {
+                Some(secs) => assert!(text.contains(&format!("retry after {secs} s")), "{text}"),
+                None => assert!(text.contains("retry later"), "{text}"),
+            }
+        }
     }
 }

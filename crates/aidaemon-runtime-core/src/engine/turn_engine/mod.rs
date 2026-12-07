@@ -41,7 +41,7 @@ use crate::engine::calls::{
 };
 use crate::engine::outcome::{TurnVerdict, TurnVerdictReply as _};
 use crate::engine::provider::{
-    HostProvider, RunMessage, fit_request, from_provider_response, prefix_with_notes,
+    HostProvider, RunMessage, fit_request_knowing, from_provider_response, prefix_with_notes,
     split_injected_notes, to_chat_options, to_daemon_tools, values_to_sdk,
 };
 use crate::engine::recovery;
@@ -1388,6 +1388,10 @@ impl TurnEngine<'_> {
         // is its parent's input, not the reply.
         let reply_text = (self.depth() == 0).then(|| status_tx.clone()).flatten();
         let pending_text = std::sync::Mutex::new(PendingReplyText::default());
+        // What each finished call did, from its receipt, so a stubbed
+        // result offers a repeat only of a call that read.
+        let call_kinds: Arc<std::sync::Mutex<aidaemon_policies::CallKinds>> = Arc::default();
+        let sink_call_kinds = call_kinds.clone();
         // The kernel holds one sink: heartbeat, kernel refusals for the
         // ledger, and the thinking status all go through it.
         // Every run journals its events and checkpoints its state, so a
@@ -1405,6 +1409,11 @@ impl TurnEngine<'_> {
             // the run making progress.
             if let Some(progress) = &sink_progress {
                 progress.touch();
+            }
+            if let sdk::Event::ToolFinished { receipt } = event
+                && let Ok(mut kinds) = sink_call_kinds.lock()
+            {
+                kinds.extend(aidaemon_policies::call_kinds([receipt]));
             }
             match event {
                 sdk::Event::ToolFinished { receipt }
@@ -1700,6 +1709,7 @@ impl TurnEngine<'_> {
             canonical_calls,
             gate_outcomes: Default::default(),
             executed_calls: Default::default(),
+            call_kinds,
             run_declines,
             shared_declines,
             project_scope,
@@ -1724,6 +1734,7 @@ impl TurnEngine<'_> {
             unchecked_code: std::sync::Mutex::new(Vec::new()),
             budget_warning_sent: AtomicBool::new(false),
             model_call_timeouts: std::sync::atomic::AtomicU32::new(0),
+            last_model_timeout: std::sync::Mutex::new(None),
             context_overflowed: AtomicBool::new(false),
             provider_failure: std::sync::Mutex::new(None),
             context_overflow_retries: std::sync::atomic::AtomicU32::new(0),

@@ -25,7 +25,7 @@ impl Tool for TerminalTool {
     }
 
     fn description(&self) -> &str {
-        "Run shell commands in local, Docker, or SSH workspaces. Dangerous or uncertain commands require owner approval. Check or kill long-running commands later; use write_file instead of shell redirection. If a chain (&&, ||, ;, |) has a dangerous segment, refuse the whole chain and ask which operation the user wants."
+        "Run shell commands in local, Docker, or SSH workspaces. Dangerous or uncertain commands require owner approval. Check or kill long-running commands later; use write_file instead of shell redirection."
     }
 
     fn schema(&self) -> Value {
@@ -91,7 +91,7 @@ impl Tool for TerminalTool {
                     "timeout_s": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "How many seconds this call waits for the command to finish: for action=run, before moving it to the background; for action=check, before reporting a process still running. Set it to what the command needs (e.g. 900 for a long build or test run) to get its result in one call instead of checking again and again. Omit for the short default (check: report at once); capped by the daemon's maximum."
+                        "description": "How many seconds this call waits for the command to finish: for action=run, before moving it to the background; for action=check, before reporting a process still running. Without it, action=run waits the configured default (30 s unless changed) and action=check reports at once. A run still going after its wait moves to the background; when completion notifications are on, that ends this turn and the result reaches the user when the command finishes. So set it to what the command needs (e.g. 900 for a build or test suite) to get its result in this call. Capped by the daemon's maximum (25 min unless lowered)."
                     },
                     "pid": {
                         "type": "integer",
@@ -272,6 +272,13 @@ impl crate::tools::traits::ToolSemantics for TerminalTool {
 
     fn call_effects(&self, arguments: &str) -> aidaemon_core::CallEffects {
         terminal_call_effects(&*self.backend, arguments)
+    }
+
+    async fn durable_replay_decision(
+        &self,
+        arguments: &str,
+    ) -> aidaemon_tools::semantics::DurableReplayDecision {
+        terminal_durable_replay_decision(arguments)
     }
 
     /// The declared files, plus every path operand the command names

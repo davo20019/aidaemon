@@ -1134,7 +1134,14 @@ impl TurnEngine<'_> {
                         )
                     } else {
                         finish = None;
-                        Some(crate::turn::system_directives::SystemDirective::BackgroundProcessContinue)
+                        // A detached service lets the run go on; a command
+                        // moved to the background for outlasting its wait
+                        // is waited for (the call's typed `detached`).
+                        Some(
+                            crate::turn::system_directives::SystemDirective::background_continue(
+                                outcome.metadata.detached,
+                            ),
+                        )
                     };
                     if let Some(directive) = directive {
                         output = format!("{output}\n\n{}", directive.render());
@@ -1280,16 +1287,13 @@ impl TurnEngine<'_> {
         // Budget progress counts distinct successful operations: repeating
         // an identical call is not new evidence.
         if !failed {
-            let operation = format!(
-                "{}:{}",
-                request.name,
-                crate::prompt::fingerprint::hash_canonical(&request.arguments)
-            );
+            let operation =
+                crate::engine::progress::operation_key(&request.name, &request.arguments);
             if let Ok(mut seen) = scope.succeeded_operations.lock() {
                 let new_operation = seen.insert(operation);
                 if new_operation {
                     scope.succeeded_calls.fetch_add(1, Ordering::Relaxed);
-                    scope.spawn_family.budget().note_success(scope.session_id);
+                    scope.spawn_family.budget().note_success();
                 }
                 scope.repeating.store(!new_operation, Ordering::Relaxed);
             }

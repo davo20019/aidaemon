@@ -182,6 +182,8 @@ mod tests {
             parent_session_id: "s".to_string(),
             execution_mode: "exec".to_string(),
             can_spawn: false,
+            has_report_blocker: false,
+            reply_chars: 0,
         };
         for kind in SpecialistKind::all() {
             let rendered = registry.render(*kind, &ctx);
@@ -198,6 +200,9 @@ mod tests {
                 "{{is_scheduled}}",
                 "{{parent_session_id}}",
                 "{{execution_mode}}",
+                "{{delegation_rule}}",
+                "{{blocker_rule}}",
+                "{{reply_rule}}",
             ] {
                 assert!(
                     !rendered.contains(placeholder),

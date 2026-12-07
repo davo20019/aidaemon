@@ -457,11 +457,11 @@ fn failure_pattern(
             let hard_stop = details.action.as_deref().unwrap_or("redirect") == "hard_stop";
             let description = if count > 0 {
                 format!(
-                    "After {count} repeated calls to {tool}, stop retrying the same operation and pivot to a different tool or summarize the blocker.{recovery_suffix}"
+                    "{count} repeated calls to {tool} produced no new results; progress came from a different tool or approach.{recovery_suffix}"
                 )
             } else {
                 format!(
-                    "Repeated calls to {tool} tend to become a dead-end loop; pivot to a different tool or summarize the blocker sooner.{recovery_suffix}"
+                    "Repeated identical calls to {tool} produced no new results; progress came from a different tool or approach.{recovery_suffix}"
                 )
             };
             pattern(
@@ -478,12 +478,12 @@ fn failure_pattern(
         "consecutive_same_tool_detection" => {
             let description = if details.is_diverse {
                 format!(
-                    "Even varied {tool} calls can become a loop after {} consecutive uses; switch tools or summarize progress before continuing.{recovery_suffix}",
+                    "Even varied {tool} calls stopped producing new evidence after {} consecutive uses.{recovery_suffix}",
                     details.consecutive_count
                 )
             } else {
                 format!(
-                    "Long {tool} streaks with only {} distinct argument sets usually indicate a loop; change tools or adjust strategy before continuing.{recovery_suffix}",
+                    "Long {tool} streaks with only {} distinct argument sets produced no new evidence.{recovery_suffix}",
                     details.unique_args
                 )
             };
@@ -505,7 +505,7 @@ fn failure_pattern(
                 format!("{code}:{}", tools.join("+")),
                 "break_alternating_tool_loops",
                 format!(
-                    "Alternating between {tool_pair} with low call diversity usually indicates a loop; commit to one path or choose a third tool instead of bouncing between them.{recovery_suffix}"
+                    "Alternating between {tool_pair} with low call diversity produced no new evidence.{recovery_suffix}"
                 ),
                 0.72,
             )
@@ -514,11 +514,11 @@ fn failure_pattern(
             let semantic_failures = details.prior_semantic_failures;
             let description = if semantic_failures > 0 {
                 format!(
-                    "Once {tool} has repeated the same semantic failure {semantic_failures} times, stop retrying it and switch strategy earlier.{recovery_suffix}"
+                    "{tool} repeated the same semantic failure {semantic_failures} times; retrying it unchanged did not succeed.{recovery_suffix}"
                 )
             } else {
                 format!(
-                    "After {} repeated {tool} calls without enough progress, stop retrying the blocked tool and switch strategy earlier.{recovery_suffix}",
+                    "{} repeated {tool} calls made no progress; retrying the blocked tool unchanged did not succeed.{recovery_suffix}",
                     details.prior_calls
                 )
             };
@@ -564,7 +564,7 @@ fn failure_pattern(
             format!("{code}:{tool}"),
             "confirm_target_scope_before_mutation",
             format!(
-                "If {tool} attempts to act outside the compiled target scope, stop and confirm the correct repo/file target before retrying.{recovery_suffix}"
+                "{tool} calls outside the compiled target scope were refused; they succeeded once aimed at the correct repo/file target.{recovery_suffix}"
             ),
             0.86,
         ),
@@ -588,7 +588,7 @@ fn failure_pattern(
             code.to_string(),
             "run_verification_before_claiming_success",
             format!(
-                "Do not claim success while verification is pending; either run the check or surface a precise partial result.{recovery_suffix}"
+                "A success claimed while verification was pending was unproven until the check ran.{recovery_suffix}"
             ),
             0.82,
         ),
@@ -596,93 +596,13 @@ fn failure_pattern(
             code.to_string(),
             "reduce_scope_when_budget_exhausts",
             format!(
-                "When execution or validation budget is exhausted, reduce scope or checkpoint progress instead of pushing through unverified completion.{recovery_suffix}"
+                "Runs hit the execution or validation budget; completion claimed past it was unverified.{recovery_suffix}"
             ),
             0.70,
         ),
-        "pre_tool_deferral_stall" => pattern(
-            code.to_string(),
-            "ask_clarifying_question_or_take_next_tool_step",
-            format!(
-                "Repeatedly deferring before taking any tool step leads to failure; ask one concrete clarification question or take the next tool action earlier.{recovery_suffix}"
-            ),
-            0.72,
-        ),
-        "stall" => pattern(
-            format!(
-                "{code}:{}",
-                details.stall_mode.as_deref().unwrap_or("generic")
-            ),
-            "summarize_progress_or_change_strategy",
-            format!(
-                "When iterations stop producing new evidence, stop looping, summarize what is known, and change strategy instead of continuing the same pattern.{recovery_suffix}"
-            ),
-            0.76,
-        ),
-        "hard_iteration_cap" => pattern(
-            code.to_string(),
-            "finish_before_hard_iteration_cap",
-            format!(
-                "As the hard iteration cap approaches, stop repeating work and return the best partial answer or next concrete step earlier.{recovery_suffix}"
-            ),
-            0.60,
-        ),
-        "task_timeout" => pattern(
-            code.to_string(),
-            "checkpoint_and_reduce_scope_before_timeout",
-            format!(
-                "Long-running tasks that approach the timeout should checkpoint progress and reduce scope earlier instead of continuing the same loop.{recovery_suffix}"
-            ),
-            0.64,
-        ),
-        "task_token_budget" => pattern(
-            code.to_string(),
-            "reduce_token_spend_and_checkpoint",
-            format!(
-                "When task token spend stays high, reduce scope, checkpoint findings, or stop earlier instead of consuming the full task budget.{recovery_suffix}"
-            ),
-            0.68,
-        ),
-        "scheduled_run_budget" => pattern(
-            code.to_string(),
-            "checkpoint_scheduled_run_before_budget_exhaustion",
-            format!(
-                "Scheduled runs should bail out once progress slows; checkpoint the current state instead of burning the full per-run token budget.{recovery_suffix}"
-            ),
-            0.70,
-        ),
-        "goal_daily_token_budget" => pattern(
-            code.to_string(),
-            "checkpoint_goal_work_before_daily_budget_exhaustion",
-            format!(
-                "For recurring goal work, avoid spending the full daily budget in one pass; checkpoint progress and defer the rest earlier.{recovery_suffix}"
-            ),
-            0.70,
-        ),
-        "daily_token_budget" => pattern(
-            code.to_string(),
-            "checkpoint_before_daily_budget_exhaustion",
-            format!(
-                "When the session is nearing the daily token budget, checkpoint useful progress and stop earlier instead of exhausting the remaining budget.{recovery_suffix}"
-            ),
-            0.70,
-        ),
-        "task_token_budget_warning" => pattern(
-            code.to_string(),
-            "reduce_token_spend_before_budget_warning",
-            format!(
-                "High token-spend phases should trigger earlier summarization or scope reduction before the task budget is exhausted.{recovery_suffix}"
-            ),
-            0.45,
-        ),
-        "soft_iteration_warning" => pattern(
-            code.to_string(),
-            "adjust_strategy_before_soft_iteration_warning",
-            format!(
-                "When the soft iteration warning appears, summarize progress or change strategy instead of continuing the same loop.{recovery_suffix}"
-            ),
-            0.45,
-        ),
+        // The stop and budget codes (stall, iteration caps, timeouts, token
+        // budgets and their warnings, pre-tool deferral) have no emitter
+        // left, and their lessons told runs to stop early: none is learned.
         _ => None,
     }
 }
@@ -1276,19 +1196,83 @@ mod tests {
 
     #[test]
     fn failure_patterns_drop_unknown_codes_light_severities_and_repeats() {
-        let mut light = decision("stall", serde_json::json!({}), None);
+        let blocked = || {
+            decision(
+                "tool_budget_block",
+                serde_json::json!({"tool": "web_search", "prior_calls": 9}),
+                None,
+            )
+        };
+        let mut light = blocked();
         if let TraceEvent::DecisionPoint(decision) = &mut light {
             decision.warning = false;
         }
         let trace = vec![
             light,
             decision("not_a_known_code", serde_json::json!({}), None),
-            decision("stall", serde_json::json!({"stall_mode": "idle"}), None),
-            decision("stall", serde_json::json!({"stall_mode": "idle"}), None),
+            blocked(),
+            blocked(),
         ];
         let patterns = failure_patterns(&trace);
         assert_eq!(patterns.len(), 1);
-        assert_eq!(patterns[0].trigger_context, "stall:idle");
+        assert_eq!(patterns[0].trigger_context, "tool_budget_block:web_search");
+    }
+
+    /// The stop and budget codes have no emitter and taught runs to stop
+    /// early: none is learned. The lessons that remain are observations,
+    /// never an order to stop, bail out or ask.
+    #[test]
+    fn stop_and_budget_codes_teach_nothing_and_lessons_are_observations() {
+        for code in [
+            "stall",
+            "pre_tool_deferral_stall",
+            "hard_iteration_cap",
+            "task_timeout",
+            "task_token_budget",
+            "scheduled_run_budget",
+            "goal_daily_token_budget",
+            "daily_token_budget",
+            "task_token_budget_warning",
+            "soft_iteration_warning",
+        ] {
+            let trace = vec![decision(code, serde_json::json!({}), None)];
+            assert!(failure_patterns(&trace).is_empty(), "{code}");
+        }
+        let kept = [
+            (
+                "repetitive_call_detection",
+                serde_json::json!({"tool": "terminal", "count": 4}),
+            ),
+            ("repetitive_call_detection", serde_json::json!({})),
+            (
+                "consecutive_same_tool_detection",
+                serde_json::json!({"is_diverse": true}),
+            ),
+            ("consecutive_same_tool_detection", serde_json::json!({})),
+            ("alternating_pattern_detection", serde_json::json!({})),
+            (
+                "tool_budget_block",
+                serde_json::json!({"prior_semantic_failures": 3}),
+            ),
+            ("tool_budget_block", serde_json::json!({})),
+            ("target_scope_violation", serde_json::json!({})),
+            ("verification_pending", serde_json::json!({})),
+            ("execution_budget_exhausted", serde_json::json!({})),
+        ];
+        for (code, metadata) in kept {
+            let patterns = failure_patterns(&[decision(code, metadata, None)]);
+            assert_eq!(patterns.len(), 1, "{code}");
+            let description = patterns[0].description.to_lowercase();
+            for order in [
+                "stop ",
+                "earlier",
+                "bail",
+                "summarize the blocker",
+                "confirm",
+            ] {
+                assert!(!description.contains(order), "{code}: {description}");
+            }
+        }
     }
 
     #[test]

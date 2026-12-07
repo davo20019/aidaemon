@@ -166,7 +166,16 @@ pub(crate) fn render_query_ranked_memory(
         }
     }
 
-    if let Some(pattern) = memory.patterns.first() {
+    // Tool-sequence patterns ("After web_fetch often use web_search") are
+    // ordered by confidence, not by relevance to this message, so the top
+    // one rode every turn whatever was asked: they stay stored and
+    // exported, never injected. `pattern_type` is the marker the daemon
+    // writes itself (`record_tool_sequence_patterns`).
+    if let Some(pattern) = memory
+        .patterns
+        .iter()
+        .find(|pattern| pattern.pattern_type != "sequence")
+    {
         let line = format!(
             "Behavior pattern [{}] {}",
             pattern.id,
@@ -488,6 +497,54 @@ mod tests {
         );
         assert!(report.prompt.contains("synthetic relevant value 1"));
         assert!(estimate_tokens(&report.prompt) <= QUERY_MEMORY_MAX_TOKENS);
+    }
+
+    /// A tool-sequence pattern is never injected (ranked by confidence, it
+    /// would ride every turn); another kind still is.
+    #[test]
+    fn tool_sequence_patterns_are_not_injected() {
+        let pattern = |id: i64, pattern_type: &str, description: &str| BehaviorPattern {
+            id,
+            pattern_type: pattern_type.to_string(),
+            description: description.to_string(),
+            trigger_context: None,
+            action: None,
+            confidence: 0.9,
+            occurrence_count: 3,
+            last_seen_at: None,
+            created_at: chrono::Utc::now(),
+        };
+        let only_sequence = [pattern(
+            1,
+            "sequence",
+            "After web_fetch often use web_search",
+        )];
+        let report = render_query_ranked_memory(
+            &MemoryContext {
+                patterns: &only_sequence,
+                ..MemoryContext::default()
+            },
+            8,
+        );
+        assert!(report.prompt.is_empty(), "{}", report.prompt);
+        assert!(report.rendered_pattern_ids.is_empty());
+        let mixed = [
+            pattern(1, "sequence", "After web_fetch often use web_search"),
+            pattern(
+                2,
+                "failure",
+                "Repeated identical calls produced no new results.",
+            ),
+        ];
+        let report = render_query_ranked_memory(
+            &MemoryContext {
+                patterns: &mixed,
+                ..MemoryContext::default()
+            },
+            8,
+        );
+        assert_eq!(report.rendered_pattern_ids, [2]);
+        assert!(!report.prompt.contains("web_fetch"));
     }
 
     #[test]

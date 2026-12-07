@@ -61,8 +61,12 @@ pub async fn sdk_charge_budgets(
     usage: &aidaemon_events::provider::TokenUsage,
     iteration: usize,
 ) -> Option<String> {
-    let delta = usage.budget_tokens();
-    let used = scope.spawn_family.budget().charge(delta);
+    // A cache miss, the provider's or a context cut's, is not new work:
+    // the call is charged by the work rule (`TokenUsage::work_tokens`).
+    let (delta, used) = scope
+        .spawn_family
+        .budget()
+        .charge_call(scope.session_id, usage);
     let successes = scope.succeeded_calls.load(Ordering::Relaxed);
     let learning = scope
         .learning
@@ -107,25 +111,44 @@ pub async fn sdk_charge_budgets(
         .is_some_and(|goal| goal.scheduled);
     if stop.is_none() && !scheduled && tree.take_warning() {
         let hint: String = scope.user_text.chars().take(150).collect();
-        directives.push(
-            crate::turn::system_directives::SystemDirective::TaskTokenBudgetWarning {
-                used,
-                budget,
-                pct: used.saturating_mul(100) / budget,
-                // Only an owner's run is extended without asking
-                // (`task_budget_step`): tell it so, rather than to wrap up
-                // short of a limit that would have been raised (live
-                // 2026-12-07: a 24-file read stopped at 7 files at 80%).
-                extendable_to: (scope.user_role == UserRole::Owner)
-                    .then(|| tree.extendable_to())
-                    .flatten(),
-                task_anchor: if hint.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(" Current task: {}", hint.trim())
-                },
-            },
-        );
+        let task_anchor = if hint.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" Current task: {}", hint.trim())
+        };
+        let pct = used.saturating_mul(100) / budget;
+        // The warning states what the limit will do (`TreeBudget::outlook`),
+        // rather than telling a run to wrap up short of a limit that would
+        // have been raised or put to the owner (live 2026-12-07: a 24-file
+        // read stopped at 7 files at 80%).
+        directives.push(match tree.outlook(scope.user_role == UserRole::Owner) {
+            BudgetOutlook::Extendable { to } => {
+                crate::turn::system_directives::SystemDirective::TaskTokenBudgetWarning {
+                    used,
+                    budget,
+                    pct,
+                    extendable_to: Some(to),
+                    task_anchor,
+                }
+            }
+            BudgetOutlook::OwnerDecides => {
+                crate::turn::system_directives::SystemDirective::TaskTokenBudgetOwnerDecides {
+                    used,
+                    budget,
+                    pct,
+                    task_anchor,
+                }
+            }
+            BudgetOutlook::Stops => {
+                crate::turn::system_directives::SystemDirective::TaskTokenBudgetWarning {
+                    used,
+                    budget,
+                    pct,
+                    extendable_to: None,
+                    task_anchor,
+                }
+            }
+        });
     }
     if let Ok(mut extra) = scope.extra_system.lock() {
         extra.extend(directives.iter().map(|directive| directive.render()));
@@ -160,11 +183,7 @@ pub async fn sdk_task_budget(
         used,
         budget,
         *extensions,
-        tree.progressed(
-            &extensions,
-            scope.session_id,
-            scope.repeating.load(Ordering::Relaxed),
-        ),
+        tree.progressed(&extensions),
         scope.user_role == UserRole::Owner,
     );
     let extended_to = match step {
@@ -470,8 +489,8 @@ mod tests {
 
         root.budget().charge(96_599);
         // WordPress works; Drupal checks on its running `ddev start`.
-        helper.budget().note_success("drupal");
-        helper.budget().note_success("wordpress");
+        helper.budget().note_success();
+        helper.budget().note_success();
         let used = helper.budget().charge(416_792);
         assert_eq!(used, 513_391);
         assert_eq!(
@@ -479,18 +498,12 @@ mod tests {
             513_391
         );
 
-        // Drupal, repeating its check, hits the limit first: its sibling
-        // did the newest work, so the tree is progressing.
+        // Drupal, repeating its check, hits the limit first: the tree did
+        // new work, so it is progressing.
         let tree = helper.budget();
         let mut extensions = tree.deciding().await;
-        assert!(tree.progressed(&extensions, "drupal", true));
-        let step = task_budget_step(
-            used,
-            tree.limit(),
-            *extensions,
-            tree.progressed(&extensions, "drupal", true),
-            true,
-        );
+        assert!(tree.progressed(&extensions));
+        let step = task_budget_step(used, tree.limit(), *extensions, true, true);
         assert_eq!(step, BudgetStep::Extend { to: 1_000_000 });
         tree.extend(1_000_000, &mut extensions);
         drop(extensions);
@@ -498,45 +511,101 @@ mod tests {
         assert!(root.budget().used() < root.budget().limit());
         assert_eq!(root.budget().deciding().await.count, 1);
         // Nothing new since that extension: no progress.
-        assert!(!tree.progressed(&*tree.deciding().await, "wordpress", false));
+        assert!(!tree.progressed(&*tree.deciding().await));
     }
 
-    /// A lone run going round in circles is not progressing: its latest
-    /// call repeated one it made, and nobody else did newer work.
-    #[test]
-    fn a_lone_run_repeating_itself_is_not_progressing() {
+    /// Progress is the receipts since the last budget decision: a new
+    /// distinct successful operation anywhere in the tree. Whether the
+    /// latest call repeated an earlier one does not enter it, so a re-read
+    /// of a result the context window cut to a stub is neutral: the run
+    /// that read 24 files and re-read two of them is still progressing.
+    #[tokio::test]
+    async fn progress_is_new_distinct_work_since_the_last_decision() {
         let tree = TreeBudget::default();
-        tree.note_success("solo");
+        tree.start(500_000);
         let fresh = Extensions::default();
-        assert!(tree.progressed(&fresh, "solo", false));
-        assert!(!tree.progressed(&fresh, "solo", true));
+        assert!(!tree.progressed(&fresh), "nothing done yet");
+        tree.note_success();
+        assert!(tree.progressed(&fresh));
+
+        let mut extensions = tree.deciding().await;
+        tree.extend(1_000_000, &mut extensions);
+        // Since then, only repeats (re-reads of stubbed results): no new
+        // work, so the next limit is put to the owner.
+        assert!(!tree.progressed(&extensions));
+        assert_eq!(
+            task_budget_step(1_000_001, 1_000_000, *extensions, false, true),
+            BudgetStep::Ask {
+                to: 2_000_000,
+                why: AskWhy::NoProgress
+            }
+        );
+        // One new distinct read after them is progress again, by any member.
+        tree.note_success();
+        assert!(tree.progressed(&extensions));
     }
 
     /// The tree's budget judges the tree's progress: a helper repeating its
     /// check on a running command hits the limit while its sibling has done
-    /// new work since the last extension, even when the repeating helper
-    /// did the very latest new thing (live 2026-11-14: "Nothing new has
+    /// new work since the last extension (live 2026-11-14: "Nothing new has
     /// succeeded since the budget last grew" at 500,044 of 500,000 tokens
     /// while two helpers were installing a site each).
     #[tokio::test]
     async fn a_siblings_new_work_is_the_trees_progress() {
+        let family = crate::authority::SpawnFamily::new(Default::default());
+        let (wordpress, drupal) = (family.clone(), family.clone());
+        family.budget().start(500_000);
+        let extensions = drupal.budget().deciding().await;
+        wordpress.budget().note_success();
+        assert!(drupal.budget().progressed(&extensions));
+    }
+
+    /// The 80% warning's form follows the typed outlook at the limit: the
+    /// facts when it would extend, the owner's decision when it would ask
+    /// the owner, a wrap-up only when it stops. A member deciding meanwhile
+    /// changes none of them.
+    #[tokio::test]
+    async fn the_warning_states_what_the_limit_will_do() {
+        use crate::turn::system_directives::SystemDirective;
+        let render = |outlook: BudgetOutlook| {
+            match outlook {
+                BudgetOutlook::Extendable { to } => SystemDirective::TaskTokenBudgetWarning {
+                    used: 400_000,
+                    budget: 500_000,
+                    pct: 80,
+                    extendable_to: Some(to),
+                    task_anchor: String::new(),
+                },
+                BudgetOutlook::OwnerDecides => SystemDirective::TaskTokenBudgetOwnerDecides {
+                    used: 400_000,
+                    budget: 500_000,
+                    pct: 80,
+                    task_anchor: String::new(),
+                },
+                BudgetOutlook::Stops => SystemDirective::TaskTokenBudgetWarning {
+                    used: 400_000,
+                    budget: 500_000,
+                    pct: 80,
+                    extendable_to: None,
+                    task_anchor: String::new(),
+                },
+            }
+            .render()
+        };
         let tree = TreeBudget::default();
         tree.start(500_000);
-        tree.note_success("wordpress");
-        tree.note_success("drupal");
-        let extensions = tree.deciding().await;
-        assert!(tree.progressed(&extensions, "drupal", true));
-        assert!(tree.progressed(&extensions, "wordpress", true));
-        drop(extensions);
-
         let mut extensions = tree.deciding().await;
-        tree.extend(1_000_000, &mut extensions);
-        // Since then only Drupal did anything new: repeating, it has no
-        // one else's progress to lean on; not repeating, its work counts.
-        tree.note_success("drupal");
-        assert!(!tree.progressed(&extensions, "drupal", true));
-        assert!(tree.progressed(&extensions, "drupal", false));
-        assert!(tree.progressed(&extensions, "wordpress", true));
+        let deciding = render(tree.outlook(true));
+        assert!(!deciding.contains("immediately"), "{deciding}");
+        for _ in 0..TASK_MAX_BUDGET_EXTENSIONS {
+            tree.extend(1_000_000, &mut extensions);
+        }
+        drop(extensions);
+        let asks = render(tree.outlook(true));
+        assert!(!asks.contains("immediately"), "{asks}");
+        assert!(asks.contains("owner"), "{asks}");
+        let stops = render(tree.outlook(false));
+        assert!(stops.contains("immediately"), "{stops}");
     }
 
     /// The owner is asked only past the configured policy: its extensions

@@ -787,6 +787,13 @@ fn extract_explicit_skill_refs(user_message: &str) -> Vec<String> {
     refs
 }
 
+/// Skills the owner names in prose as "<name> skill" or "skill <name>".
+/// Kept match on external text with no structured signal (the owner's own
+/// words), narrowed: whole words only, and only a compound name (two or
+/// more words once punctuation is spaced, such as `gws-calendar`), which
+/// does not occur in ordinary prose the way "writing skill" or "deploy
+/// skill" does. A one-word skill is activated only by an explicit form
+/// (`$name`, `skill:name`, `use skill name`) or by the model's `use_skill`.
 fn match_skills_by_name_mention<'a>(skills: &'a [Skill], user_message: &str) -> Vec<&'a Skill> {
     let normalized = normalize_for_name_match(user_message);
     if normalized.is_empty() {
@@ -797,7 +804,7 @@ fn match_skills_by_name_mention<'a>(skills: &'a [Skill], user_message: &str) -> 
     let mut matched = Vec::new();
     for skill in skills {
         let name_norm = normalize_for_name_match(&skill.name);
-        if name_norm.is_empty() {
+        if !name_norm.contains(' ') {
             continue;
         }
 
@@ -827,7 +834,7 @@ fn normalize_for_name_match(text: &str) -> String {
 }
 
 /// The skills the user asked for in this message, by `$skill`, `skill:name`,
-/// `use skill <name>`, or "the `<name>` skill". Nothing else activates a skill
+/// `use skill <name>`, or, for a compound name, "the `<name>` skill". Nothing else activates a skill
 /// up front: the model sees the Available Skills list and loads what a task
 /// needs with `use_skill`.
 pub fn match_skills<'a>(skills: &'a [Skill], user_message: &str) -> Vec<&'a Skill> {
@@ -956,6 +963,17 @@ mod tests {
         let matched = match_skills(&skills, "Use the skill gws-calendar for this request.");
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].name, "gws-calendar");
+    }
+
+    /// A one-word skill name next to "skill" is ordinary prose, not a
+    /// request for the skill; its explicit forms still work.
+    #[test]
+    fn match_skills_ignores_one_word_names_in_prose() {
+        let skills = vec![make_skill("writing", &[])];
+        assert!(match_skills(&skills, "I want to improve my writing skill").is_empty());
+        assert!(match_skills(&skills, "what skill writing tips do you have").is_empty());
+        assert_eq!(match_skills(&skills, "use skill writing").len(), 1);
+        assert_eq!(match_skills(&skills, "$writing please").len(), 1);
     }
 
     #[test]

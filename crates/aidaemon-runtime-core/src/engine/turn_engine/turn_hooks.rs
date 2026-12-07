@@ -22,6 +22,9 @@ pub enum HookSlot {
     ModelPin,
     Cutoff,
     Retry,
+    /// Extends the turn limit while the run makes progress
+    /// (`engine::progress::TurnLimitOnProgress`).
+    TurnLimit,
     Memory,
     ProtectedPaths,
     Network,
@@ -85,6 +88,10 @@ impl TurnHooks {
             (HookSlot::ModelPin, Arc::new(self.model_pin)),
             (HookSlot::Cutoff, Arc::new(self.cutoff)),
             (HookSlot::Retry, Arc::new(self.retry)),
+            (
+                HookSlot::TurnLimit,
+                Arc::new(crate::engine::progress::TurnLimitOnProgress),
+            ),
         ];
         chain.extend(self.memory.into_iter().map(|hook| (HookSlot::Memory, hook)));
         chain.push((HookSlot::ProtectedPaths, Arc::new(self.protected_paths)));

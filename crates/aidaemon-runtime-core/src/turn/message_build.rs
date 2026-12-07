@@ -153,9 +153,6 @@ pub fn take_projected_source_ids(messages: &mut [Value]) -> (Vec<String>, Vec<St
 }
 
 pub const EMPTY_RETRY_MAX_PARENT_CHARS: usize = 800;
-pub const EXECUTION_CHECKPOINT_MAX_REQUEST_CHARS: usize = 240;
-pub const EXECUTION_CHECKPOINT_MAX_ACTIVITY_CHARS: usize = 900;
-pub const EXECUTION_CHECKPOINT_MAX_EVIDENCE_CHARS: usize = 500;
 pub const RESPONSE_RESERVE_TOKENS: usize = 1_536;
 pub const MIN_MESSAGE_BUDGET_TOKENS: usize = 1_024;
 pub const TOKEN_ESTIMATE_SAFETY_MARGIN: usize = 256;
@@ -482,69 +479,6 @@ pub fn build_empty_response_retry_messages(existing: &[Value], user_text: &str) 
     recovered
 }
 
-pub fn build_execution_checkpoint_message(
-    user_text: &str,
-    completed_tool_calls: &[crate::turn::post_task::LearnedCall],
-    current_interaction: &[&Message],
-    facts: impl Fn(&str) -> aidaemon_tools::semantics::ToolDispatchFacts,
-) -> Option<String> {
-    let trimmed_user = user_text.trim();
-    if trimmed_user.is_empty() || completed_tool_calls.is_empty() {
-        return None;
-    }
-
-    let activity = crate::turn::post_task::categorize_tool_calls(completed_tool_calls);
-    let latest_evidence = current_interaction.iter().rev().find_map(|message| {
-        if message.role != "tool" {
-            return None;
-        }
-        let tool_name = message.tool_name.as_deref().unwrap_or("").trim();
-        if tool_name.is_empty()
-            || crate::turn::turn_context::is_low_info_recent_tool_context(
-                tool_name,
-                &facts(tool_name),
-            )
-        {
-            return None;
-        }
-        let content = message.primary_content()?;
-        let content = content.trim();
-        if content.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "- {}: {}",
-            tool_name,
-            truncate_for_resume(content, EXECUTION_CHECKPOINT_MAX_EVIDENCE_CHARS)
-        ))
-    });
-
-    let mut lines = vec![
-        "[SYSTEM] EXECUTION CHECKPOINT: You are still working on the same active request from this turn.".to_string(),
-        format!(
-            "Active request: {}",
-            truncate_for_resume(trimmed_user, EXECUTION_CHECKPOINT_MAX_REQUEST_CHARS)
-        ),
-    ];
-
-    if !activity.trim().is_empty() {
-        lines.push("Completed work so far:".to_string());
-        lines.push(truncate_for_resume(
-            activity.trim(),
-            EXECUTION_CHECKPOINT_MAX_ACTIVITY_CHARS,
-        ));
-    }
-
-    if let Some(evidence) = latest_evidence {
-        lines.push("Latest concrete evidence:".to_string());
-        lines.push(evidence);
-    }
-
-    lines.push("Continue from this checkpoint. Do NOT reset into a generic availability reply or ask what the user wants help with. Either take the next step for this request, answer with concrete results if it is complete, or state the blocker tied to this request.".to_string());
-
-    Some(lines.join("\n"))
-}
-
 pub async fn build_turn_messages(
     host: &dyn TurnHost,
     ctx: &mut MessageBuildCtx<'_>,
@@ -554,7 +488,6 @@ pub async fn build_turn_messages(
     let iteration = ctx.iteration;
     let user_text = ctx.user_text;
     let current_attachments = ctx.current_attachments;
-    let completed_tool_calls = ctx.completed_tool_calls;
     let model = ctx.model;
     let core_prompt = ctx.core_prompt;
     let task_context_tail = ctx.task_context_tail;
@@ -1215,21 +1148,6 @@ pub async fn build_turn_messages(
         "Build stage pre-boundary fingerprint"
     );
 
-    // Execution checkpoint (iteration > 1): a system reminder of the active
-    // request + completed work, anchored to the CURRENT turn's messages (the
-    // current interaction). Appended at the tail further below.
-    let execution_checkpoint = if iteration > 1 {
-        let current_interaction: Vec<&Message> = current_turn.messages.iter().collect();
-        build_execution_checkpoint_message(
-            user_text,
-            completed_tool_calls,
-            &current_interaction,
-            |name| host.registered_tool_facts(name),
-        )
-    } else {
-        None
-    };
-
     // Ensure the current user message is in the context.
     // The DB write (append_user_message_with_event) may not yet be visible
     // to load_recent_history due to a race condition, especially on
@@ -1609,30 +1527,6 @@ pub async fn build_turn_messages(
         stage = "context_tail",
         pre_boundary_hash = %crate::prompt::fingerprint::stage_pre_boundary_hash(&messages, user_text),
         "Build stage pre-boundary fingerprint"
-    );
-
-    if let Some(checkpoint) = execution_checkpoint {
-        messages.push(json!({
-            "role": "system",
-            "content": checkpoint,
-        }));
-        info!(
-            session_id,
-            iteration, "Injected execution checkpoint for in-progress task continuity"
-        );
-    }
-    // Phase 0 stage hash: execution-checkpoint insertion. The checkpoint is
-    // appended at the tail (at/after the boundary) and cannot flip the
-    // pre-boundary hash, so this stage emits a full-payload hash that tracks
-    // tail growth for completeness rather than a pre-boundary hash. The
-    // `serde_json::Value::Array` clone is built only inside the `debug!` field
-    // expression, so it runs only when debug logging is enabled.
-    tracing::debug!(
-        session_id,
-        iteration,
-        stage = "execution_checkpoint",
-        full_payload_hash = %crate::prompt::fingerprint::hash_canonical(&serde_json::Value::Array(messages.clone())),
-        "Build stage tail fingerprint"
     );
 
     // Fresh-context isolation: when history is empty or only contains the current

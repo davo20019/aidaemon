@@ -20,6 +20,10 @@ pub enum SystemDirective {
     /// retried; the model should take a smaller step.
     ModelCallTimedOut {
         timeout_secs: u64,
+        /// The response was still streaming at the total limit, so its
+        /// length was the cause; otherwise the provider sent nothing for the
+        /// idle limit.
+        response_too_long: bool,
     },
     /// The final reply was empty after tool work; the retry runs with tools
     /// disabled so the model must answer from the results it already has.
@@ -98,10 +102,15 @@ pub enum SystemDirective {
     BackgroundHandoff {
         notifications_active: bool,
     },
-    /// A background process was launched but the user's request has more
-    /// steps (e.g., "start server in background, then test it with curl").
-    /// The agent should continue working on the remaining steps.
+    /// A long-lived process was launched detached (`detach=true`: a server,
+    /// tunnel or watcher) and the user's request has more steps (e.g.,
+    /// "start the server, then test it with curl"). The agent continues
+    /// with them.
     BackgroundProcessContinue,
+    /// A finite command outlasted its call's wait and was moved to the
+    /// background (not detached, not handed off): it is still working, and
+    /// the run waits for its result before going on.
+    BackgroundCommandOutlastedWait,
     /// The run tried to finish while a command it started was still running
     /// with nothing to report its result; the run waited until it ended (it
     /// exited, or the progress watchdog stopped it after it made no
@@ -113,6 +122,10 @@ pub enum SystemDirective {
     /// approach (the failed commands are visible in the conversation history;
     /// repeating their shape is explicitly forbidden).
     ExternalMutationRecoveryRequired(String),
+    /// The same one-shot recovery pass when nothing the run attempted was a
+    /// change (`RunOperation::mutating` on none): the lookup failed, so the
+    /// model tries another source or says exactly what it could not get.
+    FailedLookupRecovery(String),
     /// The model's final answer was mostly harness scaffolding (tool-result
     /// envelopes, `[SYSTEM]` notices) and was gutted by sanitization. Ask it to
     /// restate the answer in plain language once before any deterministic
@@ -127,9 +140,42 @@ pub enum SystemDirective {
     /// not confirmed. Require a verifying observation before the claim ships.
     /// Only constructed under the `computer_use` feature.
     GuiCoordinateClickUnverified,
+    /// The 80% task budget warning when the limit will be put to the owner
+    /// (`BudgetOutlook::OwnerDecides`: the automatic extensions are used
+    /// up): the facts, never a wrap-up the owner may not want.
+    TaskTokenBudgetOwnerDecides {
+        used: u64,
+        budget: u64,
+        pct: u64,
+        task_anchor: String,
+    },
 }
 
 impl SystemDirective {
+    /// The one-shot recovery pass after a run whose calls all failed: the
+    /// change-not-made wording only when the run attempted a change (a
+    /// mutating operation, from its typed semantics), the neutral lookup
+    /// wording otherwise.
+    pub fn failure_recovery(mutation_attempted: bool, evidence: String) -> Self {
+        if mutation_attempted {
+            Self::ExternalMutationRecoveryRequired(evidence)
+        } else {
+            Self::FailedLookupRecovery(evidence)
+        }
+    }
+
+    /// What follows a background launch the run does not hand off: a
+    /// detached service lets the run go on with the request's next steps;
+    /// a command moved to the background for outlasting its wait is waited
+    /// for. Read from the call's typed `detached` metadata.
+    pub fn background_continue(detached: bool) -> Self {
+        if detached {
+            Self::BackgroundProcessContinue
+        } else {
+            Self::BackgroundCommandOutlastedWait
+        }
+    }
+
     pub fn render(&self) -> String {
         match self {
             Self::MandateOwnerInputInspectionRequired { mandate_id } => format!(
@@ -151,12 +197,23 @@ impl SystemDirective {
             ),
             Self::MandateDecisionCommitRequired => "[SYSTEM] This mandate review still has no durable decision. Plain text cannot complete the review. Your next response MUST call mandate_review exactly once with action=\"record_decision\" and a valid ACT, WAIT, ASK, or STOP payload. Correct the validation error shown in the preceding tool result, if any. Do not return a prose decision.".to_string(),
             Self::FreshConversationContext => "This is a fresh conversation context. There are no previous tasks. Focus exclusively on the current user request. Do not reference or repeat tool calls from any prior context.".to_string(),
-            Self::EmptyResponseRetry => "[SYSTEM] Your previous reply was empty (no text and no tool calls). This retry is running with reduced conversation history to recover. You MUST either (1) call the required tools, or (2) reply with a concrete blocker and the missing info. Do NOT return an empty response.".to_string(),
-            Self::ModelCallTimedOut { timeout_secs } => format!(
-                "[SYSTEM] Your previous response took longer than {timeout_secs}s and was discarded. \
-                 Take a smaller next step: do not author a large file or long reply in one response. \
-                 Write large files in chunks (write_file, then write_file with mode=\"append\"), or \
-                 delegate the authoring, and keep each response short."
+            Self::EmptyResponseRetry => "[SYSTEM] Your previous reply was empty (no text and no tool calls). Do NOT return an empty response: call the tools the request needs, or reply to the user with your answer. Ask the user something only when the work needs an input that only the owner can give.".to_string(),
+            Self::ModelCallTimedOut {
+                timeout_secs,
+                response_too_long: true,
+            } => format!(
+                "[SYSTEM] Your previous response was still being written after {timeout_secs}s and \
+                 was discarded. Write a large file or reply in parts (write_file, then write_file \
+                 with mode=\"append\"). The work itself does not need to shrink."
+            ),
+            Self::ModelCallTimedOut {
+                timeout_secs,
+                response_too_long: false,
+            } => format!(
+                "[SYSTEM] The model provider sent nothing for {timeout_secs}s, so the call was \
+                 stopped and is being retried; the conversation above is unchanged. Continue the \
+                 same work. Only if your next response is one very large file or reply, write it \
+                 in parts (write_file, then write_file with mode=\"append\")."
             ),
             Self::EmptyFinalReplyPlainText => "[SYSTEM] Your previous reply was empty. Tool mode is disabled for this turn. Reply to the user now in plain text from the tool results you already have: what you did, the concrete results (URLs, file paths, values), and anything that remains unverified. Do NOT return an empty response.".to_string(),
             Self::TaskTokenBudgetWarning {
@@ -282,9 +339,14 @@ impl SystemDirective {
                 }
             }
             Self::BackgroundProcessContinue => "[SYSTEM] A background process was launched successfully and is now running. Continue with the remaining steps of the user's request (e.g., testing endpoints, verifying output). If the result above does not yet show what the user needs from its startup output (a URL, port, or ready line), read it with action=\"check\" on that pid rather than relaunching it. Then tell the user what is running and how to reach or stop it.".to_string(),
+            Self::BackgroundCommandOutlastedWait => "[SYSTEM] The command outlasted this call's wait and was moved to the background, where it is still running. Do not start it again. Wait for it: call terminal action=\"check\" with its pid and a timeout_s long enough for it to finish (e.g. 900 for a build or test suite), then continue the user's request from its result.".to_string(),
             Self::BackgroundJobHeld => "[SYSTEM] You tried to finish while a command you started was still running. Nothing else reports its result, and finishing would have stopped it, so your answer was held until the command ended. It has ended now: it exited, or it was stopped after it made no progress. Read its output and exit status with terminal action=\"check\" and its pid, then answer from that result. Do not describe it as still running.".to_string(),
             Self::ExternalMutationRecoveryRequired(evidence) => format!(
                 "[SYSTEM] The change the user asked for has NOT been made — your earlier attempt(s) failed and were never fixed:\n{}\nYou are NOT done. Try a DIFFERENT approach NOW using tools. Do NOT repeat the same command or method that failed above — change strategy (e.g., if an inline one-liner failed on quoting or parsing, write the code to a file with write_file and run the file; if an API call failed, re-check the payload or endpoint first). If no alternative can possibly work, state plainly what you could not do and why.",
+                evidence
+            ),
+            Self::FailedLookupRecovery(evidence) => format!(
+                "[SYSTEM] Nothing has answered the request yet: the last attempt failed and no call has succeeded:\n{}\nTry another source or approach with tools now; do not repeat the same call unchanged. If no source can provide it, say exactly what could not be obtained and why.",
                 evidence
             ),
             Self::FinalAnswerRejectedInternalMarkers => "[SYSTEM] Your previous answer was rejected: it consisted of internal tool-envelope markers instead of an answer. Do NOT quote tool output wrappers, [SYSTEM] lines, or bracketed markers. In plain language, state your final answer to the user's request now — what you found or did, and any honest limitation (e.g. the requested item was not found).".to_string(),
@@ -316,13 +378,47 @@ impl SystemDirective {
                 }
             ),
             Self::FinalAnswerAfterUnmetCloseout => "[SYSTEM] The work on this request is over and tools are disabled. Your previous reply answered an internal check instead of the user. Write your final reply to the user now: answer their original request directly with what you did and the concrete results they asked for (URLs, file paths, values), and say plainly anything that is not done or not verified. This reply is sent to the user as is: do not mention internal checks, system notices, the checklist, receipts or the ledger.".to_string(),
-            Self::GuiCoordinateClickUnverified => "[SYSTEM] You are about to report a GUI action done, but your last click was a COORDINATE click at a raw point — it has no element identity, so it is NOT verified: it may have hit empty space, not the target. Do NOT claim success yet. Call computer_use get_app_state (or screenshot) NOW, look at the fresh screen, and confirm the intended change actually happened (e.g. the Like heart is filled/red, the count changed). If it did not, click again; if the target now shows a stable element_title, click by title (auto-verified). Only report done after you have visually confirmed the change.".to_string(),                                }
+            Self::GuiCoordinateClickUnverified => "[SYSTEM] You are about to report a GUI action done, but your last click was a COORDINATE click at a raw point — it has no element identity, so it is NOT verified: it may have hit empty space, not the target. Do NOT claim success yet. Call computer_use get_app_state (or screenshot) NOW, look at the fresh screen, and confirm the intended change actually happened (e.g. the Like heart is filled/red, the count changed). If it did not, click again; if the target now shows a stable element_title, click by title (auto-verified). Only report done after you have visually confirmed the change.".to_string(),
+            Self::TaskTokenBudgetOwnerDecides {
+                used,
+                budget,
+                pct,
+                task_anchor,
+            } => format!(
+                "[SYSTEM] TOKEN BUDGET: this request has used {} of its {} tokens ({}%). \
+                 When the limit is reached, the owner is asked whether the work continues. \
+                 Keep working on the request until then.{}",
+                used, budget, pct, task_anchor
+            ),                                }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::SystemDirective;
+
+    /// A provider that sent nothing is not the model's doing: only a
+    /// response cut off while still streaming asks for smaller responses,
+    /// and neither asks the run to do less work.
+    #[test]
+    fn a_model_timeout_names_its_cause() {
+        let note = |response_too_long| {
+            SystemDirective::ModelCallTimedOut {
+                timeout_secs: 90,
+                response_too_long,
+            }
+            .render()
+        };
+        let silent = note(false);
+        assert!(silent.contains("sent nothing for 90s"), "{silent}");
+        assert!(silent.contains("Continue the same work"), "{silent}");
+        let long = note(true);
+        assert!(long.contains("still being written after 90s"), "{long}");
+        for text in [&silent, &long] {
+            assert!(!text.contains("smaller next step"), "{text}");
+            assert!(!text.contains("delegate"), "{text}");
+        }
+    }
 
     /// A run that will be extended on progress is told the facts, not to
     /// wrap up; one that cannot be extended is still told to wrap up.
@@ -362,6 +458,46 @@ mod tests {
         assert!(with_notify.contains("completion notifications are enabled"));
         assert!(without_notify.contains("moved to the background"));
         assert!(!without_notify.contains("results will be sent automatically"));
+    }
+
+    /// A failed run that attempted a change is told the change was not
+    /// made; one that only read is told the lookup failed, with no claim
+    /// that a change was asked for.
+    #[test]
+    fn failure_recovery_names_a_change_only_when_one_was_attempted() {
+        let change = SystemDirective::failure_recovery(true, "exit 1".to_string()).render();
+        assert!(change.contains("has NOT been made"), "{change}");
+        assert!(change.contains("exit 1"));
+        let lookup = SystemDirective::failure_recovery(false, "HTTP 404".to_string()).render();
+        assert!(lookup.contains("HTTP 404"));
+        assert!(lookup.contains("another source or approach"), "{lookup}");
+        assert!(lookup.contains("what could not be obtained"), "{lookup}");
+        assert!(!lookup.contains("has NOT been made"), "{lookup}");
+        assert!(!lookup.contains("The change"), "{lookup}");
+        assert!(!lookup.contains("You are NOT done"), "{lookup}");
+    }
+
+    /// A detached service goes on with the request; a command moved to the
+    /// background for outlasting its wait is waited for, not described as
+    /// a service to reach or stop.
+    #[test]
+    fn background_continue_splits_detached_services_from_slow_commands() {
+        let service = SystemDirective::background_continue(true).render();
+        assert!(service.contains("how to reach or stop it"), "{service}");
+        let slow = SystemDirective::background_continue(false).render();
+        assert!(slow.contains("action=\"check\""), "{slow}");
+        assert!(slow.contains("timeout_s"), "{slow}");
+        assert!(slow.contains("continue the user's request from its result"));
+        assert!(!slow.contains("how to reach or stop it"), "{slow}");
+    }
+
+    /// The empty-reply retry claims nothing about the history it runs with
+    /// and does not invite a question the owner need not answer.
+    #[test]
+    fn empty_response_retry_makes_no_claim_about_history() {
+        let retry = SystemDirective::EmptyResponseRetry.render();
+        assert!(!retry.contains("reduced conversation history"), "{retry}");
+        assert!(retry.contains("only the owner can give"), "{retry}");
     }
 
     #[test]

@@ -157,6 +157,33 @@ pub async fn exhaust_mandate_run_token_lease_after_ambiguous_call<H: TurnHost + 
     }
 }
 
+/// The input a mandate worker's next call is expected to be charged, so
+/// admission reserves what settlement will take: settlement charges the
+/// work rule (`TokenUsage::work_tokens`, against the worker's previous
+/// call), not the whole prompt. Reserving the whole estimated input,
+/// cached part included, refused calls at a moderate balance the call
+/// would barely have touched. Rule, with `prior` the worker's previous
+/// call:
+///
+/// - none, or one without cache info: the whole estimate (all of it is
+///   charged);
+/// - otherwise the growth since it, or what it was charged when the
+///   request shrank (a context cut), never past the estimate.
+///
+/// [`mandate_input_token_reservation`] adds its margin on top.
+pub fn mandate_expected_input_tokens(
+    estimated_input_tokens: u32,
+    prior: Option<aidaemon_events::provider::PriorCall>,
+) -> u32 {
+    match prior {
+        Some(prior) if prior.cache_reported => estimated_input_tokens
+            .saturating_sub(prior.input_tokens)
+            .max(prior.charged_input)
+            .min(estimated_input_tokens),
+        _ => estimated_input_tokens,
+    }
+}
+
 const MANDATE_INPUT_RESERVATION_MARGIN_NUMERATOR: i64 = 5;
 const MANDATE_INPUT_RESERVATION_MARGIN_DENOMINATOR: i64 = 4;
 const MANDATE_INPUT_RESERVATION_FIXED_TOKENS: i64 = 512;
@@ -239,5 +266,54 @@ pub async fn mandate_decision_commit_state<H: TurnHost + ?Sized>(
         Ok(MandateDecisionCommitState::Committed)
     } else {
         Ok(MandateDecisionCommitState::Invalid)
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+    use aidaemon_events::provider::{PriorCall, TokenUsage};
+
+    /// Admission reserves what settlement charges: a worker's 60,000-token
+    /// prompt that grew 2,000 since its cached previous call reserves for
+    /// about 2,000, so a 20,000-token balance admits it; the first call, or
+    /// one after a provider that reports no cache use, reserves it all.
+    #[test]
+    fn a_call_reserves_the_input_it_will_be_charged() {
+        let previous = TokenUsage {
+            input_tokens: 58_000,
+            output_tokens: 400,
+            cached_input_tokens: Some(56_000),
+            ..Default::default()
+        };
+        let prior = Some(previous.as_prior(None));
+        assert_eq!(mandate_expected_input_tokens(60_000, prior), 2_000);
+        let expected = mandate_expected_input_tokens(60_000, prior);
+        assert!(mandate_output_token_ceiling(20_000, expected).is_some());
+        assert_eq!(mandate_output_token_ceiling(20_000, 60_000), None);
+
+        // Settlement for that call is within the reservation.
+        let next = TokenUsage {
+            input_tokens: 60_000,
+            output_tokens: 400,
+            cached_input_tokens: Some(0),
+            ..Default::default()
+        };
+        assert!(
+            i64::from(next.work_input_tokens(prior)) <= mandate_input_token_reservation(expected)
+        );
+
+        assert_eq!(mandate_expected_input_tokens(60_000, None), 60_000);
+        let unreported = PriorCall {
+            input_tokens: 58_000,
+            charged_input: 58_000,
+            cache_reported: false,
+        };
+        assert_eq!(
+            mandate_expected_input_tokens(60_000, Some(unreported)),
+            60_000
+        );
+        // A cut request: the previous call's charge, never past the estimate.
+        assert_eq!(mandate_expected_input_tokens(30_000, prior), 2_000);
     }
 }

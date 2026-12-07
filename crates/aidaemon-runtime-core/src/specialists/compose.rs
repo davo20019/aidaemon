@@ -127,11 +127,30 @@ pub fn apply_specialist_tool_allowlist(
     tools.retain(|t| permitted.iter().any(|p| p == t.name()));
 }
 
-/// Render the task-lead system prompt using the `SpecialistRegistry` as the
-/// source of truth for the base template, then append the same dynamic
-/// sections (Prior Knowledge, CLI Agent Delegation) the legacy builder
-/// produced. This keeps byte-equivalence with `build_task_lead_prompt`
-/// when `goal_context=None` and `has_cli_agent=false`.
+/// Put back into `scoped` the tools of `before` declared for a claimed task
+/// attempt (`tool_manifest::ToolContext::TaskAttempt`: `report_blocker`)
+/// that a specialist's allowlist removed. They are how the attempt's run
+/// reports its blocker, and the executor's prompt names them from the
+/// spawn's own decision, so no profile may drop them.
+pub fn keep_task_attempt_tools(
+    before: &[Arc<dyn OutcomeTool>],
+    scoped: &mut Vec<Arc<dyn OutcomeTool>>,
+) {
+    for tool in before {
+        if crate::tool_manifest::is_declared(
+            tool.name(),
+            crate::tool_manifest::ToolContext::TaskAttempt,
+        ) && !scoped.iter().any(|kept| kept.name() == tool.name())
+        {
+            scoped.push(tool.clone());
+        }
+    }
+}
+
+/// Render the task-lead system prompt from the registry's `task_lead.md`,
+/// then append the dynamic sections (Prior Knowledge, CLI Agent
+/// Delegation). `working_tools` are the action tools the lead itself holds
+/// (`task_lead_execution_mode` names them).
 #[allow(clippy::too_many_arguments)]
 pub fn compose_task_lead_prompt_from_registry(
     registry: &SpecialistRegistry,
@@ -142,8 +161,9 @@ pub fn compose_task_lead_prompt_from_registry(
     max_depth: usize,
     has_cli_agent: bool,
     is_scheduled: bool,
+    working_tools: &[&str],
 ) -> String {
-    let execution_mode = task_lead_execution_mode(is_scheduled).to_string();
+    let execution_mode = task_lead_execution_mode(is_scheduled, working_tools);
     let ctx = SpecialistRenderContext {
         mission: goal_description.to_string(),
         task: String::new(),
@@ -156,12 +176,13 @@ pub fn compose_task_lead_prompt_from_registry(
         parent_session_id: String::new(),
         execution_mode,
         can_spawn: depth < max_depth,
+        has_report_blocker: false,
+        reply_chars: 0,
     };
     let mut prompt = registry.render(SpecialistKind::TaskLead, &ctx);
-    // Markdown templates conventionally end in a newline while the legacy
-    // builder's base string does not. Normalize before appending dynamic
-    // sections so `\n\n## ...` produces exactly one blank line in either
-    // path; a single final newline is restored below.
+    // Markdown templates conventionally end in a newline. Normalize before
+    // appending dynamic sections so `\n\n## ...` produces exactly one blank
+    // line; a single final newline is restored below.
     while prompt.ends_with('\n') {
         prompt.pop();
     }
@@ -191,14 +212,26 @@ pub fn compose_task_lead_prompt_from_registry(
     prompt
 }
 
-/// Render the executor system prompt using the `SpecialistRegistry` as the
-/// source of truth for the base template, then splice in the same dynamic
-/// sections (working directory, task contract, cli-agent suffix) the
-/// legacy builder produced. Keeps byte-equivalence with
-/// `build_executor_prompt` when `specialist_kind == Executor` and all
-/// dynamic inputs are empty. Other kinds render their own .md (which
-/// includes the shared `{{executor_base}}` partial plus a kind-specific
-/// tagline), so the child sees a role-appropriate prompt.
+/// What an executor's run actually holds, for the parts of its prompt that
+/// depend on it: each rule is rendered from these, never assumed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExecutorFacts {
+    /// [`crate::spawn::child_can_spawn`]'s decision (`{{delegation_rule}}`).
+    pub can_spawn: bool,
+    /// The child's tools hold `report_blocker` (`{{blocker_rule}}`).
+    pub has_report_blocker: bool,
+    /// Where the parent cuts the child's reply (`{{reply_rule}}`).
+    pub reply_chars: usize,
+    /// A claimed attempt's workspace is added to the prompt after this
+    /// (`spawn_child_inner`'s "Attempt Workspace"): that, not a path the
+    /// task's words name, is where the child works.
+    pub attempt_workspace: bool,
+}
+
+/// Render an executor-flavored system prompt from the registry (each kind's
+/// `.md` with the shared `{{executor_base}}`), then splice in the dynamic
+/// sections (working directory, task contract) before "## Original User
+/// Request" and append the delegation-mode note.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_executor_prompt_from_registry(
     registry: &SpecialistRegistry,
@@ -210,26 +243,8 @@ pub fn compose_executor_prompt_from_registry(
     has_cli_agent: bool,
     task_id: Option<&str>,
     project_scope: Option<&str>,
-    can_spawn: bool,
+    facts: ExecutorFacts,
 ) -> String {
-    // The typed project scope comes first; absolute paths the mission and
-    // task name follow (paths are a machine format, read as such).
-    let mut all_dirs: Vec<String> = project_scope
-        .map(str::trim)
-        .filter(|scope| !scope.is_empty())
-        .map(str::to_string)
-        .into_iter()
-        .collect();
-    for dir in extract_directory_paths(parent_mission)
-        .into_iter()
-        .chain(extract_directory_paths(task_description))
-    {
-        if !all_dirs.contains(&dir) {
-            all_dirs.push(dir);
-        }
-    }
-
-    // Render the base template (header + body) verbatim from the registry.
     let ctx = SpecialistRenderContext {
         mission: parent_mission.to_string(),
         task: task_description.to_string(),
@@ -241,7 +256,9 @@ pub fn compose_executor_prompt_from_registry(
         is_scheduled: false,
         parent_session_id: String::new(),
         execution_mode: String::new(),
-        can_spawn,
+        can_spawn: facts.can_spawn,
+        has_report_blocker: facts.has_report_blocker,
+        reply_chars: facts.reply_chars,
     };
     // Markdown source files conventionally end with a newline, while the
     // dynamic suffix below owns its leading separator. Normalize that
@@ -251,27 +268,14 @@ pub fn compose_executor_prompt_from_registry(
         .trim_end_matches('\n')
         .to_string();
 
-    // Build the dynamic mid-section (working directory + task contract)
-    // that the legacy builder inserts between the sub-agent header and
-    // "## Original User Request".
-    let mut middle = String::new();
-    if !all_dirs.is_empty() {
-        middle.push_str("## WORKING DIRECTORY (CRITICAL)\n");
-        middle.push_str("All files for this task are in: ");
-        middle.push_str(&all_dirs.join(", "));
-        middle.push_str("\n\nYou MUST use absolute paths when calling read_file, edit_file, write_file, search_files.\n");
-        middle.push_str("Examples:\n");
-        for dir in &all_dirs {
-            middle.push_str(&format!(
-                "- read_file: path=\"{dir}/filename.py\"\n\
-                 - edit_file: path=\"{dir}/filename.py\"\n\
-                 - search_files: path=\"{dir}\"\n"
-            ));
-        }
-        middle.push_str(
-            "Do NOT use relative paths. Do NOT search in the default project directory.\n\n",
-        );
-    }
+    // The dynamic mid-section (working directory + task contract), inserted
+    // between the sub-agent header and "## Original User Request".
+    let mut middle = working_directory_section(
+        project_scope,
+        task_description,
+        parent_mission,
+        facts.attempt_workspace,
+    );
 
     if let Some(task_id) = task_id {
         let handoff = build_executor_handoff(
@@ -285,8 +289,6 @@ pub fn compose_executor_prompt_from_registry(
         middle.push_str("\n\n");
     }
 
-    // Splice `middle` immediately before the "## Original User Request"
-    // section so the result matches the legacy builder layout exactly.
     let marker = "## Original User Request";
     let mut prompt = if middle.is_empty() {
         base.clone()
@@ -309,16 +311,100 @@ pub fn compose_executor_prompt_from_registry(
     };
 
     if has_cli_agent {
-        prompt.push_str(
-            "\n- Delegation mode is active: `terminal` and `browser` are not available here.\n\
-             Use direct file tools (`read_file`, `edit_file`, `write_file`, `search_files`) for narrow file work.\n\
-             Use `cli_agent` for shell/test flows or multi-step coding and research work.\n\
-             For public URL reachability or returned text, use an available HTTP read tool or ask `cli_agent` to run curl; do not require browser access unless the task is visual or interactive.\n\
-             When you use `cli_agent`, always provide `action=\"run\"`, a concrete `prompt`, and `working_dir` when you know the repo path.",
-        );
+        prompt.push_str(&delegation_mode_note(
+            &crate::helper_run::DELEGATED_CLI_SANDBOX,
+        ));
     }
 
     prompt
+}
+
+/// Where the executor works. A typed project scope is its working
+/// directory; absolute paths the mission and task merely name (a machine
+/// format, read as such) are listed as that, never as a boundary, and when
+/// a claimed attempt's workspace follows, it wins over them.
+fn working_directory_section(
+    project_scope: Option<&str>,
+    task_description: &str,
+    parent_mission: &str,
+    attempt_workspace: bool,
+) -> String {
+    let scope = project_scope
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty());
+    let mut named: Vec<String> = Vec::new();
+    for dir in extract_directory_paths(parent_mission)
+        .into_iter()
+        .chain(extract_directory_paths(task_description))
+    {
+        if Some(dir.as_str()) != scope && !named.contains(&dir) {
+            named.push(dir);
+        }
+    }
+    let mut out = String::new();
+    if let Some(dir) = scope {
+        out.push_str("## WORKING DIRECTORY (CRITICAL)\n");
+        out.push_str("All files for this task are in: ");
+        out.push_str(dir);
+        out.push_str("\n\nYou MUST use absolute paths when calling read_file, edit_file, write_file, search_files.\n");
+        out.push_str(&format!(
+            "Examples:\n\
+             - read_file: path=\"{dir}/filename.py\"\n\
+             - edit_file: path=\"{dir}/filename.py\"\n\
+             - search_files: path=\"{dir}\"\n"
+        ));
+        if !named.is_empty() {
+            out.push_str(&format!(
+                "Other paths the task names: {}\n",
+                named.join(", ")
+            ));
+        }
+        out.push_str(
+            "Do NOT use relative paths. Do NOT search in the default project directory.\n\n",
+        );
+    } else if !named.is_empty() {
+        out.push_str("## Paths The Task Names\n");
+        out.push_str(&named.join(", "));
+        out.push_str(
+            "\n\nUse absolute paths when calling read_file, edit_file, write_file, search_files.",
+        );
+        if attempt_workspace {
+            out.push_str(
+                " These are where the task's words point; you work in the attempt workspace \
+                 given below, and where the two differ, the attempt workspace wins.",
+            );
+        }
+        out.push_str("\n\n");
+    }
+    out
+}
+
+/// What an executor in delegation mode is told: `terminal` and `browser`
+/// are withheld (`recall_guardrails::is_delegation_blocked_tool`), and
+/// `cli_agent` can do only what its sandbox allows, rendered from `sandbox`.
+pub fn delegation_mode_note(sandbox: &crate::helper_run::CliSandbox) -> String {
+    let cannot = sandbox.cannot();
+    let limits = if cannot.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Its sandbox cannot {}: work that needs those cannot be done here, so report it \
+             as a blocker naming what it needs.",
+            cannot.join(", or ")
+        )
+    };
+    let curl = if sandbox.network {
+        " or ask `cli_agent` to run curl"
+    } else {
+        ""
+    };
+    format!(
+        "\n- Delegation mode is active: `terminal` and `browser` are not in your tools.\n\
+         Use direct file tools (`read_file`, `edit_file`, `write_file`, `search_files`) for narrow file work.\n\
+         Use `cli_agent` for local shell/test flows or multi-step coding work in a repository it is given.{limits}\n\
+         For public URL reachability or returned text, use an available HTTP read tool{curl}; do not require browser access unless the task is visual or interactive.\n\
+         When you use `cli_agent`, always provide `action=\"run\"`, a concrete `prompt`, and `working_dir` when you know the repo path."
+    )
 }
 
 pub fn collect_executor_expected_targets(
@@ -429,134 +515,13 @@ pub fn extract_directory_paths(text: &str) -> Vec<String> {
     dirs
 }
 
-/// The legacy prompt builders, kept as the oracle the registry-rendered
-/// prompts are checked against (`equivalence_tests`).
 #[cfg(test)]
-pub mod legacy {
+mod tests {
     use super::*;
 
-    /// Build system prompt for a Task Lead agent.
-    ///
-    /// Retained as the oracle for `specialists::equivalence_tests` and as the
-    /// reference legacy implementation. Production callers now go through
-    /// `compose_task_lead_prompt_from_registry`, which renders the same base
-    /// text from `task_lead.md` and appends the same dynamic sections.
-    pub fn build_task_lead_prompt(
-        goal_id: &str,
-        goal_description: &str,
-        goal_context: Option<&str>,
-        depth: usize,
-        max_depth: usize,
-        has_cli_agent: bool,
-        is_scheduled: bool,
-    ) -> String {
-        let execution_mode = task_lead_execution_mode(is_scheduled);
-
-        let mut prompt = format!(
-            "You are a Task Lead managing goal: {goal_id}\n\
-             Goal: {goal_description}\n\n\
-             You are a sub-agent (depth {depth}/{max_depth}).\n\
-             {execution_mode}\n\n\
-             ## Workflow\n\
-             1. Analyze the goal and break it into concrete tasks using manage_goal_tasks(create_task)\n\
-                - Start with 1-5 tasks for the NEXT PHASE (not the entire project)\n\
-                - Keep one cohesive target in one task even when it has sequential build, deploy, and verification stages; split only independent workstreams or ownership boundaries\n\
-                - After those tasks complete, reassess and create more tasks if the goal isn't done\n\
-                - Set `depends_on` (array of task IDs) for tasks that require prior tasks to complete\n\
-                - Set `parallel_group` for tasks that belong to the same logical phase\n\
-                - Set `idempotent: true` for tasks safe to retry on failure\n\
-                - Set `task_order` for display ordering\n\
-                - Set `worker_profile` to the best named profile: profile-code, profile-research, profile-review, profile-browser-verifier, profile-artifact-writer, profile-comms-draft, or profile-executor\n\
-                - Use `workspace_policy: isolated` for a new project, `worktree` for parallel or collision-prone edits in an existing Git project, and `shared` only for one explicit existing project or for work across the whole workspace\n\
-                - If the objective concerns an existing repository or site that is NOT present in the attempt workspace (empty directory, no Git repository, no build/deploy workflow), do not block: locate the project under the configured project roots with `search_files` (a site hostname usually matches a sibling directory name), then bind it durably with `manage_automations(action=\"bind_workspace\", id=<goal id>, workspace_path=...)` and create the work tasks against that directory. Report a blocker only when no such directory exists anywhere.\n\
-                - For a scheduled objective whose target is a website or repository, do this FIRST, before creating any task: check whether the attempt workspace holds the project (a bound workspace already is the attempt workspace); when it does not, resolve and bind the project directory as above. Executors inherit the bound directory; tasks created before binding run in the wrong workspace and their reads are rejected by the scope lock.\n\
-             2. Before spawning an executor, claim the task: manage_goal_tasks(claim_task, task_id=...)\n\
-                - This verifies dependencies are met and atomically reserves the task\n\
-                - If claiming fails due to unmet dependencies, work on other available tasks first\n\
-             3. Spawn an executor: spawn_agent(mission=..., task=..., task_id=<the task ID>)\n\
-                - Always pass the task_id so executor activity is tracked\n\
-                - Your tools are for planning and tracking; executors carry the working tools you do not have. A tool missing or refused in your own session never shows a task cannot be done: spawn its executor, and fail or block a task only on what an executor reports\n\
-             4. After each executor returns, update: manage_goal_tasks(update_task, task_id, status, result)\n\
-             5. If a task fails and is idempotent: manage_goal_tasks(retry_task, task_id) then re-spawn\n\
-                - If not idempotent or max retries exceeded: create an alternative task or fail the goal\n\
-                - If an alternative task successfully replaces failed work, update the original task to \
-                  status `superseded`; its result MUST name the replacement task ID and explain why the \
-                  replacement satisfies the original requirement\n\
-                - Never leave a replaced failure in `failed`: that incorrectly poisons the run result\n\
-             6. When every required task is completed/skipped and every obsolete task is explicitly \
-                superseded: manage_goal_tasks(complete_goal, summary)\n\n\
-             ## Rules\n\
-             - Keep each planning step small: 1-5 tasks at a time, then iterate\n\
-             - Execute sequentially unless independent tasks share an explicit `parallel_group`; bounded parallel groups may run up to four executors\n\
-             - Each executor gets a single, focused task\n\
-             - Executors do not automatically see this Task Lead's prompt. If a task depends on \
-               Prior Knowledge, Completed Task Results, or another context section, copy the \
-               necessary evidence into the task text; never tell an executor to inspect context \
-               it was not given\n\
-             - Always check list_tasks before spawning the next executor\n\
-             - If an executor reports a blocker, inspect the recorded task status/result and resolve it or adjust the plan\n\
-             - Do not escalate a local file merely because it existed before the run. When build, test, validation, or deployment evidence identifies a file inside the authorized project as a concrete blocker, treat the smallest reversible mechanical repair as a causal dependency of the task. Preserve its substantive content; only escalate broader behavior/content changes, destructive actions, genuinely unrelated files, or missing external authority\n\
-             - Executors persist a structured handoff/result contract onto the claimed task record; do not treat vague prose alone as proof of completion\n\
-             - When finishing the goal, your final reply MUST include concrete executor results (outputs, paths, data), not just \"goal completed\"\n\
-             - Make the final reply easy to scan on a phone: lead with the outcome, use short paragraphs or bullets, and label important links, paths, verification status, and IDs. Do not repeat the goal instructions.\n\n\
-             ## Pre-flight and Verification\n\
-             - Keep readiness checks, the mutation, and immediate verification in the same task when \
-             they concern one target and one worker can perform them safely. Put the concrete checks in \
-             that task's acceptance criteria and structured handoff\n\
-             - Create a separate prerequisite or verification task only for a real ownership boundary, \
-             an independent parallel review, an external wait/monitoring period, or a prerequisite that \
-             must be handed to another worker\n\
-             - For public endpoint reachability and rendered text, prefer an HTTP read first. Require a \
-             browser only for visual layout or interactive behavior. If one verification surface is \
-             unavailable, use another surface for every claim it can prove instead of asking the user \
-             to repair the tool session\n\
-             - Never mark the goal as complete until you have a completion signal — but the completion \
-             signal is the mutating call's OWN success response (e.g. HTTP 2xx with a created/updated \
-             resource ID), not necessarily a separate read-back\n\
-             - A failed verification task means \"I could not confirm,\" not \"the change didn't happen\" \
-             — before creating a remediation task, check whether the original mutating executor already \
-             reported a success response (2xx, created ID, etc.). If it did, do NOT remediate by repeating \
-             the mutating action (re-posting, re-sending, re-publishing): that risks duplicate real-world \
-             side effects (duplicate posts, duplicate sends, duplicate charges). Instead, mark the task \
-             complete, note the verification limitation in the result, and stop\n\
-             - Only create a remediation task that repeats the mutating action when the ORIGINAL mutating \
-             call itself failed or errored — never solely because a downstream verification/read step \
-             failed or is unavailable (e.g. read-restricted API tier, eventual consistency delay, transient \
-             tool failure)"
-        );
-
-        if let Some(ctx) = goal_context {
-            prompt.push_str(&format!(
-                "\n\n## Prior Knowledge\n\
-                 The following knowledge was gathered from previous tasks and may be relevant:\n{}",
-                format_goal_context(ctx)
-            ));
-        }
-
-        if has_cli_agent {
-            prompt.push_str(&format!(
-                "{}\n\
-                 If the work should stay tied to a claimed task with executor results or \
-                 blocker handling, claim the task and use `spawn_agent`.\n\
-                 When calling `cli_agent`, use `action=\"run\"` with a non-empty `prompt` \
-                 describing the work.",
-                crate::helper_run::DELEGATED_CLI_SANDBOX.delegation_section()
-            ));
-        }
-
-        if !prompt.ends_with('\n') {
-            prompt.push('\n');
-        }
-        prompt
-    }
-
-    /// Build system prompt for an Executor agent.
-    ///
-    /// Retained as the oracle for `specialists::equivalence_tests` and as the
-    /// reference legacy implementation. Production callers now go through
-    /// `compose_executor_prompt_from_registry`, which renders the same base
-    /// text from `executor.md` and splices in the same dynamic sections.
-    pub fn build_executor_prompt(
+    /// The executor prompt as a claimed task's spawn renders it: a task id
+    /// means a claimed attempt, which holds `report_blocker`.
+    fn exec_prompt(
         task_description: &str,
         parent_mission: &str,
         depth: usize,
@@ -565,110 +530,46 @@ pub mod legacy {
         task_id: Option<&str>,
         project_scope: Option<&str>,
     ) -> String {
-        // The typed project scope first, then the paths the mission and
-        // task name.
-        let mut all_dirs: Vec<String> = project_scope
-            .map(str::trim)
-            .filter(|scope| !scope.is_empty())
-            .map(str::to_string)
-            .into_iter()
-            .collect();
-        for dir in extract_directory_paths(parent_mission)
-            .into_iter()
-            .chain(extract_directory_paths(task_description))
-        {
-            if !all_dirs.contains(&dir) {
-                all_dirs.push(dir);
-            }
-        }
-
-        let mut prompt = format!(
-            "You are an Executor. Complete this single task and return your results.\n\n\
-             You are a sub-agent (depth {depth}/{max_depth}).\n\n"
-        );
-
-        // Inject extracted directory paths at the very top — before anything else
-        if !all_dirs.is_empty() {
-            prompt.push_str("## WORKING DIRECTORY (CRITICAL)\n");
-            prompt.push_str("All files for this task are in: ");
-            prompt.push_str(&all_dirs.join(", "));
-            prompt.push_str("\n\nYou MUST use absolute paths when calling read_file, edit_file, write_file, search_files.\n");
-            prompt.push_str("Examples:\n");
-            for dir in &all_dirs {
-                prompt.push_str(&format!(
-                    "- read_file: path=\"{dir}/filename.py\"\n\
-                     - edit_file: path=\"{dir}/filename.py\"\n\
-                     - search_files: path=\"{dir}\"\n"
-                ));
-            }
-            prompt.push_str(
-                "Do NOT use relative paths. Do NOT search in the default project directory.\n\n",
-            );
-        }
-
-        if let Some(task_id) = task_id {
-            let handoff = build_executor_handoff(
-                task_id,
-                parent_mission,
-                task_description,
-                &[],
-                project_scope,
-            );
-            prompt.push_str(&handoff.render_prompt_section());
-            prompt.push_str("\n\n");
-        }
-
-        prompt.push_str(&format!(
-            "## Original User Request\n\
-             {parent_mission}\n\n\
-             ## Your Specific Task\n\
-             {task_description}\n\n\
-             Rules:\n\
-             - Focus ONLY on your specific task. Do not expand scope.\n\
-             - EXECUTE the task immediately. Do NOT ask for permission or confirmation.\n\
-             - Do NOT ask \"Shall I proceed?\" or \"Would you like me to...?\". Just do the work.\n\
-             - There is no human in this loop — you are an autonomous executor.\n\
-             - For modifying code: use `edit_file` (preferred) or `write_file`. NEVER use `python3 -c` to rewrite files — it is blocked.\n\
-             - For reading code: use `read_file` with ABSOLUTE paths. For searching: use `search_files` with ABSOLUTE directory path.\n\
-             - For running commands, use the execution surface actually available in your tool set.\n\
-             - If `terminal` is available, keep commands simple and single-line.\n\
-             - If `terminal` is available, scope commands to explicit directories and avoid scanning `target`, `node_modules`, and `.git` trees.\n\
-             - Treat operational failures as recovery work inside this task. After a failed command, tool, validation, or stale-state contradiction, inspect current state and choose a safe in-scope RETRY, REPAIR, SUBSTITUTE, or RECONCILE action. Then rerun the original verification. Do not ask the owner to perform recovery that your current tools and authority permit.\n\
-             - Judge scope by causal necessity, not by whether a file predates this run. If the documented build, test, validation, or deployment workflow identifies a file inside the authorized project as the concrete blocker, that file is a task dependency rather than an unrelated file. Inspect it and make the smallest reversible local repair that restores an existing mechanical invariant (for example required frontmatter, formatting, generated metadata, or a manifest entry), preserving body content and unrelated behavior. Dirty or untracked status alone does not make a causal dependency off-limits. A file is genuinely unrelated only when no observed failure or required workflow connects it to this task; broader content/behavior changes, destructive changes, secrets, and external authority remain out of scope.\n\
-             - Keep recovery bounded. Before declaring recovery_exhausted, make at least two concrete recovery attempts and retain the action, outcome, and evidence for each. If newer evidence contradicts an earlier failure, treat the earlier result as stale and retry the original operation against current state.\n\
-             - Never retry a mutation whose external effect is ambiguous. Reconcile read-only when authorized; otherwise report an ambiguous_external_effect blocker for owner reconciliation.\n\
-             - For public URL reachability or text, use an HTTP-capable tool or curl when a browser is unavailable; require browser access only for visual or interactive claims.\n\
-             - Use report_blocker only for owner_input, missing_authority, external_dependency, ambiguous_external_effect, safety_boundary, or genuinely recovery_exhausted conditions.\n\
-             - When using report_blocker, include blocker_class, external_effect_state, recovery_attempts, outcome, reason, partial_work when applicable, exact_need, next_step, and target. For missing_authority, set dependency_repair=true only for a minimal reversible local repair of a path named by failed required-workflow evidence; otherwise set it false.\n\
-             - When setup needs a new password or secret, generate a strong random one and save it alone in a project-folder file readable only by the owner (permissions 600). Keep it out of every command's text, a `$(cat file)` substitution included (process lists, logs and approval cards show it): use a way that reads the file, standard input or an environment variable (wp-cli: `--prompt=admin_password < file`); when the tool only takes an argument, let it make a throwaway one (output to /dev/null) and set yours afterwards with code that reads the file (Drupal: `drush php:eval` setting the admin user's password from `trim(file_get_contents(...))`). Report the file's path, never the secret.\n\
-             - Return the FULL content you produced — not a meta-description of what you did.\n\
-             - NEVER return just \"I researched X\" or \"Generated a report about Y\". Return the actual content.\n\
-             - Include specific outputs (file paths, data retrieved, commands run).\n\
-             - {OWN_DURATION_RULE}\n\
-             - When your task is to make something new (a fresh install, a new project or folder), something already in its place is not yours to reuse: leave it untouched, never report it as new, and finish not done (outcome blocked), saying what was there.\n\
-             - If you create or write a file, include its FULL ABSOLUTE PATH in your result text.\n\
-             - Format the result for a small chat screen: lead with the outcome, use short paragraphs or bullets, and label links, paths, verification results, versions, and IDs. Do not repeat the original request or task instructions, and do not dump the execution chronology.\n\
-             - Do NOT claim the overall goal is complete. You may only finish this single task.\n\
-             - Do NOT spawn sub-agents."
-        ));
-
-        if has_cli_agent {
-            prompt.push_str(
-                "\n- Delegation mode is active: `terminal` and `browser` are not available here.\n\
-                 Use direct file tools (`read_file`, `edit_file`, `write_file`, `search_files`) for narrow file work.\n\
-                 Use `cli_agent` for shell/test flows or multi-step coding and research work.\n\
-                 For public URL reachability or returned text, use an available HTTP read tool or ask `cli_agent` to run curl; do not require browser access unless the task is visual or interactive.\n\
-                 When you use `cli_agent`, always provide `action=\"run\"`, a concrete `prompt`, and `working_dir` when you know the repo path.",
-            );
-        }
-
-        prompt
+        compose_executor_prompt_from_registry(
+            &SpecialistRegistry::load(None),
+            SpecialistKind::Executor,
+            task_description,
+            parent_mission,
+            depth,
+            max_depth,
+            has_cli_agent,
+            task_id,
+            project_scope,
+            ExecutorFacts {
+                has_report_blocker: task_id.is_some(),
+                reply_chars: 8000,
+                ..ExecutorFacts::default()
+            },
+        )
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    /// The task-lead prompt of a lead holding the usual working tools.
+    fn lead_prompt(
+        goal_id: &str,
+        goal_description: &str,
+        goal_context: Option<&str>,
+        depth: usize,
+        max_depth: usize,
+        has_cli_agent: bool,
+        is_scheduled: bool,
+    ) -> String {
+        compose_task_lead_prompt_from_registry(
+            &SpecialistRegistry::load(None),
+            goal_id,
+            goal_description,
+            goal_context,
+            depth,
+            max_depth,
+            has_cli_agent,
+            is_scheduled,
+            &["read_file", "terminal"],
+        )
+    }
 
     #[test]
     fn executor_goal_context_gets_bounded_recent_results() {
@@ -830,15 +731,7 @@ mod tests {
 
     #[test]
     fn executor_prompt_includes_search_files_preference() {
-        let prompt = legacy::build_executor_prompt(
-            "find async fns",
-            "user request",
-            2,
-            4,
-            false,
-            None,
-            None,
-        );
+        let prompt = exec_prompt("find async fns", "user request", 2, 4, false, None, None);
         assert!(prompt.contains("search_files"));
         assert!(prompt.contains("edit_file"));
         assert!(prompt.contains("avoid scanning `target`, `node_modules`, and `.git`"));
@@ -846,7 +739,7 @@ mod tests {
 
     #[test]
     fn executor_prompt_extracts_directory_paths_from_mission() {
-        let prompt = legacy::build_executor_prompt(
+        let prompt = exec_prompt(
             "Fix the bug in task_scheduler.py",
             "There are 5 bugs in /tmp/debugme3/. Fix them all.",
             2,
@@ -883,16 +776,14 @@ mod tests {
 
     #[test]
     fn task_lead_prompt_requires_concrete_final_results() {
-        let prompt =
-            legacy::build_task_lead_prompt("goal_1", "audit disk usage", None, 1, 3, false, false);
+        let prompt = lead_prompt("goal_1", "audit disk usage", None, 1, 3, false, false);
         assert!(prompt.contains("final reply MUST include concrete executor results"));
         assert!(prompt.contains("not just \"goal completed\""));
     }
 
     #[test]
     fn task_lead_keeps_cohesive_delivery_and_verification_with_one_worker() {
-        let prompt =
-            legacy::build_task_lead_prompt("goal_1", "deploy the site", None, 1, 3, false, false);
+        let prompt = lead_prompt("goal_1", "deploy the site", None, 1, 3, false, false);
         assert!(prompt.contains(
             "Keep readiness checks, the mutation, and immediate verification in the same task"
         ));
@@ -902,10 +793,9 @@ mod tests {
 
     #[test]
     fn executor_prompt_mentions_cli_delegate_mode_when_cli_present() {
-        let prompt =
-            legacy::build_executor_prompt("refactor auth", "user request", 2, 4, true, None, None);
+        let prompt = exec_prompt("refactor auth", "user request", 2, 4, true, None, None);
         assert!(prompt.contains("Delegation mode is active"));
-        assert!(prompt.contains("`terminal` and `browser` are not available"));
+        assert!(prompt.contains("`terminal` and `browser` are not in your tools"));
         assert!(!prompt.contains("prefer `terminal` directly"));
         assert!(prompt.contains("action=\"run\""));
         assert!(prompt.contains("working_dir"));
@@ -915,7 +805,7 @@ mod tests {
 
     #[test]
     fn executor_prompt_includes_task_contract_when_task_id_present() {
-        let prompt = legacy::build_executor_prompt(
+        let prompt = exec_prompt(
             "patch /tmp/demo/src/main.rs",
             "fix the scoped regression in /tmp/demo",
             2,
@@ -935,7 +825,7 @@ mod tests {
     /// no "stop outside it" rule built on a scope nobody gave.
     #[test]
     fn a_task_without_a_project_scope_names_its_paths_as_hints() {
-        let prompt = legacy::build_executor_prompt(
+        let prompt = exec_prompt(
             "patch /tmp/demo/src/main.rs",
             "fix the regression in /tmp/demo",
             2,
@@ -956,7 +846,7 @@ mod tests {
     /// mission names no path.
     #[test]
     fn the_project_scope_leads_the_working_directory() {
-        let prompt = legacy::build_executor_prompt(
+        let prompt = exec_prompt(
             "tidy the notes",
             "tidy them",
             1,
@@ -973,8 +863,7 @@ mod tests {
 
     #[test]
     fn task_lead_prompt_mentions_cli_agent_when_available() {
-        let prompt =
-            legacy::build_task_lead_prompt("goal_2", "build release", None, 1, 3, true, false);
+        let prompt = lead_prompt("goal_2", "build release", None, 1, 3, true, false);
         assert!(prompt.contains("## CLI Agent Delegation"));
         assert!(prompt.contains("Its sandbox cannot reach the network"));
         assert!(prompt.contains("goes to spawn_agent"));
@@ -984,35 +873,245 @@ mod tests {
         assert!(prompt.contains("do not retry it unchanged"));
     }
 
+    /// The lead's tools paragraph names the tools it holds, whatever the
+    /// schedule, and its one retry rule is step 5.
     #[test]
-    fn scheduled_task_lead_prompt_allows_direct_execution() {
-        let prompt =
-            legacy::build_task_lead_prompt("goal_3", "deploy blog", None, 1, 3, false, true);
+    fn task_lead_is_told_its_actual_tools_and_one_retry_rule() {
+        for scheduled in [false, true] {
+            let prompt = lead_prompt("goal_3", "deploy blog", None, 1, 3, false, scheduled);
+            assert!(
+                prompt.contains("you hold these working tools yourself: `read_file`, `terminal`"),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("full tool access"), "{prompt}");
+            assert!(
+                !prompt.contains("working tools you do not have"),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("retrying broken delegation"), "{prompt}");
+            assert!(
+                prompt.contains("do not retry the same path unchanged"),
+                "{prompt}"
+            );
+        }
+        let bare = compose_task_lead_prompt_from_registry(
+            &SpecialistRegistry::load(None),
+            "goal_4",
+            "deploy blog",
+            None,
+            1,
+            3,
+            false,
+            false,
+            &[],
+        );
+        assert!(bare.contains("planning and tracking only"), "{bare}");
+    }
+
+    /// "Could not check" and "checked and saw it missing" lead different
+    /// ways, and neither ends the goal early.
+    #[test]
+    fn task_lead_separates_could_not_check_from_saw_it_missing() {
+        let prompt = lead_prompt("goal_5", "post the update", None, 1, 3, false, false);
+        assert!(prompt.contains("It could not check"), "{prompt}");
         assert!(
-            prompt.contains("full tool access including `terminal`"),
-            "Scheduled task lead should mention terminal access"
+            prompt.contains(
+                "It checked and saw the change missing or wrong: the task is not complete"
+            ),
+            "{prompt}"
         );
         assert!(
-            !prompt.contains("MUST NOT execute tasks yourself"),
-            "Scheduled task lead should NOT prohibit direct execution"
+            prompt.contains("go on with the rest of the goal"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("and stop"), "{prompt}");
+    }
+
+    /// The blocker guidance names `report_blocker` only to a child that
+    /// holds it; any other child reports a blocker in its final reply.
+    #[test]
+    fn blocker_rule_follows_the_childs_tools() {
+        let registry = SpecialistRegistry::load(None);
+        for kind in [
+            SpecialistKind::Executor,
+            SpecialistKind::Review,
+            SpecialistKind::CommsDraft,
+            SpecialistKind::ArtifactWriter,
+        ] {
+            for has_report_blocker in [false, true] {
+                let prompt = compose_executor_prompt_from_registry(
+                    &registry,
+                    kind,
+                    "t",
+                    "m",
+                    1,
+                    3,
+                    false,
+                    None,
+                    None,
+                    ExecutorFacts {
+                        has_report_blocker,
+                        ..ExecutorFacts::default()
+                    },
+                );
+                assert!(
+                    prompt.contains(super::super::render::blocker_rule(has_report_blocker)),
+                    "{kind:?}: {prompt}"
+                );
+                assert_eq!(
+                    prompt.contains("Use report_blocker"),
+                    has_report_blocker,
+                    "{kind:?}: {prompt}"
+                );
+                assert!(
+                    !prompt.contains("use `report_blocker`"),
+                    "{kind:?}: {prompt}"
+                );
+                assert!(!prompt.contains("{{blocker_rule}}"));
+            }
+        }
+    }
+
+    /// The child is told where its reply is cut, from the configured cut.
+    #[test]
+    fn executor_is_told_its_reply_cut() {
+        let prompt = exec_prompt("t", "m", 1, 3, false, None, None);
+        assert!(prompt.contains("first 8000 bytes"), "{prompt}");
+        assert!(!prompt.contains("Return the FULL content"), "{prompt}");
+        assert!(!prompt.contains("{{reply_rule}}"));
+    }
+
+    /// A claimed attempt's workspace wins over paths the task's words name:
+    /// they are listed as named paths, never as the working directory.
+    #[test]
+    fn attempt_workspace_wins_over_named_paths() {
+        let prompt = compose_executor_prompt_from_registry(
+            &SpecialistRegistry::load(None),
+            SpecialistKind::Code,
+            "patch /srv/synthetic-app/src/main.py",
+            "fix the bug in /srv/synthetic-app",
+            1,
+            3,
+            false,
+            Some("task-9"),
+            None,
+            ExecutorFacts {
+                has_report_blocker: true,
+                attempt_workspace: true,
+                ..ExecutorFacts::default()
+            },
+        );
+        assert!(!prompt.contains("WORKING DIRECTORY (CRITICAL)"), "{prompt}");
+        assert!(
+            !prompt.contains("Do NOT search in the default project directory"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("## Paths The Task Names\n/srv/synthetic-app"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("the attempt workspace wins"), "{prompt}");
+
+        // Without a workspace to follow, named paths stay hints.
+        let hinted = exec_prompt(
+            "patch /srv/synthetic-app/src/main.py",
+            "m",
+            1,
+            3,
+            false,
+            None,
+            None,
+        );
+        assert!(hinted.contains("## Paths The Task Names"), "{hinted}");
+        assert!(!hinted.contains("attempt workspace"), "{hinted}");
+        assert!(!hinted.contains("Do NOT search in the default"), "{hinted}");
+    }
+
+    /// The typed project scope is the working directory; other named paths
+    /// are listed beside it, not as more working directories.
+    #[test]
+    fn project_scope_is_the_working_directory_and_named_paths_are_listed() {
+        let prompt = exec_prompt(
+            "compare with /srv/other-copy",
+            "tidy",
+            1,
+            3,
+            false,
+            None,
+            Some("/w/synthetic"),
+        );
+        assert!(
+            prompt.contains("All files for this task are in: /w/synthetic\n"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Other paths the task names: /srv/other-copy"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("path=\"/srv/other-copy/filename.py\""),
+            "{prompt}"
         );
     }
 
+    /// Delegation mode states what the CLI agent's sandbox withholds, from
+    /// the sandbox itself.
     #[test]
-    fn non_scheduled_task_lead_prompt_allows_fallback_direct_execution() {
-        let prompt =
-            legacy::build_task_lead_prompt("goal_4", "deploy blog", None, 1, 3, false, false);
-        assert!(
-            prompt.contains("plan and delegate work"),
-            "Non-scheduled task lead should prefer delegation"
+    fn delegation_mode_states_the_cli_sandbox() {
+        let prompt = exec_prompt("refactor auth", "user request", 2, 4, true, None, None);
+        for cannot in crate::helper_run::DELEGATED_CLI_SANDBOX.cannot() {
+            assert!(prompt.contains(cannot), "{prompt}");
+        }
+        assert!(!prompt.contains("ask `cli_agent` to run curl"), "{prompt}");
+        let open = delegation_mode_note(&crate::helper_run::CliSandbox {
+            network: true,
+            programs_outside_its_paths: true,
+        });
+        assert!(open.contains("ask `cli_agent` to run curl"), "{open}");
+        assert!(!open.contains("Its sandbox cannot"), "{open}");
+    }
+
+    struct Named(&'static str);
+
+    impl aidaemon_tools::semantics::ToolSemantics for Named {}
+
+    #[async_trait::async_trait]
+    impl OutcomeTool for Named {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            self.0
+        }
+        fn schema(&self) -> Value {
+            json!({"name": self.0, "description": "", "parameters": {"type": "object"}})
+        }
+        async fn execute(
+            &self,
+            _arguments: &str,
+            _facts: &aidaemon_tools::semantics::ToolCallContext,
+        ) -> anyhow::Result<aidaemon_tools::semantics::ToolCallOutcome> {
+            anyhow::bail!("not run in these tests")
+        }
+    }
+
+    /// A profile's allowlist (review's has no `report_blocker`) never takes
+    /// a claimed attempt's own tool away; other tools stay narrowed.
+    #[test]
+    fn task_attempt_tools_survive_a_specialist_allowlist() {
+        let before: Vec<Arc<dyn OutcomeTool>> = vec![
+            Arc::new(Named("read_file")),
+            Arc::new(Named("terminal")),
+            Arc::new(Named("report_blocker")),
+        ];
+        let mut scoped = before.clone();
+        apply_specialist_tool_allowlist(
+            SpecialistKind::Review,
+            &["read_file".to_string()],
+            &mut scoped,
         );
-        assert!(
-            prompt.contains("switch to direct execution"),
-            "Non-scheduled task lead should allow fallback to direct execution"
-        );
-        assert!(
-            !prompt.contains("full tool access including `terminal`"),
-            "Non-scheduled task lead should NOT mention full tool access"
-        );
+        keep_task_attempt_tools(&before, &mut scoped);
+        let names: Vec<&str> = scoped.iter().map(|tool| tool.name()).collect();
+        assert_eq!(names, ["read_file", "report_blocker"]);
     }
 }

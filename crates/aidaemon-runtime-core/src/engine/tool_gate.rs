@@ -199,6 +199,26 @@ fn should_replay_durable_result(
     !may_run_again
 }
 
+/// Whether the tool reconciles a durable receipt before it is replayed
+/// ([`aidaemon_tools::semantics::ToolSemantics::durable_replay_decision`]):
+/// every receipt whose outcome is known: succeeded, completed with a negative
+/// result (a test run that ran to the end and reported failures), or failed
+/// for good (a command that could not start). Without them, an identical
+/// local re-run after the workspace changed got the earlier result back
+/// without the tool being asked. A retryable failure (a timeout among them,
+/// whose effect is unknown), a block or a background launch is not asked.
+fn consults_tool_before_replay(result: &aidaemon_events::ToolResultData) -> bool {
+    use aidaemon_tools::semantics::ToolOutcomeStatus::{
+        CompletedWithNegativeResult, FailedPermanent, Succeeded,
+    };
+    result.receipt.as_ref().is_some_and(|receipt| {
+        matches!(
+            receipt.outcome_status,
+            Succeeded | CompletedWithNegativeResult | FailedPermanent
+        )
+    })
+}
+
 fn durable_result_identity(result: &aidaemon_events::ToolResultData) -> String {
     result
         .receipt
@@ -245,11 +265,7 @@ pub async fn durable_replay_preflight<H: TurnHost + ?Sized>(
         {
             Ok(Some(result)) => {
                 if should_replay_durable_result(&result, tool_is_idempotent) {
-                    let receipt_succeeded = result.receipt.as_ref().is_some_and(|receipt| {
-                        receipt.outcome_status
-                            == aidaemon_tools::semantics::ToolOutcomeStatus::Succeeded
-                    });
-                    let replay_decision = if receipt_succeeded {
+                    let replay_decision = if consults_tool_before_replay(&result) {
                         match agent
                             .tools()
                             .iter()
@@ -386,5 +402,31 @@ mod replay_tests {
                 true
             ));
         }
+    }
+
+    /// A receipt with a known outcome is reconciled by the tool before
+    /// replay; a retryable failure, a block or a background launch is not.
+    #[test]
+    fn completed_receipts_ask_the_tool_before_replay() {
+        use aidaemon_tools::semantics::ToolOutcomeStatus as S;
+        for status in [
+            S::Succeeded,
+            S::CompletedWithNegativeResult,
+            S::FailedPermanent,
+        ] {
+            assert!(
+                consults_tool_before_replay(&result_with_status(status)),
+                "{status:?}"
+            );
+        }
+        for status in [S::FailedRetryable, S::Blocked, S::Backgrounded] {
+            assert!(
+                !consults_tool_before_replay(&result_with_status(status)),
+                "{status:?}"
+            );
+        }
+        let mut no_receipt = result_with_status(S::Succeeded);
+        no_receipt.receipt = None;
+        assert!(!consults_tool_before_replay(&no_receipt));
     }
 }

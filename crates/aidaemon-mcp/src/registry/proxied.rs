@@ -357,6 +357,14 @@ impl OutcomeTool for RegisteredMcpTool {
             result
         }
         .await;
+        #[cfg(feature = "http")]
+        let output = match output {
+            Err(error) => match error.downcast_ref::<crate::HttpMcpError>() {
+                Some(refused) if refused.is_throttled() => return Ok(throttled_outcome(refused)),
+                _ => Err(error),
+            },
+            ok => ok,
+        };
         // The server's `isError` flag is the call's outcome: a flagged
         // result is an `Err` above (`format_tool_call_result`), so any
         // result here is one the server reported as a success, whatever
@@ -368,6 +376,19 @@ impl OutcomeTool for RegisteredMcpTool {
             outcome
         })
     }
+}
+
+/// A request the server refused for now (HTTP 429 or 503): typed as a
+/// retryable failure with its HTTP status, and a result line that says how
+/// long the server asked to wait. Read from the transport's status code.
+#[cfg(feature = "http")]
+fn throttled_outcome(error: &crate::HttpMcpError) -> ToolCallOutcome {
+    let mut outcome = ToolCallOutcome::from_output(error.to_string());
+    outcome.metadata.outcome_status =
+        Some(aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable);
+    outcome.metadata.http_status = error.http_status();
+    outcome.metadata.transport_error = Some(error.to_string());
+    outcome
 }
 
 #[async_trait]
@@ -597,5 +618,32 @@ mod grant_tests {
                 .unwrap();
             assert!(!grants.covers(&offer.scope), "{:?}", offer.scope);
         }
+    }
+}
+
+#[cfg(all(test, feature = "http"))]
+mod throttle_tests {
+    use super::*;
+    use aidaemon_tools::semantics::ToolOutcomeStatus;
+
+    /// A refused-for-now request is a retryable failure with its status,
+    /// and the result line says how long to wait.
+    #[test]
+    fn a_throttled_call_is_a_retryable_failure_with_its_status() {
+        let error = crate::HttpMcpError::Throttled {
+            status: 429,
+            retry_after_secs: Some(12),
+            detail: String::new(),
+        };
+        let outcome = throttled_outcome(&error);
+        assert_eq!(
+            outcome.metadata.outcome_status,
+            Some(ToolOutcomeStatus::FailedRetryable)
+        );
+        assert_eq!(outcome.metadata.http_status, Some(429));
+        assert_eq!(
+            outcome.output,
+            "rate limited by the server (HTTP 429); retry after 12 s"
+        );
     }
 }

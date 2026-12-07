@@ -27,6 +27,23 @@ pub fn render_template(template: &str, ctx: &SpecialistRenderContext) -> String 
         .replace("{{parent_session_id}}", &ctx.parent_session_id)
         .replace("{{execution_mode}}", &ctx.execution_mode)
         .replace("{{delegation_rule}}", delegation_rule(ctx.can_spawn))
+        .replace("{{blocker_rule}}", blocker_rule(ctx.has_report_blocker))
+        .replace(
+            "{{reply_rule}}",
+            &crate::spawn::child_reply_rule(ctx.reply_chars),
+        )
+}
+
+/// How a specialist reports a blocker: with `report_blocker` when its tool
+/// set holds it (a claimed task attempt's executor), otherwise in its final
+/// reply. Never names a tool the child does not have.
+pub fn blocker_rule(has_report_blocker: bool) -> &'static str {
+    if has_report_blocker {
+        "- Use report_blocker only for owner_input, missing_authority, external_dependency, ambiguous_external_effect, safety_boundary, or genuinely recovery_exhausted conditions.\n\
+         - When using report_blocker, include blocker_class, external_effect_state, recovery_attempts, outcome, reason, partial_work when applicable, exact_need, next_step, and target. For missing_authority, set dependency_repair=true only for a minimal reversible local repair of a path named by failed required-workflow evidence; otherwise set it false."
+    } else {
+        "- You have no `report_blocker` tool. Report a blocker only for owner input you do not have, missing authority, an external dependency, an external effect you cannot confirm, a safety boundary, or recovery genuinely exhausted, and report it in your final reply: say plainly that the task is blocked, what is missing, what you tried, any partial work, and exactly what is needed to continue."
+    }
 }
 
 /// What a specialist's prompt says about delegating: exactly what the
@@ -56,6 +73,8 @@ mod tests {
             parent_session_id: "telegram:bot:1".to_string(),
             execution_mode: "EXEC".to_string(),
             can_spawn: false,
+            has_report_blocker: false,
+            reply_chars: 0,
         }
     }
 

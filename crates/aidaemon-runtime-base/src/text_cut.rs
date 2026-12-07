@@ -107,8 +107,10 @@ pub fn bounded_child_response(
         shown_chars: shown.chars().count(),
         total_chars: response.chars().count(),
         remediation_hint: Some(
-            "To see the rest, delegate again and ask the sub-agent to write the full \
-             result to a file and return its path, or to answer a narrower question."
+            "If the part shown gives a file path for the full result, read that file \
+             rather than delegating again. Otherwise, to see the rest, delegate again and \
+             ask the sub-agent to write the full result to a file and return its path, or \
+             to answer a narrower question."
                 .to_string(),
         ),
     };

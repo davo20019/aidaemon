@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use aidaemon_core::{Hook, HookContext, Message, ModelRequest, Role, ToolCall, ToolSpec};
+use aidaemon_core::{
+    Hook, HookContext, InvocationStage, Message, ModelRequest, Receipt, Role, ToolCall, ToolSpec,
+};
 use async_trait::async_trait;
 
 /// Rough token estimate: characters / 4, counting content, tool-call names
@@ -62,6 +64,46 @@ pub const RUN_METER_MARKER: &str = "[meter]";
 /// Longest arguments and quoted output line a stub carries.
 const STUB_ARGS_CHARS: usize = 200;
 const STUB_LINE_CHARS: usize = 120;
+
+/// What a call whose result is stubbed did, as its receipt says: whether
+/// calling it again only reads again, or repeats what it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallKind {
+    /// The call only read (its receipt is read-only): calling it again
+    /// reads again.
+    Read,
+    /// The call ran and was not read-only: calling it again repeats it.
+    Acted,
+}
+
+/// Each call's [`CallKind`] by call id. A call it does not name is unknown,
+/// and its stub says both cases.
+pub type CallKinds = HashMap<String, CallKind>;
+
+/// The kinds of the calls these receipts record: read-only calls read, and
+/// dispatched calls that are not read-only acted. A call refused before it
+/// ran did nothing, so it is left unknown rather than called an action.
+pub fn call_kinds<'a>(receipts: impl IntoIterator<Item = &'a Receipt>) -> CallKinds {
+    receipts
+        .into_iter()
+        .filter_map(|receipt| {
+            let kind = if receipt.read_only {
+                CallKind::Read
+            } else if receipt.stage == InvocationStage::Dispatched {
+                CallKind::Acted
+            } else {
+                return None;
+            };
+            Some((receipt.call_id.clone(), kind))
+        })
+        .collect()
+}
+
+/// The calls of a transcript, by id, with what each did when known.
+struct Calls<'a> {
+    by_id: HashMap<String, ToolCall>,
+    kinds: &'a CallKinds,
+}
 
 /// How each message of the transcript goes into one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,9 +195,15 @@ impl ContextWindow {
     /// Compact a whole request: its messages, with its tool definitions
     /// counted against the budget too. Returns true if anything changed.
     pub fn compact_request(&self, request: &mut ModelRequest) -> bool {
+        self.compact_request_knowing(request, &CallKinds::new())
+    }
+
+    /// [`Self::compact_request`], with what each call did (`kinds`), so a
+    /// stub offers a repeat only of a call that read.
+    pub fn compact_request_knowing(&self, request: &mut ModelRequest, kinds: &CallKinds) -> bool {
         let overhead = tool_spec_chars(&request.tools);
         let before = request.messages.clone();
-        self.compact_with_overhead(&mut request.messages, overhead);
+        self.compact_knowing(&mut request.messages, overhead, kinds);
         request.messages != before
     }
 
@@ -169,8 +217,20 @@ impl ContextWindow {
         messages: &mut Vec<Message>,
         overhead_chars: usize,
     ) -> Vec<bool> {
-        let view = self.view(messages, overhead_chars);
-        let calls = calls_by_id(messages);
+        self.compact_knowing(messages, overhead_chars, &CallKinds::new())
+    }
+
+    /// [`Self::compact_with_overhead`], with what each call did (`kinds`,
+    /// from its receipt): a stub offers to call again only a call that
+    /// read, and says a call that acted already ran.
+    pub fn compact_knowing(
+        &self,
+        messages: &mut Vec<Message>,
+        overhead_chars: usize,
+        kinds: &CallKinds,
+    ) -> Vec<bool> {
+        let calls = calls_of(messages, kinds);
+        let view = self.view(messages, overhead_chars, &calls);
         let kept: Vec<bool> = view.iter().map(|(s, _)| *s != Shown::Dropped).collect();
         for (m, (shown, seen)) in messages.iter_mut().zip(&view) {
             if *shown == Shown::Stub {
@@ -188,7 +248,12 @@ impl ContextWindow {
 
     /// How each message goes into this request, and whether an earlier
     /// request showed it in full.
-    fn view(&self, messages: &[Message], overhead_chars: usize) -> Vec<(Shown, bool)> {
+    fn view(
+        &self,
+        messages: &[Message],
+        overhead_chars: usize,
+        calls: &Calls<'_>,
+    ) -> Vec<(Shown, bool)> {
         let budget = self.budget_tokens.saturating_mul(4);
         let low_water = budget / 2;
         let current = overhead_chars + messages.iter().map(message_chars).sum::<usize>();
@@ -200,7 +265,6 @@ impl ContextWindow {
 
         let units = units(messages);
         let fixed = fixed_units(messages, &units);
-        let calls = calls_by_id(messages);
         let full: Vec<usize> = units
             .iter()
             .map(|r| messages[r.clone()].iter().map(message_chars).sum())
@@ -216,7 +280,7 @@ impl ContextWindow {
                 }
                 messages[r.clone()]
                     .iter()
-                    .map(|m| match stub_for(m, &calls, true) {
+                    .map(|m| match stub_for(m, calls, true) {
                         Some(stub) => stub.chars().count(),
                         None => message_chars(m),
                     })
@@ -264,7 +328,7 @@ impl ContextWindow {
                 messages,
                 &units,
                 &fixed,
-                &calls,
+                calls,
                 &seen,
                 (p, cut, drop),
                 overhead_chars,
@@ -289,7 +353,7 @@ impl ContextWindow {
         messages: &[Message],
         units: &[Range<usize>],
         fixed: &[bool],
-        calls: &HashMap<String, ToolCall>,
+        calls: &Calls<'_>,
         seen: &[bool],
         (p, cut, drop): (usize, usize, usize),
         overhead_chars: usize,
@@ -399,22 +463,32 @@ fn fixed_units(messages: &[Message], units: &[Range<usize>]) -> Vec<bool> {
         .collect()
 }
 
-fn calls_by_id(messages: &[Message]) -> HashMap<String, ToolCall> {
-    messages
-        .iter()
-        .flat_map(|m| m.tool_calls.iter())
-        .map(|c| (c.id.clone(), c.clone()))
-        .collect()
+fn calls_of<'a>(messages: &[Message], kinds: &'a CallKinds) -> Calls<'a> {
+    Calls {
+        by_id: messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .map(|c| (c.id.clone(), c.clone()))
+            .collect(),
+        kinds,
+    }
 }
 
 /// The stub that replaces a tool result, or `None` when `m` is not a tool
 /// result (or the stub would not be shorter). `seen`: an earlier request
-/// showed the result in full.
-fn stub_for(m: &Message, calls: &HashMap<String, ToolCall>, seen: bool) -> Option<String> {
+/// showed the result in full. What it offers depends on what the call did
+/// (its [`CallKind`]): calling again is offered only for a read, since it
+/// would repeat an action.
+fn stub_for(m: &Message, calls: &Calls<'_>, seen: bool) -> Option<String> {
     if m.role != Role::Tool {
         return None;
     }
-    let (tool, args) = match m.tool_call_id.as_ref().and_then(|id| calls.get(id)) {
+    let kind = m
+        .tool_call_id
+        .as_ref()
+        .and_then(|id| calls.kinds.get(id))
+        .copied();
+    let (tool, args) = match m.tool_call_id.as_ref().and_then(|id| calls.by_id.get(id)) {
         Some(c) => (
             c.name.as_str(),
             clip(&c.arguments.to_string(), STUB_ARGS_CHARS),
@@ -439,24 +513,50 @@ fn stub_for(m: &Message, calls: &HashMap<String, ToolCall>, seen: bool) -> Optio
         (Some(only), None) => format!(" (output: {})", quote(only)),
         _ => String::new(),
     };
+    let next = match (seen, kind) {
+        (true, Some(CallKind::Read)) => {
+            "You read it in full when it ran; call the tool again only if you need its exact \
+             content."
+        }
+        (false, Some(CallKind::Read)) => {
+            "You have not seen its content. To read it, call the tool again, with fewer calls \
+             in the same turn."
+        }
+        (true, Some(CallKind::Acted)) => {
+            "You read it in full when it ran. The call already ran and its effect stands; \
+             calling it again would repeat it."
+        }
+        (false, Some(CallKind::Acted)) => {
+            "You have not seen its content. The call already ran and its effect stands; \
+             calling it again would repeat it, so check its effect with a call that only reads."
+        }
+        (true, None) => {
+            "You read it in full when it ran. If the call only read, call it again only if you \
+             need its exact content; if it changed something, it already ran and calling it \
+             again would repeat it."
+        }
+        (false, None) => {
+            "You have not seen its content. If the call only read, call it again, with fewer \
+             calls in the same turn; if it changed something, it already ran: check its effect \
+             with a call that only reads instead of repeating it."
+        }
+    };
     let stub = if seen {
         format!(
             "[earlier tool result elided to fit the context window: {tool} {args} returned \
-             {chars} chars{first_last}. You read it in full when it ran; call the tool again only \
-             if you need its exact content.]"
+             {chars} chars{first_last}. {next}]"
         )
     } else {
         format!(
             "[tool result not shown, to fit the context window: {tool} {args} returned {chars} \
-             chars{first_last}. You have not seen its content. To read it, call the tool again, \
-             with fewer calls in the same turn.]"
+             chars{first_last}. {next}]"
         )
     };
     (stub.chars().count() < message_chars(m)).then_some(stub)
 }
 
 /// Replace a tool result with its stub. Returns true if it changed.
-fn apply_stub(m: &mut Message, calls: &HashMap<String, ToolCall>, seen: bool) -> bool {
+fn apply_stub(m: &mut Message, calls: &Calls<'_>, seen: bool) -> bool {
     match stub_for(m, calls, seen) {
         Some(stub) => {
             m.content = stub;
@@ -483,8 +583,8 @@ fn clip(text: &str, max: usize) -> String {
 
 #[async_trait]
 impl Hook for ContextWindow {
-    async fn before_model(&self, _ctx: &HookContext<'_>, request: &mut ModelRequest) {
-        self.compact_request(request);
+    async fn before_model(&self, ctx: &HookContext<'_>, request: &mut ModelRequest) {
+        self.compact_request_knowing(request, &call_kinds(ctx.receipts));
     }
 }
 
@@ -778,7 +878,11 @@ mod meter_stub_tests {
             arguments: serde_json::json!({"command": "cargo test"}),
             provider_data: None,
         };
-        let calls = HashMap::from([("c1".to_string(), call)]);
+        let kinds = CallKinds::new();
+        let calls = Calls {
+            by_id: HashMap::from([("c1".to_string(), call)]),
+            kinds: &kinds,
+        };
         let result = Message::tool_result(
             "c1",
             format!(
@@ -789,5 +893,67 @@ mod meter_stub_tests {
         let stub = stub_for(&result, &calls, true).expect("a shorter stub");
         assert!(stub.contains("exit_code: 0"), "{stub}");
         assert!(!stub.contains(RUN_METER_MARKER), "{stub}");
+    }
+
+    /// A stub offers to call again only a call whose receipt says it read:
+    /// calling an action again would repeat it.
+    #[test]
+    fn a_stub_offers_a_repeat_only_for_a_call_that_read() {
+        let receipt = |id: &str, read_only: bool, stage: InvocationStage| Receipt {
+            run_id: aidaemon_core::RunId::new(),
+            call_id: id.into(),
+            tool: "terminal".into(),
+            arguments: serde_json::json!({}),
+            turn: 1,
+            stage,
+            status: aidaemon_core::ReceiptStatus::Succeeded,
+            read_only,
+            duration_ms: 0,
+            reason: None,
+            details: serde_json::Value::Null,
+            source: aidaemon_core::SourceTrust::Trusted,
+            after_untrusted: false,
+        };
+        let kinds = call_kinds(&[
+            receipt("read", true, InvocationStage::Dispatched),
+            receipt("acted", false, InvocationStage::Dispatched),
+            receipt("refused", false, InvocationStage::RejectedBeforeDispatch),
+        ]);
+        assert_eq!(kinds.get("read"), Some(&CallKind::Read));
+        assert_eq!(kinds.get("acted"), Some(&CallKind::Acted));
+        assert_eq!(kinds.get("refused"), None, "a refused call did nothing");
+
+        let calls = Calls {
+            by_id: ["read", "acted", "other"]
+                .into_iter()
+                .map(|id| {
+                    let call = ToolCall::new(id, "terminal", serde_json::json!({"command": id}));
+                    (id.to_string(), call)
+                })
+                .collect(),
+            kinds: &kinds,
+        };
+        let stub = |id: &str, seen: bool| {
+            stub_for(
+                &Message::tool_result(id, "line\n".repeat(400)),
+                &calls,
+                seen,
+            )
+            .unwrap()
+        };
+        for seen in [true, false] {
+            let read = stub("read", seen);
+            assert!(read.contains("call the tool again"), "{read}");
+            assert!(!read.contains("already ran"), "{read}");
+            let acted = stub("acted", seen);
+            assert!(
+                acted.contains("already ran and its effect stands"),
+                "{acted}"
+            );
+            assert!(!acted.contains("call the tool again"), "{acted}");
+            let unknown = stub("other", seen);
+            assert!(unknown.contains("If the call only read"), "{unknown}");
+            assert!(unknown.contains("already ran"), "{unknown}");
+        }
     }
 }

@@ -83,7 +83,7 @@ impl WriteFileTool {
     ) -> aidaemon_tools::WriteFile {
         aidaemon_tools::WriteFile::on_backend(backend, daemon_file_policy(paths)).with_text(ToolText {
                 short: "Write or create a file with given content".to_string(),
-                schema: "Write content to a file, creating it if it doesn't exist. Use this instead of terminal echo/cat for file creation. Creates a backup of existing files before overwriting. ALWAYS prefer write_file over terminal heredocs (cat > file << EOF) — heredocs trigger the approval flow.".to_string(),
+                schema: "Write content to a file, creating it if it doesn't exist. Use this instead of terminal echo/cat for file creation. Creates a backup of existing files before overwriting. Prefer write_file over terminal heredocs (cat > file << EOF): the terminal refuses a long command with an unquoted heredoc.".to_string(),
             })
     }
 }
@@ -105,7 +105,7 @@ impl EditFileTool {
     ) -> aidaemon_tools::EditFile {
         aidaemon_tools::EditFile::on_backend(backend, daemon_file_policy(paths)).with_text(ToolText {
                 short: "Find and replace text in a file".to_string(),
-                schema: "Find and replace text in a file. Use this instead of terminal sed/awk. Shows context around the change. Fails safely if the text isn't found or is ambiguous. On not-found/ambiguous text, read_file the same path and retry once before asking the user.".to_string(),
+                schema: "Find and replace text in a file. Use this instead of terminal sed/awk. Shows context around the change. Fails safely if the text isn't found or is ambiguous. On not-found/ambiguous text, read_file the same path and retry with the exact current text; if it still fails, switch approach (several changes in one call with `edits`, or rewrite the file with write_file) instead of handing it back to the user.".to_string(),
             })
     }
 }
@@ -150,7 +150,7 @@ impl WebFetchTool {
 
 /// What the daemon's model is told: the crate's description, naming where
 /// the owner configures search.
-const DAEMON_DESCRIPTION: &str = "Search the web. Queries all configured search backends in parallel and returns merged, deduplicated results (titles, URLs, snippets, publication age when known). Use to find current information, research topics, check facts. One focused search is almost always enough; for single-fact lookups do NOT re-search with rephrased queries — synthesize promptly. Results are snippet previews, NOT full pages: never assemble complete lists, rosters, or enumerations from snippets — fetch a source page with web_fetch and answer from its text. Set 'freshness' for time-sensitive queries (news, prices, releases). If results are consistently empty, the search backend may be blocked — suggest the user set up Brave Search via manage_config (search.backend = 'brave' + search.api_key) or a self-hosted SearxNG instance (search.searxng_url).";
+const DAEMON_DESCRIPTION: &str = "Search the web. Queries all configured search backends in parallel and returns merged, deduplicated results (titles, URLs, snippets, publication age when known). Use to find current information, research topics, check facts. When the results already answer the question, answer from them rather than searching again with rephrased queries; when they don't, refine the query or read a source page with web_fetch (or browser for sites that need it). Results are snippet previews, NOT full pages: never assemble complete lists, rosters, or enumerations from snippets — fetch a source page with web_fetch and answer from its text. Set 'freshness' for time-sensitive queries (news, prices, releases). If results are consistently empty, the search backend may be blocked — suggest the user set up Brave Search (they store the API key with `aidaemon keychain set search_api_key` in their own terminal, then manage_config sets search.backend = 'brave' and search.api_key = 'keychain'; an API key is never a tool argument) or a self-hosted SearxNG instance (search.searxng_url).";
 
 /// The daemon's constructor for the SDK's [`aidaemon_tools::web_search::WebSearch`].
 pub struct WebSearchTool;

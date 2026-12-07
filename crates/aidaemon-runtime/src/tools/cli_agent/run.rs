@@ -1151,7 +1151,7 @@ impl CliAgentTool {
             mark_background_run(&run_label);
             return Ok(format!(
                 "{}\nCLI agent '{}' started in background (task_id={}). \
-                 Use action=\"check\" with task_id=\"{}\" to see output when done.",
+                 Use action=\"check\" with task_id=\"{}\" to see output when done (wait_s up to 1500 s waits for the end in one call).",
                 crate::background_run::started_in_background(&run_label),
                 tool_name,
                 task_id,
@@ -1419,7 +1419,7 @@ impl CliAgentTool {
                 mark_background_run(&run_label);
                 Ok(format!(
                     "{}\nCLI agent '{}' still running after {}s. Moved to background (task_id={}).\n\
-                     Use action=\"check\" with task_id=\"{}\" to see output, or action=\"cancel\" to stop it.\n\n\
+                     Use action=\"check\" with task_id=\"{}\" to see output (wait_s up to 1500 s waits for the end in one call), or action=\"cancel\" to stop it.\n\n\
                      Partial output:\n{}",
                     crate::background_run::started_in_background(&run_label),
                     tool_name,

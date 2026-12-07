@@ -396,8 +396,9 @@ pub fn summary_note(
             fingerprint: 0,
         }))
         .guidance(
-            "If exact wording or evidence is absent below, retrieve the canonical conversation \
-             with `search_history`; do not guess.",
+            "The digest below is not evidence: check a claim or open loop in it with \
+             `search_history` (what was said) or a tool (the current state) before relying on \
+             it or acting on it; do not guess.",
         ),
     )
 }

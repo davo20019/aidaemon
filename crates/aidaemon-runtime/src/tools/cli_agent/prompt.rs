@@ -404,21 +404,23 @@ impl CliAgentTool {
             if !facts_accum.is_empty() {
                 let fact_lines: Vec<String> = facts_accum
                     .iter()
-                    .map(|f| format!("- {}: {}", f.key, f.value))
+                    .map(|f| {
+                        format!(
+                            "- {}: {} (recorded {})",
+                            f.key,
+                            f.value,
+                            f.updated_at.format("%Y-%m-%d")
+                        )
+                    })
                     .collect();
                 facts_text = fact_lines.join("\n");
             }
         }
 
-        // Active goal context
-        let mut active_goal_text = String::new();
-        if let Ok(goals) = self.state.get_goals_for_session(session_id).await
-            && let Some(active_goal) = goals
-                .iter()
-                .find(|g| g.status == "active" || g.status == "in_progress")
-        {
-            active_goal_text = active_goal.description.chars().take(500).collect();
-        }
+        // No session goal is added: the session's first active goal is not
+        // bound to this run, and a run bound to a goal (the call's
+        // `goal_id`) already carries that goal in the task its caller wrote
+        // or composed (`contextual_run_prompt`).
 
         // Scoped repository instructions. Native coding CLIs also perform
         // their own discovery from cwd; this shared snapshot keeps enriched
@@ -468,8 +470,7 @@ impl CliAgentTool {
         }
 
         // Fit within budget by truncating lower-priority sections first.
-        let total = active_goal_text.len()
-            + project_instructions_text.len()
+        let total = project_instructions_text.len()
             + facts_text.len()
             + files_text.len()
             + context_entries
@@ -478,17 +479,11 @@ impl CliAgentTool {
                 .sum::<usize>()
             + earlier_text.as_ref().map_or(0, String::len);
         if total > budget {
-            let goal_budget = budget / 10;
             let docs_budget = budget * 3 / 10;
             let facts_budget = budget * 2 / 10;
             let files_budget = budget * 2 / 10;
-            let context_budget =
-                budget.saturating_sub(goal_budget + docs_budget + facts_budget + files_budget);
+            let context_budget = budget.saturating_sub(docs_budget + facts_budget + files_budget);
 
-            if active_goal_text.len() > goal_budget {
-                active_goal_text = active_goal_text.chars().take(goal_budget).collect();
-                active_goal_text.push_str("...[truncated]");
-            }
             if project_instructions_text.len() > docs_budget {
                 project_instructions_text = project_instructions_text
                     .chars()
@@ -528,9 +523,6 @@ impl CliAgentTool {
             }
         }
 
-        if !active_goal_text.is_empty() {
-            parts.push(format!("## Active Goal\n{}", active_goal_text));
-        }
         if !project_instructions_text.is_empty() {
             parts.push(format!(
                 "## Project Instructions\n{}",
@@ -545,7 +537,12 @@ impl CliAgentTool {
             parts.push(section);
         }
         if !facts_text.is_empty() {
-            parts.push(format!("## Known Facts\n{}", facts_text));
+            parts.push(format!(
+                "## Known Facts\nStored facts from earlier sessions, each dated when it was \
+                 recorded: what was true then, not necessarily now. Check one before relying \
+                 on it for the current state.\n{}",
+                facts_text
+            ));
         }
         if !files_text.is_empty() {
             parts.push(format!("## Project Files\n{}", files_text));
@@ -564,7 +561,7 @@ impl CliAgentTool {
             "## Instructions\n\
              - Focus exclusively on the task above\n\
              - Do NOT attempt to directly inspect or modify aidaemon's state database (SQLite/SQLCipher). Do not run sqlite3/sqlcipher, do not install sqlcipher, and do not look for encryption keys. Use aidaemon tools/APIs instead.\n\
-             - Do NOT install system packages (brew/apt/dnf/pacman/pip) unless the user explicitly asked\n\
+             - Do NOT install packages system-wide or globally (brew, apt, dnf, pacman, `pip install` outside a virtual environment, `npm install -g`). A dependency the task needs goes into a project-local environment inside the working directory (a virtual environment, `node_modules`); if that is not possible, say what is missing\n\
              - Report what you did and what changed when done"
                 .to_string(),
         );

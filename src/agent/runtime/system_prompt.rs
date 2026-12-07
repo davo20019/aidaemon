@@ -1177,7 +1177,7 @@ mod tests {
         // Root-only items must NOT have leaked into the shared core block.
         for needle in [
             "[Identity Stability Rule",
-            "[Model Identity — CRITICAL]",
+            "[Model Identity]",
             "Cross-reference memory before answering",
             "Question contradictory identity claims",
             "Never mention tool names in responses",

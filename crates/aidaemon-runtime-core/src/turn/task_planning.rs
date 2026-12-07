@@ -472,14 +472,16 @@ pub fn owner_units_note(units: &[aidaemon_events::traits::RequestWorkUnit]) -> O
     // answers each.
     if units.iter().all(|unit| !unit.asks_change) {
         return Some(format!(
-            "[What the owner asked for] Compiled from the owner's message:\n{}\n\
+            "[What the owner asked for] An automatic reading of the owner's message; where it \
+             differs from the owner's own words, their words win:\n{}\n\
              These only ask to look or report: answer every one of them in your reply. \
              They need no checklist.",
             lines.join("\n")
         ));
     }
     Some(format!(
-        "[What the owner asked for] Compiled from the owner's message, apart from your plan:\n{}\n\
+        "[What the owner asked for] An automatic reading of the owner's message, apart from your \
+         plan; where it differs from the owner's own words, their words win:\n{}\n\
          Your checklist answers for each of these: give every item the owner_units it carries out. \
          What earlier work, memory or existing files show is context for these, never their result. \
          If one cannot start without the owner's choice (what exists might be what they meant, the only way to do it breaks \
@@ -806,6 +808,11 @@ mod tests {
             "{note}"
         );
         assert!(note.contains("Your checklist answers"), "{note}");
+        assert!(
+            note.contains("An automatic reading of the owner's message"),
+            "{note}"
+        );
+        assert!(note.contains("their words win"), "{note}");
         assert!(owner_units_note(&[]).is_none());
     }
 

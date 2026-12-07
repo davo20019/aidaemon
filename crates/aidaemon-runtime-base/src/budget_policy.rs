@@ -41,16 +41,33 @@ pub struct TreeBudget {
     started: std::sync::atomic::AtomicBool,
     /// Distinct successful operations across the tree: its progress.
     successes: std::sync::atomic::AtomicUsize,
-    /// The same, per member (the turn and each helper, by session): what a
-    /// member that is repeating itself compares with the rest of the tree.
-    by_member: std::sync::Mutex<std::collections::HashMap<String, usize>>,
-    /// Each member's count at the last extension.
-    by_member_at_last: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// Each member's (the turn's and each helper's, by session) latest
+    /// model call, which its next call is charged against
+    /// ([`aidaemon_events::provider::TokenUsage::work_tokens`]).
+    prior_calls:
+        std::sync::Mutex<std::collections::HashMap<String, aidaemon_events::provider::PriorCall>>,
     warned: std::sync::atomic::AtomicBool,
     /// Extensions so far, and the progress at the last one. Held while one
     /// member decides, so a second member that hit the same limit waits for
     /// that decision instead of making its own.
     extensions: tokio::sync::Mutex<Extensions>,
+    /// `extensions.count`, readable without the lock: the 80% warning reads
+    /// it while a member may be deciding ([`Self::outlook`]).
+    extension_count: std::sync::atomic::AtomicUsize,
+}
+
+/// What a used-up task budget will do, as far as it is known before the
+/// limit: the typed facts the 80% warning states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetOutlook {
+    /// A run still making progress is extended without asking, up to `to`.
+    Extendable { to: u64 },
+    /// The owner decides whether it continues ([`BudgetStep::Ask`] to the
+    /// owner: the automatic extensions are used up).
+    OwnerDecides,
+    /// It stops there: the hard cap, or a request that is not the owner's
+    /// (whose ask has no one to answer it).
+    Stops,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -72,6 +89,35 @@ impl TreeBudget {
         self.tokens.clone()
     }
 
+    /// The latest model call `member` was charged for, if any.
+    pub fn prior_call(&self, member: &str) -> Option<aidaemon_events::provider::PriorCall> {
+        self.prior_calls
+            .lock()
+            .ok()
+            .and_then(|calls| calls.get(member).copied())
+    }
+
+    /// Charge `member`'s latest model call by the work rule
+    /// ([`aidaemon_events::provider::TokenUsage::work_tokens`]: a cache
+    /// miss, the provider's or a context cut's, is not new work) and
+    /// remember it for the member's next call. Returns the charge and the
+    /// tree's total after it.
+    pub fn charge_call(
+        &self,
+        member: &str,
+        usage: &aidaemon_events::provider::TokenUsage,
+    ) -> (u64, u64) {
+        let delta = match self.prior_calls.lock() {
+            Ok(mut calls) => {
+                let prior = calls.get(member).copied();
+                calls.insert(member.to_string(), usage.as_prior(prior));
+                usage.work_tokens(prior)
+            }
+            Err(_) => usage.budget_tokens(),
+        };
+        (delta, self.charge(delta))
+    }
+
     /// Charge `delta` tokens; the tree's total after it.
     pub fn charge(&self, delta: u64) -> u64 {
         self.tokens
@@ -87,39 +133,25 @@ impl TreeBudget {
         self.limit.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Member `member` made a new distinct successful operation.
-    pub fn note_success(&self, member: &str) {
+    /// A member of the tree made a new distinct successful operation (a
+    /// tool and arguments not seen succeed before in its run).
+    pub fn note_success(&self) {
         self.successes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Ok(mut by_member) = self.by_member.lock() {
-            *by_member.entry(member.to_string()).or_default() += 1;
-        }
     }
 
-    /// Whether the tree is making progress for `member`, whose latest call
-    /// repeated an earlier one when `repeating`. The budget is the tree's,
-    /// so its progress is the tree's: something new succeeded anywhere in it
-    /// since the last extension. Only a member going round in circles needs
-    /// the rest of the tree to have done new work since then: a helper
-    /// checking on its running command while its sibling works is waiting,
-    /// not stuck, whichever of them did the very latest new thing (live
-    /// 2026-11-14: asked at 500,044 of 500,000 tokens, "Nothing new has
-    /// succeeded", while two helpers were installing a site each).
-    pub fn progressed(&self, extensions: &Extensions, member: &str, repeating: bool) -> bool {
-        let new_in_tree = self
-            .successes()
-            .saturating_sub(extensions.successes_at_last);
-        if !repeating {
-            return new_in_tree > 0;
-        }
-        let count = |map: &std::sync::Mutex<std::collections::HashMap<String, usize>>| {
-            map.lock()
-                .ok()
-                .and_then(|map| map.get(member).copied())
-                .unwrap_or(0)
-        };
-        let own_new = count(&self.by_member).saturating_sub(count(&self.by_member_at_last));
-        new_in_tree > own_new
+    /// Whether the tree made progress since its last budget decision: some
+    /// member made a new distinct successful operation since the last
+    /// extension (the first decision counts from the start). Its receipts
+    /// decide, not whether its latest call repeated an earlier one: a
+    /// repeat adds nothing and takes nothing away, so re-reading a result
+    /// the context window cut to a stub is neutral, and a helper checking
+    /// on its running command while its sibling works is waiting, not
+    /// stuck (live 2026-11-14: asked at 500,044 of 500,000 tokens,
+    /// "Nothing new has succeeded", while two helpers were installing a
+    /// site each).
+    pub fn progressed(&self, extensions: &Extensions) -> bool {
+        self.successes() > extensions.successes_at_last
     }
 
     pub fn successes(&self) -> usize {
@@ -128,13 +160,29 @@ impl TreeBudget {
 
     /// How high an owner's run of this tree may still be extended without
     /// asking ([`task_budget_step`]): `None` when no extension is left (the
-    /// hard cap is reached or every extension used), or while another
-    /// member is deciding one. Extensions also need progress, which only
-    /// the step at the limit can judge.
+    /// hard cap is reached or every extension used). Read without the
+    /// decision lock, so a member deciding meanwhile changes nothing.
+    /// Extensions also need progress, which only the step at the limit can
+    /// judge.
     pub fn extendable_to(&self) -> Option<u64> {
-        let count = self.extensions.try_lock().ok()?.count;
+        let count = self
+            .extension_count
+            .load(std::sync::atomic::Ordering::SeqCst);
         (count < TASK_MAX_BUDGET_EXTENSIONS && self.limit() < TASK_HARD_TOKEN_CAP)
             .then_some(TASK_HARD_TOKEN_CAP)
+    }
+
+    /// What the limit will do for a run of this tree, `owners` when the
+    /// owner wrote the request: the step [`task_budget_step`] takes there,
+    /// with progress still to be judged.
+    pub fn outlook(&self, owners: bool) -> BudgetOutlook {
+        if self.limit() >= TASK_HARD_TOKEN_CAP || !owners {
+            return BudgetOutlook::Stops;
+        }
+        match self.extendable_to() {
+            Some(to) => BudgetOutlook::Extendable { to },
+            None => BudgetOutlook::OwnerDecides,
+        }
     }
 
     /// The tree's one 80% warning: `true` once, for the member that gives it.
@@ -157,9 +205,8 @@ impl TreeBudget {
         self.limit.store(to, std::sync::atomic::Ordering::SeqCst);
         extensions.count += 1;
         extensions.successes_at_last = self.successes();
-        if let (Ok(now), Ok(mut at_last)) = (self.by_member.lock(), self.by_member_at_last.lock()) {
-            *at_last = now.clone();
-        }
+        self.extension_count
+            .store(extensions.count, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -247,16 +294,49 @@ mod extendable_tests {
         assert_eq!(tree.extendable_to(), Some(TASK_HARD_TOKEN_CAP));
         {
             let mut extensions = tree.deciding().await;
-            // While a member decides, nothing is promised.
-            assert_eq!(tree.extendable_to(), None);
+            // A member deciding does not hide what is still possible (the
+            // 80% warning used to say "wrap up" whenever one was).
+            assert_eq!(tree.extendable_to(), Some(TASK_HARD_TOKEN_CAP));
+            assert_eq!(
+                tree.outlook(true),
+                BudgetOutlook::Extendable {
+                    to: TASK_HARD_TOKEN_CAP
+                }
+            );
             for _ in 0..TASK_MAX_BUDGET_EXTENSIONS {
                 tree.extend(1_000_000, &mut extensions);
             }
         }
         assert_eq!(tree.extendable_to(), None, "every extension used");
+        assert_eq!(tree.outlook(true), BudgetOutlook::OwnerDecides);
+        assert_eq!(tree.outlook(false), BudgetOutlook::Stops);
 
         let capped = TreeBudget::default();
         capped.start(TASK_HARD_TOKEN_CAP);
         assert_eq!(capped.extendable_to(), None, "already at the cap");
+        assert_eq!(capped.outlook(true), BudgetOutlook::Stops);
+    }
+
+    /// Each member is charged against its own previous call: a helper's
+    /// first call is not mistaken for growth over its parent's.
+    #[test]
+    fn each_member_is_charged_against_its_own_previous_call() {
+        use aidaemon_events::provider::TokenUsage;
+        let call = |input: u32, cached: u32| TokenUsage {
+            input_tokens: input,
+            output_tokens: 100,
+            cached_input_tokens: Some(cached),
+            ..Default::default()
+        };
+        let tree = TreeBudget::default();
+        assert_eq!(tree.charge_call("turn", &call(20_000, 0)), (20_100, 20_100));
+        assert_eq!(tree.charge_call("helper", &call(8_000, 0)).0, 8_100);
+        // The turn's next call misses the cache: only its growth is work.
+        assert_eq!(tree.charge_call("turn", &call(23_000, 0)).0, 3_100);
+        assert_eq!(tree.used(), 31_300);
+        assert_eq!(
+            tree.prior_call("helper").map(|p| p.input_tokens),
+            Some(8_000)
+        );
     }
 }

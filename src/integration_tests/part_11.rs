@@ -397,12 +397,12 @@ async fn test_task_budget_auto_extends_on_short_productive_run() {
 /// Script: same tool with same args → stall detection → is_productive=false → stops.
 #[tokio::test]
 async fn test_task_budget_stops_when_not_productive() {
-    // Create responses that will trigger stall detection.
-    // 3 calls to hit the budget, but stall_count > 0 due to repetition.
+    // Identical calls at 15 tokens each: the first is new work, so the
+    // budget's first limit (call 3, 45 tokens) extends on it (progress is
+    // new distinct successes since the last decision); nothing new follows,
+    // so the next limit (call 6, 90 tokens) is not extended.
     let mut responses = Vec::new();
-    // Generate enough identical tool calls to trigger stall detection AND hit budget.
-    // Stall detection fires at 3 consecutive identical calls (same name + same args hash).
-    for _ in 0..5 {
+    for _ in 0..8 {
         responses.push(MockProvider::tool_call_response("system_info", "{}"));
     }
     // Final text response (may not reach this if budget stops first)
@@ -428,8 +428,8 @@ async fn test_task_budget_stops_when_not_productive() {
         .await
         .unwrap();
 
-    // Should have stopped — either by stall detection or budget exhaustion without extension
-    // (stall_count > 0 makes is_productive=false)
+    // Should have stopped, by stall detection or by the budget without a
+    // second extension.
     assert_ne!(response, "Should not reach this.");
 
     let updates = collect_status_updates(status_rx).await;

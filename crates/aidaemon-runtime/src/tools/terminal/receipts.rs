@@ -358,6 +358,52 @@ pub(super) fn terminal_run_annotations(
     }
 }
 
+/// What a durable receipt of an identical earlier call means for this one.
+///
+/// A `run` whose typed effects stay in the local workspace (its declared
+/// write targets, nothing remote, deployed or delivered) runs again: its
+/// result depends on the workspace as it is now, so `cargo test` after an
+/// edit must not get the earlier run's result back, and repeating it
+/// duplicates no effect outside this computer. A detached run starts a
+/// long-lived process, so its receipt still replays. Every other call, and
+/// any remote, unspecified or network-reaching effect, keeps replay
+/// protection.
+pub(super) fn terminal_durable_replay_decision(
+    arguments: &str,
+) -> aidaemon_tools::semantics::DurableReplayDecision {
+    use aidaemon_tools::semantics::DurableReplayDecision;
+    let Ok(args) = serde_json::from_str::<TerminalArgs>(arguments) else {
+        return DurableReplayDecision::Replay;
+    };
+    if !matches!(
+        TerminalAction::parse(&args.action),
+        TerminalAction::Run | TerminalAction::Unrecognized
+    ) || args.detach
+    {
+        return DurableReplayDecision::Replay;
+    }
+    let local_only = ToolMutationEffects::LOCAL_WORKSPACE_WRITE
+        .union(ToolMutationEffects::LOCAL_SOURCE_WRITE)
+        .union(ToolMutationEffects::LOCAL_DERIVED_WRITE);
+    let effects = terminal_call_semantics(arguments).mutation_effects;
+    if effects.is_empty() || !local_only.contains(effects) {
+        return DurableReplayDecision::Replay;
+    }
+    // With the network the sandbox no longer bounds what the run changes
+    // (`npm publish`, a deploy CLI): only a command that structurally
+    // reaches nothing beyond this computer runs again.
+    let command = args.command.as_deref().or(args.script.as_deref());
+    if args.network
+        && !command.is_some_and(aidaemon_tools::command_effects::reaches_only_this_computer)
+    {
+        return DurableReplayDecision::Replay;
+    }
+    DurableReplayDecision::Reexecute {
+        reason: "a local workspace run depends on the workspace as it is now, so it runs again"
+            .to_string(),
+    }
+}
+
 pub(super) fn terminal_call_semantics(arguments: &str) -> ToolCallSemantics {
     let args = serde_json::from_str::<Value>(arguments).ok();
     let action = args
@@ -738,4 +784,73 @@ pub(super) fn canonicalize_terminal_arguments(
             "terminal arguments could not be canonicalized: {error}"
         ))
     })
+}
+
+#[cfg(test)]
+mod durable_replay_tests {
+    use super::*;
+    use aidaemon_tools::semantics::DurableReplayDecision;
+
+    fn decision(arguments: Value) -> DurableReplayDecision {
+        terminal_durable_replay_decision(&arguments.to_string())
+    }
+
+    /// An identical local run with write targets (a test run after an edit)
+    /// runs again instead of getting the earlier receipt back.
+    #[test]
+    fn an_identical_local_workspace_run_reexecutes() {
+        let run = json!({
+            "action": "run",
+            "command": "cargo test -q",
+            "working_dir": "/workspace/synthetic-project",
+            "write_paths": ["/workspace/synthetic-project/target"],
+        });
+        assert_eq!(
+            terminal_call_semantics(&run.to_string()).mutation_effects,
+            ToolMutationEffects::LOCAL_WORKSPACE_WRITE
+        );
+        assert!(matches!(
+            decision(run),
+            DurableReplayDecision::Reexecute { .. }
+        ));
+    }
+
+    /// A remote effect, an unbounded network run, a detached process and a
+    /// kill keep replay protection.
+    #[test]
+    fn remote_or_unbounded_effects_still_replay() {
+        for arguments in [
+            json!({
+                "action": "run",
+                "command": "curl -X POST https://api.example.com/items -d '{}'",
+                "write_paths": ["/workspace/synthetic-project/out.json"],
+                "network": true,
+            }),
+            json!({
+                "action": "run",
+                "command": "git push origin main",
+                "write_paths": ["/workspace/synthetic-project/.git"],
+                "network": true,
+            }),
+            json!({
+                "action": "run",
+                "command": "npm publish",
+                "write_paths": ["/workspace/synthetic-project/dist"],
+                "network": true,
+            }),
+            json!({
+                "action": "run",
+                "command": "npm run dev",
+                "write_paths": ["/workspace/synthetic-project/.cache"],
+                "detach": true,
+            }),
+            json!({"action": "kill", "pid": 4242}),
+        ] {
+            assert_eq!(
+                decision(arguments.clone()),
+                DurableReplayDecision::Replay,
+                "{arguments}"
+            );
+        }
+    }
 }

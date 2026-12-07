@@ -18,6 +18,12 @@ use super::{
 use crate::context_window::estimate_tokens;
 use crate::insert_after_system;
 
+/// What the summary under the state label is: a summarizer's digest, so
+/// its claims and open loops are leads to check, never evidence.
+pub const SUMMARY_NOT_EVIDENCE: &str = "An automatic digest of the earlier turns, written by a \
+     summarizer: not evidence. Check a claim in it, or an open loop it lists, before relying on \
+     it or acting on it.";
+
 /// The system note that stands for the summarized turns. `guidance` is
 /// appended to the coverage line (for example, which tool retrieves the
 /// exact older wording).
@@ -33,6 +39,8 @@ pub fn render_summary_note(summary: &ConversationSummary, guidance: Option<&str>
         note.push_str(guidance);
     }
     note.push_str("\n\n[Compacted Conversation State]\n");
+    note.push_str(SUMMARY_NOT_EVIDENCE);
+    note.push('\n');
     note.push_str(&summary.text);
     note
 }
@@ -504,9 +512,10 @@ mod tests {
     fn the_note_names_its_coverage_and_carries_the_state() {
         let note = render_summary_note(&summary("## Active goals"), Some("Use search_history."));
         assert!(note.starts_with("[Context Coverage]\nCompacted through turn 12 / message m-30."));
-        assert!(
-            note.contains("Use search_history.\n\n[Compacted Conversation State]\n## Active goals")
-        );
+        assert!(note.contains(&format!(
+            "Use search_history.\n\n[Compacted Conversation State]\n{SUMMARY_NOT_EVIDENCE}\n## Active goals"
+        )));
+        assert!(note.contains("not evidence"));
     }
 
     /// The pass after a run leaves the summary ready; the next run's model

@@ -451,7 +451,7 @@ async fn test_consolidation_records_failure_patterns_from_warning_decisions() {
     assert!(
         pattern
             .description
-            .contains("stop retrying the same operation"),
+            .contains("4 repeated calls to terminal produced no new results"),
         "pattern description was: {}",
         pattern.description
     );

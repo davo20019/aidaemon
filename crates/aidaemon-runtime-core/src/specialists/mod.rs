@@ -43,6 +43,12 @@ pub struct SpecialistRenderContext {
     /// The spawn decision (`child_can_spawn`) that also decides whether the
     /// child gets `spawn_agent`; `{{delegation_rule}}` states it.
     pub can_spawn: bool,
+    /// The child holds `report_blocker` (the executor of a claimed task
+    /// attempt); `{{blocker_rule}}` says how to report a blocker either way.
+    pub has_report_blocker: bool,
+    /// Where the parent cuts the child's reply (0: not known);
+    /// `{{reply_rule}}` states it.
+    pub reply_chars: usize,
 }
 
 // Keep the parsed representation faithful to the on-disk schema. Some fields

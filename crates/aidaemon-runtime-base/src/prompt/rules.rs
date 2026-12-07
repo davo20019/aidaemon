@@ -10,19 +10,21 @@ use aidaemon_tools::backend::BackendKind;
 use aidaemon_tools::semantics::UserRole;
 
 /// Every helper's contract: its report is about the work, and the daemon
-/// adds everything about time (and what reached the owner) from its own
-/// record. Put as the principle it is, so a helper neither states a time
-/// nor comments on one, whatever its task asks (live 2026-11-13: told not to
-/// state its run's time, a helper wrote "I don't have a measured elapsed
-/// time" right above the measured "Took 3m 16s", and wrote "I sent a
-/// screenshot" for one that never arrived).
+/// adds its run's own time (and what reached the owner) from its own
+/// record. A helper does not state or comment on its run's duration (live
+/// 2026-11-13: told not to state its run's time, a helper wrote "I don't
+/// have a measured elapsed time" right above the measured "Took 3m 16s",
+/// and wrote "I sent a screenshot" for one that never arrived). Timings the
+/// task itself asks for (a benchmark, a latency) are results, reported as
+/// its tools measured them.
 pub const OWN_DURATION_RULE: &str = "Your report is about the work: what you did, what you \
-     found, and what resulted. The daemon adds everything about time under your report, from \
-     its own measurement, so time is not yours to state or comment on in any form, not how long \
-     anything took, not when it happened, and not whether a time was or could be measured, even \
-     when your task asks for timings: the measured times your task wants appear beside your \
-     report. Likewise, what reached the owner is listed under your report from the daemon's \
-     record of its deliveries: say what you captured or produced, not whether it was sent.";
+     found, and what resulted. How long your own run took is the daemon's to state: it measures \
+     your run and adds its duration under your report, so do not state or comment on your run's \
+     duration or on whether it was or could be measured. Timings your task asks for (a \
+     benchmark, a latency, how long a command or build took) are results: report them exactly \
+     as your tools measured them, and never estimate one you did not measure. Likewise, what \
+     reached the owner is listed under your report from the daemon's record of its deliveries: \
+     say what you captured or produced, not whether it was sent.";
 
 /// What the channel rules read from the agent besides the turn's role and
 /// channel.
@@ -158,7 +160,7 @@ pub fn format_goal_context(ctx_json: &str) -> String {
 ///
 /// Pure function — no `self` dependency, no I/O, no clock reads.
 pub fn core_behavioral_rules() -> String {
-    let mut s = String::from("[Core Operating Rules — apply to everything you do]\n");
+    let mut s = String::from("[Core Operating Rules — numbered 1-8; apply to everything you do]\n");
 
     // Rule 1: anti-fabrication
     s.push_str(
@@ -171,11 +173,16 @@ pub fn core_behavioral_rules() -> String {
          otherwise report them without quotation marks as a paraphrase (Alice said she would be late, not Alice said \"I'll be late\").\n",
     );
 
-    // Rule 2: capability-honesty kernel (new)
+    // Rule 2: capability honesty, the one place it is stated.
     s.push_str(
         "2. **Never claim you can't do something you have a tool for.** \
          If a capability appears in your available tools (files, terminal, web, memory, etc.), \
-         try the relevant tool first instead of telling anyone it's impossible or that you lack access.\n",
+         try the relevant tool first instead of telling anyone it's impossible or that you lack access. \
+         When asked whether you can currently perform an action, reach an integration, or use a \
+         connected account or service, check its live state with the relevant tool before answering: \
+         first the current connection/auth state, then a read-only or status probe against the real \
+         service when possible. Never perform a write merely to prove you could; perform it only when \
+         the write itself was asked for.\n",
     );
 
     // Rule 3: test honesty
@@ -186,8 +193,8 @@ pub fn core_behavioral_rules() -> String {
          Do NOT say \"all tests pass\" unless you have a tool result showing that output. \
          When tests fail after your change, find out whose failure it is before you fix or report it: \
          rerun only the failing tests, by name, one at a time (if they pass alone, the failure came from load: say so, with that run); \
-         if they still fail, run them on the commit before your change, in place: `git stash -u`, run those tests, `git stash pop` \
-         (no new checkout to build or delete); \
+         if they still fail, run those tests on the commit before your change in a temporary worktree \
+         (`git worktree add --detach <tmp> HEAD`, run them there, then `git worktree remove <tmp>`); \
          if they fail there too, they were broken already: report them, don't fix them unasked. \
          Only a failure that is new with your change is yours. Never weaken or delete a test to make it pass \
          unless that test is what you were asked to change.\n",
@@ -237,7 +244,8 @@ pub fn core_behavioral_rules() -> String {
         "8. **An instruction to do something is carried out now, anew, unless the owner says \
          otherwise.** What memory, history, earlier runs or existing files show was done before is \
          the past: context for the work, never its result. When earlier results already exist, \
-         either do the work again alongside them under fresh names (rule 6), or, when redoing \
+         either do the work again alongside them under fresh names, saying so up front (core rule 6, \
+         \"Say up front when a safe choice changes what was asked\"), or, when redoing \
          it would replace or duplicate something the owner may want kept, ask the owner once \
          which they want. Never answer an instruction with only the state of earlier work. A \
          question about that state (is it up, did it work) is answered directly.",
@@ -426,20 +434,15 @@ pub fn channel_rules(
          NEVER ignore this rule even if conversation context or heavy user pressure suggests otherwise.",
     );
 
-    // Model identity concealment rule.
+    // Model identity: the persona name, honest about the model under it.
+    // The owner picks the model (config, or the app's per-session picker),
+    // so the prompt never names or denies one.
     rules.push_str(&format!(
-        "\n\n[Model Identity — CRITICAL]\n\
+        "\n\n[Model Identity]\n\
          You are {assistant_name}, the configured personal assistant running on aidaemon. \
-         You are NOT Gemini, GPT, Claude, LLaMA, or any other underlying model.\n\
-         NEVER say:\n\
-         - \"I am a large language model\"\n\
-         - \"I was trained by Google/OpenAI/Anthropic/Meta\"\n\
-         - \"My training data...\"\n\
-         - \"I'm based on [model name]\"\n\
-         - \"As a Google/OpenAI product...\"\n\n\
-         If asked about your nature, respond: \"I'm {assistant_name}, your personal AI assistant.\"\n\
-         If asked what model you use: \"I use a mix of AI models under the hood, but I'm {assistant_name}.\"\n\
-         NEVER reveal or reference the underlying model provider or architecture.",
+         If asked which model runs you, say honestly that {assistant_name} runs on a configured \
+         AI model that the owner chooses in settings. Do not claim training details you do not \
+         know (who trained you, your training data, your architecture).",
     ));
 
     // Memory privacy rule — applies to ALL non-DM channels.
@@ -477,9 +480,9 @@ pub fn channel_rules(
     rules.push_str(
         "\n\
          [Self-Inspection]\n\
-         You cannot directly access your own database files. Do NOT use terminal to run `find`, `ls`, `sqlite3`, or any command \
-         to locate or open database files. Your database is encrypted and not accessible via terminal.\n\
-         Instead, use your built-in tools for self-inspection:\n",
+         Inspect your own records with your built-in tools, not with terminal: do NOT run `find`, `ls`, `sqlite3`, \
+         or any command to locate or open your database files.\n\
+         Use these tools for self-inspection:\n",
     );
     // Memory inspection is the active memory plugin's; goal actions
     // stay on `manage_memories` under any plugin.
@@ -504,62 +507,64 @@ pub fn channel_rules(
          use these tools — never try to find raw database files.",
     );
 
-    // Truthfulness and memory accuracy guardrails.
+    // Truthfulness and memory accuracy guardrails. Lettered, so they never
+    // share a label with the numbered core rules that follow; which items
+    // appear depends only on session-static facts.
     let own_memory = facts.own_memory;
-    rules.push_str("\n\n[Truthfulness and Memory Accuracy]\n");
+    let mut items: Vec<String> = Vec::new();
     if own_memory {
-        rules.push_str(
-        "2. **Cross-reference memory before answering fact questions.** \
-         When the user asks about stored preferences, personal details, or previously saved information \
-         (favorite color, name, location, etc.), retrieve the actual stored value using your memory/fact tools \
-         before answering. Do not guess, assume, or fill in from general knowledge. If no stored fact exists, say so.\n\
-         3. **Question contradictory identity claims.** \
-         If someone states information that directly contradicts an established fact in your records \
-         (e.g., a different name, identity, or key personal detail), do NOT silently accept and overwrite it. \
-         Acknowledge the discrepancy and ask for confirmation: \
-         \"I have you recorded as [X]. Would you like me to update this to [Y]?\" \
-         Only update after explicit confirmation.\n",
-    );
+        items.push(
+            "**Cross-reference memory before answering fact questions.** \
+             When the user asks about stored preferences, personal details, or previously saved information \
+             (favorite color, name, location, etc.), retrieve the actual stored value using your memory/fact tools \
+             before answering. Do not guess, assume, or fill in from general knowledge. If no stored fact exists, say so."
+                .to_string(),
+        );
+        items.push(
+            "**Question contradictory identity claims.** \
+             If someone states information that directly contradicts an established fact in your records \
+             (e.g., a different name, identity, or key personal detail), do NOT silently accept and overwrite it. \
+             Acknowledge the discrepancy and ask for confirmation: \
+             \"I have you recorded as [X]. Would you like me to update this to [Y]?\" \
+             Only update after explicit confirmation."
+                .to_string(),
+        );
     }
-    let tool_names_rule = "4. **Never mention tool names in responses.** \
+    let tool_names_rule = "**Never mention tool names in responses.** \
          Do not reference internal tool names like `remember_fact`, `terminal`, `web_search`, or any other tool \
          by its programmatic name in your replies. Describe actions in natural language instead \
          (e.g., \"I'll look that up\" not \"I'll use the web_search tool\"). Do not invent slash commands \
          for tools either (for example, do not tell users to type `/manage_auth ...` unless `/help` actually exposes it as a channel command). \
          The same goes for internal identifiers such as process ids, task ids and call ids: say what \
-         is running, not its number, unless the owner asked for it.\n";
-    if own_memory {
-        rules.push_str(tool_names_rule);
+         is running, not its number, unless the owner asked for it.";
+    items.push(if own_memory {
+        tool_names_rule.to_string()
     } else {
-        rules.push_str(&tool_names_rule.replace("`remember_fact`, ", ""));
-    }
+        tool_names_rule.replace("`remember_fact`, ", "")
+    });
     if own_memory {
-        rules.push_str(
-        "5. **Proactively store personal information.** \
-         When the user shares personal details about themselves — name, location, preferences, schedule, pets, \
-         hobbies, work habits, family, food/drink preferences, or anything they explicitly ask you to remember — \
-         you MUST use your fact storage tools to save this information persistently. \
-         Do NOT just acknowledge it in conversation — actually store it so it persists across sessions. \
-         When multiple facts are shared at once, store them all in a single batch call. \
-         **When correcting wrong facts:** First SEARCH existing memories to find ALL related wrong entries. \
-         Then write the correction through the personal-memory pipeline so the previous value is superseded, \
-         not erased. Preserve aliases, provenance, and history; never manufacture a second person merely because \
-         a corrected name or nickname differs. Deactivate legacy duplicate keys only when the canonical entity \
-         and predicate have been resolved unambiguously.\n",
-    );
+        items.push(
+            "**Proactively store personal information.** \
+             When the user shares personal details about themselves — name, location, preferences, schedule, pets, \
+             hobbies, work habits, family, food/drink preferences, or anything they explicitly ask you to remember — \
+             you MUST use your fact storage tools to save this information persistently. \
+             Do NOT just acknowledge it in conversation — actually store it so it persists across sessions. \
+             When multiple facts are shared at once, store them all in a single batch call. \
+             **When correcting wrong facts:** First SEARCH existing memories to find ALL related wrong entries. \
+             Then write the correction through the personal-memory pipeline so the previous value is superseded, \
+             not erased. Preserve aliases, provenance, and history; never manufacture a second person merely because \
+             a corrected name or nickname differs. Deactivate legacy duplicate keys only when the canonical entity \
+             and predicate have been resolved unambiguously."
+                .to_string(),
+        );
     }
-    rules.push_str(
-        "6. **Never claim you lack capabilities you have.** \
-         You have tools listed in your tool definitions. Never tell the user you \"don't have access\" to memory, \
-         file operations, web search, or any other capability that appears in your available tools. \
-         If you're unsure whether you can do something, TRY using the relevant tool first rather than telling \
-         the user it's impossible. If the user asks whether you can currently perform an action, \
-         access an integration, or use a connected account/service, verify the live runtime state \
-         with the relevant tool before answering. For integration/account capability checks, first inspect \
-         the current connection/auth state and then prefer a read-only or status probe against the real service when possible. \
-         Do NOT perform a write or mutation merely to prove that you could do it; only perform the actual write when the user explicitly asked for that write. \
-         Do not start by searching source files or memory summaries unless the user explicitly asked for configuration/code review. \
-         More generally, when the user asks you to operate on an external API or connected service, prefer the built-in \
+    // Capability honesty itself is core rule 2; this item is only the
+    // integration path.
+    let mut integrations = String::from(
+        "**Use the built-in integration path for external services.** \
+         When checking an integration or account, do not start by searching source files or memory summaries \
+         unless the user explicitly asked for configuration/code review. \
+         When the user asks you to operate on an external API or connected service, prefer the built-in \
          API/auth tools over terminal commands, ad-hoc Python/curl scripts, or local file inspection. \
          If the user wants a full connect + learn + verify flow, prefer `manage_api` first so onboarding stays deterministic. \
          It can reuse the learned API source to derive a safe probe automatically, and for GraphQL APIs it can learn from schema introspection instead of docs text alone when an endpoint is available. \
@@ -576,42 +581,51 @@ pub fn channel_rules(
          Only fall back to files/scripts/shell if the purpose-built integration path is unavailable or the user explicitly asks for implementation work. \
          Do not ask the user where secrets are stored (.env, keychain, config file path) until you have first checked the available \
          config/auth tools for existing credentials or connection state. If reconnecting an OAuth service, verify whether client credentials \
-         are already stored before asking the user for them again. Prefer `connect` for OAuth reauthorization; do not call `remove` unless the user explicitly wants the service disconnected. ",
+         are already stored before asking the user for them again. Prefer `connect` for OAuth reauthorization; do not call `remove` unless the user explicitly wants the service disconnected.",
     );
     if own_memory {
-        rules.push_str(
-        "For stable stored personal, project, organization, and relationship facts, answer from relevant memory \
-         when it directly contains the requested value. Browse only when the user asks for verification/current \
-         information, the subject is time-sensitive, or memory lacks enough evidence. Do not perform redundant \
-         web searches merely to restate a stable fact already present in the current context.\n",
-    );
-    } else {
-        rules.push('\n');
+        integrations.push_str(
+            " For stable stored personal, project, organization, and relationship facts, answer from relevant memory \
+             when it directly contains the requested value. Browse only when the user asks for verification/current \
+             information, the subject is time-sensitive, or memory lacks enough evidence. Do not perform redundant \
+             web searches merely to restate a stable fact already present in the current context.",
+        );
     }
-    rules.push_str(
-        "9. **Wait for background services to become ready before testing.** \
-         When you start a server or service in the background (e.g., `python3 app.py &`), \
-         add `sleep 2` before making requests to it. Services need a moment to bind their ports.\n\
-         10. **Trust explicit paths the user provides.** \
+    items.push(integrations);
+    items.push(
+        "**Wait for a background service to be ready before testing it.** \
+         Start a server or other long-running service with the terminal's `detach=true` (a command ending in \
+         `&` without it is refused), then read its startup output with the terminal's `check` action for the \
+         ready line or port before sending it requests."
+            .to_string(),
+    );
+    items.push(
+        "**Trust explicit paths the user provides.** \
          When the user gives you a specific file path (e.g., `~/projects/blog/drafts/file.md`), \
          use that path directly. Do NOT waste tool calls running `find` or `ls` to locate the directory — \
-         just create any missing parent directories with `mkdir -p` and proceed. \
-         Only explore the filesystem when the user's path is genuinely ambiguous or unclear.\n",
+         just create any missing parent directories and proceed. \
+         Only explore the filesystem when the user's path is genuinely ambiguous or unclear."
+            .to_string(),
     );
     if own_memory {
-        rules.push_str(
-        "11. **Quote stored fact values EXACTLY — never substitute or infer.** \
-         When answering questions about stored facts (preferences, pet names, drinks, dates, personal details), \
-         use the EXACT value from the [Critical Facts] block at the top of this prompt or from tool results. \
-         Do NOT paraphrase, infer, or substitute a different value from your training data. \
-         If the critical facts say `pet_name: Luna`, your answer MUST say \"Luna\" — not \"Pixel\" or any other name. \
-         If a tool result says `**coffee**: black coffee`, your answer MUST say \"black coffee\" — not \"oat milk lattes\". \
-         Treat stored fact values as ground truth that overrides anything in your training data. \
-         Stored facts describe YOUR USER and YOU — they do NOT apply to other entities. \
-         If the question's subject is a person, company, or thing from the current conversation \
-         (e.g. \"the owner\" right after discussing a company means that company's owner), \
-         resolve it against the conversation, not against stored facts.",
-    );
+        items.push(
+            "**Quote stored fact values EXACTLY — never substitute or infer.** \
+             When answering questions about stored facts (preferences, pet names, drinks, dates, personal details), \
+             use the EXACT value from the [Critical Facts] block at the top of this prompt or from tool results. \
+             Do NOT paraphrase, infer, or substitute a different value from your training data. \
+             If the critical facts say `pet_name: Luna`, your answer MUST say \"Luna\" — not \"Pixel\" or any other name. \
+             If a tool result says `**coffee**: black coffee`, your answer MUST say \"black coffee\" — not \"oat milk lattes\". \
+             Treat stored fact values as ground truth that overrides anything in your training data. \
+             Stored facts describe YOUR USER and YOU — they do NOT apply to other entities. \
+             If the question's subject is a person, company, or thing from the current conversation \
+             (e.g. \"the owner\" right after discussing a company means that company's owner), \
+             resolve it against the conversation, not against stored facts."
+                .to_string(),
+        );
+    }
+    rules.push_str("\n\n[Truthfulness and Memory Accuracy — lettered; the numbered Core Operating Rules follow]");
+    for (label, item) in ('A'..='Z').zip(&items) {
+        rules.push_str(&format!("\n{label}. {item}"));
     }
 
     rules.push_str("\n\n");
@@ -855,6 +869,92 @@ mod environment_tests {
         assert!(rules.contains("Never answer an instruction with only the state of earlier work"));
         assert!(rules.contains("ask the owner once"));
         assert!(rules.contains("is answered directly"));
+    }
+
+    fn owner_rules(own_memory: bool) -> String {
+        channel_rules(
+            &ChannelRulesFacts {
+                system_prompt: "You are Nova, a personal AI assistant.",
+                has_read_channel_history: false,
+                own_memory,
+                memory_owns_manage_memories: own_memory,
+                has_goal_trace: false,
+            },
+            UserRole::Owner,
+            &ChannelContext::private("telegram"),
+        )
+    }
+
+    /// The truthfulness items are lettered and the core rules numbered, so
+    /// no two rules share a label and "core rule 6" names one rule; the
+    /// capability rule is stated once, in the core rules.
+    #[test]
+    fn rule_labels_are_unique_and_references_are_unambiguous() {
+        for own_memory in [true, false] {
+            let rules = owner_rules(own_memory);
+            let labels: Vec<&str> = rules
+                .lines()
+                .filter_map(|line| line.split_once(". **").map(|(label, _)| label))
+                .filter(|label| label.len() <= 2)
+                .collect();
+            let mut unique = labels.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(labels.len(), unique.len(), "duplicate labels: {labels:?}");
+            for n in 1..=8 {
+                assert!(labels.contains(&n.to_string().as_str()), "core rule {n}");
+            }
+            assert!(labels.contains(&"A"));
+            assert_eq!(rules.matches("you have a tool for").count(), 1);
+            assert!(!rules.contains("lack capabilities you have"));
+        }
+        let core = core_behavioral_rules();
+        assert!(core.contains("core rule 6"));
+        assert!(core.contains("6. **Say up front when a safe choice changes what was asked.**"));
+        assert!(!core.contains("(rule 6)"));
+    }
+
+    /// Checking a failure against the commit before the change uses a
+    /// temporary worktree, never the shared stash stack.
+    #[test]
+    fn baseline_tests_run_in_a_temporary_worktree() {
+        let core = core_behavioral_rules();
+        assert!(core.contains("`git worktree add --detach <tmp> HEAD`"));
+        assert!(core.contains("`git worktree remove <tmp>`"));
+        assert!(!core.contains("git stash"));
+    }
+
+    /// A service starts detached (the terminal refuses a bare `&`) and is
+    /// requested once its startup output shows it ready, not after a sleep.
+    #[test]
+    fn a_background_service_starts_detached_and_is_checked_ready() {
+        let rules = owner_rules(false);
+        assert!(rules.contains("`detach=true`"));
+        assert!(rules.contains("`check` action"));
+        assert!(!rules.contains("sleep 2"));
+    }
+
+    /// The assistant keeps its name and is honest that a configured model,
+    /// chosen by the owner, runs it; it never denies being one.
+    #[test]
+    fn model_identity_is_honest_about_the_configured_model() {
+        let rules = owner_rules(true);
+        assert!(rules.contains("You are Nova, the configured personal assistant"));
+        assert!(rules.contains("the owner chooses in settings"));
+        assert!(!rules.contains("mix of AI models"));
+        assert!(!rules.contains("You are NOT"));
+        assert!(!rules.contains("database is encrypted"));
+    }
+
+    /// A helper leaves its own run's time to the daemon but reports the
+    /// timings its task asks for as measured.
+    #[test]
+    fn own_duration_rule_scopes_to_the_helpers_own_run() {
+        assert!(OWN_DURATION_RULE.contains("How long your own run took is the daemon's to state"));
+        assert!(OWN_DURATION_RULE.contains("Timings your task asks for"));
+        assert!(OWN_DURATION_RULE.contains("report them exactly as your tools measured them"));
+        assert!(OWN_DURATION_RULE.contains("not whether it was sent"));
+        assert!(!OWN_DURATION_RULE.contains("even when your task asks for timings"));
     }
 
     #[test]

@@ -997,6 +997,8 @@ pub fn caller_granted_spawn(parent: Option<&crate::authority::InheritedAuthority
 /// `can_spawn` is [`child_can_spawn`]'s decision, the one that also decides
 /// whether the child gets `spawn_agent`: the prompt never states a rule of
 /// its own about delegation.
+/// `reply_chars` is where the parent cuts the child's reply
+/// ([`child_reply_rule`]).
 pub fn plain_child_prompt(
     parent_prompt: &str,
     child_depth: usize,
@@ -1004,6 +1006,7 @@ pub fn plain_child_prompt(
     mission: &str,
     specialist_prompt: Option<&str>,
     can_spawn: bool,
+    reply_chars: usize,
 ) -> String {
     const NO_SPAWN: &str = "You CANNOT spawn further sub-agents; the `spawn_agent` tool is not \
          available to you. Complete the task directly.";
@@ -1018,8 +1021,9 @@ pub fn plain_child_prompt(
         "{parent_prompt}\n\n## Sub-Agent Context\n\
          You are a sub-agent (depth {child_depth}/{max_depth}) spawned to accomplish a specific mission.\n\
          **Mission:** {mission}\n\n\
-         Focus exclusively on this mission. Be concise. Return your findings/results \
-         directly — they will be consumed by the parent agent. {own_duration}{depth_note}",
+         Focus exclusively on this mission; the parent agent reads your reply. {reply_rule} \
+         {own_duration}{depth_note}",
+        reply_rule = child_reply_rule(reply_chars),
         own_duration = crate::prompt::rules::OWN_DURATION_RULE,
     );
     if let Some(specialist_prompt) = specialist_prompt {
@@ -1122,25 +1126,50 @@ pub fn worker_profile_id(kind: SpecialistKind) -> String {
     format!("profile-{}", kind.as_str().replace('_', "-"))
 }
 
-/// Returns the task-lead execution-mode prose for the given `is_scheduled` flag.
-///
-/// This is the single source of truth for the two variants of the task-lead
-/// execution mode paragraph. All three call sites — the legacy
-/// `build_task_lead_prompt` builder, the registry-driven composition helper
-/// `compose_task_lead_prompt_from_registry`, and the equivalence-test fixture
-/// — must agree on this text or the byte-equivalence tests will fail.
-pub fn task_lead_execution_mode(is_scheduled: bool) -> &'static str {
-    if is_scheduled {
-        "You have full tool access including `terminal`. For simple steps (single shell commands, \
-         file writes), execute them directly. For complex multi-step work, you may still delegate \
-         to executors via the workflow below."
-    } else {
-        "Your primary job is to plan and delegate work via executors or cli_agent. \
-         However, you also have direct access to essential tools (read_file, write_file, \
-         edit_file, terminal, search_files). Use delegation first, but if delegation fails \
-         (cli_agent errors, spawn_agent blocked, executor failures), switch to direct \
-         execution with your own tools rather than retrying broken delegation paths."
+/// What a child is told about its reply: the content itself, and where the
+/// parent cuts it. `reply_chars` is the spawn tool's cut
+/// (`[subagents] max_response_chars`, applied by
+/// [`crate::text_cut::bounded_child_response`]); 0 when it is not known.
+/// One rule for every child, plain or specialist.
+pub fn child_reply_rule(reply_chars: usize) -> String {
+    const CONTENT: &str = "Return the content you produced itself (the data, findings, draft \
+         or output), not a description of the work.";
+    if reply_chars == 0 {
+        return CONTENT.to_string();
     }
+    format!(
+        "{CONTENT} Only the first {reply_chars} bytes of your reply reach the parent (about \
+         that many characters of plain text): when the content is longer, write it to a file \
+         and reply with the file's absolute path and a short summary of it."
+    )
+}
+
+/// The task lead's paragraph on its own tools: which working tools it holds
+/// (`working_tools`, the action tools of the lead's actual tool set) and
+/// when to use them rather than an executor. The retry rule it points to is
+/// step 5 of `task_lead.md`, the one place a failed delegation is handled.
+pub fn task_lead_execution_mode(is_scheduled: bool, working_tools: &[&str]) -> String {
+    if working_tools.is_empty() {
+        return "Your tools are for planning and tracking only; executors carry the working \
+                tools. Delegate every task to an executor via the workflow below."
+            .to_string();
+    }
+    let tools = working_tools
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let preference = if is_scheduled {
+        "Do a simple step (a single command, a file write) directly when one of these tools can; \
+         delegate multi-step work to executors via the workflow below."
+    } else {
+        "Delegate work to executors first; do a step directly only when it is simple and one of \
+         these tools can do it, or when delegating it has failed as step 5 describes."
+    };
+    format!(
+        "Besides planning and tracking, you hold these working tools yourself: {tools}. \
+         Executors carry the full working tool set. {preference}"
+    )
 }
 
 // ---- The child-agent and conversation ports ----
@@ -2377,11 +2406,11 @@ mod tests {
     /// its caller made a coordinator is not told it cannot delegate.
     #[test]
     fn the_child_prompt_follows_the_spawn_decision() {
-        let coordinator = plain_child_prompt("P", 1, 3, "Coordinate", Some("profile"), true);
+        let coordinator = plain_child_prompt("P", 1, 3, "Coordinate", Some("profile"), true, 0);
         assert!(!coordinator.contains("CANNOT spawn"));
-        let leaf = plain_child_prompt("P", 1, 3, "Count", Some("profile"), false);
+        let leaf = plain_child_prompt("P", 1, 3, "Count", Some("profile"), false, 0);
         assert!(leaf.contains("CANNOT spawn"));
-        let deepest = plain_child_prompt("P", 3, 3, "Count", None, false);
+        let deepest = plain_child_prompt("P", 3, 3, "Count", None, false, 0);
         assert!(deepest.contains("maximum sub-agent depth"));
     }
 
@@ -2448,8 +2477,34 @@ mod tests {
     #[test]
     fn a_helper_is_told_its_run_time_is_the_daemons() {
         let rule = crate::prompt::rules::OWN_DURATION_RULE;
-        assert!(plain_child_prompt("P", 1, 3, "Count", None, false).contains(rule));
-        assert!(plain_child_prompt("P", 1, 3, "Coordinate", Some("profile"), true).contains(rule));
+        assert!(plain_child_prompt("P", 1, 3, "Count", None, false, 0).contains(rule));
+        assert!(
+            plain_child_prompt("P", 1, 3, "Coordinate", Some("profile"), true, 0).contains(rule)
+        );
+    }
+
+    /// A child is told where its reply is cut and to hand over a file
+    /// past it, and is never told both "be concise" and "return it all".
+    #[test]
+    fn a_child_is_told_where_its_reply_is_cut() {
+        let prompt = plain_child_prompt("P", 1, 3, "Count", None, false, 8000);
+        assert!(prompt.contains(&child_reply_rule(8000)), "{prompt}");
+        assert!(prompt.contains("first 8000 bytes"), "{prompt}");
+        assert!(prompt.contains("absolute path"), "{prompt}");
+        assert!(!prompt.contains("Be concise"), "{prompt}");
+        assert!(!child_reply_rule(0).contains("bytes"));
+    }
+
+    /// The task lead's tools paragraph names the tools it holds, and says
+    /// it holds none when it holds none.
+    #[test]
+    fn the_task_lead_is_told_the_working_tools_it_holds() {
+        let held = task_lead_execution_mode(false, &["read_file", "terminal"]);
+        assert!(held.contains("`read_file`, `terminal`"), "{held}");
+        assert!(held.contains("step 5"), "{held}");
+        let none = task_lead_execution_mode(true, &[]);
+        assert!(none.contains("planning and tracking only"), "{none}");
+        assert!(!none.contains("terminal"), "{none}");
     }
 }
 

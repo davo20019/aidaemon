@@ -88,7 +88,7 @@ impl WriteFileTool {
     pub(crate) fn new(backend: SharedExecutionBackend) -> WriteFile {
         WriteFile::on_backend(backend, daemon_file_policy(DaemonPaths::default())).with_text(ToolText {
             short: "Write or create a file with given content".to_string(),
-            schema: "Write content to a file, creating it if it doesn't exist. Use this instead of terminal echo/cat for file creation. Creates a backup of existing files before overwriting. ALWAYS prefer write_file over terminal heredocs (cat > file << EOF) — heredocs trigger the approval flow.".to_string(),
+            schema: "Write content to a file, creating it if it doesn't exist. Use this instead of terminal echo/cat for file creation. Creates a backup of existing files before overwriting. Prefer write_file over terminal heredocs (cat > file << EOF): the terminal refuses a long command with an unquoted heredoc.".to_string(),
         })
     }
 }
@@ -101,7 +101,7 @@ impl EditFileTool {
     pub(crate) fn new(backend: SharedExecutionBackend) -> EditFile {
         EditFile::on_backend(backend, daemon_file_policy(DaemonPaths::default())).with_text(ToolText {
             short: "Find and replace text in a file".to_string(),
-            schema: "Find and replace text in a file. Use this instead of terminal sed/awk. Shows context around the change. Fails safely if the text isn't found or is ambiguous. On not-found/ambiguous text, read_file the same path and retry once before asking the user.".to_string(),
+            schema: "Find and replace text in a file. Use this instead of terminal sed/awk. Shows context around the change. Fails safely if the text isn't found or is ambiguous. On not-found/ambiguous text, read_file the same path and retry with the exact current text; if it still fails, switch approach (several changes in one call with `edits`, or rewrite the file with write_file) instead of handing it back to the user.".to_string(),
         })
     }
 }

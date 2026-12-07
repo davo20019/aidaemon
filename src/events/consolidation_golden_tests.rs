@@ -973,8 +973,10 @@ async fn the_scenario_reaches_every_path() {
             rows.iter()
                 .any(|row| row.iter().flatten().any(|value| value.contains(text)))
         };
-        assert!(table("behavior_patterns").len() > 25, "{setup:?}");
-        assert!(has(table("behavior_patterns"), "soft_iteration_warning"));
+        // Every learned failure code reaches a row (the stop and budget
+        // codes teach nothing; see `trajectory::failure_pattern`).
+        assert!(table("behavior_patterns").len() > 20, "{setup:?}");
+        assert!(has(table("behavior_patterns"), "target_scope_violation"));
         assert!(has(table("behavior_patterns"), "unknown_pair"));
         assert!(has(table("behavior_patterns"), "fallback_tool"));
         // Known procedure names keep their definition.

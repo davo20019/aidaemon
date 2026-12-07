@@ -51,7 +51,7 @@ impl ResumeCheckpoint {
     pub fn render_prompt_section(&self) -> String {
         let mut lines = vec![
             "## Resume Checkpoint".to_string(),
-            "The user explicitly asked to continue prior in-progress work. Resume from this checkpoint and avoid restarting completed steps."
+            "The user explicitly asked to continue prior in-progress work. Resume from this checkpoint: first check what was already done (files, installs, settings, messages sent) and continue from there instead of redoing it."
                 .to_string(),
             format!("- Previous task_id: {}", self.task_id),
             format!("- Original task: {}", self.description),
@@ -114,7 +114,7 @@ impl ResumeCheckpoint {
             }
         }
         lines.push(
-            "Resume from the next concrete step immediately. Re-run tools only if needed to verify or recover."
+            "A pending call was interrupted and may or may not have finished: before repeating a send, push or write, check whether it already took effect, and repeat it only if it did not. Then continue from the next concrete step."
                 .to_string(),
         );
         lines.join("\n")
@@ -394,4 +394,38 @@ pub async fn mark_task_interrupted_for_resume(
         );
     }
     crate::turn::task_end::run_task_end_tool_hooks(host, &checkpoint.task_id, session_id).await;
+}
+
+#[cfg(test)]
+mod checkpoint_prompt_tests {
+    use super::ResumeCheckpoint;
+
+    /// The resumed run checks what the interrupted one already did before
+    /// repeating anything with an effect, since an interrupted call may or
+    /// may not have finished.
+    #[test]
+    fn the_checkpoint_says_to_check_before_repeating_an_effect() {
+        let section = ResumeCheckpoint {
+            task_id: "task-synthetic-1".to_string(),
+            description: "Deploy the synthetic site".to_string(),
+            original_user_message: None,
+            elapsed_secs: 12,
+            last_iteration: 3,
+            tool_results_count: 2,
+            pending_tool_call_ids: vec!["call-synthetic-1".to_string()],
+            last_assistant_summary: None,
+            last_tool_summary: None,
+            last_error: None,
+            execution_snapshot: None,
+            turn_id: None,
+        }
+        .render_prompt_section();
+        assert!(
+            section.contains("may or may not have finished"),
+            "{section}"
+        );
+        assert!(section.contains("before repeating a send, push or write"));
+        assert!(section.contains("first check what was already done"));
+        assert!(!section.contains("Re-run tools only if needed"));
+    }
 }

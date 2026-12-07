@@ -285,6 +285,13 @@ impl TurnEngine<'_> {
         let prompt_specialists = mandate_specialists
             .as_ref()
             .unwrap_or(self.specialists().as_ref());
+        // The working tools the lead holds itself, from its actual tool set
+        // (`cli_agent` has its own section).
+        let working_tools: Vec<&str> = tools
+            .iter()
+            .filter(|tool| tool.tool_role() == ToolRole::Action && tool.name() != "cli_agent")
+            .map(|tool| tool.name())
+            .collect();
         let mut system_prompt = compose::compose_task_lead_prompt_from_registry(
             prompt_specialists,
             goal_id,
@@ -299,6 +306,7 @@ impl TurnEngine<'_> {
             self.turn_limits().max_depth,
             has_cli_agent,
             is_scheduled,
+            &working_tools,
         );
         if let Some(mandate) = mandate.as_ref() {
             let render = |values: &[String]| {
@@ -1183,8 +1191,9 @@ impl TurnEngine<'_> {
                         // cli_agent is available for the same task.
                         tools.retain(|t| !recall_guardrails::is_delegation_blocked_tool(t.name()));
                     }
-                    // The claimed attempt's blocker report.
-                    if let Some(tid) = task_id
+                    // The claimed attempt's blocker report (kept past the
+                    // specialist's allowlist in `spawn_child_inner`).
+                    let has_report_blocker = if let Some(tid) = task_id
                         && let Some(attempt) = task_attempt.clone()
                     {
                         crate::tool_manifest::push(
@@ -1192,7 +1201,10 @@ impl TurnEngine<'_> {
                             crate::tool_manifest::ToolContext::TaskAttempt,
                             self.report_blocker_tool(tid, attempt, mandate.is_some()),
                         );
-                    }
+                        true
+                    } else {
+                        false
+                    };
                     // The kind resolved here writes the prompt and is passed
                     // to `spawn_child_inner`, which applies its tools and
                     // budget: one resolution for both.
@@ -1220,7 +1232,14 @@ impl TurnEngine<'_> {
                         } else {
                             inherited_project_scope
                         },
-                        can_spawn,
+                        compose::ExecutorFacts {
+                            can_spawn,
+                            has_report_blocker,
+                            reply_chars: self.turn_limits().child_reply_chars,
+                            // `spawn_child_inner` gives a claimed attempt
+                            // outside a mandate its own workspace.
+                            attempt_workspace: task_attempt.is_some() && mandate.is_none(),
+                        },
                     );
                     if let Some(tid) = task_id {
                         let journal = self
@@ -1337,6 +1356,7 @@ impl TurnEngine<'_> {
                         mission,
                         None,
                         can_spawn,
+                        self.turn_limits().child_reply_chars,
                     );
                     (full_tools, prompt, None)
                 }
@@ -1355,7 +1375,12 @@ impl TurnEngine<'_> {
                     false,
                     None,
                     inherited_project_scope,
-                    can_spawn,
+                    compose::ExecutorFacts {
+                        can_spawn,
+                        reply_chars: self.turn_limits().child_reply_chars,
+                        // No claimed attempt here, so no `report_blocker`.
+                        ..compose::ExecutorFacts::default()
+                    },
                 )
             });
             let prompt = plain_child_prompt(
@@ -1365,6 +1390,7 @@ impl TurnEngine<'_> {
                 mission,
                 specialist_prompt.as_deref(),
                 can_spawn,
+                self.turn_limits().child_reply_chars,
             );
             (full_tools, prompt, None)
         };
@@ -1707,6 +1733,12 @@ impl TurnEngine<'_> {
         let scoped_tools: Vec<Arc<dyn OutcomeTool>> = if let Some(declared) = def.tools.as_deref() {
             let mut scoped = tools.to_vec();
             compose::apply_specialist_tool_allowlist(specialist_kind, declared, &mut scoped);
+            // A claimed attempt's own tools (`report_blocker`) are how its
+            // run settles the attempt, not a capability a profile narrows:
+            // they survive the allowlist, as its prompt says.
+            if task_attempt.is_some() {
+                compose::keep_task_attempt_tools(tools, &mut scoped);
+            }
             scoped
         } else {
             tools.to_vec()

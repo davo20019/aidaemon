@@ -1396,9 +1396,8 @@ impl TerminalTool {
                         .unwrap_or_default();
                     format!(
                         "{lead}Command still running after {}s. Moved to background (pid={}).\n\
-                         IMPORTANT: Continue with your next steps immediately — do NOT wait or repeatedly check this process.\n\
-                         You can run other commands (like curl) while this runs in the background.\n\
-                         Use action=\"check\" with pid={} to see output later, or action=\"kill\" with pid={} to stop it.",
+                         This turn ends here; the command keeps running.\n\
+                         To read its output later, use action=\"check\" with pid={} (with timeout_s it waits for the end in one call), or action=\"kill\" with pid={} to stop it.",
                         elapsed, pid, pid, pid
                     )
                 } else {
@@ -1407,12 +1406,12 @@ impl TerminalTool {
                     // the result (`sdk_wait_for_unreported_jobs`).
                     format!(
                         "Command still running after {}s. Moved to background (pid={}).\n\
-                         You can run other commands (like curl) while this runs in the background.\n\
-                         Its result comes back to this run, not as a separate message. Do not wait for it yourself: \
-                         no sleep, no loop polling its pid, no repeated checks. When you have nothing else to do, give your answer; \
-                         the run holds it until this command ends, then wakes you to read its output and result with action=\"check\" with pid={}. \
+                         You can run other commands while this runs in the background. Its result comes back to this run, not as a separate message.\n\
+                         When you need its result, one action=\"check\" with pid={} and timeout_s set to the time it still needs waits for the end in a single call; \
+                         no sleep, no loop polling its pid, no check after check. \
+                         Or, when you have nothing else to do, give your answer: the run holds it until this command ends, then wakes you to read its result with action=\"check\" with pid={}. \
                          To stop it instead, use action=\"kill\" with pid={}.",
-                        elapsed, pid, pid, pid
+                        elapsed, pid, pid, pid, pid
                     )
                 };
                 if detach {

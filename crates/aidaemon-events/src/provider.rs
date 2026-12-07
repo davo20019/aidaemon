@@ -171,6 +171,63 @@ impl TokenUsage {
         let input = self.fresh_input_tokens().unwrap_or(self.input_tokens);
         input as u64 + self.output_tokens as u64
     }
+
+    /// The fresh input a run's call is charged, given the run's previous
+    /// call: a budget measures the work, not the health of the prompt cache.
+    ///
+    /// Each call of a run re-sends the previous request plus what is new
+    /// since (the previous reply and its tool results), so on a working
+    /// cache its uncached input is that growth. Uncached input past the
+    /// growth is a cache miss, whether the provider's (an evicted or
+    /// unrouted cache) or the daemon's own (a context-window cut rewrote the
+    /// prefix, which the next call rebuilds): no new work, so it is not
+    /// charged. The rule, with `prior` the run's previous call:
+    ///
+    /// - no previous call, or no cache info: [`Self::budget_tokens`]'s input;
+    /// - the request grew: fresh input, at most the growth;
+    /// - the request shrank or stayed (a cut or a compaction): the growth is
+    ///   unknown, so fresh input at most what the previous call was charged.
+    ///
+    /// Never more than [`Self::budget_tokens`] charges. Raw usage (events,
+    /// telemetry, cost) keeps the provider's numbers; only budgets use this.
+    pub fn work_input_tokens(&self, prior: Option<PriorCall>) -> u32 {
+        let Some(fresh) = self.fresh_input_tokens() else {
+            return self.input_tokens;
+        };
+        match prior {
+            None => fresh,
+            Some(prior) if self.input_tokens > prior.input_tokens => {
+                fresh.min(self.input_tokens - prior.input_tokens)
+            }
+            Some(prior) => fresh.min(prior.charged_input),
+        }
+    }
+
+    /// [`Self::work_input_tokens`] plus output: what a run's call charges.
+    pub fn work_tokens(&self, prior: Option<PriorCall>) -> u64 {
+        u64::from(self.work_input_tokens(prior)) + u64::from(self.output_tokens)
+    }
+
+    /// What this call leaves for charging the run's next one.
+    pub fn as_prior(&self, prior: Option<PriorCall>) -> PriorCall {
+        PriorCall {
+            input_tokens: self.input_tokens,
+            charged_input: self.work_input_tokens(prior),
+            cache_reported: self.cached_input_tokens.is_some(),
+        }
+    }
+}
+
+/// A run's previous model call, as [`TokenUsage::work_input_tokens`]
+/// charges the next one against it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PriorCall {
+    /// Its whole input, cached and fresh.
+    pub input_tokens: u32,
+    /// The fresh input it was charged.
+    pub charged_input: u32,
+    /// The provider reported its cache use.
+    pub cache_reported: bool,
 }
 
 #[cfg(test)]
@@ -198,6 +255,93 @@ mod token_usage_budget_tests {
             ..Default::default()
         };
         assert_eq!(u.budget_tokens(), 15_300);
+    }
+
+    fn call(input: u32, cached: u32, output: u32) -> TokenUsage {
+        TokenUsage {
+            input_tokens: input,
+            output_tokens: output,
+            cached_input_tokens: Some(cached),
+            ..Default::default()
+        }
+    }
+
+    /// Charge a run's calls in order, as the budget does.
+    fn charge(calls: &[TokenUsage]) -> u64 {
+        let mut prior = None;
+        let mut total = 0;
+        for usage in calls {
+            total += usage.work_tokens(prior);
+            prior = Some(usage.as_prior(prior));
+        }
+        total
+    }
+
+    /// A 30-call run that grows 2,000 tokens a call on a 20,000-token start,
+    /// three ways: fully cached; with the provider missing its cache on
+    /// three calls; and with the daemon cutting the context back twice (each
+    /// cut call rebuilds all but the fixed start). The work is the same, so
+    /// the charge is too, within one round's growth per cut.
+    #[test]
+    fn cache_misses_cost_the_budget_nothing() {
+        let rounds = 30u32;
+        let cached_run: Vec<TokenUsage> = (0..rounds)
+            .map(|i| {
+                let input = 20_000 + 2_000 * i;
+                let cached = if i == 0 { 0 } else { input - 2_000 };
+                call(input, cached, 300)
+            })
+            .collect();
+        let fully_cached = charge(&cached_run);
+        assert_eq!(fully_cached, 20_000 + 29 * 2_000 + 30 * 300);
+
+        let mut provider_miss = cached_run.clone();
+        for i in [5, 12, 20] {
+            provider_miss[i as usize].cached_input_tokens = Some(0);
+        }
+        assert_eq!(charge(&provider_miss), fully_cached);
+
+        // Cuts at calls 10 and 20 bring the request back to 40,000 tokens;
+        // only the fixed 15,000-token start stays cached on the cut call.
+        let mut input = 20_000;
+        let mut cut_run = Vec::new();
+        for i in 0..rounds {
+            let (sent, cached) = if i == 0 {
+                (input, 0)
+            } else if i == 10 || i == 20 {
+                input = 40_000;
+                (input, 15_000)
+            } else {
+                input += 2_000;
+                (input, input - 2_000)
+            };
+            cut_run.push(call(sent, cached, 300));
+        }
+        let with_cuts = charge(&cut_run);
+        assert!(with_cuts <= fully_cached, "{with_cuts} > {fully_cached}");
+        assert!(
+            fully_cached - with_cuts <= 2 * 2_000,
+            "{with_cuts} vs {fully_cached}"
+        );
+        // Charged as before, each cut's rebuild cost 23,000 tokens more.
+        let old: u64 = cut_run.iter().map(TokenUsage::budget_tokens).sum();
+        assert_eq!(old, fully_cached + 2 * 23_000);
+    }
+
+    /// The rule never charges more than the fresh input, and keeps the old
+    /// charge when the provider reports no cache use.
+    #[test]
+    fn the_work_charge_never_exceeds_the_fresh_charge() {
+        let prior = Some(call(10_000, 9_000, 100).as_prior(None));
+        let cheap = call(12_000, 11_500, 100);
+        assert_eq!(cheap.work_tokens(prior), cheap.budget_tokens());
+        let unreported = TokenUsage {
+            input_tokens: 12_000,
+            output_tokens: 100,
+            ..Default::default()
+        };
+        assert_eq!(unreported.work_tokens(prior), 12_100);
+        assert_eq!(call(12_000, 0, 100).work_tokens(None), 12_100);
     }
 }
 

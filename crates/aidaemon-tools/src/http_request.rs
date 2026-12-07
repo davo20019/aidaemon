@@ -580,6 +580,35 @@ impl HttpRequestTool {
             )
     }
 
+    /// What to do next about an error status, from the method and the
+    /// status alone: a read or a refused write may be sent again once the
+    /// server is ready, a write whose effect is unknown must be checked
+    /// first, and a rejected request must change before it is sent again.
+    fn error_advice(method: &str, status: u16) -> &'static str {
+        let read = matches!(
+            method.to_ascii_uppercase().as_str(),
+            "GET" | "HEAD" | "OPTIONS"
+        );
+        if Self::is_refused_write(method, status) {
+            "The server refused this write, so it did not take effect. It can be sent again \
+             after the retry-after time shown above, or after a short wait if none is shown."
+        } else if status >= 500 && !read {
+            "This write's effect is unknown: the server may have applied it. Do not send it \
+             again before checking whether it took effect."
+        } else if status >= 500 || matches!(status, 408 | 425 | 429) {
+            "This is usually temporary: retry after the retry-after time shown above, or \
+             after a short wait if none is shown."
+        } else if matches!(status, 401 | 403) {
+            "The server did not accept the credentials or their access for this request: \
+             check the auth profile, its token and its scopes or permissions. The same request \
+             unchanged gets the same answer."
+        } else {
+            "The server rejected the request itself: fix it (URL, method, parameters, body) \
+             from the error above before sending it again. The same request unchanged gets \
+             the same answer."
+        }
+    }
+
     fn is_write_request(arguments: &str) -> bool {
         let method = serde_json::from_str::<Value>(arguments)
             .ok()
@@ -2353,15 +2382,9 @@ aidaemon did not attempt an OAuth refresh because this profile is not bearer-tok
             }
 
             result.push_str("--- END ERROR ---\n");
-            result.push_str("\nIMPORTANT: Report the FULL error details above to the user. ");
-            if Self::is_refused_write(&method, status_code) {
-                result.push_str(
-                    "The server refused this write, so it did not take effect. It can be sent \
-                     again later.\n",
-                );
-            } else {
-                result.push_str("Do NOT retry the same request — diagnose the root cause first.\n");
-            }
+            result.push('\n');
+            result.push_str(Self::error_advice(&method, status_code));
+            result.push('\n');
         }
 
         result.push('\n');
@@ -4181,15 +4204,20 @@ mod tests {
             outcome.metadata.outcome_status,
             Some(ToolOutcomeStatus::FailedRetryable)
         );
-        assert!(outcome.output.contains("can be sent again later"));
-        assert!(!outcome.output.contains("Do NOT retry"));
+        assert!(
+            outcome
+                .output
+                .contains("did not take effect. It can be sent again")
+        );
+        assert!(!outcome.output.contains("effect is unknown"));
     }
 
     #[tokio::test]
     async fn a_rate_limited_write_is_not_resent_immediately() {
         let (outcome, requests) = post_against(vec!["429 Too Many Requests", "200 OK"]).await;
         assert_eq!(requests, 1);
-        assert!(!outcome.output.contains("Do NOT retry"));
+        assert!(outcome.output.contains("did not take effect"));
+        assert!(!outcome.output.contains("effect is unknown"));
     }
 
     #[tokio::test]
@@ -4201,7 +4229,28 @@ mod tests {
         ] {
             let (outcome, requests) = post_against(vec![line, "200 OK"]).await;
             assert_eq!(requests, 1, "{line}");
-            assert!(outcome.output.contains("Do NOT retry"), "{line}");
+            assert!(outcome.output.contains("effect is unknown"), "{line}");
+        }
+    }
+
+    #[test]
+    fn error_advice_follows_the_status_and_method() {
+        let advice = HttpRequestTool::error_advice;
+        for status in [429, 502, 503, 504] {
+            assert!(
+                advice("GET", status).contains("usually temporary"),
+                "{status}"
+            );
+        }
+        assert!(advice("POST", 429).contains("did not take effect"));
+        assert!(advice("POST", 503).contains("did not take effect"));
+        assert!(advice("POST", 502).contains("effect is unknown"));
+        assert!(advice("GET", 401).contains("credentials"));
+        assert!(advice("DELETE", 403).contains("credentials"));
+        assert!(advice("GET", 404).contains("fix it"));
+        assert!(advice("PUT", 422).contains("fix it"));
+        for status in [400, 401, 404, 429, 500, 503] {
+            assert!(!advice("GET", status).contains("to the user"), "{status}");
         }
     }
 

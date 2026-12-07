@@ -229,12 +229,12 @@ async fn sdk_engine_retries_a_timed_out_model_call() {
             message
                 .get("content")
                 .and_then(Value::as_str)
-                .is_some_and(|text| text.contains("took longer than 1s"))
+                .is_some_and(|text| text.contains("sent nothing for 1s"))
         })
     });
     assert!(
         retried_with_directive,
-        "the retry tells the model to take a smaller step"
+        "the retry tells the model the provider was silent, not to do less"
     );
 }
 
@@ -1829,7 +1829,17 @@ async fn a_streaming_call_outlives_the_idle_limit_while_chunks_arrive() {
     let silent = tokio::time::sleep(Duration::from_millis(300));
     assert_eq!(
         with_idle_timeout(idle, Duration::from_secs(5), silent).await,
-        Err(idle)
+        Err(ModelTimeout::Silent(idle))
+    );
+
+    // A stream that starts and then goes quiet stalls at the idle limit.
+    let stalls = async {
+        crate::providers::streaming::note_stream_progress();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    assert_eq!(
+        with_idle_timeout(idle, Duration::from_secs(5), stalls).await,
+        Err(ModelTimeout::Stalled(idle))
     );
 
     // Progress never extends a call past the hard limit.
@@ -1840,7 +1850,10 @@ async fn a_streaming_call_outlives_the_idle_limit_while_chunks_arrive() {
         }
     };
     let hard = Duration::from_millis(120);
-    assert_eq!(with_idle_timeout(idle, hard, endless).await, Err(hard));
+    assert_eq!(
+        with_idle_timeout(idle, hard, endless).await,
+        Err(ModelTimeout::Total(hard))
+    );
 }
 
 fn wire(role: &str, content: &str) -> Value {
@@ -3856,6 +3869,7 @@ async fn hook_order_is_pinned() {
             HookSlot::ModelPin,
             HookSlot::Cutoff,
             HookSlot::Retry,
+            HookSlot::TurnLimit,
             HookSlot::Memory,
             HookSlot::ProtectedPaths,
             HookSlot::Network,

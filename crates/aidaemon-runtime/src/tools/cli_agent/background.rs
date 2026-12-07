@@ -439,7 +439,8 @@ impl CliAgentTool {
             mark_left_in_background();
             Ok(format!(
                 "CLI agent '{}' still running ({}s elapsed, pid={}).\n\
-                 Task: {}...\n\n\
+                 Task: {}...\n\
+                 A later check with wait_s set to the time it still needs (60 to 1500 s) waits for the end in one call.\n\n\
                  Partial output ({} chars):\n{}",
                 agent.tool_name,
                 elapsed,
