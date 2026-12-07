@@ -4,6 +4,7 @@ use super::*;
 
 impl TerminalTool {
     /// Check on a background process: return partial output or final result.
+    #[cfg(test)]
     pub(super) async fn handle_check(&self, pid: u32) -> anyhow::Result<ToolCallOutcome> {
         self.handle_check_waiting(pid, None).await
     }

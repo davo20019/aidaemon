@@ -290,6 +290,7 @@ impl CliAgentTool {
     }
 
     /// Check on a background CLI agent task.
+    #[cfg(test)]
     pub(super) async fn handle_check(
         &self,
         task_id: &str,
