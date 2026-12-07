@@ -1350,10 +1350,13 @@ impl TurnEngine<'_> {
             after_call: AfterCallRecord {
                 calls: calls_tx.clone(),
             },
-            meter: self
-                .engine_settings()
-                .meter
-                .then(crate::engine::meter::RunMeter::new),
+            meter: self.engine_settings().meter.then(|| {
+                crate::engine::meter::RunMeter::new(
+                    self.turn_runtime()
+                        .context_window_config
+                        .context_budget_for(&model),
+                )
+            }),
         };
         let chain = turn_hooks::with_device_ceiling(
             hooks.chain(),

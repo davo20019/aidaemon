@@ -3874,7 +3874,7 @@ async fn hook_order_is_pinned() {
         after_call: AfterCallRecord {
             calls: calls.clone(),
         },
-        meter: Some(aidaemon_runtime::engine::meter::RunMeter::new()),
+        meter: Some(aidaemon_runtime::engine::meter::RunMeter::new(200_000)),
     };
     let chain = hooks.chain();
     let slots: Vec<HookSlot> = chain.iter().map(|(slot, _)| *slot).collect();

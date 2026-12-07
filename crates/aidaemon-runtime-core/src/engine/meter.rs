@@ -1,6 +1,9 @@
 //! The run meter: after each round of tool calls, one line telling the model
-//! where its run stands (model turn, context size, the run's tokens, time
-//! spent). Facts only, never what to do about them: the model decides when
+//! where its run stands (model turn, context size against the model's window,
+//! the run's tokens, time spent). The window is part of the fact: shown a
+//! growing context alone, a model stopped a 24-file read after 4 files
+//! "before this session can't hold it", far from its 1M window (live
+//! 2026-12-07). Facts only, never what to do about them: the model decides when
 //! context is worth trimming or a path costs too much. `[agent.engine] meter
 //! = false` leaves it out (to compare runs with and without it).
 //!
@@ -22,23 +25,21 @@ pub const METER_MARKER: &str = aidaemon_policies::RUN_METER_MARKER;
 
 pub struct RunMeter {
     started: Instant,
+    /// The model's context window in tokens (`ContextWindowConfig::
+    /// context_budget_for`), shown beside the context size.
+    window: usize,
     /// Input tokens of the last model request (cached ones included): the
     /// context the next request starts from.
     context: AtomicU64,
 }
 
 impl RunMeter {
-    pub fn new() -> Self {
+    pub fn new(window: usize) -> Self {
         Self {
             started: Instant::now(),
+            window,
             context: AtomicU64::new(0),
         }
-    }
-}
-
-impl Default for RunMeter {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -70,6 +71,7 @@ impl sdk::Hook for RunMeter {
         let line = meter_line(
             ctx.turn,
             self.context.load(Ordering::Relaxed),
+            self.window as u64,
             &ctx.run_usage,
             self.started.elapsed().as_secs(),
         );
@@ -98,15 +100,16 @@ fn last_of_round(messages: &[sdk::Message]) -> bool {
     answered + 1 >= calls
 }
 
-fn meter_line(turn: u32, context: u64, run: &sdk::Usage, elapsed_secs: u64) -> String {
+fn meter_line(turn: u32, context: u64, window: u64, run: &sdk::Usage, elapsed_secs: u64) -> String {
     let elapsed = if elapsed_secs < 60 {
         "<1 min".to_string()
     } else {
         format!("{} min", elapsed_secs / 60)
     };
     format!(
-        "{METER_MARKER} turn {turn} | context {} tokens | this run: in {} ({} cached), out {} | {elapsed}",
+        "{METER_MARKER} turn {turn} | context {} of {} tokens | this run: in {} ({} cached), out {} | {elapsed}",
         compact(context),
+        compact(window),
         compact(run.input_tokens),
         compact(run.cached_input_tokens),
         compact(run.output_tokens),
@@ -175,12 +178,12 @@ mod tests {
             cache_creation_tokens: 0,
         };
         assert_eq!(
-            meter_line(7, 48_213, &run, 754),
-            "[meter] turn 7 | context 48.2K tokens | this run: in 1.2M (987.6K cached), out 30.4K | 12 min"
+            meter_line(7, 48_213, 1_000_000, &run, 754),
+            "[meter] turn 7 | context 48.2K of 1.0M tokens | this run: in 1.2M (987.6K cached), out 30.4K | 12 min"
         );
         assert_eq!(
-            meter_line(1, 950, &sdk::Usage::default(), 5),
-            "[meter] turn 1 | context 950 tokens | this run: in 0 (0 cached), out 0 | <1 min"
+            meter_line(1, 950, 200_000, &sdk::Usage::default(), 5),
+            "[meter] turn 1 | context 950 of 200.0K tokens | this run: in 0 (0 cached), out 0 | <1 min"
         );
     }
 }
