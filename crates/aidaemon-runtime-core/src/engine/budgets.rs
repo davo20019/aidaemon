@@ -112,6 +112,13 @@ pub async fn sdk_charge_budgets(
                 used,
                 budget,
                 pct: used.saturating_mul(100) / budget,
+                // Only an owner's run is extended without asking
+                // (`task_budget_step`): tell it so, rather than to wrap up
+                // short of a limit that would have been raised (live
+                // 2026-12-07: a 24-file read stopped at 7 files at 80%).
+                extendable_to: (scope.user_role == UserRole::Owner)
+                    .then(|| tree.extendable_to())
+                    .flatten(),
                 task_anchor: if hint.trim().is_empty() {
                     String::new()
                 } else {

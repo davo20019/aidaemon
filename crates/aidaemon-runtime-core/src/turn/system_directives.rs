@@ -29,6 +29,9 @@ pub enum SystemDirective {
         budget: u64,
         pct: u64,
         task_anchor: String,
+        /// The most the budget may grow to without asking, when an
+        /// extension is still possible (an owner's run, extensions left).
+        extendable_to: Option<u64>,
     },
     ScheduledRunBudgetPressure {
         used: i64,
@@ -161,6 +164,20 @@ impl SystemDirective {
                 budget,
                 pct,
                 task_anchor,
+                extendable_to: Some(cap),
+            } => format!(
+                "[SYSTEM] TOKEN BUDGET: this request has used {} of its {} tokens ({}%). \
+                 When the limit is reached, a run that is still making progress gets more \
+                 budget automatically, up to {} tokens in all; a run that is not progressing \
+                 stops there.{}",
+                used, budget, pct, cap, task_anchor
+            ),
+            Self::TaskTokenBudgetWarning {
+                used,
+                budget,
+                pct,
+                task_anchor,
+                extendable_to: None,
             } => format!(
                 "[SYSTEM] TOKEN BUDGET WARNING: You have used {} of {} tokens ({}%). \
                  You are approaching the task token limit. Wrap up your work and \
@@ -306,6 +323,30 @@ impl SystemDirective {
 #[cfg(test)]
 mod tests {
     use super::SystemDirective;
+
+    /// A run that will be extended on progress is told the facts, not to
+    /// wrap up; one that cannot be extended is still told to wrap up.
+    #[test]
+    fn the_budget_warning_states_the_extension_it_would_get() {
+        let warning = |extendable_to| {
+            SystemDirective::TaskTokenBudgetWarning {
+                used: 400_000,
+                budget: 500_000,
+                pct: 80,
+                task_anchor: String::new(),
+                extendable_to,
+            }
+            .render()
+        };
+        let extendable = warning(Some(2_000_000));
+        assert!(
+            extendable.contains("400000 of its 500000 tokens (80%)"),
+            "{extendable}"
+        );
+        assert!(extendable.contains("up to 2000000 tokens"), "{extendable}");
+        assert!(!extendable.contains("Wrap up"), "{extendable}");
+        assert!(warning(None).contains("Wrap up"));
+    }
 
     #[test]
     fn background_handoff_render_matches_notification_state() {

@@ -126,6 +126,17 @@ impl TreeBudget {
         self.successes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How high an owner's run of this tree may still be extended without
+    /// asking ([`task_budget_step`]): `None` when no extension is left (the
+    /// hard cap is reached or every extension used), or while another
+    /// member is deciding one. Extensions also need progress, which only
+    /// the step at the limit can judge.
+    pub fn extendable_to(&self) -> Option<u64> {
+        let count = self.extensions.try_lock().ok()?.count;
+        (count < TASK_MAX_BUDGET_EXTENSIONS && self.limit() < TASK_HARD_TOKEN_CAP)
+            .then_some(TASK_HARD_TOKEN_CAP)
+    }
+
     /// The tree's one 80% warning: `true` once, for the member that gives it.
     pub fn take_warning(&self) -> bool {
         let (used, limit) = (self.used(), self.limit());
@@ -223,4 +234,29 @@ pub fn task_budget_step(
         return BudgetStep::Extend { to };
     };
     BudgetStep::Ask { to, why }
+}
+
+#[cfg(test)]
+mod extendable_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_tree_is_extendable_until_its_extensions_or_the_cap_run_out() {
+        let tree = TreeBudget::default();
+        tree.start(500_000);
+        assert_eq!(tree.extendable_to(), Some(TASK_HARD_TOKEN_CAP));
+        {
+            let mut extensions = tree.deciding().await;
+            // While a member decides, nothing is promised.
+            assert_eq!(tree.extendable_to(), None);
+            for _ in 0..TASK_MAX_BUDGET_EXTENSIONS {
+                tree.extend(1_000_000, &mut extensions);
+            }
+        }
+        assert_eq!(tree.extendable_to(), None, "every extension used");
+
+        let capped = TreeBudget::default();
+        capped.start(TASK_HARD_TOKEN_CAP);
+        assert_eq!(capped.extendable_to(), None, "already at the cap");
+    }
 }
