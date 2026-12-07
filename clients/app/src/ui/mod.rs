@@ -21,8 +21,9 @@ pub use pull::{refreshable, refreshable_at_end};
 pub use qr::qr_code;
 pub use rich::*;
 pub use roles::{
-    Activity, Room, WorkState, action, caption, card_title, copy, destructive, empty_line, failed,
-    go, loading, meta, note, quoted, row_action, submit, submit_when, transcript_break, web_link,
+    Activity, Room, RowAction, WorkState, action, caption, card_title, copy, destructive,
+    empty_line, failed, go, loading, meta, note, quoted, row_action, row_actions, submit,
+    submit_when, transcript_break, web_link,
 };
 pub use shown::{PageShown, page_shown, while_shown};
 pub use theme::{Tone, colors, fit, radius, size, text as type_scale, touch};

@@ -340,7 +340,15 @@ fn ready(
                 .child(bots(store, &settings.bots))
                 .child(eink_access(store, &settings))
                 .child(devices(store))
-                .child(mcp_servers(store, &settings.mcp_servers))
+                .child(mcp_servers(
+                    store,
+                    &settings.mcp_servers,
+                    settings
+                        .connector_setup
+                        .as_deref()
+                        .map(|setup| setup.google_profiles.as_slice())
+                        .unwrap_or_default(),
+                ))
                 .child(crate::features::google_workspace::panel(
                     store,
                     google_workspace,
@@ -2360,91 +2368,291 @@ fn device_kind_label(kind: aidaemon_client_protocol::ClientKind) -> Option<&'sta
     }
 }
 
-fn mcp_servers(store: Store, servers: &[McpServerInfo]) -> View {
+/// The MCP servers table's rows: a server alone, or the servers added
+/// together under one sign-in (one Google account's Gmail, Drive,
+/// Calendar, ...) as one row, so a connected account reads as one thing.
+#[derive(Debug, Clone, PartialEq)]
+enum McpRow {
+    One(McpServerInfo),
+    SignedIn {
+        oauth_service: String,
+        servers: Vec<McpServerInfo>,
+    },
+}
+
+/// Groups `servers` by the sign-in they share, in the order the first of
+/// each appears. A sign-in only one server uses stays that server's row.
+fn mcp_rows(servers: &[McpServerInfo]) -> Vec<McpRow> {
+    let mut rows: Vec<McpRow> = Vec::new();
+    for server in servers {
+        let Some(service) = server.oauth_service.as_deref() else {
+            rows.push(McpRow::One(server.clone()));
+            continue;
+        };
+        let shared = rows.iter_mut().find_map(|row| match row {
+            McpRow::SignedIn {
+                oauth_service,
+                servers,
+            } if oauth_service == service => Some(servers),
+            _ => None,
+        });
+        match shared {
+            Some(group) => group.push(server.clone()),
+            None => rows.push(McpRow::SignedIn {
+                oauth_service: service.to_string(),
+                servers: vec![server.clone()],
+            }),
+        }
+    }
+    rows.into_iter()
+        .map(|row| match row {
+            McpRow::SignedIn { mut servers, .. } if servers.len() == 1 => {
+                McpRow::One(servers.remove(0))
+            }
+            row => row,
+        })
+        .collect()
+}
+
+/// A sign-in's name for people: `google:personal` reads "Google Workspace
+/// · personal". The id is a machine format (`<provider>:<profile>`).
+fn sign_in_name(oauth_service: &str) -> String {
+    let (provider, profile) = oauth_service.split_once(':').unwrap_or((oauth_service, ""));
+    let provider = match provider {
+        "google" => "Google Workspace".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        }
+    };
+    ui::copy::line(&[&provider, profile])
+}
+
+fn tools_words(count: usize) -> String {
+    match count {
+        0 => "no tools running".to_string(),
+        1 => "1 tool".to_string(),
+        n => format!("{n} tools"),
+    }
+}
+
+fn mcp_change(store: Store, name: String, action: McpAction) -> impl Fn() + 'static {
+    move || {
+        store.change_settings(SettingsChange::Mcp {
+            name: name.clone(),
+            action,
+        })
+    }
+}
+
+fn mcp_servers(store: Store, servers: &[McpServerInfo], google_profiles: &[String]) -> View {
     let section = view().gap_2().child(section_label("MCP servers"));
     if servers.is_empty() {
         return section.child(ui::empty_line("No MCP servers"));
     }
-    let mut rows = Vec::new();
-    for server in servers.iter().cloned() {
-        let mcp = move |name: String, action: McpAction| {
-            move || {
-                store.change_settings(SettingsChange::Mcp {
-                    name: name.clone(),
-                    action,
-                })
+    let narrow = move || store.is_compact();
+    let rows = mcp_rows(servers)
+        .into_iter()
+        .map(|row| match row {
+            McpRow::One(server) => mcp_server_row(store, narrow, server),
+            McpRow::SignedIn {
+                oauth_service,
+                servers,
+            } => {
+                let disconnects = google_profiles.contains(&oauth_service);
+                mcp_sign_in_row(store, narrow, oauth_service, servers, disconnects)
             }
-        };
-        let name = server.name.clone();
-        let tools = if server.tools.is_empty() {
-            "no tools running".to_string()
-        } else {
-            format!("{} tools", server.tools.len())
-        };
-        let mut actions = view().flex_row().gap_1();
-        actions = if server.enabled {
-            actions
-                .child(ui::row_action(
-                    "Restart",
-                    mcp(name.clone(), McpAction::Restart),
-                ))
-                .child(ui::row_action(
-                    "Disable",
-                    mcp(name.clone(), McpAction::Disable),
-                ))
-        } else {
-            actions.child(ui::row_action(
-                "Enable",
-                mcp(name.clone(), McpAction::Enable),
-            ))
-        };
-        if !server.from_config {
-            let remove = mcp(name.clone(), McpAction::Remove);
-            let asked = name.clone();
-            actions = actions.child(
-                ui::destructive(
-                    "Remove",
-                    move || format!("Remove {asked}?"),
-                    || "Its tools go away. Adding it back needs its command again.".to_owned(),
-                    "Remove",
-                    remove,
-                )
-                .accessibility_label(format!("Remove {name}")),
-            );
-        }
-        rows.push(vec![
-            view()
-                .gap(px(2.0))
-                .child(text(server.name.clone()).number_of_lines(1))
-                .child(ui::code(server.command.clone()).number_of_lines(1)),
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(ui::status(
-                    if server.enabled { "On" } else { "Off" },
-                    if server.enabled {
-                        Tone::Success
-                    } else {
-                        Tone::Neutral
-                    },
-                ))
-                .child(faint(format!(
-                    "{tools}{}",
-                    if server.from_config {
-                        " · config.toml"
-                    } else {
-                        ""
-                    }
-                ))),
-            actions,
-        ]);
-    }
+        })
+        .collect();
     section.child(ui::data_table(
         "MCP servers",
         &["Server", "State", ""],
         rows,
     ))
+}
+
+fn mcp_server_row(
+    store: Store,
+    narrow: impl Fn() -> bool + Copy + 'static,
+    server: McpServerInfo,
+) -> Vec<View> {
+    let name = server.name.clone();
+    let mut actions = if server.enabled {
+        vec![
+            ui::RowAction::new(
+                "Restart",
+                mcp_change(store, name.clone(), McpAction::Restart),
+            ),
+            ui::RowAction::new(
+                "Disable",
+                mcp_change(store, name.clone(), McpAction::Disable),
+            ),
+        ]
+    } else {
+        vec![ui::RowAction::new(
+            "Enable",
+            mcp_change(store, name.clone(), McpAction::Enable),
+        )]
+    };
+    if !server.from_config {
+        actions.push(ui::RowAction::destructive(
+            "Remove",
+            format!("Remove {name}?"),
+            "Its tools go away. Adding it back needs its command again.",
+            "Remove",
+            mcp_change(store, name.clone(), McpAction::Remove),
+        ));
+    }
+    vec![
+        view()
+            .gap(px(2.0))
+            .child(text(server.name.clone()).number_of_lines(1))
+            .child(ui::code(server.command.clone()).number_of_lines(1)),
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(ui::status(
+                if server.enabled { "On" } else { "Off" },
+                if server.enabled {
+                    Tone::Success
+                } else {
+                    Tone::Neutral
+                },
+            ))
+            .child(faint(ui::copy::line(&[
+                &tools_words(server.tools.len()),
+                if server.from_config {
+                    "config.toml"
+                } else {
+                    ""
+                },
+            ]))),
+        ui::row_actions(format!("Options for {name}"), narrow, actions),
+    ]
+}
+
+/// The servers one sign-in added, as one row: the account, how many of its
+/// services are on, and actions on all of them. Its services unfold under
+/// it. `disconnects`: the sign-in is a connected Google profile, whose
+/// Disconnect also ends the sign-in (its servers alone would leave it).
+fn mcp_sign_in_row(
+    store: Store,
+    narrow: impl Fn() -> bool + Copy + 'static,
+    oauth_service: String,
+    servers: Vec<McpServerInfo>,
+    disconnects: bool,
+) -> Vec<View> {
+    let title = sign_in_name(&oauth_service);
+    let total = servers.len();
+    let on = servers.iter().filter(|s| s.enabled).count();
+    let tools: usize = servers.iter().map(|s| s.tools.len()).sum();
+    let names = |pick: fn(&McpServerInfo) -> bool| -> Vec<String> {
+        servers
+            .iter()
+            .filter(|s| pick(s))
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    let each = move |names: Vec<String>, action: McpAction| {
+        move || {
+            for name in &names {
+                mcp_change(store, name.clone(), action)();
+            }
+        }
+    };
+    let mut actions = Vec::new();
+    if on > 0 {
+        actions.push(ui::RowAction::new(
+            "Restart",
+            each(names(|s| s.enabled), McpAction::Restart),
+        ));
+        actions.push(ui::RowAction::new(
+            "Disable",
+            each(names(|s| s.enabled), McpAction::Disable),
+        ));
+    }
+    if on < total {
+        actions.push(ui::RowAction::new(
+            "Enable",
+            each(names(|s| !s.enabled), McpAction::Enable),
+        ));
+    }
+    if disconnects {
+        let (ask, detail) = crate::features::google_workspace::disconnect_ask(&oauth_service);
+        let profile = oauth_service.clone();
+        actions.push(ui::RowAction::destructive(
+            "Disconnect",
+            ask,
+            detail,
+            "Disconnect",
+            move || store.disconnect_google_workspace(profile.clone()),
+        ));
+    } else {
+        let removable = names(|s| !s.from_config);
+        if !removable.is_empty() {
+            actions.push(ui::RowAction::destructive(
+                "Remove",
+                format!("Remove the {} servers of {title}?", removable.len()),
+                "Their tools go away. Adding them back needs their sign-in again.",
+                "Remove",
+                each(removable, McpAction::Remove),
+            ));
+        }
+    }
+    let open = signal(false);
+    let services = servers.clone();
+    let name_cell = view()
+        .gap(px(2.0))
+        .child(text(title.clone()).number_of_lines(1))
+        .child(ui::quiet_disclosure(format!("{total} services"), open))
+        .child(ui::unfold(open, move || {
+            let mut list = view().gap(px(2.0)).pl_2();
+            for server in &services {
+                list = list.child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(ui::status(
+                            server.name.clone(),
+                            if server.enabled {
+                                Tone::Success
+                            } else {
+                                Tone::Neutral
+                            },
+                        ))
+                        .child(faint(if server.enabled {
+                            tools_words(server.tools.len())
+                        } else {
+                            "off".to_string()
+                        })),
+                );
+            }
+            list
+        }));
+    let (state, tone) = if on == total {
+        ("On".to_string(), Tone::Success)
+    } else if on == 0 {
+        ("Off".to_string(), Tone::Neutral)
+    } else {
+        (format!("{on} of {total} on"), Tone::Warning)
+    };
+    vec![
+        name_cell,
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(ui::status(state, tone))
+            .child(faint(tools_words(tools))),
+        ui::row_actions(format!("Options for {title}"), narrow, actions),
+    ]
 }
 
 fn database(store: Store, settings: &Settings) -> View {
@@ -2536,6 +2744,51 @@ fn apply_section(store: Store) -> View {
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+
+    fn server(name: &str, oauth_service: Option<&str>) -> McpServerInfo {
+        McpServerInfo {
+            name: name.into(),
+            command: format!("https://{name}.example.com/mcp"),
+            enabled: true,
+            tools: Vec::new(),
+            from_config: false,
+            oauth_service: oauth_service.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn servers_one_sign_in_added_are_one_row_and_a_lone_one_stays_its_own() {
+        let servers = vec![
+            server("files", None),
+            server("personal_drive", Some("google:personal")),
+            server("work_mail", Some("acme:work")),
+            server("personal_gmail", Some("google:personal")),
+            server("puppeteer", None),
+        ];
+        let rows = mcp_rows(&servers);
+        assert_eq!(
+            rows,
+            vec![
+                McpRow::One(servers[0].clone()),
+                McpRow::SignedIn {
+                    oauth_service: "google:personal".into(),
+                    servers: vec![servers[1].clone(), servers[3].clone()],
+                },
+                McpRow::One(servers[2].clone()),
+                McpRow::One(servers[4].clone()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sign_in_is_named_for_people() {
+        assert_eq!(
+            sign_in_name("google:personal"),
+            "Google Workspace · personal"
+        );
+        assert_eq!(sign_in_name("google"), "Google Workspace");
+        assert_eq!(sign_in_name("acme:work"), "Acme · work");
+    }
 
     #[test]
     fn windows_are_named_by_their_length() {

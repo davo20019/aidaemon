@@ -1586,13 +1586,24 @@ fn server_samples() -> Vec<ServerFrame> {
                     allowed_user_ids: vec!["telegram:synthetic-user-1".into()],
                     created_at: "2026-01-01 00:00:00".into(),
                 }],
-                mcp_servers: vec![McpServerInfo {
-                    name: "files".into(),
-                    command: "synthetic-mcp --root /tmp".into(),
-                    enabled: true,
-                    tools: vec!["read_file".into()],
-                    from_config: false,
-                }],
+                mcp_servers: vec![
+                    McpServerInfo {
+                        name: "files".into(),
+                        command: "synthetic-mcp --root /tmp".into(),
+                        enabled: true,
+                        tools: vec!["read_file".into()],
+                        from_config: false,
+                        oauth_service: None,
+                    },
+                    McpServerInfo {
+                        name: "work_mail".into(),
+                        command: "https://mail.example.com/mcp".into(),
+                        enabled: true,
+                        tools: vec!["search_mail".into()],
+                        from_config: false,
+                        oauth_service: Some("acme:work".into()),
+                    },
+                ],
                 reload_pending: true,
                 restart_pending: false,
                 notices: vec![

@@ -175,6 +175,109 @@ pub fn destructive(
     })
 }
 
+/// One of a list row's actions, for [`row_actions`].
+#[derive(Clone)]
+pub struct RowAction {
+    label: SharedString,
+    run: std::rc::Rc<dyn Fn()>,
+    /// It cannot be undone: asks first, as [`destructive`] does.
+    asks: Option<std::rc::Rc<Ask>>,
+}
+
+struct Ask {
+    title: String,
+    detail: String,
+    confirm: &'static str,
+}
+
+impl RowAction {
+    /// A quiet action ([`row_action`]).
+    pub fn new(label: impl Into<SharedString>, run: impl Fn() + 'static) -> Self {
+        Self {
+            label: label.into(),
+            run: std::rc::Rc::new(run),
+            asks: None,
+        }
+    }
+
+    /// Something that cannot be undone ([`destructive`]): asks `title`,
+    /// with `detail`, and runs on `confirm`.
+    pub fn destructive(
+        label: impl Into<SharedString>,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        confirm: &'static str,
+        run: impl Fn() + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            run: std::rc::Rc::new(run),
+            asks: Some(std::rc::Rc::new(Ask {
+                title: title.into(),
+                detail: detail.into(),
+                confirm,
+            })),
+        }
+    }
+
+    fn press(&self) {
+        let run = self.run.clone();
+        match &self.asks {
+            Some(ask) => super::kit::confirm(
+                ask.title.clone(),
+                ask.detail.clone(),
+                ask.confirm,
+                move || run(),
+            ),
+            None => run(),
+        }
+    }
+}
+
+/// A list row's actions: side by side where the window has room, and
+/// behind one More button while `narrow` holds (a phone), so the row's
+/// name keeps the width instead of three buttons. `about` names the row
+/// for screen readers ("Options for files").
+pub fn row_actions(
+    about: impl Into<SharedString>,
+    narrow: impl Fn() -> bool + Copy + 'static,
+    actions: Vec<RowAction>,
+) -> View {
+    let about: SharedString = about.into();
+    let wide = actions.clone();
+    let in_menu = actions;
+    view()
+        .child(when(
+            move || !narrow(),
+            move || {
+                let mut row = view().flex_row().items_center().gap_1();
+                for action in wide.iter().cloned() {
+                    let label = action.label.clone();
+                    row = row.child(if action.asks.is_some() {
+                        btn(label, Variant::Outline, Size::Sm, move || action.press())
+                    } else {
+                        row_action(label, move || action.press())
+                    });
+                }
+                row
+            },
+        ))
+        .child(when(narrow, move || {
+            super::kit::press_menu(
+                Glyph::More,
+                about.clone(),
+                in_menu
+                    .iter()
+                    .cloned()
+                    .map(|action| {
+                        let label = action.label.clone();
+                        super::kit::MenuAction::new(label, move || action.press())
+                    })
+                    .collect(),
+            )
+        }))
+}
+
 // ----- Text by role --------------------------------------------------------
 
 /// Metadata: times, counts, sizes, a row's second line. 13 on touch, 11

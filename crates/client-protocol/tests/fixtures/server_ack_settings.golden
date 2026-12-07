@@ -206,6 +206,16 @@
           "tools": [
             "read_file"
           ]
+        },
+        {
+          "command": "https://mail.example.com/mcp",
+          "enabled": true,
+          "from_config": false,
+          "name": "work_mail",
+          "oauth_service": "acme:work",
+          "tools": [
+            "search_mail"
+          ]
         }
       ],
       "notices": [

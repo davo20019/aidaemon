@@ -269,6 +269,19 @@ pub fn panel(store: Store, form: GoogleWorkspaceForm, info: Option<&ConnectorSet
         }))
 }
 
+/// What Disconnect asks before it disconnects `profile`: its title and
+/// what follows. Settings' MCP servers ask the same for the profile's
+/// servers.
+pub fn disconnect_ask(profile: &str) -> (String, String) {
+    (
+        format!("Disconnect {profile}?"),
+        format!(
+            "AIDaemon loses access to {profile} at once and forgets what it learned from \
+             it. Your Client ID and Client Secret stay saved, so you can sign in again later."
+        ),
+    )
+}
+
 fn connected_profiles_section(store: Store, profiles: &[String]) -> View {
     let mut list = ui::inset()
         .p_3()
@@ -276,11 +289,7 @@ fn connected_profiles_section(store: Store, profiles: &[String]) -> View {
         .child(ui::meta("Connected accounts"));
     for profile in profiles {
         let label = profile.clone();
-        let confirm_title = format!("Disconnect {profile}?");
-        let confirm_body = format!(
-            "AIDaemon loses access to {profile} at once and forgets what it learned from \
-             it. Your Client ID and Client Secret stay saved, so you can sign in again later."
-        );
+        let (confirm_title, confirm_body) = disconnect_ask(profile);
         let profile_for_action = profile.clone();
         list = list.child(
             view()

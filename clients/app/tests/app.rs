@@ -3513,6 +3513,89 @@ fn the_memory_page_shows_duplicates_edits_archives_and_restores() -> Result<(), 
     Ok(())
 }
 
+/// Settings whose MCP servers include two one Google sign-in added.
+fn settings_with_signed_in_servers() -> String {
+    SETTINGS.replace(
+        r#""mcp_servers": [{"command": "synthetic-mcp --root /tmp", "enabled": true, "from_config": false, "name": "files", "tools": ["read_file"]}]"#,
+        r#""mcp_servers": [{"command": "synthetic-mcp --root /tmp", "enabled": true, "from_config": false, "name": "files", "tools": ["read_file"]}, {"command": "https://drive.example.com/mcp", "enabled": true, "name": "personal_drive", "oauth_service": "google:personal", "tools": ["search_files"]}, {"command": "https://mail.example.com/mcp", "enabled": true, "name": "personal_gmail", "oauth_service": "google:personal", "tools": ["search_threads", "get_thread"]}]"#,
+    )
+}
+
+/// The servers one sign-in added read as one row: the account, its
+/// services folded under it, and actions on all of them.
+#[test]
+fn servers_one_sign_in_added_are_one_row() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([Update::Connected]);
+    let before = sent("get_settings");
+    app.press("Settings: change how the daemon runs")?;
+    let id = wait_sent_new("get_settings", before)?;
+    let result = settings_with_signed_in_servers();
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
+    ))]);
+    app.press("Connections")?;
+    app.wait_for("Google Workspace · personal")?;
+    app.wait_for("3 tools")?;
+    if app.shows("personal_gmail") {
+        return Err("the account's services show before it is unfolded".into());
+    }
+    app.press("2 services")?;
+    app.wait_for("personal_gmail")?;
+    let before = nsh_app_aidaemon::settings_sent_ids().len();
+    // The files server's Disable is first; the account's is second.
+    app.press("Disable >> nth=1")?;
+    for _ in 0..100 {
+        let sent = nsh_app_aidaemon::settings_sent_ids();
+        let disabled: Vec<&String> = sent[before.min(sent.len())..]
+            .iter()
+            .map(|(_, change)| change)
+            .filter(|change| change.contains(r#""action":"disable""#))
+            .collect();
+        if disabled.len() == 2 {
+            if disabled.iter().any(|c| c.contains("\"files\"")) {
+                return Err(format!("the account's Disable reached files: {disabled:?}"));
+            }
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err("the account's Disable did not disable both of its servers".into())
+}
+
+/// On a phone a server's actions are behind one More button, so its name
+/// keeps the row's width.
+#[test]
+fn a_phone_keeps_mcp_server_actions_behind_more() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start_at(390.0, 844.0);
+    app.wait_for("What can I help you with?")?;
+    feed([Update::Connected]);
+    settle(&mut app)?;
+    if !app.shows("label:Settings: change how the daemon runs") {
+        app.press("Conversations")?;
+    }
+    let before = sent("get_settings");
+    app.press("Settings: change how the daemon runs")?;
+    let id = wait_sent_new("get_settings", before)?;
+    let result = settings_with_signed_in_servers();
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
+    ))]);
+    app.press("Connections")?;
+    app.wait_for("Google Workspace · personal")?;
+    app.wait_for("label:Options for files")?;
+    app.wait_for("label:Options for Google Workspace · personal")?;
+    if app.shows("Restart") {
+        return Err("a phone shows MCP server actions side by side".into());
+    }
+    app.press("label:Options for files")?;
+    app.wait_for("Restart")?;
+    Ok(())
+}
+
 /// Open Settings → Connections and answer its devices read (none paired).
 fn open_paired_devices(app: &mut Headless) -> Result<(), String> {
     let before = sent("get_settings");

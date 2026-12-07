@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 89;
+pub const PROTOCOL_MINOR: u16 = 90;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -2449,6 +2449,12 @@ pub struct McpServerInfo {
     /// runtime.
     #[serde(default)]
     pub from_config: bool,
+    /// The OAuth sign-in its requests carry (`google:personal`), for a
+    /// remote server that uses one. Servers that share one were added
+    /// together under that sign-in (one Google account's Gmail, Drive,
+    /// Calendar, ...), and apps show them as one (protocol 1.90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_service: Option<String>,
 }
 
 /// One change to the daemon's settings.

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A connected Google account is one row in Settings → MCP servers.** Its nine services (Gmail, Drive, Calendar, …) showed as nine rows that a phone cut to the same few letters, so they looked like one server repeated. The servers one sign-in added are now one row named for the account, with how many are on, the services folded under it, and Restart, Disable, Enable and Disconnect for all of them. On a phone each row's actions sit behind one More button, so names keep their width. Client protocol 1.90 adds `McpServerInfo.oauth_service`.
 - **A coding agent goes on when one of its commands is refused.** A command that opens aidaemon's own database stopped a Claude Code run outright, so the agent never learned why and could not try another way. Now the command is stopped, the agent is told why, and its run continues; a run that tries it a third time is still stopped. Agents that can't take a message mid-run are stopped as before.
 - **`db_probe` is no longer refused.** The refusal pointed agents to `db_probe`, then stopped them for running it, because the command named the database file. `db_probe` now opens the database read-only unless one of its writing flags is given, and runs without a writing flag are allowed.
 

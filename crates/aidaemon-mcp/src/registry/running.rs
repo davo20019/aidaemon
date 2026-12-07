@@ -186,6 +186,10 @@ pub struct ServerInfo {
     pub triggers: Vec<String>,
     pub db_id: Option<i64>,
     pub enabled: bool,
+    /// The OAuth sign-in its requests carry (`google:personal`), for a
+    /// remote server that uses one. Servers added together under one
+    /// sign-in (a preset) share it.
+    pub oauth_service: Option<String>,
 }
 
 /// Runtime registry of MCP servers. Clone is cheap (Arc-based).
@@ -1079,6 +1083,7 @@ impl McpRegistry {
                     triggers: e.triggers.clone(),
                     db_id: e.db_id,
                     enabled: true,
+                    oauth_service: e.config.oauth_service.clone(),
                 })
             })
             .collect()
@@ -1098,16 +1103,17 @@ impl McpRegistry {
 
         let dynamic_servers = self.state.list_dynamic_mcp_servers().await?;
         for dynamic in dynamic_servers {
-            let (display_command, args) = if dynamic.command == REMOTE_HTTP_COMMAND_SENTINEL {
-                let url = serde_json::from_str::<StoredRemoteMcpConfig>(&dynamic.args_json)
-                    .map(|stored| stored.url)
-                    .unwrap_or_else(|_| REMOTE_HTTP_COMMAND_SENTINEL.to_string());
-                (url, Vec::new())
-            } else {
-                let args: Vec<String> =
-                    serde_json::from_str(&dynamic.args_json).unwrap_or_default();
-                (dynamic.command, args)
-            };
+            let (display_command, args, oauth_service) =
+                if dynamic.command == REMOTE_HTTP_COMMAND_SENTINEL {
+                    match serde_json::from_str::<StoredRemoteMcpConfig>(&dynamic.args_json) {
+                        Ok(stored) => (stored.url, Vec::new(), stored.oauth_service),
+                        Err(_) => (REMOTE_HTTP_COMMAND_SENTINEL.to_string(), Vec::new(), None),
+                    }
+                } else {
+                    let args: Vec<String> =
+                        serde_json::from_str(&dynamic.args_json).unwrap_or_default();
+                    (dynamic.command, args, None)
+                };
             let env_keys: Vec<String> =
                 serde_json::from_str(&dynamic.env_keys_json).unwrap_or_default();
             let triggers: Vec<String> =
@@ -1133,6 +1139,7 @@ impl McpRegistry {
                     triggers,
                     db_id: Some(dynamic.id),
                     enabled: dynamic.enabled,
+                    oauth_service,
                 },
             );
         }

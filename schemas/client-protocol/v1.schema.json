@@ -6099,6 +6099,13 @@
         "name": {
           "type": "string"
         },
+        "oauth_service": {
+          "description": "The OAuth sign-in its requests carry (`google:personal`), for a\nremote server that uses one. Servers that share one were added\ntogether under that sign-in (one Google account's Gmail, Drive,\nCalendar, ...), and apps show them as one (protocol 1.90).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "tools": {
           "description": "The tools it offers while running.",
           "items": {

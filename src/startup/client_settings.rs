@@ -1005,6 +1005,7 @@ impl SettingsHost {
                     name: server.name,
                     enabled: server.enabled,
                     tools: server.tool_names,
+                    oauth_service: server.oauth_service,
                 })
                 .collect(),
             None => Vec::new(),
