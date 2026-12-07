@@ -331,9 +331,11 @@ mod extendable_tests {
         let tree = TreeBudget::default();
         assert_eq!(tree.charge_call("turn", &call(20_000, 0)), (20_100, 20_100));
         assert_eq!(tree.charge_call("helper", &call(8_000, 0)).0, 8_100);
-        // The turn's next call misses the cache: only its growth is work.
-        assert_eq!(tree.charge_call("turn", &call(23_000, 0)).0, 3_100);
-        assert_eq!(tree.used(), 31_300);
+        // The turn's next call misses the cache: its 3,000-token growth is
+        // the work, but a miss is charged at least a quarter of its fresh
+        // input (5,750).
+        assert_eq!(tree.charge_call("turn", &call(23_000, 0)).0, 5_850);
+        assert_eq!(tree.used(), 34_050);
         assert_eq!(
             tree.prior_call("helper").map(|p| p.input_tokens),
             Some(8_000)

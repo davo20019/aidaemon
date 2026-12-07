@@ -103,6 +103,17 @@ pub fn interleave_directives<T: Clone>(run: Vec<T>, directives: &[(usize, T)]) -
     out
 }
 
+/// Whether a failed call (one model's, or a whole failover chain's) had a
+/// model that gave no answer in time: worth another try.
+pub fn a_model_ran_out_of_time(error: &crate::chat_bridge::ProviderError) -> bool {
+    use crate::chat_bridge::ProviderErrorKind::Timeout;
+    error.kind == Timeout
+        || error
+            .fallback_failures
+            .iter()
+            .any(|failure| failure.kind == Timeout)
+}
+
 /// Which limit stopped a model call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelTimeout {
@@ -679,6 +690,24 @@ impl TurnEngine<'_> {
                     "SDK engine: model call failed after recovery"
                 );
                 if error.is::<ModelCallTimedOut>() {
+                    return Err(sdk::ProviderError::Transient(error.to_string()));
+                }
+                // A chain that failed because a model gave no answer in
+                // time (typed `Timeout` among its failures) may answer on
+                // another try, even when every other model is out of quota:
+                // the call is retried like a timed-out one, instead of
+                // ending the run (live 2026-12-07: a helper's first,
+                // uncached call to the main model went 88 s without an
+                // answer while every fallback was out of credits).
+                if error
+                    .downcast_ref::<crate::chat_bridge::ProviderError>()
+                    .is_some_and(a_model_ran_out_of_time)
+                {
+                    if let Ok(mut slot) = scope.last_model_timeout.lock() {
+                        *slot = Some(ModelTimeout::Silent(first_attempt_deadline(
+                            self.sdk_model_call_timeout(),
+                        )));
+                    }
                     return Err(sdk::ProviderError::Transient(error.to_string()));
                 }
                 if let Some(stated) = error

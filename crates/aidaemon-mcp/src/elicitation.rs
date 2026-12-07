@@ -111,16 +111,7 @@ impl ElicitationUrlPrompt {
     /// The host part of [`Self::url`] (`accounts.example.com`), shown so the
     /// owner sees where the link goes before opening it.
     pub fn host(&self) -> &str {
-        // Machine format: the authority of an absolute URL, between `://`
-        // and the first `/`, `?` or `#`, without any `user@`.
-        let rest = self
-            .url
-            .split_once("://")
-            .map_or(self.url.as_str(), |(_, rest)| rest);
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        authority
-            .rsplit_once('@')
-            .map_or(authority, |(_, host)| host)
+        url_authority(&self.url)
     }
 
     /// The same request as a form card for a handler that only shows forms:
@@ -418,6 +409,13 @@ fn url_elicitation_params(request: &Value) -> Option<&Value> {
     (body.get("mode").and_then(Value::as_str) == Some("url")).then_some(body)
 }
 
+/// The authority of an absolute URL: between `://` and the first `/`, `?`
+/// or `#` (machine format).
+fn url_authority(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
 fn url_prompt(
     body: &Value,
     server_name: &str,
@@ -429,9 +427,18 @@ fn url_prompt(
         .and_then(Value::as_str)
         .map(str::trim)
         .ok_or_else(|| "url elicitation request has no `url`".to_string())?;
-    // Machine format: only an absolute web URL is shown to the owner.
+    // Machine format: only an absolute web URL whose host is plain is shown
+    // to the owner, so the host on the card is where the link goes. A
+    // backslash (read as `/` by browsers) or a `user@` part could make the
+    // shown host differ from the real one, so such a URL is refused.
+    let authority = url_authority(url);
     if !(url.starts_with("https://") || url.starts_with("http://"))
         || url.contains(char::is_whitespace)
+        || url.contains('\\')
+        || authority.is_empty()
+        || !authority
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
     {
         return Err("url elicitation request has no absolute http(s) `url`".to_string());
     }
@@ -768,6 +775,25 @@ mod tests {
         ));
         result["inputRequests"]["confirm_link"]["url"] = json!("javascript:alert(1)");
         assert!(parse_input_request(&result, "s", "t", &json!({})).is_err());
+        // A URL whose shown host could differ from where it goes is refused.
+        for spoof in [
+            "https://evil.example\\@accounts.example.com/x",
+            "https://user@accounts.example.com/x",
+            "https://evil.example\\accounts.example.com",
+        ] {
+            result["inputRequests"]["confirm_link"]["url"] = json!(spoof);
+            assert!(
+                parse_input_request(&result, "s", "t", &json!({})).is_err(),
+                "{spoof}"
+            );
+        }
+        result["inputRequests"]["confirm_link"]["url"] =
+            json!("https://accounts.example.com:8443/consent?x=1");
+        let Ok(InputRequest::Url(prompt)) = parse_input_request(&result, "s", "t", &json!({}))
+        else {
+            panic!("a plain URL is accepted");
+        };
+        assert_eq!(prompt.host(), "accounts.example.com:8443");
     }
 
     #[test]

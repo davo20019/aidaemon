@@ -1809,6 +1809,29 @@ fn a_thinking_cutoff_raises_output_room_before_lowering_effort() {
     assert_eq!(thinking_cutoff_effort(5).as_deref(), Some("off"));
 }
 
+/// A failover chain that ended because the main model gave no answer in
+/// time is worth another try even when every fallback is out of quota; one
+/// that failed only on quota is not.
+#[test]
+fn a_chain_with_a_timed_out_model_is_retried() {
+    use crate::providers::{ProviderError, ProviderErrorKind};
+    use aidaemon_runtime::chat_bridge::ModelFailure;
+    let failure = |model: &str, kind| ModelFailure {
+        model: model.to_string(),
+        kind,
+        status: None,
+    };
+    let mut chain = ProviderError::from_status(429, "usage limit reached");
+    chain.kind = ProviderErrorKind::QuotaExhausted;
+    chain.fallback_failures = vec![
+        failure("synthetic-main", ProviderErrorKind::Timeout),
+        failure("synthetic-fallback", ProviderErrorKind::QuotaExhausted),
+    ];
+    assert!(a_model_ran_out_of_time(&chain));
+    chain.fallback_failures[0].kind = ProviderErrorKind::QuotaExhausted;
+    assert!(!a_model_ran_out_of_time(&chain));
+}
+
 #[tokio::test]
 async fn a_streaming_call_outlives_the_idle_limit_while_chunks_arrive() {
     let idle = Duration::from_millis(60);

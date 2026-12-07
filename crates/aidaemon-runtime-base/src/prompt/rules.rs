@@ -595,8 +595,9 @@ pub fn channel_rules(
     items.push(
         "**Wait for a background service to be ready before testing it.** \
          Start a server or other long-running service with the terminal's `detach=true` (a command ending in \
-         `&` without it is refused), then read its startup output with the terminal's `check` action for the \
-         ready line or port before sending it requests."
+         `&` without it is refused; a scheduled run with no one watching cannot start one), then read its \
+         startup output with the terminal's `check` action for the ready line or port before sending it \
+         requests."
             .to_string(),
     );
     items.push(

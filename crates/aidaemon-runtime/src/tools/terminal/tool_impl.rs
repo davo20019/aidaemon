@@ -278,6 +278,12 @@ impl crate::tools::traits::ToolSemantics for TerminalTool {
         &self,
         arguments: &str,
     ) -> aidaemon_tools::semantics::DurableReplayDecision {
+        // On an SSH or container workspace a "local" write is on that
+        // machine, which this daemon does not see: its receipt stays
+        // authoritative.
+        if !aidaemon_tools::command_effects::execution_backend_is_local(&*self.backend) {
+            return aidaemon_tools::semantics::DurableReplayDecision::Replay;
+        }
         terminal_durable_replay_decision(arguments)
     }
 

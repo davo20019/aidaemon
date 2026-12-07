@@ -168,9 +168,14 @@ pub async fn exhaust_mandate_run_token_lease_after_ambiguous_call<H: TurnHost + 
 /// - none, or one without cache info: the whole estimate (all of it is
 ///   charged);
 /// - otherwise the growth since it, or what it was charged when the
-///   request shrank (a context cut), never past the estimate.
+///   request shrank (a context cut), and never less than the share of a
+///   miss the work rule always charges
+///   ([`aidaemon_events::provider::MISS_CHARGE_DIVISOR`]), never past the
+///   estimate.
 ///
-/// [`mandate_input_token_reservation`] adds its margin on top.
+/// The growth compares the estimate with the provider's count of the
+/// previous call; the estimate overcounts, so it errs toward reserving
+/// more. [`mandate_input_token_reservation`] adds its margin on top.
 pub fn mandate_expected_input_tokens(
     estimated_input_tokens: u32,
     prior: Option<aidaemon_events::provider::PriorCall>,
@@ -179,6 +184,7 @@ pub fn mandate_expected_input_tokens(
         Some(prior) if prior.cache_reported => estimated_input_tokens
             .saturating_sub(prior.input_tokens)
             .max(prior.charged_input)
+            .max(estimated_input_tokens / aidaemon_events::provider::MISS_CHARGE_DIVISOR)
             .min(estimated_input_tokens),
         _ => estimated_input_tokens,
     }
@@ -275,8 +281,9 @@ mod reservation_tests {
     use aidaemon_events::provider::{PriorCall, TokenUsage};
 
     /// Admission reserves what settlement charges: a worker's 60,000-token
-    /// prompt that grew 2,000 since its cached previous call reserves for
-    /// about 2,000, so a 20,000-token balance admits it; the first call, or
+    /// prompt that grew 2,000 since its cached previous call reserves the
+    /// quarter of it a miss would still be charged (15,000), so a
+    /// 25,000-token balance admits it; the first call, or
     /// one after a provider that reports no cache use, reserves it all.
     #[test]
     fn a_call_reserves_the_input_it_will_be_charged() {
@@ -287,10 +294,10 @@ mod reservation_tests {
             ..Default::default()
         };
         let prior = Some(previous.as_prior(None));
-        assert_eq!(mandate_expected_input_tokens(60_000, prior), 2_000);
+        assert_eq!(mandate_expected_input_tokens(60_000, prior), 15_000);
         let expected = mandate_expected_input_tokens(60_000, prior);
-        assert!(mandate_output_token_ceiling(20_000, expected).is_some());
-        assert_eq!(mandate_output_token_ceiling(20_000, 60_000), None);
+        assert!(mandate_output_token_ceiling(25_000, expected).is_some());
+        assert_eq!(mandate_output_token_ceiling(25_000, 60_000), None);
 
         // Settlement for that call is within the reservation.
         let next = TokenUsage {
@@ -313,7 +320,8 @@ mod reservation_tests {
             mandate_expected_input_tokens(60_000, Some(unreported)),
             60_000
         );
-        // A cut request: the previous call's charge, never past the estimate.
-        assert_eq!(mandate_expected_input_tokens(30_000, prior), 2_000);
+        // A cut request: the previous call's charge or a miss's share,
+        // never past the estimate.
+        assert_eq!(mandate_expected_input_tokens(30_000, prior), 7_500);
     }
 }

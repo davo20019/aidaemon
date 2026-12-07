@@ -188,19 +188,25 @@ impl TokenUsage {
     /// - the request shrank or stayed (a cut or a compaction): the growth is
     ///   unknown, so fresh input at most what the previous call was charged.
     ///
+    /// Still, at least a [`MISS_CHARGE_DIVISOR`]th of the fresh input is
+    /// charged: the budget also bounds what a run really spends, so a
+    /// provider that stops caching altogether cannot run a task past it
+    /// unseen (at most that many times its budget in real fresh input).
+    ///
     /// Never more than [`Self::budget_tokens`] charges. Raw usage (events,
     /// telemetry, cost) keeps the provider's numbers; only budgets use this.
     pub fn work_input_tokens(&self, prior: Option<PriorCall>) -> u32 {
         let Some(fresh) = self.fresh_input_tokens() else {
             return self.input_tokens;
         };
-        match prior {
+        let work = match prior {
             None => fresh,
             Some(prior) if self.input_tokens > prior.input_tokens => {
                 fresh.min(self.input_tokens - prior.input_tokens)
             }
             Some(prior) => fresh.min(prior.charged_input),
-        }
+        };
+        work.max(fresh / MISS_CHARGE_DIVISOR)
     }
 
     /// [`Self::work_input_tokens`] plus output: what a run's call charges.
@@ -217,6 +223,10 @@ impl TokenUsage {
         }
     }
 }
+
+/// The share of a cache miss's fresh input a budget is still charged:
+/// one in this many tokens ([`TokenUsage::work_input_tokens`]).
+pub const MISS_CHARGE_DIVISOR: u32 = 4;
 
 /// A run's previous model call, as [`TokenUsage::work_input_tokens`]
 /// charges the next one against it.
@@ -295,11 +305,16 @@ mod token_usage_budget_tests {
         let fully_cached = charge(&cached_run);
         assert_eq!(fully_cached, 20_000 + 29 * 2_000 + 30 * 300);
 
+        // A miss costs a quarter of its fresh input, not all of it.
         let mut provider_miss = cached_run.clone();
+        let mut quarters = 0u64;
         for i in [5, 12, 20] {
             provider_miss[i as usize].cached_input_tokens = Some(0);
+            quarters += u64::from(provider_miss[i as usize].input_tokens / 4 - 2_000);
         }
-        assert_eq!(charge(&provider_miss), fully_cached);
+        assert_eq!(charge(&provider_miss), fully_cached + quarters);
+        let raw: u64 = provider_miss.iter().map(TokenUsage::budget_tokens).sum();
+        assert!(charge(&provider_miss) < raw);
 
         // Cuts at calls 10 and 20 bring the request back to 40,000 tokens;
         // only the fixed 15,000-token start stays cached on the cut call.
@@ -318,14 +333,29 @@ mod token_usage_budget_tests {
             cut_run.push(call(sent, cached, 300));
         }
         let with_cuts = charge(&cut_run);
-        assert!(with_cuts <= fully_cached, "{with_cuts} > {fully_cached}");
-        assert!(
-            fully_cached - with_cuts <= 2 * 2_000,
-            "{with_cuts} vs {fully_cached}"
-        );
-        // Charged as before, each cut's rebuild cost 23,000 tokens more.
+        // Charged as before, each cut's rebuild cost 23,000 tokens more; now
+        // each costs at most a quarter of its 25,000 fresh tokens.
         let old: u64 = cut_run.iter().map(TokenUsage::budget_tokens).sum();
         assert_eq!(old, fully_cached + 2 * 23_000);
+        assert!(
+            with_cuts <= fully_cached + 2 * 25_000 / 4,
+            "{with_cuts} vs {fully_cached}"
+        );
+    }
+
+    /// A provider that never caches still runs a task into its budget: each
+    /// call is charged at least a quarter of its fresh input.
+    #[test]
+    fn a_run_that_is_never_cached_is_still_charged() {
+        let run: Vec<TokenUsage> = (0..40u32)
+            .map(|i| call(150_000 + 1_000 * i, 0, 300))
+            .collect();
+        let raw: u64 = run.iter().map(TokenUsage::budget_tokens).sum();
+        assert!(
+            charge(&run) * 4 >= raw - 40 * 300 * 3,
+            "{} vs {raw}",
+            charge(&run)
+        );
     }
 
     /// The rule never charges more than the fresh input, and keeps the old

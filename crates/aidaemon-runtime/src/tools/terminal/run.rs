@@ -1396,7 +1396,7 @@ impl TerminalTool {
                         .unwrap_or_default();
                     format!(
                         "{lead}Command still running after {}s. Moved to background (pid={}).\n\
-                         This turn ends here; the command keeps running.\n\
+                         It keeps running, and its result is reported when it finishes.\n\
                          To read its output later, use action=\"check\" with pid={} (with timeout_s it waits for the end in one call), or action=\"kill\" with pid={} to stop it.",
                         elapsed, pid, pid, pid
                     )
