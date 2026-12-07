@@ -357,14 +357,33 @@ impl OutcomeTool for RegisteredMcpTool {
             result
         }
         .await;
-        #[cfg(feature = "http")]
-        let output = match output {
-            Err(error) => match error.downcast_ref::<crate::HttpMcpError>() {
-                Some(refused) if refused.is_throttled() => return Ok(throttled_outcome(refused)),
-                _ => Err(error),
-            },
-            ok => ok,
-        };
+        // A server that refused the call for now, on either transport, is
+        // a typed retryable failure that says how long to wait.
+        if let Err(error) = &output {
+            if let Some(refused) = error.downcast_ref::<crate::McpError>()
+                && let Some(status) = refused.throttle_status()
+            {
+                let detail = match refused {
+                    crate::McpError::Rpc { message, .. } => Some(message.as_str()),
+                    _ => None,
+                };
+                return Ok(throttled_outcome(
+                    throttled_line(status, refused.retry_after()),
+                    status,
+                    detail,
+                ));
+            }
+            #[cfg(feature = "http")]
+            if let Some(refused) = error.downcast_ref::<crate::HttpMcpError>()
+                && let Some(status) = refused.http_status()
+            {
+                return Ok(throttled_outcome(
+                    refused.to_string(),
+                    status,
+                    refused.throttle_detail(),
+                ));
+            }
+        }
         // The server's `isError` flag is the call's outcome: a flagged
         // result is an `Err` above (`format_tool_call_result`), so any
         // result here is one the server reported as a success, whatever
@@ -378,26 +397,42 @@ impl OutcomeTool for RegisteredMcpTool {
     }
 }
 
-/// A request the server refused for now (HTTP 429 or 503): typed as a
-/// retryable failure with its HTTP status, and a result that says how long
-/// to wait, what the server said, and that every call counts against its
-/// limit. Read from the transport's status code.
-#[cfg(feature = "http")]
-fn throttled_outcome(error: &crate::HttpMcpError) -> ToolCallOutcome {
+/// The line for a refusal: what kind, and how long to wait.
+fn throttled_line(status: u16, retry_after: Option<std::time::Duration>) -> String {
+    let what = if status == 429 {
+        "rate limited by the server"
+    } else {
+        "the server is temporarily unavailable"
+    };
+    match retry_after {
+        Some(wait) => format!(
+            "{what} (HTTP {status}); retry after {} s",
+            crate::throttle::whole_secs(wait)
+        ),
+        None => format!("{what} (HTTP {status}); retry later"),
+    }
+}
+
+/// A request the server refused for now (rate limited, out of quota or
+/// temporarily unavailable, on any transport): typed as a retryable
+/// failure with the HTTP status it amounts to, and a result that says how
+/// long to wait, what the server said, and that every call counts against
+/// its limit. Read from the transport's typed error, never its words.
+fn throttled_outcome(line: String, status: u16, detail: Option<&str>) -> ToolCallOutcome {
     let mut text = format!(
-        "{error}. Calls to this server wait until then. Every call counts against its limit: \
+        "{line}. Calls to this server wait until then. Every call counts against its limit: \
          for many items, one bulk operation the server offers (a filter, a batch or a query \
          that covers them all) uses far fewer calls than one call per item."
     );
-    if let Some(detail) = error.throttle_detail() {
+    if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
         text.push_str("\nThe server said: ");
         text.push_str(detail);
     }
     let mut outcome = ToolCallOutcome::from_output(text);
     outcome.metadata.outcome_status =
         Some(aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable);
-    outcome.metadata.http_status = error.http_status();
-    outcome.metadata.transport_error = Some(error.to_string());
+    outcome.metadata.http_status = Some(status);
+    outcome.metadata.transport_error = Some(line);
     outcome
 }
 
@@ -631,21 +666,20 @@ mod grant_tests {
     }
 }
 
-#[cfg(all(test, feature = "http"))]
+#[cfg(test)]
 mod throttle_tests {
     use super::*;
     use aidaemon_tools::semantics::ToolOutcomeStatus;
 
     /// A refused-for-now request is a retryable failure with its status,
-    /// and the result line says how long to wait.
+    /// and the result says how long to wait.
     #[test]
     fn a_throttled_call_is_a_retryable_failure_with_its_status() {
-        let error = crate::HttpMcpError::Throttled {
-            status: 429,
-            retry_after_secs: Some(12),
-            detail: String::new(),
-        };
-        let outcome = throttled_outcome(&error);
+        let outcome = throttled_outcome(
+            throttled_line(429, Some(std::time::Duration::from_secs(12))),
+            429,
+            None,
+        );
         assert_eq!(
             outcome.metadata.outcome_status,
             Some(ToolOutcomeStatus::FailedRetryable)
@@ -665,12 +699,16 @@ mod throttle_tests {
     /// model with the refusal.
     #[test]
     fn a_throttled_call_carries_what_the_server_said() {
-        let error = crate::HttpMcpError::Throttled {
-            status: 429,
-            retry_after_secs: Some(8),
-            detail: "Quota exceeded for quota metric 'Daily Requests'".to_string(),
-        };
-        let outcome = throttled_outcome(&error);
+        let outcome = throttled_outcome(
+            throttled_line(503, None),
+            503,
+            Some("Quota exceeded for quota metric 'Daily Requests'"),
+        );
+        assert!(
+            outcome
+                .output
+                .starts_with("the server is temporarily unavailable (HTTP 503); retry later.")
+        );
         assert!(
             outcome
                 .output

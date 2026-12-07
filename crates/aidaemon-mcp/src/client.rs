@@ -80,6 +80,109 @@ pub enum McpError {
     Cancelled { server: String },
 }
 
+impl McpError {
+    /// The refusal this error is, if the server refused the request for now
+    /// (a JSON-RPC error read by [`crate::throttle::rpc_refusal`]).
+    fn refusal(&self) -> Option<crate::throttle::Refused> {
+        match self {
+            Self::Rpc {
+                code,
+                message,
+                data,
+                ..
+            } => crate::throttle::rpc_refusal(*code, None, message, data.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Whether the server refused the request for now (rate limited, out of
+    /// quota or temporarily unavailable), so the same call may succeed
+    /// later.
+    pub fn is_throttled(&self) -> bool {
+        self.refusal().is_some()
+    }
+
+    /// How long to wait before the server takes requests again, when this
+    /// is a refusal that names a wait (the client's backoff counts).
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.refusal()?.retry_after_secs.map(Duration::from_secs)
+    }
+
+    /// The HTTP status a refusal amounts to: 429 (rate limited, out of
+    /// quota) or 503 (temporarily unavailable).
+    pub fn throttle_status(&self) -> Option<u16> {
+        self.refusal().map(|refused| refused.status)
+    }
+}
+
+/// How the stdio transport's errors read as refusals. A refusal reaches
+/// the caller as the server's [`McpError::Rpc`] with the wait in its
+/// `data.retry_after_secs`.
+struct StdioPacing<'a> {
+    server: &'a str,
+    method: &'a str,
+}
+
+impl crate::throttle::Pacing for StdioPacing<'_> {
+    type Error = McpError;
+
+    fn refusal(&self, error: &McpError) -> Option<crate::throttle::Refused> {
+        error.refusal()
+    }
+
+    fn settled(
+        &self,
+        error: McpError,
+        _refused: &crate::throttle::Refused,
+        wait_secs: u64,
+    ) -> McpError {
+        match error {
+            McpError::Rpc {
+                server,
+                method,
+                code,
+                message,
+                data,
+            } => {
+                let mut data = match data {
+                    Some(Value::Object(map)) => map,
+                    Some(other) => {
+                        let mut map = serde_json::Map::new();
+                        map.insert("server_data".to_string(), other);
+                        map
+                    }
+                    None => serde_json::Map::new(),
+                };
+                data.insert("retry_after_secs".to_string(), json!(wait_secs));
+                McpError::Rpc {
+                    server,
+                    method,
+                    code,
+                    message,
+                    data: Some(Value::Object(data)),
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn refused_locally(&self, last: &crate::throttle::Refused, wait_secs: u64) -> McpError {
+        McpError::Rpc {
+            server: self.server.to_string(),
+            method: self.method.to_string(),
+            code: i64::from(last.status),
+            message: last.detail.clone(),
+            data: Some(json!({ "retry_after_secs": wait_secs })),
+        }
+    }
+
+    fn cancelled(&self) -> McpError {
+        McpError::Cancelled {
+            server: self.server.to_string(),
+        }
+    }
+}
+
 fn stderr_suffix(stderr: &str) -> String {
     let tail = stderr.trim();
     if tail.is_empty() {
@@ -273,6 +376,9 @@ pub(crate) struct Inner {
     shared: Arc<Shared>,
     next_id: AtomicU64,
     request_timeout: Duration,
+    /// The server's cooldown after it refused a request for now, shared by
+    /// every tool of the server.
+    throttle: crate::throttle::Throttle,
     child: Mutex<Option<Child>>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -304,6 +410,7 @@ impl Inner {
             }),
             next_id: AtomicU64::new(1),
             request_timeout: options.request_timeout,
+            throttle: Default::default(),
             child: Mutex::new(None),
             tasks: Vec::new(),
         }
@@ -326,7 +433,28 @@ impl Inner {
             .await
     }
 
+    /// Send a request, pacing the server after it refused one for now
+    /// (a JSON-RPC error that is a refusal:
+    /// [`crate::throttle::rpc_refusal`]).
     pub(crate) async fn request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+        cancel: Option<&aidaemon_core::CancellationToken>,
+    ) -> Result<Value, McpError> {
+        let pacing = StdioPacing {
+            server: &self.name,
+            method,
+        };
+        self.throttle
+            .run(&self.name, &pacing, cancel, || {
+                self.send_request(method, params.clone(), timeout, cancel)
+            })
+            .await
+    }
+
+    async fn send_request(
         &self,
         method: &str,
         params: Value,
@@ -551,6 +679,7 @@ impl McpServer {
             shared,
             next_id: AtomicU64::new(1),
             request_timeout: options.request_timeout,
+            throttle: Default::default(),
             child: Mutex::new(Some(child)),
             tasks,
         });

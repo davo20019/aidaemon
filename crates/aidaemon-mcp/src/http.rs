@@ -13,7 +13,7 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE};
@@ -26,6 +26,7 @@ use crate::elicitation::{
     build_url_retry_params, input_required_shape, is_elicitation_complete_error, is_input_required,
     parse_elicitation_failure, parse_input_request, parse_url_elicitation_required,
 };
+use crate::throttle::{Pacing, Refused, Throttle};
 
 /// The stateless Streamable HTTP protocol version this client speaks.
 pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
@@ -335,117 +336,49 @@ fn retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
         .ok()
 }
 
-/// How a client paces a server that refused requests for now (HTTP 429 or
-/// 503).
-#[derive(Debug, Clone, Copy)]
-struct ThrottlePolicy {
-    /// The wait after a first refusal without `Retry-After`; it doubles
-    /// with each refusal in a row.
-    base_backoff: Duration,
-    /// The longest wait the client picks itself. A server's own
-    /// `Retry-After` is honored whatever its length.
-    max_backoff: Duration,
-    /// The longest cooldown a request waits out before it is sent; a longer
-    /// one refuses the request at once, without sending it.
-    max_wait: Duration,
-    /// How many times one request is sent before its refusal is returned.
-    max_attempts: u32,
-}
+/// How the HTTP transport's errors read as refusals: HTTP 429 or 503
+/// ([`HttpMcpError::Throttled`]), or a JSON-RPC error that is one. Every
+/// refusal reaches the caller as [`HttpMcpError::Throttled`] with the wait.
+struct HttpPacing;
 
-impl Default for ThrottlePolicy {
-    fn default() -> Self {
-        Self {
-            base_backoff: Duration::from_secs(2),
-            max_backoff: Duration::from_secs(300),
-            max_wait: Duration::from_secs(20),
-            max_attempts: 3,
+impl Pacing for HttpPacing {
+    type Error = HttpMcpError;
+
+    fn refusal(&self, error: &HttpMcpError) -> Option<Refused> {
+        match error {
+            HttpMcpError::Throttled {
+                status,
+                retry_after_secs,
+                detail,
+            } => Some(Refused {
+                status: *status,
+                retry_after_secs: *retry_after_secs,
+                detail: detail.clone(),
+            }),
+            HttpMcpError::Rpc {
+                code,
+                message,
+                data,
+            } => crate::throttle::rpc_refusal(*code, None, message, data.as_ref()),
+            _ => None,
         }
     }
-}
 
-#[derive(Debug, Default)]
-struct ThrottleState {
-    /// Requests are not sent before this instant.
-    until: Option<Instant>,
-    /// Refusals in a row since the last answered request.
-    streak: u32,
-    /// The last refusal's status and body, for a request refused locally.
-    last: Option<(u16, String)>,
-}
-
-/// One server's cooldown, shared by every clone of its client (so by every
-/// tool of the server): after a refusal, no request reaches the server
-/// until the wait is over.
-#[derive(Debug, Default)]
-struct Throttle {
-    policy: ThrottlePolicy,
-    state: std::sync::Mutex<ThrottleState>,
-}
-
-impl Throttle {
-    fn state(&self) -> std::sync::MutexGuard<'_, ThrottleState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn settled(&self, _error: HttpMcpError, refused: &Refused, wait_secs: u64) -> HttpMcpError {
+        self.refused_locally(refused, wait_secs)
     }
 
-    /// The cooldown left at `now`, if any.
-    fn remaining(&self, now: Instant) -> Option<Duration> {
-        self.state()
-            .until
-            .and_then(|until| until.checked_duration_since(now))
-            .filter(|left| !left.is_zero())
-    }
-
-    /// Record a refusal at `now` and return how long to wait: the server's
-    /// `Retry-After`, or a doubling backoff when it sent none.
-    fn refused(
-        &self,
-        now: Instant,
-        status: u16,
-        retry_after_secs: Option<u64>,
-        detail: &str,
-    ) -> Duration {
-        let mut state = self.state();
-        state.streak = state.streak.saturating_add(1);
-        let wait = match retry_after_secs {
-            Some(secs) => Duration::from_secs(secs),
-            None => {
-                let doublings = state.streak.saturating_sub(1).min(16);
-                self.policy
-                    .base_backoff
-                    .saturating_mul(1u32 << doublings)
-                    .min(self.policy.max_backoff)
-            }
-        };
-        let until = now + wait;
-        state.until = Some(state.until.map_or(until, |current| current.max(until)));
-        state.last = Some((status, detail.to_string()));
-        wait
-    }
-
-    /// The server answered: the cooldown and backoff start over.
-    fn answered(&self) {
-        let mut state = self.state();
-        state.until = None;
-        state.streak = 0;
-    }
-
-    /// The refusal a request gets without being sent, `left` before the
-    /// cooldown ends.
-    fn local_refusal(&self, left: Duration) -> HttpMcpError {
-        let (status, detail) = self.state().last.clone().unwrap_or((429, String::new()));
+    fn refused_locally(&self, last: &Refused, wait_secs: u64) -> HttpMcpError {
         HttpMcpError::Throttled {
-            status,
-            retry_after_secs: Some(whole_secs(left)),
-            detail,
+            status: last.status,
+            retry_after_secs: Some(wait_secs),
+            detail: last.detail.clone(),
         }
     }
-}
 
-/// `duration` in whole seconds, rounded up so a wait is never cut short.
-fn whole_secs(duration: Duration) -> u64 {
-    duration.as_secs() + u64::from(duration.subsec_nanos() > 0)
+    fn cancelled(&self) -> HttpMcpError {
+        HttpMcpError::Timeout
+    }
 }
 
 /// A stateless Streamable HTTP MCP client.
@@ -457,7 +390,8 @@ pub struct HttpMcpClient {
     /// The version requests carry: the configured one until a classic
     /// `initialize` fallback negotiates another.
     version: Arc<std::sync::RwLock<String>>,
-    /// The server's cooldown after it refused a request for now.
+    /// The server's cooldown after it refused a request for now, shared by
+    /// every clone (so by every tool of the server).
     throttle: Arc<Throttle>,
 }
 
@@ -490,11 +424,8 @@ impl HttpMcpClient {
 
     /// The client with its throttle replaced by one under `policy`.
     #[cfg(test)]
-    fn with_throttle_policy(mut self, policy: ThrottlePolicy) -> Self {
-        self.throttle = Arc::new(Throttle {
-            policy,
-            state: Default::default(),
-        });
+    fn with_throttle_policy(mut self, policy: crate::throttle::ThrottlePolicy) -> Self {
+        self.throttle = Arc::new(Throttle::with_policy(policy));
         self
     }
 
@@ -837,54 +768,15 @@ impl HttpMcpClient {
         Value::Object(object)
     }
 
-    /// Send `body`, pacing the server: a request waits out a short
-    /// cooldown left by an earlier refusal (HTTP 429 or 503) and is refused
-    /// without being sent during a long one, and a refused request is sent
-    /// again after its wait, up to [`ThrottlePolicy::max_attempts`] times.
-    /// A refused request ran nothing on the server, so sending it again is
-    /// safe for any method.
+    /// Send `body`, pacing the server after it refused a request for now
+    /// ([`Throttle::run`]): HTTP 429 or 503, or a JSON-RPC error that is a
+    /// refusal ([`crate::throttle::rpc_refusal`]).
     async fn post(&self, id: Option<u64>, body: &Value) -> Result<Option<Value>, HttpMcpError> {
-        let policy = self.throttle.policy;
-        let mut attempts = 0;
-        loop {
-            if let Some(left) = self.throttle.remaining(Instant::now()) {
-                if left > policy.max_wait {
-                    return Err(self.throttle.local_refusal(left));
-                }
-                tokio::time::sleep(left).await;
-            }
-            attempts += 1;
-            match self.post_once(id, body).await {
-                Err(HttpMcpError::Throttled {
-                    status,
-                    retry_after_secs,
-                    detail,
-                }) => {
-                    let wait =
-                        self.throttle
-                            .refused(Instant::now(), status, retry_after_secs, &detail);
-                    tracing::warn!(
-                        server = %self.config.name,
-                        status,
-                        wait_secs = whole_secs(wait),
-                        attempts,
-                        "MCP server refused a request for now; backing off"
-                    );
-                    if attempts >= policy.max_attempts || wait > policy.max_wait {
-                        return Err(HttpMcpError::Throttled {
-                            status,
-                            retry_after_secs: Some(whole_secs(wait)),
-                            detail,
-                        });
-                    }
-                }
-                Err(error) => return Err(error),
-                Ok(answer) => {
-                    self.throttle.answered();
-                    return Ok(answer);
-                }
-            }
-        }
+        self.throttle
+            .run(&self.config.name, &HttpPacing, None, || {
+                self.post_once(id, body)
+            })
+            .await
     }
 
     async fn post_once(
@@ -1082,6 +974,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
+    use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -2023,9 +1916,9 @@ mod tests {
             .await;
             let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url))
                 .unwrap()
-                .with_throttle_policy(ThrottlePolicy {
+                .with_throttle_policy(crate::throttle::ThrottlePolicy {
                     max_attempts: 1,
-                    ..ThrottlePolicy::default()
+                    ..Default::default()
                 });
             let error = client
                 .call_tool("trash_thread", json!({}))
@@ -2046,29 +1939,40 @@ mod tests {
         }
     }
 
-    /// Without `Retry-After` the wait doubles with each refusal in a row,
-    /// up to the cap; a server's own `Retry-After` is honored whatever its
-    /// length; an answered request starts the backoff over.
-    #[test]
-    fn the_backoff_doubles_honors_retry_after_and_resets() {
-        let throttle = Throttle::default();
-        let now = Instant::now();
-        let waits: Vec<u64> = (0..10)
-            .map(|_| throttle.refused(now, 429, None, "").as_secs())
-            .collect();
-        assert_eq!(waits, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
-        assert_eq!(
-            throttle.refused(now, 429, Some(3600), "").as_secs(),
-            3600,
-            "the server's Retry-After is not capped"
-        );
-        assert_eq!(
-            throttle.remaining(now).map(|left| left.as_secs()),
-            Some(3600)
-        );
-        throttle.answered();
-        assert_eq!(throttle.remaining(now), None);
-        assert_eq!(throttle.refused(now, 429, None, "").as_secs(), 2);
+    /// A refusal can come as a JSON-RPC error in an HTTP 200 answer: its
+    /// structured status and RetryInfo delay make it the same refusal,
+    /// with the server's message as the detail.
+    #[tokio::test]
+    async fn a_json_rpc_refusal_is_throttled_like_an_http_one() {
+        let (url, seen) = spawn_fake(|request| FakeResponse {
+            status: 200,
+            content_type: "application/json",
+            body: json!({"jsonrpc": "2.0", "id": request.body["id"], "error": {
+                "code": -32000,
+                "message": "daily quota exhausted",
+                "data": {
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [{
+                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                        "retryDelay": "90s"
+                    }]
+                }
+            }})
+            .to_string(),
+        })
+        .await;
+        let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url)).unwrap();
+        let error = client
+            .call_tool("trash_thread", json!({}))
+            .await
+            .unwrap_err();
+        assert!(error.is_throttled(), "{error:?}");
+        assert_eq!(error.http_status(), Some(429));
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(90)));
+        assert_eq!(error.throttle_detail(), Some("daily quota exhausted"));
+        let again = client.list_tools().await.unwrap_err();
+        assert!(again.is_throttled(), "{again:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// A refused call is sent again after a short wait and its answer is
@@ -2094,9 +1998,9 @@ mod tests {
         .await;
         let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url))
             .unwrap()
-            .with_throttle_policy(ThrottlePolicy {
+            .with_throttle_policy(crate::throttle::ThrottlePolicy {
                 base_backoff: Duration::from_millis(20),
-                ..ThrottlePolicy::default()
+                ..Default::default()
             });
         let started = Instant::now();
         let result = client
@@ -2121,9 +2025,9 @@ mod tests {
         .await;
         let client = HttpMcpClient::new(HttpMcpConfig::new("gmail", &url))
             .unwrap()
-            .with_throttle_policy(ThrottlePolicy {
+            .with_throttle_policy(crate::throttle::ThrottlePolicy {
                 base_backoff: Duration::from_secs(60),
-                ..ThrottlePolicy::default()
+                ..Default::default()
             });
         let first = client
             .call_tool("trash_thread", json!({}))

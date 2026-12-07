@@ -323,6 +323,39 @@ async fn rpc_errors_are_typed() {
     assert!(matches!(err, McpError::Rpc { code: -32602, .. }), "{err}");
 }
 
+/// A server that refuses a call for now (a JSON-RPC error whose status is
+/// RESOURCE_EXHAUSTED, with a RetryInfo delay) gets no more requests until
+/// the wait is over: the next call is refused at once without reaching it,
+/// with the time left.
+#[tokio::test]
+async fn a_rate_limited_server_gets_no_calls_until_its_wait_is_over() {
+    let server = spawn().await;
+    let call = |name: &str| server.request("tools/call", json!({"name": name, "arguments": {}}));
+    let first = call("rate_limited").await.unwrap_err();
+    assert!(first.is_throttled(), "{first}");
+    assert_eq!(first.throttle_status(), Some(429));
+    assert_eq!(first.retry_after(), Some(Duration::from_secs(120)));
+
+    let second = call("rate_limited").await.unwrap_err();
+    assert!(second.is_throttled(), "{second}");
+    assert!(second.retry_after().unwrap() <= Duration::from_secs(120));
+    assert!(
+        second.to_string().contains("daily quota exhausted"),
+        "{second}"
+    );
+
+    let other_tool = call("echo").await.unwrap_err();
+    assert!(other_tool.is_throttled(), "every tool of the server waits");
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let stderr = server.stderr_tail();
+    assert!(stderr.contains("rate_limited call 1"), "{stderr}");
+    assert!(
+        !stderr.contains("rate_limited call 2"),
+        "only the first call reached the server: {stderr}"
+    );
+}
+
 #[tokio::test]
 async fn shutdown_stops_the_server() {
     let server = spawn().await;

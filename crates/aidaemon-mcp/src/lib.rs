@@ -40,6 +40,7 @@ mod client;
 pub mod elicitation;
 pub mod registry;
 pub mod server;
+mod throttle;
 mod tool;
 
 #[cfg(feature = "http")]

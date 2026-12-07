@@ -78,6 +78,9 @@ fn main() {
     let mut lines = stdin.lock().lines();
     let mut out = std::io::stdout();
     let mut initialized = false;
+    // Calls of the unlisted `rate_limited` tool that reached this server,
+    // each logged to stderr.
+    let mut rate_limited_calls = 0u64;
 
     while let Some(Ok(line)) = lines.next() {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
@@ -137,6 +140,27 @@ fn main() {
                         &reply(text(arguments["text"].as_str().unwrap_or_default())),
                     ),
                     "write.file" | "no_annotations" => send(&mut out, &reply(text("ok"))),
+                    // Unlisted: refuses for now with a JSON-RPC error that
+                    // names its status and wait the way Google APIs do.
+                    "rate_limited" => {
+                        rate_limited_calls += 1;
+                        eprintln!("fake-mcp: rate_limited call {rate_limited_calls}");
+                        send(
+                            &mut out,
+                            &json!({"jsonrpc": "2.0", "id": id, "error": {
+                                "code": -32000,
+                                "message": "daily quota exhausted",
+                                "data": {
+                                    "status": "RESOURCE_EXHAUSTED",
+                                    "details": [{
+                                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                        "retryDelay": "120s"
+                                    }]
+                                }
+                            }}),
+                        );
+                    }
+
                     "fail" => send(
                         &mut out,
                         &reply(json!({
