@@ -100,15 +100,11 @@ pub fn reply_for(outcome: &sdk::RunOutcome) -> (String, TaskStatus, TaskOutcome)
             match error.strip_prefix(QUOTA_EXHAUSTED_PREFIX) {
                 Some(quota) => format!(
                     "I couldn't finish: {}",
-                    crate::turn::post_task::redact_error_line_for_summary(
-                        quota.lines().next().unwrap_or_default()
-                    )
+                    crate::turn::post_task::redact_error_line_for_summary(&error_summary(quota))
                 ),
                 None => format!(
                     "I couldn't finish because the model provider returned an error: {}",
-                    crate::turn::post_task::redact_error_line_for_summary(
-                        error.to_string().lines().next().unwrap_or_default()
-                    )
+                    crate::turn::post_task::redact_error_line_for_summary(&error_summary(error))
                 ),
             },
             TaskStatus::Failed,
@@ -119,6 +115,28 @@ pub fn reply_for(outcome: &sdk::RunOutcome) -> (String, TaskStatus, TaskOutcome)
             TaskStatus::Failed,
             TaskOutcome::Failed,
         ),
+    }
+}
+
+/// A provider error in one line for the owner: a failover chain's
+/// message lists each model's failure on its own line ("No model could
+/// answer:" then "- model: reason"), so the lines are joined rather than
+/// cut at the first, and the kernel's own wording for a retried error is
+/// left out. Bounded, so a long provider body does not fill the reply.
+fn error_summary(error: &str) -> String {
+    // A marker the daemon's kernel writes itself (`aidaemon_core::ProviderError::Transient`'s Display).
+    let error = error
+        .strip_prefix("transient provider error: ")
+        .unwrap_or(error);
+    let joined = error
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    match joined.char_indices().nth(600) {
+        Some((at, _)) => format!("{}…", &joined[..at]),
+        None => joined,
     }
 }
 
@@ -369,6 +387,22 @@ mod agent_answer_tests {
             final_text: Some("Codex created the note.".into()),
             state,
         }
+    }
+
+    /// A failover chain's error reaches the owner whole, on one line,
+    /// without the kernel's retry wording (live 2026-12-07: the reply was
+    /// cut to "No model could answer:").
+    #[test]
+    fn a_chain_error_is_summarized_whole() {
+        let error = "transient provider error: No model could answer:\n\
+                     - synthetic-main: no answer in time\n\
+                     - synthetic-fallback: out of credits\n";
+        assert_eq!(
+            error_summary(error),
+            "No model could answer: - synthetic-main: no answer in time - \
+             synthetic-fallback: out of credits"
+        );
+        assert!(error_summary(&"x".repeat(2_000)).chars().count() <= 601);
     }
 
     /// A turn its agents answered ships no closing words when the agent's
