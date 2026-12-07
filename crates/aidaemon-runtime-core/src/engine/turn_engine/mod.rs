@@ -840,6 +840,10 @@ impl TurnEngine<'_> {
             .limits(sdk::Limits {
                 max_turns: engine.max_turns,
                 tool_timeout: TOOL_TIMEOUT,
+                max_tool_output_chars: kernel_tool_output_chars(
+                    &self.turn_runtime().context_window_config,
+                    &model,
+                ),
                 ..sdk::Limits::default()
             });
         let memory_persistence_allowed = learning_ctx.memory_persistence_allowed;
@@ -2278,6 +2282,50 @@ impl crate::turn::bootstrap::StopSessionWork for TurnEngine<'_> {
     async fn cancel_finite_work(&self, session_id: &str) -> Vec<String> {
         use crate::engine::chat_work::ChatWorkControl as _;
         self.cancel_active_finite_work_for_session(session_id).await
+    }
+}
+
+/// Room the kernel leaves a result past the daemon's own fit: the wrapper
+/// an untrusted result gets, the receipt footer and the run meter.
+const KERNEL_OUTPUT_SLACK_CHARS: usize = 4_096;
+
+/// The kernel's cut on one tool result. The daemon fits each result to the
+/// model first (`tool_result_fit`: per-model size, spilled to a file with a
+/// path when larger), so the kernel's cut only backs that up: at the
+/// kernel's own fixed default it dropped the middle of results the fit had
+/// sized for a larger window, with no path to the rest.
+fn kernel_tool_output_chars(config: &crate::settings::ContextWindowConfig, model: &str) -> usize {
+    let default = sdk::Limits::default().max_tool_output_chars;
+    if !config.enabled {
+        return default;
+    }
+    config
+        .tool_result_chars_for(model)
+        .saturating_add(KERNEL_OUTPUT_SLACK_CHARS)
+        .max(default)
+}
+
+#[cfg(test)]
+mod kernel_output_tests {
+    use super::*;
+
+    /// A large-window model's results are fitted larger than the kernel's
+    /// own default; the kernel's cut leaves them whole.
+    #[test]
+    fn the_kernel_cut_follows_the_models_fitted_size() {
+        let config = crate::settings::ContextWindowConfig::default();
+        let default = sdk::Limits::default().max_tool_output_chars;
+        let fitted = config.tool_result_chars_for("subq-savant-1.4");
+        assert!(fitted > default, "{fitted} <= {default}");
+        assert_eq!(
+            kernel_tool_output_chars(&config, "subq-savant-1.4"),
+            fitted + KERNEL_OUTPUT_SLACK_CHARS
+        );
+        let off = crate::settings::ContextWindowConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert_eq!(kernel_tool_output_chars(&off, "subq-savant-1.4"), default);
     }
 }
 
