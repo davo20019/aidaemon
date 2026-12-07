@@ -635,8 +635,10 @@ async fn stale_card_after_restart_approves_nothing() {
         results[0].contains(aidaemon_core::OWNER_UNANSWERED),
         "{results:?}"
     );
+    // Cards no longer expire (they wait for the owner), so the reason is
+    // the restart that cut the run off, not a timeout.
     assert!(
-        results[0].contains("no answer from the owner"),
+        results[0].contains("cut off before the owner answered"),
         "{results:?}"
     );
     // The owner answers the old card after the run ended: nothing runs.
