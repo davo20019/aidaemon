@@ -12,6 +12,19 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-07
+
+### Changed (breaking)
+
+- `aidaemon-channels`: `tasks::TaskRegistry` is no longer `UnwindSafe`: it now holds the turns waiting for a conversation's running turn and what runs a message left waiting (one turn at a time per conversation, whoever starts it).
+
+### Added
+
+- `aidaemon-mcp`: an optional stateless Streamable HTTP client (protocol 2026-07-28) with form and multiple-choice elicitation, Base64 result spill to disk, a declarative presets catalog (Google Workspace), and pacing of servers that refuse requests (`throttle`).
+- `aidaemon-tools`: `ToolSemantics::requested_call_wait`, the wait a call asks for (the terminal's `timeout_s`), which the dispatcher's per-call watchdog honors.
+- `aidaemon-policies`: `RUN_METER_MARKER`; a context-window stub quotes a result's own lines, never the run meter after them.
+- `aidaemon-runtime-base`: `ContextWindowConfig::run_context_tokens` and `TreeBudget::extendable_to`.
+
 ## [0.29.1] - 2026-12-06
 
 ### Changed

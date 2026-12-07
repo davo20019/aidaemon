@@ -7,17 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-07
+
+### Added
+
+- **Connect Google Workspace from the app.** Settings has a plain-words Google Workspace setup: sign in once and Gmail, Drive, Calendar and the other Workspace services connect as remote MCP servers over the stateless Streamable HTTP protocol (2026-07-28). One Google sign-in can connect several accounts, tokens refresh past the hour, a sign-in approved on a phone finishes from its pasted address, and a connected account shows as one row in Settings → MCP servers.
+- **Servers can ask you questions.** A remote MCP server's form or multiple-choice request (elicitation) is shown as a card on Telegram, Slack, Discord and the app and waits up to seven days for your answer. A server's own confirmations (Gmail asks before every item it trashes) can be answered for the whole conversation instead of once per item.
+- **Pick several conversations at once.** The sidebar has a selection mode (from a row's menu, the Select glyph, Cmd/Ctrl-click or Shift-click) to archive, move, pin or delete conversations together; a delete has Undo, and a search's matches can be selected in two presses.
+- **Updates in Settings.** Settings → General → Updates shows the running version, what the last check found (with What's new), Check now and Update now, and lets you choose whether new versions install automatically, wait for you, or aren't checked for. The daily update check asks aidaemon.ai, which counts installs (version, OS, CPU, first check of the day; no IP or identity), unless you turn Count this install off.
+- **The model can set how long a command waits.** The terminal takes `timeout_s`: a 10-minute build returns its result in one call instead of moving to the background after 30 s and being checked again and again. A `check` can wait for the work to finish the same way (`wait_s` for coding agents), and a confined build runs as long as its call asks. Capped by `[terminal] max_wait_secs` (25 min); it bounds one call's wait, never the command.
+- **A run meter.** After each round of tool calls the model sees one line of facts: its turn, context size, the run's tokens and minutes spent (`[agent.engine] meter`, on by default).
+
 ### Changed
 
-- **Update checks go to aidaemon.ai and count installs.** The daily update check asks aidaemon.ai for the latest version instead of GitHub's API. The site counts each check by day, AIDaemon version, OS and CPU type, and whether it was the install's first check that day, so the project can see how many installs are in use. No IP address or install id is kept. Turning off **Count this install** (Settings → General → Updates, or `[updates] count_install = false`) asks GitHub directly and nothing is counted; if aidaemon.ai doesn't answer, the check falls back to GitHub. `aidaemon check-update` always asks GitHub. The README's Privacy section says what is counted.
-- **Update settings in the app.** Settings → General has an Updates section: whether new versions install automatically, wait for you, or aren't checked for, and Count this install. A change applies at once, with no restart.
-- **See and install new versions from the app.** The Updates section shows which version runs, whether a newer one is out (with What's new), Check now, and Update now where AIDaemon updates itself (it asks first, installs the signed release and restarts). An install inside the macOS app, from Homebrew or on Windows gets the right instruction instead. The System page names a newer version next to the running one. Client protocol 1.89: `Settings.updates`, `SystemStatus.newer_version`, and the `check_for_update` and `install_update` settings changes.
+- **Long runs no longer carry every old result.** Past a run room of whole messages (`[context_window] run_context_tokens`, default 24,000 tokens: first cut near 100K for a typical turn) the oldest tool results become short stubs that say what they were and how to read them again; the model's own notes and the newest round stay whole. A follow-up carries the previous turn's newest results verbatim within a budget, the older ones as one-line summaries.
+- **The harness no longer tells the model to give up.** At 80% of its budget an owner's run is told the extension it would get when it keeps making progress, instead of to wrap up; a run that keeps doing new work is no longer stopped as stuck; budget, timeout and retry notices say what the code does.
+- **Approval cards wait for you.** Approval, goal, Autopilot and sign-in cards no longer expire and skip their step; a tool call's time limit does not run while you are asked.
+- **Allow this session covers the request's shape.** An `http_request` grant covers its method, host and path with identifiers generalized, and a schedule edit's grant covers editing any automation's schedule for the rest of the conversation.
+- **A remote MCP server that refuses requests is paced** (HTTP 429/503 or any structured refusal), instead of being called again at once.
+- **The untrusted-call check is asked once per kind of call**, not once per item: trashing a hundred threads after reading mail is one check.
 
 ### Fixed
 
-- **A connected Google account is one row in Settings → MCP servers.** Its nine services (Gmail, Drive, Calendar, …) showed as nine rows that a phone cut to the same few letters, so they looked like one server repeated. The servers one sign-in added are now one row named for the account, with how many are on, the services folded under it, and Restart, Disable, Enable and Disconnect for all of them. On a phone each row's actions sit behind one More button, so names keep their width. Client protocol 1.90 adds `McpServerInfo.oauth_service`.
-- **A coding agent goes on when one of its commands is refused.** A command that opens aidaemon's own database stopped a Claude Code run outright, so the agent never learned why and could not try another way. Now the command is stopped, the agent is told why, and its run continues; a run that tries it a third time is still stopped. Agents that can't take a message mid-run are stopped as before.
-- **`db_probe` is no longer refused.** The refusal pointed agents to `db_probe`, then stopped them for running it, because the command named the database file. `db_probe` now opens the database read-only unless one of its writing flags is given, and runs without a writing flag are allowed.
+- **A message sent while the work runs is never lost or invisible**, around a daemon restart included.
+- **Coding-agent conversations keep their session.** A second quick message goes on in the agent's session instead of starting another; `/clear` starts the next session fresh; a session the agent cannot load is set aside; a refused command no longer ends the run; a continuation of an older request runs as that request and sees its exact messages.
+- **A provider failure reads in full.** When every model fails, the reply names each model tried and why, the main model first; a slow main model is retried when every fallback is out of quota.
+- **A new conversation starts once however often Send is pressed** on a slow link.
+- **Helper cards show the helper's reply**, and executors keep the terminal and browser beside coding agents.
+- **The kernel no longer cuts the middle out of results** the daemon had already sized for a large-window model.
+- **Telegram forum topics are each their own conversation**, and a Slack text command acts on the conversation its reply is in.
+- **A deploy reloads the daemon** even when one of the daemon's own runs started it.
+- **`db_probe` is no longer refused** by the database guard.
+- **Memory:** facts derived from a connector carry their origin, expire after 30 days unless confirmed, and are purged with their history when the connector is disconnected.
 
 ## [0.29.1] - 2026-12-06
 
