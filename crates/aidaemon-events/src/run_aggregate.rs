@@ -134,6 +134,11 @@ pub struct RunOperation {
     /// The proposed operation carried mutating semantics.
     #[serde(default)]
     pub mutating: bool,
+    /// The call declared before dispatch that it may change something (its
+    /// `declared_effects.read_only` was false). A process whose effects its
+    /// receipt cannot see (a script the terminal ran) is typed by this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_change: bool,
     /// Evidence the operation would have produced (from its receipt
     /// semantics), retained so a refused operation can be bound to the
     /// observation obligation it was attempting to satisfy.
@@ -221,6 +226,15 @@ impl RunOperation {
 
     fn has_terminal_receipt(&self) -> bool {
         self.result_id.is_some() && !self.is_background_in_flight()
+    }
+
+    /// The operation tried to change something, whatever came of it: its
+    /// receipt typed a change, or it ran after declaring it may change
+    /// something. A terminal run's receipt is an observation of the process
+    /// (live 2026-12-07: a deploy script that ran and exited 1 read as
+    /// "I didn't start this part: Deploy the site").
+    fn attempted_change(&self) -> bool {
+        self.mutating || (self.dispatched && self.may_change)
     }
 
     /// The operation's mutation is a change a later observation could
@@ -1415,7 +1429,7 @@ impl RunAggregate {
             .operations
             .values()
             .filter(|operation| {
-                operation.mutating
+                operation.attempted_change()
                     || operation.policy_denied
                     || operation.owner_declined
                     // A launched run that ended within its call took the
@@ -1490,7 +1504,7 @@ impl RunAggregate {
     /// ([`Self::unattempted_declared_work`] without the owner's units).
     fn unattempted_checklist_work(&self) -> Vec<String> {
         let attempted = |operation: &&RunOperation| {
-            operation.mutating
+            operation.attempted_change()
                 || operation.policy_denied
                 || operation.owner_declined
                 || operation.is_background_in_flight()
@@ -1578,6 +1592,7 @@ impl RunAggregate {
                 policy_denied: false,
                 owner_declined: false,
                 mutating: false,
+                may_change: false,
                 evidence_capabilities: Vec::new(),
                 targets: Vec::new(),
                 observations: Vec::new(),
@@ -1702,6 +1717,9 @@ impl RunAggregate {
                 policy_denied: false,
                 owner_declined: false,
                 mutating: false,
+                may_change: call
+                    .declared_effects
+                    .is_some_and(|effects| !effects.read_only),
                 evidence_capabilities: Vec::new(),
                 targets: Vec::new(),
                 observations: Vec::new(),
@@ -1846,6 +1864,7 @@ impl RunAggregate {
                 policy_denied: false,
                 owner_declined: false,
                 mutating: false,
+                may_change: false,
                 evidence_capabilities: Vec::new(),
                 targets: Vec::new(),
                 observations: Vec::new(),
@@ -3386,6 +3405,14 @@ mod tests {
     }
 
     fn call(id: &str, tool: &str) -> Event {
+        call_declaring(id, tool, None)
+    }
+
+    fn call_declaring(
+        id: &str,
+        tool: &str,
+        declared_effects: Option<crate::ToolCallDeclaredEffects>,
+    ) -> Event {
         event(
             EventType::ToolCall,
             ToolCallData {
@@ -3403,7 +3430,7 @@ mod tests {
                 max_operation_invocations: None,
                 operation_lineage: None,
                 turn_id: None,
-                declared_effects: None,
+                declared_effects,
             },
         )
     }
@@ -7646,6 +7673,57 @@ mod tests {
         );
         launch.data["receipt"]["checklist_items"] = items;
         vec![call(id, "spawn_agent"), launch]
+    }
+
+    /// Live 2026-12-07: "Deploy the site by running deploy.sh, then confirm
+    /// it's live." The run ran the script, which exited 1, and its own
+    /// checklist marked the deploy failed; the reply still said "I didn't
+    /// start this part: Deploy the site". A terminal run's receipt observes
+    /// the process, so the call's declared effects (not read-only) say it
+    /// tried a change. A call that declared nothing still does not count.
+    #[test]
+    fn a_run_that_declared_it_may_change_something_attempted_the_change() {
+        let units = [("Deploy the site by running deploy.sh", true)];
+        let deploy = linked(
+            checklist_item(0, ToolMutationEffects::REMOTE_DEPLOY, false, &[], "failed"),
+            &[0],
+        );
+        let run_script = |id: &str, effects| call_declaring(id, "terminal", effects);
+        let mut events = vec![
+            owner_contract(&units),
+            declared_with_outcome(vec![deploy.clone()], None),
+            run_script("unknown", None),
+            result(
+                "unknown",
+                "terminal",
+                ToolOutcomeStatus::FailedPermanent,
+                0,
+                terminal_observation_semantics(None),
+            ),
+        ];
+        renumber(&mut events);
+        let aggregate = RunAggregate::replay("task-1", &events);
+        assert!(aggregate.declared_work_unattempted());
+
+        events.push(run_script(
+            "deploy",
+            Some(crate::ToolCallDeclaredEffects {
+                read_only: false,
+                egress: true,
+                ..Default::default()
+            }),
+        ));
+        events.push(result(
+            "deploy",
+            "terminal",
+            ToolOutcomeStatus::FailedPermanent,
+            0,
+            terminal_observation_semantics(None),
+        ));
+        renumber(&mut events);
+        let aggregate = RunAggregate::replay("task-1", &events);
+        assert_eq!(aggregate.uncovered_owner_units(), Vec::<usize>::new());
+        assert!(!aggregate.declared_work_unattempted());
     }
 
     /// Live 2026-11-13, after /clear: "Have two parallel agents. One
