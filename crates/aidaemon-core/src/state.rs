@@ -285,7 +285,7 @@ impl RunState {
         self.elapsed_ms = 0;
         self.nudges = 0;
         self.in_flight = None;
-        self.stuck.reset();
+        self.stuck = StuckState::default();
         self.declined.clear();
         self.shared_declines = None;
         self.unmet.clear();

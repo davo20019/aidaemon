@@ -1247,6 +1247,71 @@ async fn stuck_detector_nudges_then_stops() {
 }
 
 #[tokio::test]
+async fn a_line_a_hook_adds_to_every_result_does_not_hide_a_repeat() {
+    // A hook that stamps each result differently (a run meter) must not make
+    // identical calls with identical results look like new work.
+    struct Stamp(AtomicUsize);
+    #[async_trait]
+    impl Hook for Stamp {
+        async fn after_tool(&self, _: &HookContext<'_>, _: &Receipt, output: &mut ToolOutput) {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            output.content.push_str(&format!("\n[meter] round {n}"));
+        }
+    }
+    let agent = base(ScriptedProvider::new([]).then_repeat(tool_calls([call(
+        "",
+        "echo",
+        json!({"text": "same"}),
+    )])))
+    .tool(echo_tool())
+    .hook(Stamp(AtomicUsize::new(0)))
+    .build()
+    .unwrap();
+
+    let out = agent.run("s", "go").await.unwrap();
+    let RunStatus::Stuck { signal } = &out.status else {
+        panic!("expected stuck, got {:?}", out.status);
+    };
+    assert!(matches!(signal, StuckSignal::RepeatedCall { .. }));
+}
+
+#[tokio::test]
+async fn new_work_between_signals_restores_the_nudge_allowance() {
+    // Three separate stretches of repeats, each followed by new work: the run
+    // keeps going, where three signals without progress would stop it.
+    let same = || tool_calls([call("", "echo", json!({"text": "same"}))]);
+    let new = |t: &str| tool_calls([call("", "echo", json!({"text": t}))]);
+    let agent = base(ScriptedProvider::new([
+        same(),
+        same(),
+        same(),
+        new("first"),
+        same(),
+        same(),
+        same(),
+        new("second"),
+        same(),
+        same(),
+        same(),
+        new("third"),
+        text("done"),
+    ]))
+    .tool(echo_tool())
+    .build()
+    .unwrap();
+
+    let out = agent.run("s", "go").await.unwrap();
+    assert_eq!(out.status, RunStatus::Completed);
+    let nudges = out
+        .state
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::User && m.content.starts_with("[harness]"))
+        .count();
+    assert_eq!(nudges, 3);
+}
+
+#[tokio::test]
 async fn hooks_can_declare_polling_is_not_stuck() {
     struct PollingIsFine;
     #[async_trait]

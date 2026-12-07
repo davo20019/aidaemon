@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::receipt::{Receipt, ReceiptStatus};
@@ -10,9 +12,13 @@ pub struct StuckConfig {
     pub repeat_threshold: usize,
     /// Same tool failing this many times in a row (arguments may differ).
     pub error_threshold: usize,
-    /// Strict A, B, A, B alternation over this many calls. 0 disables.
+    /// Strict A, B, A, B alternation of identical calls with identical
+    /// results over this many calls. 0 disables.
     pub ping_pong_window: usize,
-    /// With the default policy, stop after this many nudges.
+    /// With the default policy, stop after this many nudges without progress
+    /// between them. A successful call the run has not made before is
+    /// progress: it restores the full allowance, so a long run that keeps
+    /// doing new work is never stopped by signals spread across it.
     pub max_nudges: u32,
 }
 
@@ -45,7 +51,9 @@ impl StuckSignal {
             ),
             Self::RepeatedError { tool, count } => format!(
                 "[harness] `{tool}` has failed {count} times in a row. Read the last error \
-                 carefully and change approach instead of retrying the same way."
+                 carefully. If it says the service is rate-limiting or temporarily unavailable, \
+                 wait as long as it asks before the next call and send fewer calls at a time; \
+                 otherwise change approach instead of retrying the same way."
             ),
             Self::PingPong { first, second } => format!(
                 "[harness] You are alternating between `{first}` and `{second}` without making \
@@ -65,25 +73,43 @@ struct Observation {
     failed: bool,
 }
 
-/// Rolling window over recent calls.
+/// Rolling window over recent calls, and every call the run has made
+/// successfully (to tell new work from a repeat).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StuckState {
     history: Vec<Observation>,
+    /// Fingerprints of the calls that succeeded in this run. Kept across
+    /// [`StuckState::reset`], which clears only the detection window: a call
+    /// repeated after a nudge is not new.
+    #[serde(default)]
+    succeeded: BTreeSet<u64>,
+}
+
+/// What one observed call means to the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Observed {
+    pub signal: Option<StuckSignal>,
+    /// The call succeeded and the run had not made it successfully before.
+    pub new_work: bool,
 }
 
 const WINDOW: usize = 32;
 
 impl StuckState {
+    /// Record one call. `output` is the tool's own result, before any hook
+    /// added to it: a line a hook appends each round (a run meter, a
+    /// timestamp) would make every result differ and hide a real repeat.
     pub(crate) fn observe(
         &mut self,
         config: &StuckConfig,
         receipt: &Receipt,
         output: &str,
-    ) -> Option<StuckSignal> {
+    ) -> Observed {
         let args = receipt.arguments.to_string();
         let call_fp = fnv1a(&[receipt.tool.as_bytes(), b"\0", args.as_bytes()]);
         let pair_fp = fnv1a(&[&call_fp.to_le_bytes(), output.as_bytes()]);
         let failed = !matches!(receipt.status, ReceiptStatus::Succeeded);
+        let new_work = !failed && self.succeeded.insert(call_fp);
         self.history.push(Observation {
             tool: receipt.tool.clone(),
             call_fp,
@@ -93,9 +119,14 @@ impl StuckState {
         if self.history.len() > WINDOW {
             self.history.remove(0);
         }
-        self.detect(config)
+        Observed {
+            signal: self.detect(config),
+            new_work,
+        }
     }
 
+    /// Clear the detection window (after a nudge, so one signal is not
+    /// raised again by the calls that caused it).
     pub(crate) fn reset(&mut self) {
         self.history.clear();
     }
@@ -128,12 +159,14 @@ impl StuckState {
         let w = config.ping_pong_window;
         if w >= 4 && h.len() >= w {
             let tail = &h[h.len() - w..];
-            let (a, b) = (tail[0].call_fp, tail[1].call_fp);
+            // Results count: alternating two checks whose answers change
+            // (a job's status, then its log) is polling, not a loop.
+            let (a, b) = (tail[0].pair_fp, tail[1].pair_fp);
             let alternates = a != b
                 && tail
                     .iter()
                     .enumerate()
-                    .all(|(i, o)| o.call_fp == if i % 2 == 0 { a } else { b });
+                    .all(|(i, o)| o.pair_fp == if i % 2 == 0 { a } else { b });
             if alternates {
                 return Some(StuckSignal::PingPong {
                     first: tail[0].tool.clone(),
@@ -185,10 +218,10 @@ mod tests {
         let cfg = StuckConfig::default();
         let mut s = StuckState::default();
         let r = receipt("ls", json!({"p": "."}), ReceiptStatus::Succeeded);
-        assert!(s.observe(&cfg, &r, "a b").is_none());
-        assert!(s.observe(&cfg, &r, "a b").is_none());
+        assert!(s.observe(&cfg, &r, "a b").signal.is_none());
+        assert!(s.observe(&cfg, &r, "a b").signal.is_none());
         assert!(matches!(
-            s.observe(&cfg, &r, "a b"),
+            s.observe(&cfg, &r, "a b").signal,
             Some(StuckSignal::RepeatedCall { .. })
         ));
     }
@@ -199,7 +232,11 @@ mod tests {
         let mut s = StuckState::default();
         let r = receipt("status", json!({}), ReceiptStatus::Succeeded);
         for i in 0..10 {
-            assert!(s.observe(&cfg, &r, &format!("progress {i}%")).is_none());
+            assert!(
+                s.observe(&cfg, &r, &format!("progress {i}%"))
+                    .signal
+                    .is_none()
+            );
         }
     }
 
@@ -209,11 +246,11 @@ mod tests {
         let mut s = StuckState::default();
         for i in 0..2 {
             let r = receipt("build", json!({"try": i}), ReceiptStatus::Failed);
-            assert!(s.observe(&cfg, &r, &format!("err {i}")).is_none());
+            assert!(s.observe(&cfg, &r, &format!("err {i}")).signal.is_none());
         }
         let r = receipt("build", json!({"try": 9}), ReceiptStatus::Failed);
         assert!(matches!(
-            s.observe(&cfg, &r, "err 9"),
+            s.observe(&cfg, &r, "err 9").signal,
             Some(StuckSignal::RepeatedError { .. })
         ));
     }
@@ -224,10 +261,38 @@ mod tests {
         let mut s = StuckState::default();
         let mut last = None;
         for i in 0..6 {
-            let (tool, out) = if i % 2 == 0 { ("a", i) } else { ("b", i) };
+            let (tool, out) = if i % 2 == 0 { ("a", "x") } else { ("b", "y") };
             let r = receipt(tool, json!({}), ReceiptStatus::Succeeded);
-            last = s.observe(&cfg, &r, &out.to_string());
+            last = s.observe(&cfg, &r, out).signal;
         }
         assert!(matches!(last, Some(StuckSignal::PingPong { .. })));
+    }
+
+    #[test]
+    fn alternating_checks_whose_results_change_are_polling() {
+        let cfg = StuckConfig::default();
+        let mut s = StuckState::default();
+        for i in 0..12 {
+            let tool = if i % 2 == 0 { "status" } else { "log" };
+            let r = receipt(tool, json!({}), ReceiptStatus::Succeeded);
+            assert!(s.observe(&cfg, &r, &format!("line {i}")).signal.is_none());
+        }
+    }
+
+    #[test]
+    fn a_call_is_new_work_only_the_first_time_it_succeeds() {
+        let cfg = StuckConfig::default();
+        let mut s = StuckState::default();
+        let read = receipt("read", json!({"p": "a"}), ReceiptStatus::Succeeded);
+        assert!(s.observe(&cfg, &read, "x").new_work);
+        assert!(!s.observe(&cfg, &read, "x").new_work);
+        // A failure is never new work, and clearing the window after a
+        // nudge does not make an earlier success new again.
+        let failed = receipt("read", json!({"p": "b"}), ReceiptStatus::Failed);
+        assert!(!s.observe(&cfg, &failed, "e").new_work);
+        s.reset();
+        assert!(!s.observe(&cfg, &read, "x").new_work);
+        let other = receipt("read", json!({"p": "c"}), ReceiptStatus::Succeeded);
+        assert!(s.observe(&cfg, &other, "y").new_work);
     }
 }

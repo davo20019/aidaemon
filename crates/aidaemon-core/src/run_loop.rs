@@ -1503,8 +1503,12 @@ impl<'a> Driver<'a> {
         receipt: Receipt,
         mut output: ToolOutput,
     ) -> Result<Option<StuckAction>, CoreError> {
+        // The detector judges the tool's own result: `after_tool` hooks may
+        // add a line to every result (a run meter), which would make each
+        // repeat look new.
+        let own_output = output.content.clone();
         let receipt = self.append(receipt, &mut output).await?;
-        self.observe_stuck(&receipt, &output.content).await
+        self.observe_stuck(&receipt, &own_output).await
     }
 
     /// Shape the output, run `after_tool` hooks, append the tool message and
@@ -1579,7 +1583,13 @@ impl<'a> Driver<'a> {
         receipt: &Receipt,
         output: &str,
     ) -> Result<Option<StuckAction>, CoreError> {
-        let Some(signal) = self.state.stuck.observe(&self.agent.stuck, receipt, output) else {
+        let observed = self.state.stuck.observe(&self.agent.stuck, receipt, output);
+        if observed.new_work {
+            // New work since the last nudge: the run is not stuck, so the
+            // signals before it no longer count toward stopping it.
+            self.state.nudges = 0;
+        }
+        let Some(signal) = observed.signal else {
             return Ok(None);
         };
         self.emit(Event::Stuck {

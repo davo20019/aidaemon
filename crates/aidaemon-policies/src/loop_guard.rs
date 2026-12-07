@@ -85,9 +85,12 @@ pub fn same_tool_loop(
 /// Whether a same-tool streak past its limit is still long work rather than
 /// a loop, from the run's typed receipts: its calls vary and at least three
 /// in four succeeded. A streak in which every call differs from every other
-/// and every one succeeded repeats nothing, so it is progress at any length
-/// (live 2026-11-12: a count, one `sleep 2 && echo N` call per number, was
-/// refused at its 40th distinct, successful call); one that repeats or fails
+/// and at least three in four succeeded repeats nothing: it is a batch over
+/// distinct items, progress at any length (live 2026-11-12: a count, one
+/// `sleep 2 && echo N` call per number, was refused at its 40th distinct,
+/// successful call; live 2026-12-06: trashing 1,128 mail threads one id per
+/// call was refused once the server rate-limited a few calls). A run of
+/// failures inside it is the stuck detector's to judge. One that repeats
 /// stops at the stepwise limit. A `Stepwise` tool has no other limit.
 fn streak_is_progress(
     receipts: &[&Receipt],
@@ -113,10 +116,11 @@ fn streak_is_progress(
         }
     }
     let succeeded = streak.iter().filter(|receipt| receipt.succeeded()).count();
-    if unique.len() == total && succeeded == streak.len() {
+    let mostly_succeeded = succeeded * 4 >= streak.len() * 3;
+    if unique.len() == total && mostly_succeeded {
         return true;
     }
-    total < limits.stepwise && unique.len() * 2 > total && succeeded * 4 >= streak.len() * 3
+    total < limits.stepwise && unique.len() * 2 > total && mostly_succeeded
 }
 
 /// The loop guard as a kernel hook. It refuses the looping call with a
@@ -357,13 +361,21 @@ mod tests {
         assert_eq!(decision, ToolDecision::Allow);
     }
 
-    /// A streak with any repeated or failed call still stops at the hard
-    /// ceiling.
+    /// A batch over distinct items with a few failures among them (a
+    /// server rate-limiting some calls) is still progress past the hard
+    /// ceiling; one where most calls fail is not.
     #[tokio::test]
-    async fn progress_with_repeats_or_failures_stops_at_the_hard_ceiling() {
+    async fn distinct_calls_with_a_few_failures_pass_the_hard_ceiling() {
         let run = RunId::new();
         let decision = judged(
-            receipts(varied(39, 2), run),
+            receipts(varied(200, 5), run),
+            run,
+            json!({"command": "next"}),
+        )
+        .await;
+        assert_eq!(decision, ToolDecision::Allow);
+        let decision = judged(
+            receipts(varied(60, 30), run),
             run,
             json!({"command": "next"}),
         )
@@ -372,6 +384,12 @@ mod tests {
             matches!(decision, ToolDecision::Deny { .. }),
             "{decision:?}"
         );
+    }
+
+    /// A streak with a repeated call still stops at the hard ceiling.
+    #[tokio::test]
+    async fn progress_with_repeats_stops_at_the_hard_ceiling() {
+        let run = RunId::new();
         let mut repeated: Vec<(Value, ReceiptStatus)> = varied(38, 0).collect();
         repeated.push((json!({"command": "step 0"}), ReceiptStatus::Succeeded));
         let decision = judged(
