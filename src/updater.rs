@@ -84,6 +84,156 @@ fn is_newer(latest: &str) -> bool {
     )
 }
 
+fn release_url(version: &str) -> String {
+    format!("https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/tag/v{version}")
+}
+
+/// What the last update check found, for Settings and the System page.
+struct Found {
+    latest: Option<String>,
+    checked_at_ms: Option<u64>,
+    error: Option<String>,
+    busy: bool,
+}
+
+static FOUND: std::sync::Mutex<Found> = std::sync::Mutex::new(Found {
+    latest: None,
+    checked_at_ms: None,
+    error: None,
+    busy: false,
+});
+
+fn found() -> std::sync::MutexGuard<'static, Found> {
+    FOUND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Remember a check's answer: the newest version, or why it failed (the
+/// newest version found before stays known).
+fn record_check(answer: Result<&str, String>) {
+    let mut found = found();
+    found.checked_at_ms = Some(Utc::now().timestamp_millis().max(0) as u64);
+    match answer {
+        Ok(latest) => {
+            found.latest = Some(latest.to_string());
+            found.error = None;
+        }
+        Err(error) => found.error = Some(error),
+    }
+}
+
+/// Marks a check or an install as running while it lives.
+struct Busy;
+
+impl Busy {
+    /// `None`: another check or install is running.
+    fn start() -> Option<Self> {
+        let mut found = found();
+        if found.busy {
+            return None;
+        }
+        found.busy = true;
+        Some(Busy)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        found().busy = false;
+    }
+}
+
+/// How this install takes a new version.
+fn install_how() -> aidaemon_client_protocol::UpdateHow {
+    use aidaemon_client_protocol::UpdateHow;
+    if crate::daemon::in_signed_app() {
+        return UpdateHow::AppDownload;
+    }
+    // Machine format (a path): Homebrew keeps what it installs under a
+    // `Cellar` folder, and its `bin` links point there.
+    let homebrew = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .is_ok_and(|exe| exe.components().any(|part| part.as_os_str() == "Cellar"));
+    if homebrew {
+        return UpdateHow::Homebrew;
+    }
+    if Updater::platform_asset_identifier().is_err() || refuse_as_root().is_err() {
+        return UpdateHow::Download;
+    }
+    UpdateHow::Itself
+}
+
+/// The daemon's version and what its update checks found.
+pub(crate) fn status() -> aidaemon_client_protocol::UpdateStatus {
+    let found = found();
+    aidaemon_client_protocol::UpdateStatus {
+        current: CURRENT_VERSION.to_string(),
+        available: found.latest.as_deref().is_some_and(is_newer),
+        release_url: found.latest.as_deref().map(release_url),
+        latest: found.latest.clone(),
+        checked_at_ms: found.checked_at_ms,
+        error: found.error.clone(),
+        how: install_how(),
+        busy: found.busy,
+    }
+}
+
+/// The newer version the last check found, if any.
+pub(crate) fn newer_version() -> Option<String> {
+    found().latest.clone().filter(|latest| is_newer(latest))
+}
+
+/// Check for a newer version now, as the daemon's checks do (counted only
+/// when counting is on). Returns what to tell the owner.
+pub(crate) async fn check_now(config: &UpdateConfig, home: &Path) -> Result<String, String> {
+    let Some(busy) = Busy::start() else {
+        return Err("A check or an update is already running.".to_string());
+    };
+    let route = CheckRoute::for_daemon(config, home);
+    let answer = tokio::task::spawn_blocking(move || {
+        let _busy = busy;
+        Updater::check_for_update(&route)
+    })
+    .await
+    .map_err(|e| format!("The check stopped: {e}"))?;
+    match answer {
+        Ok(Some((latest, _))) => Ok(format!(
+            "AIDaemon v{latest} is out. This is v{CURRENT_VERSION}."
+        )),
+        Ok(None) => Ok(format!(
+            "AIDaemon v{CURRENT_VERSION} is the newest version."
+        )),
+        Err(error) => Err(format!("Could not check for a new version: {error}")),
+    }
+}
+
+/// Install the newer version and restart a few seconds later, once the
+/// answer has reached the app. Returns what to tell the owner.
+pub(crate) async fn install_now() -> Result<String, String> {
+    let how = install_how();
+    if how != aidaemon_client_protocol::UpdateHow::Itself {
+        return Err(
+            "This AIDaemon does not update itself: see Settings for how to update it.".into(),
+        );
+    }
+    let Some(busy) = Busy::start() else {
+        return Err("A check or an update is already running.".to_string());
+    };
+    let version = Updater::perform_update_async()
+        .await
+        .map_err(|e| format!("The update did not install: {e}"))?;
+    info!(%version, "Update installed from Settings; restarting");
+    tokio::spawn(async move {
+        let _busy = busy;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        Updater::restart_service();
+    });
+    Ok(format!(
+        "Installed AIDaemon v{version}. It restarts in a few seconds."
+    ))
+}
+
 /// The latest version from aidaemon.ai's update check.
 fn latest_version_from_site(day_file: &Path) -> anyhow::Result<String> {
     let today = utc_day();
@@ -229,47 +379,61 @@ impl Updater {
 
     /// Check for a newer version by `route`.
     /// Returns `Some((new_version, release_notes))` if an update is available.
+    /// Each check is remembered for Settings ([`status`]).
     pub fn check_for_update(route: &CheckRoute) -> anyhow::Result<Option<(String, String)>> {
+        let (latest, notes) = match Self::latest_release(route) {
+            Ok(found) => {
+                record_check(Ok(&found.0));
+                found
+            }
+            Err(error) => {
+                record_check(Err(error.to_string()));
+                return Err(error);
+            }
+        };
+        if !is_newer(&latest) {
+            return Ok(None);
+        }
+        // aidaemon.ai answers the version only: GitHub has the notes.
+        let notes = notes
+            .or_else(|| {
+                Self::github_latest()
+                    .ok()
+                    .filter(|(version, _)| *version == latest)
+                    .and_then(|(_, notes)| notes)
+            })
+            .unwrap_or_else(|| release_url(&latest));
+        Ok(Some((latest, notes)))
+    }
+
+    /// The newest release by `route`: its version, and its notes when
+    /// GitHub answered.
+    fn latest_release(route: &CheckRoute) -> anyhow::Result<(String, Option<String>)> {
         if let CheckRoute::Site { day_file } = route {
             match latest_version_from_site(day_file) {
-                Ok(latest) if !is_newer(&latest) => return Ok(None),
-                // Newer: GitHub has the release notes.
-                Ok(latest) => {
-                    return Ok(Some(match Self::check_github() {
-                        Ok(Some(found)) => found,
-                        _ => (
-                            latest.clone(),
-                            format!(
-                                "https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/tag/v{latest}"
-                            ),
-                        ),
-                    }));
-                }
+                Ok(latest) => return Ok((latest, None)),
                 Err(error) => {
                     warn!(%error, "aidaemon.ai's update check failed; asking GitHub");
                 }
             }
         }
-        Self::check_github()
+        Self::github_latest()
     }
 
-    /// Check GitHub Releases for a newer version.
-    fn check_github() -> anyhow::Result<Option<(String, String)>> {
+    /// The newest release on GitHub Releases, with its notes.
+    fn github_latest() -> anyhow::Result<(String, Option<String>)> {
         let releases = self_update::backends::github::ReleaseList::configure()
             .repo_owner(REPO_OWNER)
             .repo_name(REPO_NAME)
             .build()?
             .fetch()?;
-
-        if let Some(latest) = releases.latest() {
-            let latest_version = latest.version().trim_start_matches('v');
-            if is_newer(latest_version) {
-                let notes = latest.body().unwrap_or("No release notes.");
-                return Ok(Some((latest_version.to_string(), notes.to_string())));
-            }
-        }
-
-        Ok(None)
+        let latest = releases
+            .latest()
+            .ok_or_else(|| anyhow::anyhow!("No release found"))?;
+        Ok((
+            latest.version().trim_start_matches('v').to_string(),
+            Some(latest.body().unwrap_or("No release notes.").to_string()),
+        ))
     }
 
     /// Async wrapper for version check (runs blocking GitHub API call off-thread).
@@ -693,6 +857,27 @@ mod tests {
         };
         let wait = Updater::wait_before_check(&at_hour, Some(just_now)).unwrap();
         assert!(wait <= Duration::from_secs(24 * 3600), "{wait:?}");
+    }
+
+    #[test]
+    fn a_check_is_remembered_and_a_failure_keeps_what_was_found() {
+        record_check(Ok("999.0.0"));
+        let found = status();
+        assert_eq!(found.latest.as_deref(), Some("999.0.0"));
+        assert!(found.available);
+        assert_eq!(newer_version().as_deref(), Some("999.0.0"));
+        assert!(found.release_url.unwrap().ends_with("/v999.0.0"));
+        record_check(Err("offline".into()));
+        let found = status();
+        assert_eq!(found.latest.as_deref(), Some("999.0.0"));
+        assert_eq!(found.error.as_deref(), Some("offline"));
+        record_check(Ok(CURRENT_VERSION));
+        assert!(!status().available);
+        assert_eq!(newer_version(), None);
+        let busy = Busy::start().unwrap();
+        assert!(status().busy && Busy::start().is_none());
+        drop(busy);
+        assert!(!status().busy);
     }
 
     #[test]

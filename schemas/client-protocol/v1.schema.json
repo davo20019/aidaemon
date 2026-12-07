@@ -8950,6 +8950,17 @@
             }
           ],
           "description": "A ChatGPT sign-in started from Settings, waiting for the owner."
+        },
+        "updates": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The daemon's version and what its update checks found (protocol\n1.89). `None`: a daemon from before."
         }
       },
       "required": [
@@ -9330,6 +9341,32 @@
           "properties": {
             "kind": {
               "const": "check_agents",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Check for a newer version now: the settings' `updates` (protocol\n1.89).",
+          "properties": {
+            "kind": {
+              "const": "check_for_update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Install the newer version the last check found and restart\n(protocol 1.89). Asks first; only where `UpdateHow::Itself`.",
+          "properties": {
+            "kind": {
+              "const": "install_update",
               "type": "string"
             }
           },
@@ -10686,6 +10723,13 @@
           ],
           "description": "Model calls over the last 24 hours; `None` when not recorded."
         },
+        "newer_version": {
+          "description": "A newer version the daemon's update check found (protocol 1.89).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "nodes": {
           "description": "The owner's devices (Nodes: a K10 board, a sensor) and how each\nreaches the daemon (protocol 1.44).",
           "items": {
@@ -11540,6 +11584,89 @@
           "type": "object"
         }
       ]
+    },
+    "UpdateHow": {
+      "description": "How an install of the daemon takes a new version (protocol 1.89).",
+      "oneOf": [
+        {
+          "const": "itself",
+          "description": "It replaces itself: `SettingsChange::InstallUpdate`.",
+          "type": "string"
+        },
+        {
+          "const": "app_download",
+          "description": "It came inside the macOS app: download the app's new `.dmg`.",
+          "type": "string"
+        },
+        {
+          "const": "homebrew",
+          "description": "Homebrew installed it: `brew upgrade aidaemon`.",
+          "type": "string"
+        },
+        {
+          "const": "download",
+          "description": "Download the new release and install it by hand (Windows, other\nsystems, or a daemon running as root).",
+          "type": "string"
+        }
+      ]
+    },
+    "UpdateStatus": {
+      "description": "The daemon's version and what its last update check found (protocol\n1.89).",
+      "properties": {
+        "available": {
+          "default": false,
+          "description": "`latest` is newer than `current`.",
+          "type": "boolean"
+        },
+        "busy": {
+          "default": false,
+          "description": "A check or an install is running now.",
+          "type": "boolean"
+        },
+        "checked_at_ms": {
+          "description": "When the last check ran (ms since the epoch), answered or not.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "current": {
+          "description": "The daemon's version.",
+          "type": "string"
+        },
+        "error": {
+          "description": "Why the last check failed, in plain words; `None` when it answered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "how": {
+          "$ref": "#/$defs/UpdateHow",
+          "default": "itself",
+          "description": "How this install takes a new version."
+        },
+        "latest": {
+          "description": "The newest release the last check found; `None` before a check\nanswers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_url": {
+          "description": "The release page of `latest`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "current"
+      ],
+      "type": "object"
     },
     "UsageBalance": {
       "description": "Money spent and left, in US cents (protocol 1.37).",

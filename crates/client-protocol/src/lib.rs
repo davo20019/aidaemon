@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 88;
+pub const PROTOCOL_MINOR: u16 = 89;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -1932,6 +1932,56 @@ pub struct Settings {
     /// and scope bundles so Settings can show topology-aware setup guidance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector_setup: Option<Box<ConnectorSetupInfo>>,
+    /// The daemon's version and what its update checks found (protocol
+    /// 1.89). `None`: a daemon from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates: Option<UpdateStatus>,
+}
+
+/// The daemon's version and what its last update check found (protocol
+/// 1.89).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct UpdateStatus {
+    /// The daemon's version.
+    pub current: String,
+    /// The newest release the last check found; `None` before a check
+    /// answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    /// `latest` is newer than `current`.
+    #[serde(default)]
+    pub available: bool,
+    /// When the last check ran (ms since the epoch), answered or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at_ms: Option<u64>,
+    /// Why the last check failed, in plain words; `None` when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The release page of `latest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_url: Option<String>,
+    /// How this install takes a new version.
+    #[serde(default)]
+    pub how: UpdateHow,
+    /// A check or an install is running now.
+    #[serde(default)]
+    pub busy: bool,
+}
+
+/// How an install of the daemon takes a new version (protocol 1.89).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateHow {
+    /// It replaces itself: `SettingsChange::InstallUpdate`.
+    #[default]
+    Itself,
+    /// It came inside the macOS app: download the app's new `.dmg`.
+    AppDownload,
+    /// Homebrew installed it: `brew upgrade aidaemon`.
+    Homebrew,
+    /// Download the new release and install it by hand (Windows, other
+    /// systems, or a daemon running as root).
+    Download,
 }
 
 /// Read-only topology and connector preset metadata exposed on [`Settings`]
@@ -2506,6 +2556,12 @@ pub enum SettingsChange {
     /// Ask every coding agent again whether it can do work now (protocol
     /// 1.38).
     CheckAgents,
+    /// Check for a newer version now: the settings' `updates` (protocol
+    /// 1.89).
+    CheckForUpdate,
+    /// Install the newer version the last check found and restart
+    /// (protocol 1.89). Asks first; only where `UpdateHow::Itself`.
+    InstallUpdate,
     /// Set AIDaemon's permission level (protocol 1.43). A wider level asks
     /// first.
     SetPermissionLevel {
@@ -4640,6 +4696,9 @@ pub struct LiveTurnState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct SystemStatus {
     pub version: String,
+    /// A newer version the daemon's update check found (protocol 1.89).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_version: Option<String>,
     pub uptime_secs: u64,
     /// The model normal requests use, and the ones tried when it fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]

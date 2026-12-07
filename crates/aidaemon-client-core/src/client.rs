@@ -2577,6 +2577,18 @@ impl Client {
         self.change_settings(SettingsChange::CheckAgents);
     }
 
+    /// Check for a newer version of the daemon now (protocol 1.89). The
+    /// settings it announces carry what the check found (`updates`).
+    pub fn check_for_update(&mut self) {
+        self.change_settings(SettingsChange::CheckForUpdate);
+    }
+
+    /// Install the newer version the daemon's last check found, which
+    /// restarts it (protocol 1.89). It asks the owner first.
+    pub fn install_update(&mut self) {
+        self.change_settings(SettingsChange::InstallUpdate);
+    }
+
     /// Whether the connected daemon supports in-app Google Workspace connect,
     /// cancel and disconnect from Settings (protocol 1.86). Returns `true`
     /// before a `welcome` arrives so offline/test states are not mislabelled.
@@ -6578,6 +6590,31 @@ mod tests {
                 "1.{minor}: {effects:?}"
             );
         }
+    }
+
+    #[test]
+    fn checking_for_and_installing_an_update_are_settings_changes() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.take_outgoing();
+        client.check_for_update();
+        client.install_update();
+        let sent: Vec<Command> = client
+            .take_outgoing()
+            .into_iter()
+            .map(|(_, command)| command)
+            .collect();
+        assert_eq!(
+            sent,
+            vec![
+                Command::ChangeSettings {
+                    change: SettingsChange::CheckForUpdate
+                },
+                Command::ChangeSettings {
+                    change: SettingsChange::InstallUpdate
+                },
+            ]
+        );
     }
 
     #[test]

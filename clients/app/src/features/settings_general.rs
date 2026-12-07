@@ -11,7 +11,7 @@
 use aidaemon_client_core::client::{agent_effort_in_effect, agent_runs_model};
 use aidaemon_client_protocol::{
     AgentMode, AgentReadiness, AgentSignIn, AgentSignInNote, AgentUsageWindow, CodingAgent,
-    PermissionLevel, SecretText, Setting, Settings, SettingsChange,
+    PermissionLevel, SecretText, Setting, Settings, SettingsChange, UpdateHow, UpdateStatus,
 };
 use nsh_core::prelude::*;
 
@@ -245,8 +245,16 @@ pub fn general(store: Store, settings: &Settings) -> View {
     ));
     for (title, items) in GENERAL {
         let mut list = ui::surface().gap_0();
+        // Which version runs and whether a newer one is out, above how
+        // updates come.
+        let status = (*title == "Updates")
+            .then_some(settings.updates.as_ref())
+            .flatten();
+        if let Some(status) = status {
+            list = list.child(update_status(store, status));
+        }
         for (at, item) in items.iter().enumerate() {
-            if at > 0 {
+            if at > 0 || status.is_some() {
                 list = list.child(ui::separator());
             }
             list = list.child(row(store, settings, item));
@@ -264,6 +272,75 @@ pub fn general(store: Store, settings: &Settings) -> View {
         ));
     }
     page.child(this_device(store))
+}
+
+/// The daemon's version, what its last update check found, and what to
+/// do about a newer one where this install can take it.
+fn update_status(store: Store, status: &UpdateStatus) -> View {
+    let now = crate::store::now_ms();
+    let headline = match (&status.latest, status.available) {
+        (Some(latest), true) => format!("AIDaemon v{latest} is out"),
+        (Some(_), false) => "Up to date".to_string(),
+        (None, _) if status.error.is_some() => "Couldn't check for updates".to_string(),
+        (None, _) => "Not checked yet".to_string(),
+    };
+    let mut detail = format!("This is v{}.", status.current);
+    if let Some(at) = status.checked_at_ms {
+        detail.push_str(&format!(
+            " Checked {}.",
+            crate::ui::time::ago_words(at, now)
+        ));
+    }
+    if let Some(error) = &status.error {
+        detail.push_str(&format!(" The last check failed: {error}"));
+    }
+    let mut title = view().flex_row().flex_wrap().items_center().gap_2().child(
+        text(headline)
+            .text_size(px(ui::fit::body()))
+            .font_weight(FontWeight::MEDIUM),
+    );
+    if status.available {
+        title = title.child(ui::status("Update available", Tone::Info));
+    }
+    let mut actions = view().flex_row().flex_wrap().items_center().gap_2();
+    if status.available {
+        let url = status.release_url.clone();
+        match status.how {
+            UpdateHow::Itself if !status.busy => {
+                actions = actions.child(ui::submit("Update now", move || {
+                    store.install_update();
+                }));
+            }
+            UpdateHow::AppDownload => {
+                if let Some(url) = &url {
+                    actions = actions.child(ui::web_link("Download the new app", url.clone()));
+                }
+            }
+            UpdateHow::Download => {
+                if let Some(url) = &url {
+                    actions = actions.child(ui::web_link("Download it", url.clone()));
+                }
+            }
+            UpdateHow::Homebrew | UpdateHow::Itself => {}
+        }
+        if let Some(url) = url {
+            actions = actions.child(ui::web_link("What's new", url));
+        }
+    }
+    actions = actions.child(if status.busy {
+        ui::action("Checking…", || {}).disabled(true)
+    } else {
+        ui::action("Check now", move || store.check_for_update())
+    });
+    let mut row = view()
+        .p_3()
+        .gap_2()
+        .child(title)
+        .child(faint(detail).number_of_lines(3));
+    if status.available && status.how == UpdateHow::Homebrew {
+        row = row.child(faint("Homebrew installed it: run brew upgrade aidaemon."));
+    }
+    row.child(actions)
 }
 
 /// AIDaemon's permission levels: id, title and what each means, safest

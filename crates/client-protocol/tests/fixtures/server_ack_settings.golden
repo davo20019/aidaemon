@@ -224,7 +224,16 @@
         }
       ],
       "reload_pending": true,
-      "restart_pending": false
+      "restart_pending": false,
+      "updates": {
+        "available": true,
+        "busy": false,
+        "checked_at_ms": 1700000000000,
+        "current": "0.29.2",
+        "how": "itself",
+        "latest": "0.29.3",
+        "release_url": "https://github.com/davo20019/aidaemon/releases/tag/v0.29.3"
+      }
     },
     "type": "settings"
   },

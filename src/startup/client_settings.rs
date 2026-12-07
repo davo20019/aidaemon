@@ -1024,6 +1024,7 @@ impl SettingsHost {
             connector_setup_info(&current, &self.state, self.oauth.as_ref(), google_sign_in).await,
         ));
         Ok(Settings {
+            updates: Some(crate::updater::status()),
             connected,
             chatgpt_signed_in: client_providers::chatgpt_signed_in(),
             sign_in,
@@ -1252,6 +1253,24 @@ impl SettingsHost {
                 DatabaseAction::Unknown => return Err("Unknown database action".to_string()),
             },
             SettingsChange::CheckAgents => SettingsGate::Free,
+            SettingsChange::CheckForUpdate => SettingsGate::Free,
+            // A new binary replaces this one: the owner's call, as the
+            // updater's own card is.
+            SettingsChange::InstallUpdate => {
+                let status = crate::updater::status();
+                let latest = status
+                    .latest
+                    .filter(|_| status.available)
+                    .ok_or("No newer version is known: check for one first.")?;
+                ask(
+                    format!(
+                        "Update AIDaemon from v{} to v{latest}. It restarts, and work under way \
+                         stops briefly.",
+                        status.current
+                    ),
+                    false,
+                )
+            }
             // Which model an agent works with widens nothing it may do.
             SettingsChange::SetAgentModel { agent, model } => {
                 agent_model_choice(agent, model.as_deref())?;
@@ -2043,6 +2062,29 @@ impl SettingsHost {
                 .map_err(|error| format!("The mode could not be saved: {error}"))?;
                 Ok(SettingsDone {
                     message: format!("{} now runs as you chose.", coding_agent.name()),
+                    applies: Some(Applies::Now),
+                })
+            }
+            SettingsChange::CheckForUpdate => {
+                let config = std::fs::read_to_string(&self.config_path)
+                    .ok()
+                    .and_then(|text| toml::from_str::<UpdatesOnly>(&text).ok())
+                    .map(|only| only.updates)
+                    .unwrap_or_default();
+                let home = self
+                    .config_path
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."));
+                let message = crate::updater::check_now(&config, home).await?;
+                Ok(SettingsDone {
+                    message,
+                    applies: Some(Applies::Now),
+                })
+            }
+            SettingsChange::InstallUpdate => {
+                let message = crate::updater::install_now().await?;
+                Ok(SettingsDone {
+                    message,
                     applies: Some(Applies::Now),
                 })
             }
@@ -3257,6 +3299,23 @@ default = "synthetic-model-1"
             .await
             .unwrap_err();
         assert!(refused.contains("does not read"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn settings_carry_the_update_status_and_installing_asks() {
+        let (_dir, host) = host(CONFIG).await;
+        let updates = host.settings().await.unwrap().updates.unwrap();
+        assert_eq!(updates.current, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            host.gate(&SettingsChange::CheckForUpdate).await.unwrap(),
+            SettingsGate::Free
+        );
+        // Installing names the version it installs: with none known it is
+        // refused; with a newer one it asks.
+        match host.gate(&SettingsChange::InstallUpdate).await {
+            Err(refused) => assert!(refused.contains("check for one first"), "{refused}"),
+            Ok(gate) => assert!(matches!(gate, SettingsGate::Ask { .. }), "{gate:?}"),
+        }
     }
 
     #[tokio::test]

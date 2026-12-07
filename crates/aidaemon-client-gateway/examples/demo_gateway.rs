@@ -33,6 +33,9 @@ use aidaemon_tools::status::StatusUpdate;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
 
+/// The newer version the demo daemon says is out.
+const DEMO_NEWER_VERSION: &str = "99.0.0";
+
 static GATEWAY: OnceLock<Arc<ClientGateway>> = OnceLock::new();
 
 struct Agent {
@@ -855,6 +858,7 @@ impl ClientHost for Host {
             .unwrap_or_default();
         Some(SystemStatus {
             version: env!("CARGO_PKG_VERSION").into(),
+            newer_version: Some(DEMO_NEWER_VERSION.into()),
             uptime_secs: 5_400,
             model: Some("model-a".into()),
             fallback_models: vec!["model-b".into()],
@@ -1304,6 +1308,18 @@ fn demo_settings() -> &'static std::sync::Mutex<Settings> {
             };
         std::sync::Mutex::new(Settings {
             config_path: "/home/synthetic/.aidaemon/config.toml".into(),
+            updates: Some(aidaemon_client_protocol::UpdateStatus {
+                current: env!("CARGO_PKG_VERSION").into(),
+                latest: Some(DEMO_NEWER_VERSION.into()),
+                available: true,
+                checked_at_ms: Some(1_700_000_000_000),
+                error: None,
+                release_url: Some(format!(
+                    "https://github.com/davo20019/aidaemon/releases/tag/v{DEMO_NEWER_VERSION}"
+                )),
+                how: aidaemon_client_protocol::UpdateHow::Itself,
+                busy: false,
+            }),
             providers: vec![
                 option(
                     "openai_chatgpt",

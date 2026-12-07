@@ -2208,6 +2208,16 @@ impl Store {
         self.act(|c| c.check_agents());
     }
 
+    /// Check for a newer version of the daemon now.
+    pub fn check_for_update(&self) {
+        self.act(|c| c.check_for_update());
+    }
+
+    /// Install the newer version the daemon found; it asks first.
+    pub fn install_update(&self) {
+        self.act(|c| c.install_update());
+    }
+
     /// Whether the connected daemon supports in-app Google Workspace connect,
     /// cancel and disconnect from Settings (protocol 1.86).
     pub fn can_connect_google_workspace(&self) -> bool {

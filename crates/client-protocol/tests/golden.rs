@@ -1373,6 +1373,7 @@ fn server_samples() -> Vec<ServerFrame> {
         ack(CommandResult::System {
             system: SystemStatus {
                 version: "0.0.0-synthetic".into(),
+                newer_version: Some("0.29.3".into()),
                 uptime_secs: 3_600,
                 model: Some("model-a".into()),
                 fallback_models: vec!["model-b".into()],
@@ -1791,6 +1792,18 @@ fn server_samples() -> Vec<ServerFrame> {
                 ],
                 permission_level: Some(PermissionLevel::Standard),
                 connector_setup: None,
+                updates: Some(UpdateStatus {
+                    current: "0.29.2".into(),
+                    latest: Some("0.29.3".into()),
+                    available: true,
+                    checked_at_ms: Some(1_700_000_000_000),
+                    error: None,
+                    release_url: Some(
+                        "https://github.com/davo20019/aidaemon/releases/tag/v0.29.3".into(),
+                    ),
+                    how: UpdateHow::Itself,
+                    busy: false,
+                }),
             },
         }),
         ack(CommandResult::SettingsChanged {

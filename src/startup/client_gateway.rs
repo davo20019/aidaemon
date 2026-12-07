@@ -341,6 +341,7 @@ impl SystemSources {
             .unwrap_or_default();
         SystemStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
+            newer_version: crate::updater::newer_version(),
             uptime_secs: self.started_at.elapsed().as_secs(),
             model,
             fallback_models,

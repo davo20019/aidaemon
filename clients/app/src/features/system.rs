@@ -319,7 +319,13 @@ fn overview(s: &SystemStatus) -> View {
             ));
     }
     let mut rows = vec![
-        fact("Version", s.version.clone()),
+        fact(
+            "Version",
+            match &s.newer_version {
+                Some(newer) => format!("{} (v{newer} is out: Settings → General)", s.version),
+                None => s.version.clone(),
+            },
+        ),
         fact("This app", crate::link::app_version()),
         connection(),
     ];

@@ -365,7 +365,7 @@ fn the_agent_moves_the_view_and_says_why() -> Result<(), String> {
 }
 
 /// A daemon's settings, as `get_settings` answers.
-const SETTINGS: &str = r#"{"settings": {"bots": [{"allowed_user_ids": ["telegram:synthetic-user-1"], "created_at": "2026-01-01 00:00:00", "id": 3, "platform": "telegram"}], "chatgpt_signed_in": true, "checked": {"models": ["gpt-x", "gpt-y"], "preset": "openai", "suggested": "gpt-x"}, "config_path": "/home/synthetic/.aidaemon/config.toml", "connected": [{"credential": "signed_in", "models": ["synthetic-model-1"], "hard_model": "synthetic-strong", "quick_model": "synthetic-quick", "name": "OpenAI (ChatGPT subscription)", "preset": "openai_chatgpt", "usage": {"plan": "plus", "windows": [{"minutes": 300, "used_percent": 42}, {"minutes": 10080, "used_percent": 18}], "read_at_ms": 1700000000000}}, {"base_url": "https://api.example.com/v1", "credential": "key_in_file", "failover": 0, "key_setting": "provider.fallbacks[0].api_key", "models": ["gpt-x"], "offered_models": ["gpt-x", "gpt-astra-synthetic"], "quick_model": "gpt-x", "name": "OpenAI", "preset": "openai"}, {"credential": "key_stored", "failover": 1, "key_setting": "provider.fallbacks[1].api_key", "models": ["synthetic-a"], "name": "Anthropic", "preset": "anthropic", "usage": {"balance": {"used_cents": 350, "limit_cents": 1000, "remaining_cents": 650}, "read_at_ms": 1700000000000}}], "database_encrypted": true, "database_path": "/home/synthetic/.aidaemon/aidaemon.db", "groups": [{"name": "provider", "settings": [{"applies": "reload", "description": "The model most turns use.", "example": "\"openai/gpt-4o\"", "guarded": false, "key": "provider.models.default", "kind": "text", "secret_set": false, "value": "\"synthetic-model-1\""}, {"applies": "reload", "guarded": true, "key": "provider.api_key", "kind": "secret", "secret_set": true}]}], "mcp_servers": [{"command": "synthetic-mcp --root /tmp", "enabled": true, "from_config": false, "name": "files", "tools": ["read_file"]}], "notices": ["The database moves to /data/aidaemon.db at the next restart."], "providers": [{"billing": "per_token", "key_url": "https://platform.openai.com/api-keys", "model": "gpt-x", "name": "OpenAI", "needs_base_url": false, "needs_key": true, "preset": "openai"}], "reload_pending": true, "restart_pending": false}, "type": "settings"}"#;
+const SETTINGS: &str = r#"{"settings": {"bots": [{"allowed_user_ids": ["telegram:synthetic-user-1"], "created_at": "2026-01-01 00:00:00", "id": 3, "platform": "telegram"}], "chatgpt_signed_in": true, "checked": {"models": ["gpt-x", "gpt-y"], "preset": "openai", "suggested": "gpt-x"}, "config_path": "/home/synthetic/.aidaemon/config.toml", "connected": [{"credential": "signed_in", "models": ["synthetic-model-1"], "hard_model": "synthetic-strong", "quick_model": "synthetic-quick", "name": "OpenAI (ChatGPT subscription)", "preset": "openai_chatgpt", "usage": {"plan": "plus", "windows": [{"minutes": 300, "used_percent": 42}, {"minutes": 10080, "used_percent": 18}], "read_at_ms": 1700000000000}}, {"base_url": "https://api.example.com/v1", "credential": "key_in_file", "failover": 0, "key_setting": "provider.fallbacks[0].api_key", "models": ["gpt-x"], "offered_models": ["gpt-x", "gpt-astra-synthetic"], "quick_model": "gpt-x", "name": "OpenAI", "preset": "openai"}, {"credential": "key_stored", "failover": 1, "key_setting": "provider.fallbacks[1].api_key", "models": ["synthetic-a"], "name": "Anthropic", "preset": "anthropic", "usage": {"balance": {"used_cents": 350, "limit_cents": 1000, "remaining_cents": 650}, "read_at_ms": 1700000000000}}], "database_encrypted": true, "database_path": "/home/synthetic/.aidaemon/aidaemon.db", "groups": [{"name": "provider", "settings": [{"applies": "reload", "description": "The model most turns use.", "example": "\"openai/gpt-4o\"", "guarded": false, "key": "provider.models.default", "kind": "text", "secret_set": false, "value": "\"synthetic-model-1\""}, {"applies": "reload", "guarded": true, "key": "provider.api_key", "kind": "secret", "secret_set": true}]}], "mcp_servers": [{"command": "synthetic-mcp --root /tmp", "enabled": true, "from_config": false, "name": "files", "tools": ["read_file"]}], "notices": ["The database moves to /data/aidaemon.db at the next restart."], "providers": [{"billing": "per_token", "key_url": "https://platform.openai.com/api-keys", "model": "gpt-x", "name": "OpenAI", "needs_base_url": false, "needs_key": true, "preset": "openai"}], "reload_pending": true, "restart_pending": false, "updates": {"current": "0.29.2", "latest": "0.29.3", "available": true, "checked_at_ms": 1700000000000, "release_url": "https://github.com/davo20019/aidaemon/releases/tag/v0.29.3", "how": "itself"}}, "type": "settings"}"#;
 
 #[test]
 fn the_terminal_settings_are_one_page_of_models_reached_by_keyboard() -> Result<(), String> {
@@ -460,6 +460,46 @@ fn the_terminal_settings_are_one_page_of_models_reached_by_keyboard() -> Result<
     Ok(())
 }
 
+/// Waits for a settings change of `kind` to be sent, and acks it.
+fn sent_settings_change(kind: &str) -> Result<(), String> {
+    let wanted = format!("\"kind\":\"{kind}\"");
+    for _ in 0..100 {
+        if let Some((id, _)) = nsh_app_aidaemon::settings_sent_ids()
+            .into_iter()
+            .rev()
+            .find(|(_, change)| change.contains(&wanted))
+        {
+            feed([frame(&format!(
+                r#"{{"type":"ack","request_id":"{id}","result":{{"type":"settings_changed","outcome":{{"kind":"done","message":"Done"}}}}}}"#
+            ))]);
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err(format!("no {kind} was sent"))
+}
+
+#[test]
+fn settings_shows_a_newer_version_and_installs_it() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([Update::Connected]);
+    let before = sent("get_settings");
+    app.press("Settings: change how the daemon runs")?;
+    let id = wait_sent_new("get_settings", before)?;
+    let result = SETTINGS;
+    feed([frame(&format!(
+        r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
+    ))]);
+    app.wait_for("AIDaemon v0.29.3 is out")?;
+    app.wait_for("Update available")?;
+    app.press("Check now")?;
+    sent_settings_change("check_for_update")?;
+    app.press("Update now")?;
+    sent_settings_change("install_update")
+}
+
 #[test]
 fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -487,6 +527,9 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
     // Update checks, and whether they count this install, are on General.
     app.wait_for("Count this install")?;
     app.wait_for("Ask before installing")?;
+    // What the daemon's update check found, and what to do about it.
+    app.wait_for("AIDaemon v0.29.3 is out")?;
+    app.wait_for("What's new")?;
     // Providers name a model per job; a key in the file offers the keychain,
     // and a failover never offers the provider already in use.
     app.press("Models")?;
