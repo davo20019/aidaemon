@@ -379,11 +379,21 @@ impl OutcomeTool for RegisteredMcpTool {
 }
 
 /// A request the server refused for now (HTTP 429 or 503): typed as a
-/// retryable failure with its HTTP status, and a result line that says how
-/// long the server asked to wait. Read from the transport's status code.
+/// retryable failure with its HTTP status, and a result that says how long
+/// to wait, what the server said, and that every call counts against its
+/// limit. Read from the transport's status code.
 #[cfg(feature = "http")]
 fn throttled_outcome(error: &crate::HttpMcpError) -> ToolCallOutcome {
-    let mut outcome = ToolCallOutcome::from_output(error.to_string());
+    let mut text = format!(
+        "{error}. Calls to this server wait until then. Every call counts against its limit: \
+         for many items, one bulk operation the server offers (a filter, a batch or a query \
+         that covers them all) uses far fewer calls than one call per item."
+    );
+    if let Some(detail) = error.throttle_detail() {
+        text.push_str("\nThe server said: ");
+        text.push_str(detail);
+    }
+    let mut outcome = ToolCallOutcome::from_output(text);
     outcome.metadata.outcome_status =
         Some(aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable);
     outcome.metadata.http_status = error.http_status();
@@ -641,9 +651,32 @@ mod throttle_tests {
             Some(ToolOutcomeStatus::FailedRetryable)
         );
         assert_eq!(outcome.metadata.http_status, Some(429));
-        assert_eq!(
-            outcome.output,
-            "rate limited by the server (HTTP 429); retry after 12 s"
+        assert!(
+            outcome
+                .output
+                .starts_with("rate limited by the server (HTTP 429); retry after 12 s."),
+            "{}",
+            outcome.output
+        );
+        assert!(!outcome.output.contains("The server said"));
+    }
+
+    /// The server's own reason (which limit, for how long) reaches the
+    /// model with the refusal.
+    #[test]
+    fn a_throttled_call_carries_what_the_server_said() {
+        let error = crate::HttpMcpError::Throttled {
+            status: 429,
+            retry_after_secs: Some(8),
+            detail: "Quota exceeded for quota metric 'Daily Requests'".to_string(),
+        };
+        let outcome = throttled_outcome(&error);
+        assert!(
+            outcome
+                .output
+                .ends_with("\nThe server said: Quota exceeded for quota metric 'Daily Requests'"),
+            "{}",
+            outcome.output
         );
     }
 }
