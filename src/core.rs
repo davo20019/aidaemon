@@ -459,12 +459,18 @@ pub async fn run(
     let channel_bundle = startup_channels::build_channels(&config, channel_deps.clone()).await;
 
     // 12. Channel Hub — routes approvals, media, and notifications
-    let hub = Arc::new(
-        ChannelHub::new(channel_bundle.channels.clone(), session_map)
+    let hub = {
+        let hub = ChannelHub::new(channel_bundle.channels.clone(), session_map)
             .with_queue_telemetry(queue_telemetry.clone())
             .with_delivery_note_sink(agent.clone())
-            .with_queue_policy(queue_policy.clone()),
-    );
+            .with_queue_policy(queue_policy.clone());
+        // A card left unanswered reaches the owner's private chats on the
+        // other bots too.
+        Arc::new(match config.approvals.reach_after() {
+            Some(after) => hub.with_owner_reach(after),
+            None => hub,
+        })
+    };
 
     // A message sent while a turn that is not a channel's runs (a
     // background follow-up, a woken conversation, a deferred retry) waits

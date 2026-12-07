@@ -468,3 +468,26 @@ async fn the_hub_edits_and_deletes_a_discord_message_in_place() {
     })
     .await;
 }
+
+/// A card waiting elsewhere reaches a direct message with each owner: the
+/// configured owners, or for a dynamic bot the Discord users it allows.
+#[tokio::test]
+async fn the_owner_chats_are_direct_messages_with_the_owners() {
+    let mock = MockDiscord::start().await;
+    let (configured, _harness) = channel(
+        &mock,
+        MockProvider::new(),
+        vec![OWNER, STRANGER],
+        vec![OWNER],
+    )
+    .await;
+    assert_eq!(
+        configured.owner_chats().await,
+        vec![format!("discord:dm:{OWNER}")]
+    );
+    let (dynamic, _harness) = channel(&mock, MockProvider::new(), vec![OWNER], Vec::new()).await;
+    assert_eq!(
+        dynamic.owner_chats().await,
+        vec![format!("discord:dm:{OWNER}")]
+    );
+}

@@ -229,6 +229,15 @@ pub trait HubChannel: Send + Sync {
         false
     }
 
+    /// The owner's private chats on this bot (direct messages with each
+    /// owner), as session ids. An approval card asked in another chat, or in
+    /// the apps, is shown here too when it waits unanswered, so the owner can
+    /// answer from wherever they are. Never a group: anyone there could see
+    /// the card. Empty for a channel with no such chat (the apps, nodes).
+    async fn owner_chats(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Send a text message to a session.
     async fn send_text(&self, session_id: &str, text: &str) -> anyhow::Result<()>;
 

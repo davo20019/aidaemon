@@ -1741,6 +1741,27 @@ impl aidaemon_channels::prompts::PromptSurface for TelegramBot {
 
 #[async_trait]
 impl HubChannel for TelegramBot {
+    /// Each owner's private chat with the bot (a user's id is their
+    /// private chat's id). Owners are `users.owner_ids.telegram`, else every
+    /// allowed user, as approval presses count them.
+    async fn owner_chats(&self) -> Vec<String> {
+        let owners = if self.owner_user_ids.is_empty() {
+            self.allowed_user_ids
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        } else {
+            self.owner_user_ids.clone()
+        };
+        let mut chats = Vec::new();
+        for owner in owners {
+            if let Ok(chat_id) = i64::try_from(owner) {
+                chats.push(self.session_id(chat_id).await);
+            }
+        }
+        chats
+    }
+
     fn name(&self) -> String {
         self.cached_channel_name
             .read()

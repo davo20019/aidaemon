@@ -248,6 +248,36 @@ async fn ask_renders_buttons_with_encoded_values() {
     }
 }
 
+/// A prompt addressed to a person (their id) lands in their direct message
+/// with the app; the message it returns names that channel, so the card's
+/// outcome can be written onto it later.
+#[tokio::test]
+async fn ask_addressed_to_a_person_returns_their_direct_message() {
+    let api = MockApi::start(|_, _| {
+        Response::json(json!({ "ok": true, "channel": "D000SYNTH", "ts": "1700000001.000000" }))
+    })
+    .await;
+    let prompt = ApprovalPrompt::new(
+        "prompt-44",
+        Conversation {
+            id: "U000SYNTH".into(),
+            kind: ConversationKind::Group,
+        },
+        "Run `rm -rf build/`?",
+        vec![ApprovalChoice {
+            id: "approve".to_string(),
+            label: "Approve".to_string(),
+        }],
+    );
+    let r = channel(&api).ask(&prompt).await.unwrap();
+    assert_eq!(
+        api.calls("chat.postMessage")[0].json()["channel"],
+        "U000SYNTH"
+    );
+    assert_eq!(r.conversation_id, "D000SYNTH");
+    assert_eq!(r.message_id, "1700000001.000000");
+}
+
 /// A prompt ending in a collapsed block shows that block's content as a
 /// secondary context block between the summary and the buttons.
 #[tokio::test]

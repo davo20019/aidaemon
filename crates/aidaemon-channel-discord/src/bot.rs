@@ -786,6 +786,26 @@ impl aidaemon_channels::prompts::PromptSurface for DiscordBot {
 
 #[async_trait]
 impl HubChannel for DiscordBot {
+    /// A direct message with each owner: `owner_ids.discord`, else the
+    /// Discord users on the allowlist (as `role_of` counts owners).
+    async fn owner_chats(&self) -> Vec<String> {
+        let owners: Vec<u64> = if self.owner_user_ids.is_empty() {
+            self.allowed_user_ids
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .copied()
+                .filter(|id| *id >= MIN_DISCORD_USER_ID)
+                .collect()
+        } else {
+            self.owner_user_ids.clone()
+        };
+        owners
+            .into_iter()
+            .map(|owner| self.session_for(owner, false, ""))
+            .collect()
+    }
+
     fn name(&self) -> String {
         self.channel_name()
     }

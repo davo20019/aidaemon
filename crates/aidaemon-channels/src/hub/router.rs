@@ -63,6 +63,10 @@ pub struct ChannelHub {
     approval_tap: std::sync::RwLock<Option<Arc<dyn ApprovalTap>>>,
     /// Sees the media delivered to bots; set once the Client Gateway starts.
     media_tap: std::sync::RwLock<Option<Arc<dyn super::MediaTap>>>,
+    /// How long an approval card waits unanswered before it is also shown
+    /// in the owner's private chats on the other bots
+    /// ([`HubChannel::owner_chats`]); `None`: only where it was asked.
+    owner_reach_after: Option<std::time::Duration>,
 }
 
 /// How many kept cards per session the hub remembers.
@@ -98,6 +102,38 @@ impl CardHistory {
     }
 }
 
+/// The platform part of a channel name (`telegram:coding_bot` →
+/// `telegram`). Machine format: channel names are ones the daemon writes.
+fn platform_of(channel_name: &str) -> &str {
+    channel_name.split(':').next().unwrap_or(channel_name)
+}
+
+/// Where a card was asked, as the owner reads it.
+fn origin_label(channel_name: &str) -> String {
+    match platform_of(channel_name) {
+        "app" => "the app".to_string(),
+        "telegram" => "Telegram".to_string(),
+        "slack" => "Slack".to_string(),
+        "discord" => "Discord".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The closing line the card's other copies show once `response` was given
+/// in `place`.
+fn set_answered_note(
+    note: &std::sync::Mutex<Option<String>>,
+    response: &ApprovalResponse,
+    place: &str,
+) {
+    let (icon, label) = crate::approval_render::response_status(response);
+    if let Ok(mut note) = note.lock()
+        && note.is_none()
+    {
+        *note = Some(format!("{icon} {label}, in {place}."));
+    }
+}
+
 impl ChannelHub {
     pub fn new(channels: Vec<Arc<dyn HubChannel>>, session_map: SessionMap) -> Self {
         Self {
@@ -113,7 +149,15 @@ impl ChannelHub {
             checklist_history: RwLock::new(HashMap::new()),
             approval_tap: std::sync::RwLock::new(None),
             media_tap: std::sync::RwLock::new(None),
+            owner_reach_after: None,
         }
+    }
+
+    /// Show an approval card still unanswered after `after` in the owner's
+    /// private chats on every bot too; the first answer anywhere wins.
+    pub fn with_owner_reach(mut self, after: std::time::Duration) -> Self {
+        self.owner_reach_after = Some(after);
+        self
     }
 
     /// Tell `tap` about every picture and document delivered to a bot.
@@ -599,6 +643,47 @@ impl ChannelHub {
         }
     }
 
+    /// The owner's private chats to show a waiting card in, beside the chat
+    /// `origin_session` on `origin`: one bot per platform (the first
+    /// registered, as owner notices use), none on the origin's platform when
+    /// the card is already in one of the owner's private chats there, and
+    /// never the origin chat itself. Registered bots include the ones
+    /// connected at runtime.
+    async fn owner_reach_targets(
+        &self,
+        origin: &Arc<dyn HubChannel>,
+        origin_session: &str,
+    ) -> Vec<(Arc<dyn HubChannel>, String)> {
+        let channels = self.channels.read().await.clone();
+        let origin_name = origin.name();
+        let origin_platform = platform_of(&origin_name);
+        let skip_origin_platform = origin
+            .owner_chats()
+            .await
+            .iter()
+            .any(|session| session == origin_session);
+        let mut platforms = std::collections::HashSet::new();
+        let mut targets = Vec::new();
+        for channel in channels {
+            let name = channel.name();
+            let platform = platform_of(&name).to_string();
+            if skip_origin_platform && platform == origin_platform {
+                continue;
+            }
+            let chats = channel.owner_chats().await;
+            if chats.is_empty() || !platforms.insert(platform) {
+                continue;
+            }
+            for session in chats {
+                if name == origin_name && session == origin_session {
+                    continue;
+                }
+                targets.push((channel.clone(), session));
+            }
+        }
+        targets
+    }
+
     /// Ask `request` on the bot its session belongs to (and through the
     /// approval tap, when one is set) and send the first answer back.
     /// Returns whether something failed.
@@ -646,6 +731,79 @@ impl ChannelHub {
             None => (None, None),
         };
         let note = Arc::new(std::sync::Mutex::new(None::<String>));
+        // Where else the card may be shown when it waits: the owner's
+        // private chats on the bots. Only command and hand-off cards: a
+        // goal confirmation has its own surface, which a bot without one
+        // would answer by itself.
+        let reaches = self.owner_reach_after.is_some()
+            && matches!(
+                request.kind,
+                ApprovalKind::Command | ApprovalKind::CommandOnce | ApprovalKind::Handoff
+            );
+        let origin = origin_label(&channel_name);
+        let reach = {
+            let note = note.clone();
+            let ch = ch.clone();
+            let routed_session = routed_session.clone();
+            let (command, card, base_warnings) =
+                (&request.command, &request.card, &request.warnings);
+            let (risk_level, permission_mode) = (request.risk_level, request.permission_mode);
+            let origin = origin.clone();
+            async move {
+                let after = match self.owner_reach_after {
+                    Some(after) if reaches => after,
+                    _ => return std::future::pending().await,
+                };
+                tokio::time::sleep(after).await;
+                let targets = self.owner_reach_targets(&ch, &routed_session).await;
+                if targets.is_empty() {
+                    return std::future::pending().await;
+                }
+                info!(
+                    session_id = %routed_session,
+                    chats = targets.len(),
+                    "Approval still unanswered; showing it in the owner's other chats"
+                );
+                let mut warnings = vec![format!(
+                    "Asked in {origin}. Answering here answers it there too."
+                )];
+                warnings.extend(base_warnings.iter().cloned());
+                let mut asks = tokio::task::JoinSet::new();
+                for (target, session) in targets {
+                    let command = command.clone();
+                    let card = card.clone();
+                    let warnings = warnings.clone();
+                    // Dropped inside the scope, so a card closed by an
+                    // answer given elsewhere says where.
+                    asks.spawn(crate::prompts::ANSWERED_ELSEWHERE.scope(
+                        note.clone(),
+                        async move {
+                            let ask = crate::approval_render::ApprovalAsk {
+                                command: &command,
+                                card: card.as_deref(),
+                                risk_level,
+                                warnings: &warnings,
+                                permission_mode,
+                                one_time_only,
+                            };
+                            let answer = target.request_approval_ask(&session, &ask).await;
+                            if let Err(e) = &answer {
+                                warn!("Approval request failed on {}: {}", target.name(), e);
+                            }
+                            (answer, target.name())
+                        },
+                    ));
+                }
+                while let Some(joined) = asks.join_next().await {
+                    if let Ok((Ok(response), by)) = joined {
+                        set_answered_note(&note, &response, &origin_label(&by));
+                        // Dropping the set closes the other chats' cards.
+                        return (response, by);
+                    }
+                }
+                std::future::pending().await
+            }
+        };
         let elsewhere = {
             let note = note.clone();
             async move {
@@ -701,10 +859,14 @@ impl ChannelHub {
                     }
                 }
             };
-            // A bot that could not ask leaves the card to the tap, when
-            // there is one.
-            if response.is_err() && tap_id.is_some() {
+            // A bot that could not ask leaves the card to the tap, or to
+            // the owner's other chats, when there are any.
+            if response.is_err() && (tap_id.is_some() || reaches) {
                 return std::future::pending().await;
+            }
+            // The answer closes the card wherever else it is shown.
+            if let Ok(response) = &response {
+                set_answered_note(&note, response, &origin);
             }
             response
         };
@@ -722,6 +884,7 @@ impl ChannelHub {
                 }
             },
             (response, by) = elsewhere => Some((response, by)),
+            (response, by) = reach => Some((response, by)),
             _ = response_tx.closed() => {
                 info!(
                     session_id = %request.session_id,
@@ -1587,6 +1750,272 @@ mod tests {
             (format!("tap-{}", opened.len()), answered)
         }
         fn closed(&self, _id: &str, _how: TapClosed) {}
+    }
+
+    /// A card a test bot was asked: its chat and its notes.
+    type AskedCard = (String, Vec<String>);
+
+    /// A bot with private chats for its owner: it answers a card at once
+    /// (`answer`), or never, and records each card it was asked and the
+    /// closing line of each card closed unanswered.
+    struct ReachChannel {
+        channel_name: String,
+        chats: Vec<String>,
+        answer: Option<ApprovalResponse>,
+        asked: Arc<std::sync::Mutex<Vec<AskedCard>>>,
+        closed: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    }
+
+    impl ReachChannel {
+        fn new(name: &str, chats: &[&str], answer: Option<ApprovalResponse>) -> Arc<Self> {
+            Arc::new(Self {
+                channel_name: name.to_string(),
+                chats: chats.iter().map(ToString::to_string).collect(),
+                answer,
+                asked: Arc::default(),
+                closed: Arc::default(),
+            })
+        }
+
+        fn asked_sessions(&self) -> Vec<String> {
+            let asked = self.asked.lock().unwrap();
+            asked.iter().map(|(session, _)| session.clone()).collect()
+        }
+    }
+
+    /// Records a card's closing line when it is dropped unanswered.
+    struct CloseWatch(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+
+    impl Drop for CloseWatch {
+        fn drop(&mut self) {
+            let note = crate::prompts::ANSWERED_ELSEWHERE
+                .try_with(|note| note.lock().unwrap().clone())
+                .ok()
+                .flatten();
+            self.0.lock().unwrap().push(note);
+        }
+    }
+
+    #[async_trait]
+    impl HubChannel for ReachChannel {
+        fn name(&self) -> String {
+            self.channel_name.clone()
+        }
+
+        fn capabilities(&self) -> ChannelCapabilities {
+            ChannelCapabilities {
+                markdown: true,
+                inline_buttons: true,
+                media: false,
+                max_message_len: 4096,
+            }
+        }
+
+        async fn owner_chats(&self) -> Vec<String> {
+            self.chats.clone()
+        }
+
+        async fn send_text(&self, _session_id: &str, _text: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn send_media(&self, _session_id: &str, _media: &MediaMessage) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn request_approval(
+            &self,
+            _session_id: &str,
+            _command: &str,
+            _risk_level: RiskLevel,
+            _warnings: &[String],
+            _permission_mode: PermissionMode,
+            _one_time_only: bool,
+        ) -> anyhow::Result<ApprovalResponse> {
+            unreachable!("cards are asked with request_approval_ask")
+        }
+
+        async fn request_approval_ask(
+            &self,
+            session_id: &str,
+            ask: &crate::approval_render::ApprovalAsk<'_>,
+        ) -> anyhow::Result<ApprovalResponse> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((session_id.to_string(), ask.warnings.to_vec()));
+            match self.answer.clone() {
+                Some(answer) => Ok(answer),
+                None => {
+                    let _watch = CloseWatch(self.closed.clone());
+                    std::future::pending().await
+                }
+            }
+        }
+
+        async fn request_goal_confirmation(
+            &self,
+            _session_id: &str,
+            _goal_description: &str,
+            _details: &[String],
+            _style: aidaemon_tools::semantics::GoalConfirmationStyle,
+        ) -> anyhow::Result<bool> {
+            std::future::pending().await
+        }
+    }
+
+    const REACH_AFTER: std::time::Duration = std::time::Duration::from_millis(30);
+
+    fn reach_hub(channels: Vec<Arc<ReachChannel>>, origin: (&str, &str)) -> Arc<ChannelHub> {
+        let channels = channels
+            .into_iter()
+            .map(|channel| channel as Arc<dyn HubChannel>)
+            .collect();
+        Arc::new(
+            ChannelHub::new(channels, session_map_with(vec![origin])).with_owner_reach(REACH_AFTER),
+        )
+    }
+
+    async fn ask_card(
+        hub: &Arc<ChannelHub>,
+        session_id: &str,
+        kind: ApprovalKind,
+    ) -> tokio::sync::oneshot::Receiver<ApprovalResponse> {
+        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+        let hub = hub.clone();
+        let request = ApprovalRequest {
+            expires_at_ms: None,
+            card: None,
+            command: "rm -rf build/".to_string(),
+            session_id: session_id.to_string(),
+            risk_level: RiskLevel::High,
+            warnings: vec!["Deletes files".to_string()],
+            permission_mode: PermissionMode::Default,
+            response_tx,
+            kind,
+        };
+        tokio::spawn(async move { hub.settle_approval(request).await });
+        response_rx
+    }
+
+    /// Waits (briefly) until `ready` holds.
+    async fn eventually(ready: impl Fn() -> bool) -> bool {
+        for _ in 0..200 {
+            if ready() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        ready()
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_card_reaches_the_owners_chats_and_the_first_answer_closes_the_rest() {
+        let app = ReachChannel::new("app", &[], None);
+        let telegram = ReachChannel::new(
+            "telegram",
+            &["telegram-owner"],
+            Some(ApprovalResponse::AllowOnce),
+        );
+        let slack = ReachChannel::new("slack", &["slack:U-owner"], None);
+        let hub = reach_hub(
+            vec![app.clone(), telegram.clone(), slack.clone()],
+            ("app-conversation", "app"),
+        );
+
+        let answer = ask_card(&hub, "app-conversation", ApprovalKind::Command).await;
+        assert!(matches!(answer.await.unwrap(), ApprovalResponse::AllowOnce));
+
+        assert_eq!(telegram.asked_sessions(), vec!["telegram-owner"]);
+        assert_eq!(slack.asked_sessions(), vec!["slack:U-owner"]);
+        let warnings = telegram.asked.lock().unwrap()[0].1.clone();
+        assert!(
+            warnings[0].starts_with("Asked in the app."),
+            "the copy says where the card was asked: {warnings:?}"
+        );
+        assert_eq!(warnings[1], "Deletes files", "the card's own notes follow");
+        assert!(
+            eventually(|| !slack.closed.lock().unwrap().is_empty()).await,
+            "the card still open in Slack is closed"
+        );
+        let slack_note = slack.closed.lock().unwrap()[0].clone().unwrap_or_default();
+        assert!(
+            slack_note.ends_with(", in Telegram."),
+            "Slack's copy says where it was answered: {slack_note}"
+        );
+        assert!(
+            eventually(|| !app.closed.lock().unwrap().is_empty()).await,
+            "the card where it was asked is closed too"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_card_answered_where_it_was_asked_goes_nowhere_else() {
+        let telegram = ReachChannel::new(
+            "telegram",
+            &["telegram-owner"],
+            Some(ApprovalResponse::Deny),
+        );
+        let slack = ReachChannel::new("slack", &["slack:U-owner"], None);
+        let hub = reach_hub(
+            vec![telegram.clone(), slack.clone()],
+            ("telegram-group", "telegram"),
+        );
+
+        let answer = ask_card(&hub, "telegram-group", ApprovalKind::Command).await;
+        assert!(matches!(answer.await.unwrap(), ApprovalResponse::Deny));
+        tokio::time::sleep(REACH_AFTER * 3).await;
+        assert_eq!(telegram.asked_sessions(), vec!["telegram-group"]);
+        assert!(slack.asked_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_bot_per_platform_reaches_and_never_back_into_the_owners_chat_it_came_from() {
+        // Asked in the owner's own chat on one Telegram bot: no other
+        // Telegram bot repeats it; Slack's first bot does, its second not.
+        let telegram_a = ReachChannel::new("telegram:a", &["a:owner"], None);
+        let telegram_b = ReachChannel::new("telegram:b", &["b:owner"], None);
+        let slack_a = ReachChannel::new(
+            "slack",
+            &["slack:U-owner"],
+            Some(ApprovalResponse::AllowOnce),
+        );
+        let slack_b = ReachChannel::new("slack:b", &["b:slack:U-owner"], None);
+        let hub = reach_hub(
+            vec![
+                telegram_a.clone(),
+                telegram_b.clone(),
+                slack_a.clone(),
+                slack_b.clone(),
+            ],
+            ("a:owner", "telegram:a"),
+        );
+
+        let answer = ask_card(&hub, "a:owner", ApprovalKind::CommandOnce).await;
+        assert!(matches!(answer.await.unwrap(), ApprovalResponse::AllowOnce));
+        assert_eq!(telegram_a.asked_sessions(), vec!["a:owner"]);
+        assert!(telegram_b.asked_sessions().is_empty());
+        assert_eq!(slack_a.asked_sessions(), vec!["slack:U-owner"]);
+        assert!(slack_b.asked_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_goal_confirmation_stays_where_it_was_asked() {
+        let telegram = ReachChannel::new("telegram", &["telegram-owner"], None);
+        let slack = ReachChannel::new(
+            "slack",
+            &["slack:U-owner"],
+            Some(ApprovalResponse::AllowOnce),
+        );
+        let hub = reach_hub(
+            vec![telegram.clone(), slack.clone()],
+            ("telegram-owner", "telegram"),
+        );
+
+        let answer = ask_card(&hub, "telegram-owner", ApprovalKind::GoalConfirmation).await;
+        tokio::time::sleep(REACH_AFTER * 3).await;
+        assert!(slack.asked_sessions().is_empty());
+        drop(answer);
     }
 
     #[tokio::test]

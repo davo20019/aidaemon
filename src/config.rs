@@ -310,6 +310,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub updates: UpdateConfig,
     #[serde(default)]
+    pub approvals: ApprovalsConfig,
+    #[serde(default)]
     pub users: UsersConfig,
     #[serde(default)]
     pub people: PeopleConfig,
@@ -2140,6 +2142,42 @@ fn default_update_check_interval_hours() -> u64 {
 }
 
 fn default_update_confirmation_timeout_mins() -> u64 {
+    60
+}
+
+/// Where approval cards reach the owner (`[approvals]`).
+#[derive(Debug, Deserialize, Clone)]
+pub struct ApprovalsConfig {
+    /// Show a card still unanswered in the owner's private chats on every
+    /// connected bot (Telegram, Slack, Discord), not only where it was
+    /// asked; the first answer anywhere wins and closes the rest.
+    #[serde(default = "default_true")]
+    pub reach_owner_chats: bool,
+    /// How long a card waits unanswered before it reaches the other chats;
+    /// 0 shows it there at once.
+    #[serde(default = "default_reach_owner_chats_after_secs")]
+    pub reach_owner_chats_after_secs: u64,
+}
+
+impl Default for ApprovalsConfig {
+    fn default() -> Self {
+        Self {
+            reach_owner_chats: true,
+            reach_owner_chats_after_secs: default_reach_owner_chats_after_secs(),
+        }
+    }
+}
+
+impl ApprovalsConfig {
+    /// How long a card waits before it reaches the owner's other chats;
+    /// `None`: it never does.
+    pub fn reach_after(&self) -> Option<std::time::Duration> {
+        self.reach_owner_chats
+            .then(|| std::time::Duration::from_secs(self.reach_owner_chats_after_secs))
+    }
+}
+
+fn default_reach_owner_chats_after_secs() -> u64 {
     60
 }
 

@@ -351,3 +351,12 @@ async fn a_typed_approval_card_puts_the_command_under_the_summary() {
         .collect();
     assert_eq!(labels, ["Allow", "Deny"]);
 }
+
+/// A card waiting elsewhere reaches each owner's direct message with the
+/// app, addressed by their user id.
+#[tokio::test]
+async fn the_owner_chat_is_the_owners_direct_message() {
+    let api = MockApi::start(respond).await;
+    let (channel, _harness) = channel(&api, MockProvider::new()).await;
+    assert_eq!(channel.owner_chats().await, vec![format!("slack:{OWNER}")]);
+}

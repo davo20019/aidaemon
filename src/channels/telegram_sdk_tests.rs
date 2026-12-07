@@ -418,3 +418,14 @@ async fn a_rejected_key_changes_nothing() {
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
     assert!(crate::config::resolve_from_keychain("provider_fallback_0_api_key").is_err());
 }
+
+/// A card waiting elsewhere reaches the owner's private chat with the bot:
+/// the chat whose id is the owner's user id, in the bot's session namespace.
+#[tokio::test]
+async fn the_owner_chat_is_the_owners_private_chat_with_the_bot() {
+    let (_mock, base) = start_mock().await;
+    let (channel, _harness) = channel(&base, MockProvider::new()).await;
+    let chats = channel.owner_chats().await;
+    assert_eq!(chats, vec![channel.session_id(OWNER as i64).await]);
+    assert!(chats[0].ends_with(&OWNER.to_string()));
+}

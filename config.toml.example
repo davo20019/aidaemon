@@ -576,6 +576,13 @@ confirmation_timeout_mins = 60 # how long a check_only update waits for your ans
 # that day. No IP address or id is kept. false asks GitHub and counts nothing.
 count_install = true
 
+[approvals]
+# A card left unanswered also shows in your private chats with each connected
+# bot (Telegram, Slack, Discord), not only where it was asked; the first
+# answer anywhere wins and closes the others. Never in a group chat.
+reach_owner_chats = true
+reach_owner_chats_after_secs = 60 # 0: show it there at once
+
 [diagnostics]
 # Off by default: self_diagnose tool (~560 schema tokens). Event/decision recording stays on.
 # Set enabled = true when you want in-chat task failure forensics from Telegram/Slack.

@@ -2299,6 +2299,31 @@ impl aidaemon_channels::prompts::PromptSurface for SlackBot {
 
 #[async_trait]
 impl HubChannel for SlackBot {
+    /// A direct message with each owner (Slack posts a message addressed
+    /// to a user id in their DM with the app): `owner_ids.slack`, else every
+    /// allowed user, as `is_owner_id` counts owners.
+    async fn owner_chats(&self) -> Vec<String> {
+        let owners = {
+            let owners = self
+                .owner_user_ids
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if owners.is_empty() {
+                self.allowed_user_ids
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            } else {
+                owners.clone()
+            }
+        };
+        owners
+            .iter()
+            .filter(|owner| !owner.trim().is_empty())
+            .map(|owner| self.session_id(&format!("slack:{owner}")))
+            .collect()
+    }
+
     fn name(&self) -> String {
         self.channel_name()
     }

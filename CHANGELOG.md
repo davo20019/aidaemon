@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Approval cards reach you wherever you are.** A card left unanswered for a minute also shows in your private chats with each connected bot (Telegram, Slack, Discord, including bots connected at runtime), not only where it was asked: a request from the app can be answered from Telegram and the other way round. The first answer anywhere wins, and the other copies close saying where it was answered. Never in a group chat; goal confirmations stay where they were asked. `[approvals] reach_owner_chats` (on) and `reach_owner_chats_after_secs` (60; 0 shows it at once).
+
 ## [0.30.0] - 2026-12-07
 
 ### Added

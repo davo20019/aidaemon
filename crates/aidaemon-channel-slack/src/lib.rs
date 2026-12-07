@@ -911,8 +911,16 @@ impl Channel for SlackChannel {
             .get("ts")
             .and_then(Value::as_str)
             .ok_or_else(|| ChannelError::Other("chat.postMessage: no ts".into()))?;
+        // A prompt addressed to a user id lands in their direct message
+        // with the app, whose channel id Slack returns: later edits of the
+        // card (its outcome) must name that channel.
+        let posted_in = resp.get("channel").and_then(Value::as_str);
+        let conversation_id = match (posted_in, thread_ts) {
+            (Some(posted), None) if posted != channel => posted.to_string(),
+            _ => prompt.conversation.id.clone(),
+        };
         Ok(MessageRef {
-            conversation_id: prompt.conversation.id.clone(),
+            conversation_id,
             message_id: ts.to_string(),
         })
     }
