@@ -159,15 +159,25 @@ impl StuckState {
         let w = config.ping_pong_window;
         if w >= 4 && h.len() >= w {
             let tail = &h[h.len() - w..];
-            // Results count: alternating two checks whose answers change
-            // (a job's status, then its log) is polling, not a loop.
-            let (a, b) = (tail[0].pair_fp, tail[1].pair_fp);
+            let (a, b) = (tail[0].call_fp, tail[1].call_fp);
             let alternates = a != b
                 && tail
                     .iter()
                     .enumerate()
-                    .all(|(i, o)| o.pair_fp == if i % 2 == 0 { a } else { b });
-            if alternates {
+                    .all(|(i, o)| o.call_fp == if i % 2 == 0 { a } else { b });
+            // Results count: alternating two checks whose answers both
+            // change (a job's status, then its log) is polling, not a loop.
+            // A side that returns the same result every time is a repeat
+            // the other side's changing answer does not excuse (a write of
+            // the same fact between two status checks).
+            let side_repeats = |start: usize| {
+                let first = tail[start].pair_fp;
+                tail.iter()
+                    .skip(start)
+                    .step_by(2)
+                    .all(|o| o.pair_fp == first)
+            };
+            if alternates && (side_repeats(0) || side_repeats(1)) {
                 return Some(StuckSignal::PingPong {
                     first: tail[0].tool.clone(),
                     second: tail[1].tool.clone(),
@@ -264,6 +274,23 @@ mod tests {
             let (tool, out) = if i % 2 == 0 { ("a", "x") } else { ("b", "y") };
             let r = receipt(tool, json!({}), ReceiptStatus::Succeeded);
             last = s.observe(&cfg, &r, out).signal;
+        }
+        assert!(matches!(last, Some(StuckSignal::PingPong { .. })));
+    }
+
+    #[test]
+    fn alternating_with_one_side_repeating_its_result_is_a_loop() {
+        let cfg = StuckConfig::default();
+        let mut s = StuckState::default();
+        let mut last = None;
+        for i in 0..6 {
+            let (tool, out) = if i % 2 == 0 {
+                ("status", format!("uptime {i}"))
+            } else {
+                ("remember", "stored".to_string())
+            };
+            let r = receipt(tool, json!({}), ReceiptStatus::Succeeded);
+            last = s.observe(&cfg, &r, &out).signal;
         }
         assert!(matches!(last, Some(StuckSignal::PingPong { .. })));
     }
