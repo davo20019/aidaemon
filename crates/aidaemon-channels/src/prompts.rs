@@ -46,6 +46,24 @@ tokio::task_local! {
     pub(crate) static ASKED_IN: String;
 }
 
+tokio::task_local! {
+    /// Set by the hub around each copy of a question (an elicitation): the
+    /// choice that answered it elsewhere and the channel it was given on,
+    /// once one did.
+    pub(crate) static CHOSEN_ELSEWHERE: Arc<std::sync::Mutex<Option<(String, String)>>>;
+}
+
+/// For a copy of a question being closed: the choice that answered it
+/// elsewhere and the channel that gave it (`telegram`, `app`), if it was
+/// answered. A channel closing its copy shows that answer instead of a
+/// withdrawn question.
+pub fn question_answered_elsewhere() -> Option<(String, String)> {
+    CHOSEN_ELSEWHERE
+        .try_with(|chosen| chosen.lock().ok().and_then(|chosen| chosen.clone()))
+        .ok()
+        .flatten()
+}
+
 /// The line a card's copy in another chat opens with, naming where it was
 /// asked; `None` for the card where it was asked.
 pub(crate) fn asked_in_line() -> Option<String> {
@@ -315,7 +333,10 @@ impl Prompts {
             anyhow::bail!("empty choices");
         }
         let id = prompt_id.into();
-        let text = format_dynamic_prompt_markdown(title, body_markdown);
+        let mut text = format_dynamic_prompt_markdown(title, body_markdown);
+        if let Some(line) = asked_in_line() {
+            text = format!("{line}\n\n{text}");
+        }
         let (tx, answered) = oneshot::channel::<Option<String>>();
         self.open.lock().await.insert(
             id.clone(),

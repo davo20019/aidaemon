@@ -222,6 +222,13 @@ pub trait HubChannel: Send + Sync {
     /// Channel capabilities — used to adapt output format.
     fn capabilities(&self) -> ChannelCapabilities;
 
+    /// It shows every card the owner is asked, wherever it was asked (the
+    /// owner's apps): a question asked in a bot's chat is shown here too,
+    /// in that chat's conversation, from the start.
+    fn sees_every_card(&self) -> bool {
+        false
+    }
+
     /// Its chats show each background run as its own row, kept with how it
     /// ended and its time (the app's run rows, from the run records): a
     /// run's result there need not say how it ended.

@@ -538,14 +538,147 @@ impl ChannelHub {
     /// `req.session_id` (following any registered child -> parent session
     /// route). Returns an error if no channel owns the session, preventing
     /// cross-channel leaks.
-    pub async fn request_elicitation(&self, mut req: ElicitationRequest) -> anyhow::Result<()> {
+    pub async fn request_elicitation(&self, req: ElicitationRequest) -> anyhow::Result<()> {
         let (channel, routed_session) = self
             .routed_channel(&req.session_id)
             .await
             .ok_or_else(|| anyhow::anyhow!("No channel found for session {}", req.session_id))?;
         let _open = crate::owner_wait::ApprovalOpen::begin(&routed_session);
-        req.session_id = routed_session;
-        channel.request_elicitation(req).await
+        let ElicitationRequest {
+            request_id,
+            server_name,
+            tool_name,
+            title,
+            body_markdown,
+            choices,
+            expires_at_ms,
+            response_tx: mut answer_tx,
+            ..
+        } = req;
+        // One copy of the question for `session` on a channel; its answer
+        // arrives on the receiver. Copies take ids of their own: a copy may
+        // be on the same bot as the question, whose open prompts are keyed
+        // by id.
+        let copy = |id: String, session: &str| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let request = ElicitationRequest {
+                request_id: id,
+                session_id: session.to_string(),
+                server_name: server_name.clone(),
+                tool_name: tool_name.clone(),
+                title: title.clone(),
+                body_markdown: body_markdown.clone(),
+                choices: choices.clone(),
+                expires_at_ms,
+                response_tx: tx,
+            };
+            (request, rx)
+        };
+        let ask = |channel: Arc<dyn HubChannel>,
+                   (request, rx): (
+            ElicitationRequest,
+            tokio::sync::oneshot::Receiver<Option<String>>,
+        )| async move {
+            let name = channel.name();
+            if let Err(error) = channel.request_elicitation(request).await {
+                warn!(channel = %name, %error, "Could not show a question");
+            }
+            (rx.await.ok().flatten(), name)
+        };
+        let note = Arc::new(std::sync::Mutex::new(None::<String>));
+        let chosen = Arc::new(std::sync::Mutex::new(None::<(String, String)>));
+        // Every copy closed by an answer given elsewhere learns it: as a line
+        // (a bot's card) and as the choice and who gave it (the apps).
+        let closing = |future| {
+            crate::prompts::CHOSEN_ELSEWHERE.scope(
+                chosen.clone(),
+                crate::prompts::ANSWERED_ELSEWHERE.scope(note.clone(), future),
+            )
+        };
+        let origin = origin_label(&channel.name());
+        let label_of = |choice: &str| {
+            choices
+                .iter()
+                .find(|item| item.id == choice)
+                .map_or_else(|| choice.to_string(), |item| item.label.clone())
+        };
+        let answered_note =
+            |choice: &str, by: &str| format!("✅ {}, in {}.", label_of(choice), origin_label(by));
+
+        // Where it was asked, and the apps beside it when it was asked in a
+        // bot's chat: from the start, as approval cards are.
+        let mut asks = tokio::task::JoinSet::new();
+        asks.spawn(closing(ask(
+            channel.clone(),
+            copy(request_id.clone(), &routed_session),
+        )));
+        if !channel.sees_every_card() {
+            let apps: Vec<_> = self
+                .channels
+                .read()
+                .await
+                .iter()
+                .filter(|c| c.sees_every_card())
+                .cloned()
+                .collect();
+            for app in apps {
+                asks.spawn(closing(ask(app, copy(request_id.clone(), &routed_session))));
+            }
+        }
+        let mut reach = std::pin::pin!(async {
+            match self.owner_reach_after {
+                Some(after) => tokio::time::sleep(after).await,
+                None => std::future::pending().await,
+            }
+        });
+        let mut reached = false;
+        let answer = loop {
+            tokio::select! {
+                joined = asks.join_next() => match joined {
+                    Some(Ok((Some(choice), by))) => break Some((choice, by)),
+                    Some(_) => {}
+                    // Every copy ended unanswered, and none is still to come.
+                    None if reached || self.owner_reach_after.is_none() => break None,
+                    None => {}
+                },
+                () = &mut reach, if !reached => {
+                    reached = true;
+                    let targets = self
+                        .owner_reach_targets(Some((&channel, &routed_session)))
+                        .await;
+                    if !targets.is_empty() {
+                        info!(
+                            session_id = %routed_session,
+                            chats = targets.len(),
+                            "Question still unanswered; showing it in the owner's other chats"
+                        );
+                    }
+                    for (n, (target, session)) in targets.into_iter().enumerate() {
+                        asks.spawn(crate::prompts::ASKED_IN.scope(
+                            origin.clone(),
+                            closing(ask(target, copy(format!("{request_id}~{n}"), &session))),
+                        ));
+                    }
+                    if asks.is_empty() {
+                        break None;
+                    }
+                }
+                () = answer_tx.closed() => break None,
+            }
+        };
+        if let Some((choice, by)) = &answer {
+            if let Ok(mut note) = note.lock() {
+                *note = Some(answered_note(choice, by));
+            }
+            if let Ok(mut chosen) = chosen.lock() {
+                *chosen = Some((choice.clone(), by.clone()));
+            }
+        }
+        // Dropping the set closes every other copy, saying where it was
+        // answered.
+        drop(asks);
+        let _ = answer_tx.send(answer.map(|(choice, _)| choice));
+        Ok(())
     }
 
     /// Route incoming elicitation requests from an `mpsc::Receiver` to their
@@ -2030,6 +2163,226 @@ mod tests {
         assert!(telegram_b.asked_sessions().is_empty());
         assert_eq!(slack_a.asked_sessions(), vec!["slack:U-owner"]);
         assert!(slack_b.asked_sessions().is_empty());
+    }
+
+    /// What each closed copy of a question learned: its closing line, and
+    /// the choice given elsewhere with who gave it.
+    type ClosedCopies = Arc<std::sync::Mutex<Vec<(Option<String>, Option<(String, String)>)>>>;
+
+    /// A channel showing questions (elicitations): it answers `answer` at
+    /// once, or holds the question; it records each question asked (chat,
+    /// id, its "asked in" line) and what each held one learned when closed.
+    struct QuestionChannel {
+        channel_name: String,
+        chats: Vec<String>,
+        sees_all: bool,
+        answer: Option<String>,
+        asked: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
+        closed: ClosedCopies,
+    }
+
+    impl QuestionChannel {
+        fn new(name: &str, chats: &[&str], sees_all: bool, answer: Option<&str>) -> Arc<Self> {
+            Arc::new(Self {
+                channel_name: name.to_string(),
+                chats: chats.iter().map(ToString::to_string).collect(),
+                sees_all,
+                answer: answer.map(ToString::to_string),
+                asked: Default::default(),
+                closed: Arc::default(),
+            })
+        }
+    }
+
+    struct QuestionWatch(ClosedCopies);
+
+    impl Drop for QuestionWatch {
+        fn drop(&mut self) {
+            let note = crate::prompts::ANSWERED_ELSEWHERE
+                .try_with(|note| note.lock().unwrap().clone())
+                .ok()
+                .flatten();
+            let chosen = crate::prompts::question_answered_elsewhere();
+            self.0.lock().unwrap().push((note, chosen));
+        }
+    }
+
+    #[async_trait]
+    impl HubChannel for QuestionChannel {
+        fn name(&self) -> String {
+            self.channel_name.clone()
+        }
+        fn capabilities(&self) -> ChannelCapabilities {
+            ChannelCapabilities {
+                markdown: true,
+                inline_buttons: true,
+                media: false,
+                max_message_len: 4096,
+            }
+        }
+        fn sees_every_card(&self) -> bool {
+            self.sees_all
+        }
+        async fn owner_chats(&self) -> Vec<String> {
+            self.chats.clone()
+        }
+        async fn send_text(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn send_media(&self, _: &str, _: &MediaMessage) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn request_approval(
+            &self,
+            _: &str,
+            _: &str,
+            _: RiskLevel,
+            _: &[String],
+            _: PermissionMode,
+            _: bool,
+        ) -> anyhow::Result<ApprovalResponse> {
+            std::future::pending().await
+        }
+        async fn request_elicitation(&self, req: ElicitationRequest) -> anyhow::Result<()> {
+            self.asked.lock().unwrap().push((
+                req.session_id.clone(),
+                req.request_id.clone(),
+                crate::prompts::asked_in_line(),
+            ));
+            match self.answer.clone() {
+                Some(choice) => {
+                    let _ = req.response_tx.send(Some(choice));
+                    Ok(())
+                }
+                None => {
+                    let _watch = QuestionWatch(self.closed.clone());
+                    let _held = req.response_tx;
+                    std::future::pending().await
+                }
+            }
+        }
+    }
+
+    fn question(
+        session: &str,
+    ) -> (
+        ElicitationRequest,
+        tokio::sync::oneshot::Receiver<Option<String>>,
+    ) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let req = ElicitationRequest::new(
+            "q-1",
+            session,
+            "synthetic-mail",
+            "trash_message",
+            "Trash this message?",
+            "From Alice Rivera",
+            vec![
+                crate::hub::ElicitationChoiceItem::new("ALLOW_ONCE", "Allow once"),
+                crate::hub::ElicitationChoiceItem::new("DENY_ONCE", "Deny"),
+            ],
+            None,
+            tx,
+        );
+        (req, rx)
+    }
+
+    #[tokio::test]
+    async fn a_question_reaches_the_apps_at_once_and_the_owners_chats_when_it_waits() {
+        let telegram = QuestionChannel::new("telegram", &["telegram-owner"], false, None);
+        let app = QuestionChannel::new("app", &[], true, None);
+        let slack = QuestionChannel::new("slack", &["slack:U-owner"], false, Some("ALLOW_ONCE"));
+        let channels = vec![
+            telegram.clone() as Arc<dyn HubChannel>,
+            app.clone() as Arc<dyn HubChannel>,
+            slack.clone() as Arc<dyn HubChannel>,
+        ];
+        let hub = Arc::new(
+            ChannelHub::new(
+                channels,
+                session_map_with(vec![("telegram-group", "telegram")]),
+            )
+            .with_owner_reach(REACH_AFTER),
+        );
+        let (req, answer) = question("telegram-group");
+        let asking = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.request_elicitation(req).await }
+        });
+        assert_eq!(answer.await.unwrap().as_deref(), Some("ALLOW_ONCE"));
+        asking.await.unwrap().unwrap();
+
+        let in_the_app_too = Some("↪ Asked in Telegram. Answering here answers it there too.");
+        // Asked in a group: the owner's own chat on that bot gets a copy.
+        assert_eq!(
+            *telegram.asked.lock().unwrap(),
+            vec![
+                ("telegram-group".to_string(), "q-1".to_string(), None),
+                (
+                    "telegram-owner".to_string(),
+                    "q-1~0".to_string(),
+                    in_the_app_too.map(ToString::to_string)
+                ),
+            ],
+            "a copy on the same bot has an id of its own"
+        );
+        assert_eq!(
+            *app.asked.lock().unwrap(),
+            vec![("telegram-group".to_string(), "q-1".to_string(), None)],
+            "the apps show it in the chat's conversation from the start"
+        );
+        let slack_asked = slack.asked.lock().unwrap().clone();
+        assert_eq!(slack_asked[0].0, "slack:U-owner");
+        assert_eq!(slack_asked[0].2.as_deref(), in_the_app_too);
+        for (who, closed, copies) in [("telegram", &telegram.closed, 2), ("app", &app.closed, 1)] {
+            assert!(
+                eventually(|| closed.lock().unwrap().len() == copies).await,
+                "{who}'s copies are closed"
+            );
+            for (note, chosen) in closed.lock().unwrap().iter() {
+                assert_eq!(note.as_deref(), Some("✅ Allow once, in Slack."), "{who}");
+                assert_eq!(
+                    chosen.clone(),
+                    Some(("ALLOW_ONCE".to_string(), "slack".to_string())),
+                    "{who}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_answered_where_it_was_asked_goes_nowhere_else() {
+        let telegram =
+            QuestionChannel::new("telegram", &["telegram-owner"], false, Some("DENY_ONCE"));
+        let slack = QuestionChannel::new("slack", &["slack:U-owner"], false, None);
+        let hub = Arc::new(
+            ChannelHub::new(
+                vec![
+                    telegram.clone() as Arc<dyn HubChannel>,
+                    slack.clone() as Arc<dyn HubChannel>,
+                ],
+                session_map_with(vec![("telegram-group", "telegram")]),
+            )
+            .with_owner_reach(REACH_AFTER),
+        );
+        let (req, answer) = question("telegram-group");
+        hub.request_elicitation(req).await.unwrap();
+        assert_eq!(answer.await.unwrap().as_deref(), Some("DENY_ONCE"));
+        tokio::time::sleep(REACH_AFTER * 3).await;
+        assert!(slack.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_question_nobody_can_show_ends_unanswered() {
+        // The default `request_elicitation` answers `None` at once.
+        let telegram = Arc::new(NamedTestChannel::new("telegram"));
+        let hub = Arc::new(ChannelHub::new(
+            vec![telegram as Arc<dyn HubChannel>],
+            session_map_with(vec![("telegram-group", "telegram")]),
+        ));
+        let (req, answer) = question("telegram-group");
+        hub.request_elicitation(req).await.unwrap();
+        assert_eq!(answer.await.unwrap(), None);
     }
 
     #[tokio::test]

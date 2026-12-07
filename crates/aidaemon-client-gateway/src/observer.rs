@@ -1087,6 +1087,10 @@ impl HubChannel for AppChannel {
         APP_CHANNEL.to_string()
     }
 
+    fn sees_every_card(&self) -> bool {
+        true
+    }
+
     fn capabilities(&self) -> ChannelCapabilities {
         ChannelCapabilities {
             markdown: true,
@@ -1171,6 +1175,13 @@ impl HubChannel for AppChannel {
         mut req: aidaemon_channels::hub::ElicitationRequest,
     ) -> anyhow::Result<()> {
         let (id, answer_rx) = self.approvals.open_elicitation(&req);
+        // A copy dropped because the question was answered elsewhere (a
+        // chat) closes with that answer; any other drop, as withdrawn.
+        let mut closer = ElicitationCloser {
+            approvals: self.approvals.clone(),
+            id: id.clone(),
+            settled: false,
+        };
         tokio::select! {
             res = answer_rx => {
                 match res {
@@ -1192,6 +1203,33 @@ impl HubChannel for AppChannel {
                 self.approvals.settle_elicitation_unanswered(&id);
             }
         }
+        closer.settled = true;
         Ok(())
+    }
+}
+
+/// Settles an app's question card whose task was dropped before it was.
+struct ElicitationCloser {
+    approvals: Arc<crate::approvals::Approvals>,
+    id: String,
+    settled: bool,
+}
+
+impl Drop for ElicitationCloser {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        match aidaemon_channels::prompts::question_answered_elsewhere() {
+            Some((choice, by)) => self.approvals.settle_elicitation(
+                &self.id,
+                crate::approvals::outcome_of_choice(&choice),
+                Some(aidaemon_client_protocol::ResolvedBy {
+                    channel: by,
+                    device: None,
+                }),
+            ),
+            None => self.approvals.settle_elicitation_unanswered(&self.id),
+        }
     }
 }

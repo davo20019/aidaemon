@@ -4348,6 +4348,107 @@ async fn a_waiting_settings_change_is_told_to_the_owners_chats_not_asked_there()
     assert_eq!(chat.asked.load(Ordering::SeqCst), 0, "no card in the chat");
 }
 
+/// A chat that answers every question (elicitation) it is shown with
+/// `ALLOW_ONCE`, after a moment.
+struct AnsweringChat;
+
+#[async_trait]
+impl HubChannel for AnsweringChat {
+    fn name(&self) -> String {
+        "telegram".into()
+    }
+    fn capabilities(&self) -> ChannelCapabilities {
+        ChannelCapabilities {
+            markdown: true,
+            inline_buttons: true,
+            media: true,
+            max_message_len: 4096,
+        }
+    }
+    async fn send_text(&self, _: &str, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn send_media(&self, _: &str, _: &MediaMessage) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn request_approval(
+        &self,
+        _: &str,
+        _: &str,
+        _: RiskLevel,
+        _: &[String],
+        _: PermissionMode,
+        _: bool,
+    ) -> anyhow::Result<ApprovalResponse> {
+        std::future::pending().await
+    }
+    async fn request_elicitation(
+        &self,
+        req: aidaemon_channels::hub::ElicitationRequest,
+    ) -> anyhow::Result<()> {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = req.response_tx.send(Some("ALLOW_ONCE".into()));
+        Ok(())
+    }
+}
+
+/// A question asked in a chat shows in the apps from the start, and when
+/// the chat answers it, the apps' card closes with that answer and who gave
+/// it, not as withdrawn.
+#[tokio::test]
+async fn a_question_asked_in_a_chat_shows_in_the_apps_and_closes_with_the_chats_answer() {
+    let f = fixture(RiskLevel::Medium).await;
+    f.hub.register_channel(Arc::new(AnsweringChat)).await;
+    f.hub
+        .session_map()
+        .write()
+        .await
+        .insert("telegram:synthetic-chat".into(), "telegram".into());
+    let (tx, answer) = oneshot::channel();
+    let req = aidaemon_channels::hub::ElicitationRequest::new(
+        "q-1",
+        "telegram:synthetic-chat",
+        "synthetic-mail",
+        "trash_message",
+        "Trash this message?",
+        "From Alice Rivera",
+        vec![
+            aidaemon_channels::hub::ElicitationChoiceItem::new("ALLOW_ONCE", "Allow once"),
+            aidaemon_channels::hub::ElicitationChoiceItem::new("DENY_ONCE", "Deny"),
+        ],
+        None,
+        tx,
+    );
+    let hub = f.hub.clone();
+    tokio::spawn(async move { hub.request_elicitation(req).await });
+    assert_eq!(answer.await.unwrap().as_deref(), Some("ALLOW_ONCE"));
+
+    let mut since = 0;
+    let events = f
+        .poll_until(&[], &mut since, |e| {
+            matches!(e, Event::ApprovalResolved { .. })
+        })
+        .await;
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ApprovalRequested { approval } if approval.session_id == "telegram:synthetic-chat"
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ApprovalResolved {
+                outcome: ApprovalOutcome::ApprovedOnce,
+                resolved_by: Some(ResolvedBy { channel, device: None }),
+                ..
+            } if channel == "telegram"
+        )),
+        "{events:?}"
+    );
+}
+
 /// `/trustall on` from a chat: the owner's paired devices approve it, never
 /// the chat; with no paired device there is no one to ask here.
 #[tokio::test]

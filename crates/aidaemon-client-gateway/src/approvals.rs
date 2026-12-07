@@ -559,7 +559,7 @@ fn outcome_of(response: &ApprovalResponse) -> ApprovalOutcome {
     }
 }
 
-fn outcome_of_choice(choice_id: &str) -> ApprovalOutcome {
+pub(crate) fn outcome_of_choice(choice_id: &str) -> ApprovalOutcome {
     if is_deny_choice_id(choice_id) {
         ApprovalOutcome::Denied
     } else if choice_id.to_ascii_uppercase().contains("ALWAYS") {
