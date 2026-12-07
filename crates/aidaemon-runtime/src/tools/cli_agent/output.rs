@@ -373,7 +373,7 @@ fn segment_reason(segment: &str, whole: &str) -> Option<&'static str> {
 /// `db_probe`'s flags that change the database (exact command-line flags).
 /// Without one it opens the database read-only, so a flag missing here
 /// fails as a write to a read-only database instead of slipping past
-/// [`prohibited_cli_agent_command_reason`].
+/// `prohibited_cli_agent_command_reason`.
 pub const DB_PROBE_WRITE_FLAGS: &[&str] = &[
     "--repair-stale-cli",
     "--retry-stalled-goal",

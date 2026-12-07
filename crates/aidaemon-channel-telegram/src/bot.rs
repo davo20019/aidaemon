@@ -465,7 +465,7 @@ impl TelegramBot {
     }
 
     /// The session id of a place: the chat's session, plus the topic for a
-    /// forum topic. The inverse of [`Self::place_for`].
+    /// forum topic. The inverse of `Self::place_for`.
     pub async fn session_id_in(&self, place: Place) -> String {
         let chat_session = self.session_id(place.chat.0).await;
         aidaemon_events::session::telegram_topic_session_id(&chat_session, place.topic)

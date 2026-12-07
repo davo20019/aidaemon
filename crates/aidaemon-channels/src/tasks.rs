@@ -463,7 +463,7 @@ impl TaskRegistry {
     /// run: no time limit. Each running turn is bounded by its own
     /// inactivity (the channel's stale watchdog, a follow-up's idle limit,
     /// and the reaping of a turn whose heartbeat stopped,
-    /// [`MAX_RUNNING_TASK_AGE_SECS`]), so a wait behind live work goes on
+    /// `MAX_RUNNING_TASK_AGE_SECS`), so a wait behind live work goes on
     /// while that work makes progress and ends when it ends. Messages the
     /// owner sent run before a waiting turn; waiting turns go in order.
     pub async fn claim_when_free(

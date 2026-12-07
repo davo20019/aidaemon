@@ -1969,7 +1969,7 @@ impl Tool for ManageAutomationsTool {
     }
 
     /// A schedule edit's card offers the session for every schedule edit
-    /// ([`schedule_edit_grant`]); new instructions and a workspace binding
+    /// (`schedule_edit_grant`); new instructions and a workspace binding
     /// change what unattended runs do, so each asks on its own.
     async fn approval_grant(
         &self,
