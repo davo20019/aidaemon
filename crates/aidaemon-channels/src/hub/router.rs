@@ -625,9 +625,10 @@ impl ChannelHub {
                 asks.spawn(closing(ask(app, copy(request_id.clone(), &routed_session))));
             }
         }
+        let apps_only = channel.sees_every_card();
         let mut reach = std::pin::pin!(async {
             match self.owner_reach_after {
-                Some(after) => tokio::time::sleep(after).await,
+                Some(after) => self.reach_wait(after, apps_only).await,
                 None => std::future::pending().await,
             }
         });
@@ -819,6 +820,28 @@ impl ChannelHub {
         targets
     }
 
+    /// Wait until a card should reach the owner's other chats: `after`, or
+    /// sooner when it was asked in the apps alone (`apps_only`) and no app
+    /// is connected, so nobody can see it where it is.
+    async fn reach_wait(&self, after: std::time::Duration, apps_only: bool) {
+        let deadline = tokio::time::Instant::now() + after;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return;
+            }
+            if apps_only && self.approval_tap().is_some_and(|tap| !tap.watched()) {
+                return;
+            }
+            let step = if apps_only {
+                std::time::Duration::from_secs(1)
+            } else {
+                deadline - now
+            };
+            tokio::time::sleep((deadline - now).min(step)).await;
+        }
+    }
+
     /// How long a card waits before it reaches the owner's other chats;
     /// `None`: it never does.
     pub fn owner_reach_after(&self) -> Option<std::time::Duration> {
@@ -912,7 +935,7 @@ impl ChannelHub {
                     Some(after) if reaches => after,
                     _ => return std::future::pending().await,
                 };
-                tokio::time::sleep(after).await;
+                self.reach_wait(after, ch.sees_every_card()).await;
                 let targets = self.owner_reach_targets(Some((&ch, &routed_session))).await;
                 if targets.is_empty() {
                     return std::future::pending().await;
@@ -1917,6 +1940,7 @@ mod tests {
     struct ReachChannel {
         channel_name: String,
         chats: Vec<String>,
+        sees_all: bool,
         answer: Option<ApprovalResponse>,
         asked: Arc<std::sync::Mutex<Vec<AskedCard>>>,
         closed: Arc<std::sync::Mutex<Vec<Option<String>>>>,
@@ -1927,7 +1951,20 @@ mod tests {
             Arc::new(Self {
                 channel_name: name.to_string(),
                 chats: chats.iter().map(ToString::to_string).collect(),
+                sees_all: false,
                 answer,
+                asked: Arc::default(),
+                closed: Arc::default(),
+            })
+        }
+
+        /// The apps: they see every card, and never answer in these tests.
+        fn apps() -> Arc<Self> {
+            Arc::new(Self {
+                channel_name: "app".to_string(),
+                chats: Vec::new(),
+                sees_all: true,
+                answer: None,
                 asked: Arc::default(),
                 closed: Arc::default(),
             })
@@ -1969,6 +2006,10 @@ mod tests {
 
         async fn owner_chats(&self) -> Vec<String> {
             self.chats.clone()
+        }
+
+        fn sees_every_card(&self) -> bool {
+            self.sees_all
         }
 
         async fn send_text(&self, _session_id: &str, _text: &str) -> anyhow::Result<()> {
@@ -2383,6 +2424,80 @@ mod tests {
         let (req, answer) = question("telegram-group");
         hub.request_elicitation(req).await.unwrap();
         assert_eq!(answer.await.unwrap(), None);
+    }
+
+    /// An approval tap reporting whether an app is connected.
+    struct PresenceTap(std::sync::atomic::AtomicBool);
+
+    impl ApprovalTap for PresenceTap {
+        fn opened(&self, _: &TappedApproval<'_>) -> (String, super::super::TapAnswer) {
+            let (_, answered) = tokio::sync::oneshot::channel();
+            ("tap-1".to_string(), answered)
+        }
+        fn closed(&self, _: &str, _: TapClosed) {}
+        fn watched(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_asked_in_the_apps_with_no_app_connected_reaches_the_chats_at_once() {
+        let apps = ReachChannel::apps();
+        let telegram = ReachChannel::new(
+            "telegram",
+            &["telegram-owner"],
+            Some(ApprovalResponse::AllowOnce),
+        );
+        let hub = Arc::new(
+            ChannelHub::new(
+                vec![
+                    apps as Arc<dyn HubChannel>,
+                    telegram.clone() as Arc<dyn HubChannel>,
+                ],
+                session_map_with(vec![("app-conversation", "app")]),
+            )
+            // Long enough that only skipping it passes in time.
+            .with_owner_reach(std::time::Duration::from_secs(600)),
+        );
+        let tap = Arc::new(PresenceTap(false.into()));
+        hub.set_approval_tap(tap.clone());
+        let answer = ask_card(&hub, "app-conversation", ApprovalKind::Command).await;
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+            .await
+            .expect("nobody watching: the chats are asked at once");
+        assert!(matches!(answer.unwrap(), ApprovalResponse::AllowOnce));
+        assert_eq!(telegram.asked_sessions(), vec!["telegram-owner"]);
+    }
+
+    #[tokio::test]
+    async fn a_card_asked_in_the_apps_waits_while_an_app_is_connected() {
+        let apps = ReachChannel::apps();
+        let telegram = ReachChannel::new(
+            "telegram",
+            &["telegram-owner"],
+            Some(ApprovalResponse::AllowOnce),
+        );
+        let hub = Arc::new(
+            ChannelHub::new(
+                vec![
+                    apps as Arc<dyn HubChannel>,
+                    telegram.clone() as Arc<dyn HubChannel>,
+                ],
+                session_map_with(vec![("app-conversation", "app")]),
+            )
+            .with_owner_reach(std::time::Duration::from_secs(600)),
+        );
+        let tap = Arc::new(PresenceTap(true.into()));
+        hub.set_approval_tap(tap.clone());
+        let answer = ask_card(&hub, "app-conversation", ApprovalKind::Command).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        assert!(telegram.asked_sessions().is_empty(), "an app is connected");
+        // The app goes away: the wait ends within a second.
+        tap.0.store(false, std::sync::atomic::Ordering::Relaxed);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+            .await
+            .expect("the chats are asked once no app is connected");
+        assert!(matches!(answer.unwrap(), ApprovalResponse::AllowOnce));
     }
 
     #[tokio::test]

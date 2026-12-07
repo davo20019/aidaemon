@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use aidaemon_channels::approval_render::{ApprovalAsk, approval_use_session_button, card_headline};
 use aidaemon_channels::hub::{
@@ -92,6 +92,47 @@ pub struct Approvals {
     publisher: Publisher,
     boot: String,
     next: AtomicU64,
+    presence: Presence,
+}
+
+/// How long after an app's last long-poll it still counts as connected (a
+/// poll waits up to 25 s, then the next one starts).
+const POLLED_WITHIN_MS: u64 = 45_000;
+
+/// Whether an app is connected: its open sockets, and when one last
+/// long-polled for events.
+#[derive(Default)]
+pub(crate) struct Presence {
+    sockets: AtomicUsize,
+    last_poll_ms: AtomicU64,
+}
+
+/// One open client socket, counted until dropped.
+pub(crate) struct SocketOpen<'a>(&'a Presence);
+
+impl Drop for SocketOpen<'_> {
+    fn drop(&mut self) {
+        self.0.sockets.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Presence {
+    /// A client socket opened; it counts until the guard drops.
+    pub(crate) fn socket_open(&self) -> SocketOpen<'_> {
+        self.sockets.fetch_add(1, Ordering::Relaxed);
+        SocketOpen(self)
+    }
+
+    /// A client long-polled for events.
+    pub(crate) fn polled(&self) {
+        self.last_poll_ms.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// An app is connected now, or polled a moment ago.
+    pub(crate) fn watched(&self) -> bool {
+        self.sockets.load(Ordering::Relaxed) > 0
+            || now_ms().saturating_sub(self.last_poll_ms.load(Ordering::Relaxed)) < POLLED_WITHIN_MS
+    }
 }
 
 /// Who a client answer was given by, as the chat's card says it.
@@ -109,7 +150,13 @@ impl Approvals {
             publisher,
             boot,
             next: AtomicU64::new(1),
+            presence: Presence::default(),
         }
+    }
+
+    /// Whether an app is connected (see [`Presence`]).
+    pub(crate) fn presence(&self) -> &Presence {
+        &self.presence
     }
 
     fn book(&self) -> std::sync::MutexGuard<'_, Book> {
@@ -808,6 +855,10 @@ impl ApprovalTap for Approvals {
             },
         );
     }
+
+    fn watched(&self) -> bool {
+        self.presence.watched()
+    }
 }
 
 #[cfg(test)]
@@ -1166,6 +1217,22 @@ mod tests {
         assert_eq!(answer.outcome, ApprovalOutcome::ApprovedAlways);
         book.settle_elicitation(&id, answer.outcome, answer.resolved_by);
         assert!(book.pending().is_empty());
+    }
+
+    #[test]
+    fn an_app_is_watching_while_its_socket_is_open_or_it_polled_a_moment_ago() {
+        let book = approvals();
+        assert!(!book.presence().watched(), "no app yet");
+        let open = book.presence().socket_open();
+        assert!(book.presence().watched());
+        drop(open);
+        assert!(!book.presence().watched(), "its socket closed");
+        book.presence().polled();
+        assert!(book.presence().watched(), "it long-polled just now");
+        book.presence()
+            .last_poll_ms
+            .store(now_ms() - POLLED_WITHIN_MS - 1, Ordering::Relaxed);
+        assert!(!book.presence().watched(), "its last poll was long ago");
     }
 
     #[test]

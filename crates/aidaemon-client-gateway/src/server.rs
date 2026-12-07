@@ -1006,6 +1006,7 @@ async fn http_events(
     if !principal.may(Scope::Observe) {
         return error_response(ErrorCode::Forbidden, "This device may not read events");
     }
+    gateway.approvals.presence().polled();
     let caller = http_caller(&headers, principal);
     let limit = query.limit.clamp(1, REPLAY_PAGE);
     let since = match query.since {
@@ -1165,6 +1166,9 @@ async fn run_socket(
         )
         .await;
     }
+    // An app is connected while its socket is open.
+    let gateway_for_presence = gateway.clone();
+    let _open = gateway_for_presence.approvals.presence().socket_open();
     let revoked = principal.revoked.clone();
     // A device given more since its last socket: this one starts from a
     // snapshot (what it was not sent before), and a later raise closes it.

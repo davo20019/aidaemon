@@ -190,6 +190,12 @@ pub trait ApprovalTap: Send + Sync {
     fn opened(&self, approval: &TappedApproval<'_>) -> (String, TapAnswer);
     /// The card with `id` ended.
     fn closed(&self, id: &str, how: TapClosed);
+    /// Whether anyone may be looking: an app is connected now or was a
+    /// moment ago. With nobody, a card asked in the apps alone reaches the
+    /// owner's chats at once instead of after the reach wait.
+    fn watched(&self) -> bool {
+        true
+    }
 }
 
 /// Capabilities that vary by channel (Telegram, WhatsApp, SMS, Web, etc.).
