@@ -107,7 +107,19 @@ struct Open {
 #[derive(Default)]
 pub struct Prompts {
     open: Arc<Mutex<HashMap<String, Open>>>,
+    /// Prompts closed without an answer here, newest last (the last
+    /// [`ENDED_KEPT`]): each with the line saying where it was answered
+    /// instead, when it was. Marked the moment the prompt ends, so a press
+    /// that arrives while its card is still being closed answers nothing.
+    ended: Ended,
 }
+
+/// How many ended prompts a channel remembers.
+const ENDED_KEPT: usize = 64;
+
+/// Prompts that ended unanswered here: each id, with where it was answered
+/// instead, when it was.
+type Ended = Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<String>)>>>;
 
 /// Closes a prompt that ends without an answer (it timed out, or whoever
 /// asked stopped waiting and dropped the request): the prompt leaves the
@@ -116,6 +128,7 @@ pub struct Prompts {
 struct Unanswered {
     id: String,
     open: Arc<Mutex<HashMap<String, Open>>>,
+    ended: Ended,
     channel: Arc<dyn Channel>,
     done: bool,
 }
@@ -127,6 +140,12 @@ impl Drop for Unanswered {
         }
         let (id, open, channel) = (self.id.clone(), self.open.clone(), self.channel.clone());
         let elsewhere = answered_elsewhere();
+        if let Ok(mut ended) = self.ended.lock() {
+            ended.push_back((id.clone(), elsewhere.clone()));
+            while ended.len() > ENDED_KEPT {
+                ended.pop_front();
+            }
+        }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -338,6 +357,8 @@ impl Prompts {
             text = format!("{line}\n\n{text}");
         }
         let (tx, answered) = oneshot::channel::<Option<String>>();
+        // An id asked again (a server may reuse one) is open, not ended.
+        self.forget_ended(&id);
         self.open.lock().await.insert(
             id.clone(),
             Open {
@@ -352,6 +373,7 @@ impl Prompts {
         let mut unanswered = Unanswered {
             id: id.clone(),
             open: self.open.clone(),
+            ended: self.ended.clone(),
             channel: channel.clone(),
             done: false,
         };
@@ -421,6 +443,8 @@ impl Prompts {
         };
         let id = uuid::Uuid::new_v4().to_string();
         let (answer, answered) = oneshot::channel();
+        // An id asked again (a server may reuse one) is open, not ended.
+        self.forget_ended(&id);
         self.open.lock().await.insert(
             id.clone(),
             Open {
@@ -432,6 +456,7 @@ impl Prompts {
         let mut unanswered = Unanswered {
             id: id.clone(),
             open: self.open.clone(),
+            ended: self.ended.clone(),
             channel: channel.clone(),
             done: false,
         };
@@ -504,7 +529,34 @@ impl Prompts {
 
     /// Whether `prompt_id` is open (an answer to anything else is stale).
     pub async fn is_open(&self, prompt_id: &str) -> bool {
-        self.open.lock().await.contains_key(prompt_id)
+        !self.has_ended(prompt_id) && self.open.lock().await.contains_key(prompt_id)
+    }
+
+    fn forget_ended(&self, prompt_id: &str) {
+        if let Ok(mut ended) = self.ended.lock() {
+            ended.retain(|(id, _)| id != prompt_id);
+        }
+    }
+
+    /// Whether `prompt_id` ended without an answer here (it expired, or was
+    /// answered elsewhere), though its card may not be closed yet.
+    fn has_ended(&self, prompt_id: &str) -> bool {
+        self.ended
+            .lock()
+            .is_ok_and(|ended| ended.iter().any(|(id, _)| id == prompt_id))
+    }
+
+    /// The line saying where `prompt_id` was answered, when it was answered
+    /// elsewhere (another chat, the app): what a late press on its card is
+    /// told, instead of that it expired.
+    pub fn answered_elsewhere(&self, prompt_id: &str) -> Option<String> {
+        self.ended.lock().ok().and_then(|ended| {
+            ended
+                .iter()
+                .rev()
+                .find(|(id, _)| id == prompt_id)
+                .and_then(|(_, line)| line.clone())
+        })
     }
 
     /// Cancel an open prompt by id. Returns `true` if the prompt was open and
@@ -527,6 +579,9 @@ impl Prompts {
     /// Answer prompt `prompt_id` with `choice_id`. `None` if the prompt is
     /// not open or the choice is not one of its own.
     pub async fn answer(&self, prompt_id: &str, choice_id: &str) -> Option<Answered> {
+        if self.has_ended(prompt_id) {
+            return None;
+        }
         let mut open = self.open.lock().await;
         match open.get(prompt_id)? {
             Open {
@@ -838,6 +893,72 @@ mod tests {
 
     /// A card closed because it was answered elsewhere (the hub sets the
     /// line around the ask) says that answer, not "expired".
+    /// A press on a card the moment after it was answered elsewhere answers
+    /// nothing, and is told where it was answered; the id asked again is
+    /// open again.
+    #[tokio::test]
+    async fn a_late_press_on_a_card_answered_elsewhere_is_told_so_and_changes_nothing() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(TestChannel::new("synthetic").with_buttons(true));
+        let prompts = Prompts::default();
+        let conversation = direct("synthetic-user-1");
+        let choices = || {
+            vec![
+                ApprovalChoice {
+                    id: "ALLOW_ONCE".into(),
+                    label: "Allow once".into(),
+                },
+                ApprovalChoice {
+                    id: "DENY_ONCE".into(),
+                    label: "Deny".into(),
+                },
+            ]
+        };
+        let note = Arc::new(std::sync::Mutex::new(None));
+        let mut ask = Box::pin(ANSWERED_ELSEWHERE.scope(
+            note.clone(),
+            prompts.ask_choices_with_id(
+                "q-7",
+                channel.clone(),
+                &conversation,
+                "Trash this message?",
+                "",
+                choices(),
+                Duration::from_secs(60),
+            ),
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut ask)
+                .await
+                .is_err()
+        );
+        *note.lock().unwrap() = Some("✅ Allow once, in Slack.".to_string());
+        drop(ask);
+        // At once, before its card is edited.
+        assert!(!prompts.is_open("q-7").await);
+        assert!(prompts.answer("q-7", "DENY_ONCE").await.is_none());
+        assert_eq!(
+            prompts.answered_elsewhere("q-7").as_deref(),
+            Some("✅ Allow once, in Slack.")
+        );
+
+        let again = prompts.ask_choices_with_id(
+            "q-7",
+            channel.clone(),
+            &conversation,
+            "Trash this message?",
+            "",
+            choices(),
+            Duration::from_secs(60),
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(50), again).await;
+        assert_eq!(
+            prompts.answered_elsewhere("q-7"),
+            None,
+            "asked again, it is new"
+        );
+    }
+
     /// A copy of a card shown in another of the owner's chats opens naming
     /// where it was asked; the card where it was asked does not.
     #[tokio::test]

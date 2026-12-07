@@ -804,6 +804,16 @@ impl TelegramBot {
             None
         };
         let Some(answered) = answered else {
+            // Answered in another chat or the app a moment before: say so.
+            // Its card is closed with that answer already.
+            if let Some(line) = self.prompts.answered_elsewhere(&prompt_id) {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text(format!("Already answered: {line}"))
+                    .show_alert(true)
+                    .await;
+                return;
+            }
             warn!(prompt = %prompt_id, "Stale approval callback (no pending request)");
             let _ = bot
                 .answer_callback_query(q.id.clone())
