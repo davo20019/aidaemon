@@ -20,6 +20,13 @@ use serde_json::{Value, json};
 
 pub use crate::render::RENDERER_VERSION;
 const MAX_ADJACENT_TOOL_RESULT_CHARS: usize = 4_000;
+/// How much of the previous turn's tool evidence a follow-up carries
+/// verbatim (each result at most [`MAX_ADJACENT_TOOL_RESULT_CHARS`]),
+/// newest first: about six full results. Older results of a long turn get
+/// the archived one-line summary (tool, arguments, outcome), so the model
+/// still knows what ran and can run it again; a turn of 30 tool calls no
+/// longer sends some 25K tokens of old output with every call of the next.
+const ADJACENT_TOOL_EVIDENCE_BUDGET_CHARS: usize = 24_000;
 /// The adjacent prior assistant answer is recent transcript, not generic
 /// archive. Keep ordinary answers verbatim up to roughly 3k tokens; only
 /// genuinely oversized answers use deterministic head/tail compaction.
@@ -90,6 +97,30 @@ pub fn is_failure_notice(message: &Message) -> bool {
     message
         .annotations
         .contains(&aidaemon_events::conversation::MessageAnnotation::FailureNotice)
+}
+
+/// Which of a turn's tool results (by index) an adjacent render keeps
+/// verbatim: the newest, while their retained size fits
+/// [`ADJACENT_TOOL_EVIDENCE_BUDGET_CHARS`] (the newest always).
+fn adjacent_verbatim_results(turn_messages: &[Message]) -> std::collections::HashSet<usize> {
+    let mut kept = std::collections::HashSet::new();
+    let mut used = 0usize;
+    for (idx, message) in turn_messages.iter().enumerate().rev() {
+        if message.role != "tool" || !message.tool_name.as_ref().is_some_and(|n| !n.is_empty()) {
+            continue;
+        }
+        let size = message
+            .content
+            .as_deref()
+            .map_or(0, |content| content.chars().count())
+            .min(MAX_ADJACENT_TOOL_RESULT_CHARS);
+        if !kept.is_empty() && used + size > ADJACENT_TOOL_EVIDENCE_BUDGET_CHARS {
+            break;
+        }
+        used += size;
+        kept.insert(idx);
+    }
+    kept
 }
 
 fn retain_adjacent_tool_result(content: &str) -> String {
@@ -405,6 +436,11 @@ fn render_archived(
     preserve_winning_assistant: bool,
 ) -> Vec<Value> {
     let result_ids = tool_result_ids(turn_messages);
+    let verbatim_results = if preserve_winning_assistant {
+        adjacent_verbatim_results(turn_messages)
+    } else {
+        std::collections::HashSet::new()
+    };
 
     // Pre-scan: index of the LAST substantive assistant record — non-empty
     // trimmed content that is NOT failure boilerplate.
@@ -559,7 +595,7 @@ fn render_archived(
                     .unwrap_or_default();
                 let tool_name = m.tool_name.as_deref().unwrap_or("unknown");
                 let result = m.content.as_deref().unwrap_or("");
-                let retained = if preserve_winning_assistant {
+                let retained = if verbatim_results.contains(&idx) {
                     retain_adjacent_tool_result(result)
                 } else {
                     summarize_tool_result(tool_name, &args_json, result)
@@ -1323,6 +1359,58 @@ mod tests {
             &RenderOptions::default(),
         );
         assert!(out[0]["content"].is_string());
+    }
+
+    /// A long previous turn keeps its newest tool results verbatim within
+    /// the evidence budget and summarizes the older ones.
+    #[test]
+    fn adjacent_mode_keeps_the_newest_tool_evidence_within_its_budget() {
+        let calls: Vec<String> = (0..10).map(|i| format!("c{i}")).collect();
+        let mut turn = vec![
+            user("Run the ten synthetic steps"),
+            Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls_json: Some(
+                    serde_json::to_string(
+                        &calls
+                            .iter()
+                            .map(|id| json!({"id": id, "name": "terminal", "arguments": "{}"}))
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap(),
+                ),
+                ..Message::runtime_defaults()
+            },
+        ];
+        for (i, id) in calls.iter().enumerate() {
+            turn.push(tool(
+                "terminal",
+                id,
+                &format!("step-{i}-output\n{}", "y".repeat(3_990)),
+            ));
+        }
+        turn.push(assistant("All ten steps ran."));
+
+        let rendered = render_turn(
+            &turn,
+            RenderMode::Adjacent {
+                terminal_state: TerminalState::Completed,
+            },
+            RENDERER_VERSION,
+            &RenderOptions::default(),
+        );
+        let results: Vec<&str> = rendered
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["content"].as_str())
+            .collect();
+        assert_eq!(results.len(), 10, "every result keeps its call pairing");
+        let verbatim = ADJACENT_TOOL_EVIDENCE_BUDGET_CHARS / MAX_ADJACENT_TOOL_RESULT_CHARS;
+        for (i, content) in results.iter().enumerate() {
+            let full = content.contains(&format!("step-{i}-output"));
+            assert_eq!(full, i >= 10 - verbatim, "result {i}: {content}");
+        }
     }
 
     #[test]
