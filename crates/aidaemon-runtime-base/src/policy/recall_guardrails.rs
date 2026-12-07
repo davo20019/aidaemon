@@ -1,40 +1,13 @@
 #[cfg(test)]
-use serde_json::Value;
-
-#[cfg(test)]
 use aidaemon_memory::render::{
     CriticalFactSummary, build_critical_facts_prompt_block, extract_critical_fact_summary,
 };
-
-/// Execution tools blocked when delegation mode is active.
-/// Keep spawn_agent available for task-lead orchestration.
-pub fn is_delegation_blocked_tool(name: &str) -> bool {
-    matches!(name, "terminal" | "browser")
-}
-
-#[cfg(test)]
-pub fn filter_tool_defs_for_delegation(defs: &[Value]) -> Vec<Value> {
-    defs.iter()
-        .filter_map(|def| {
-            let name = def
-                .get("function")
-                .and_then(|f| f.get("name"))
-                .and_then(|n| n.as_str())?;
-            if is_delegation_blocked_tool(name) {
-                None
-            } else {
-                Some(def.clone())
-            }
-        })
-        .collect()
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use aidaemon_memory::records::{Fact, FactPrivacy};
     use chrono::Utc;
-    use serde_json::json;
 
     fn make_fact(category: &str, key: &str, value: &str) -> Fact {
         Fact {
@@ -53,38 +26,6 @@ mod tests {
             first_seen_at: None,
             source_excerpt: None,
         }
-    }
-
-    #[test]
-    fn identifies_delegation_blocked_tools() {
-        assert!(is_delegation_blocked_tool("terminal"));
-        assert!(is_delegation_blocked_tool("browser"));
-        assert!(!is_delegation_blocked_tool("spawn_agent"));
-        assert!(!is_delegation_blocked_tool("cli_agent"));
-        assert!(!is_delegation_blocked_tool("web_search"));
-    }
-
-    #[test]
-    fn filters_tool_defs_for_delegation_mode() {
-        let defs = vec![
-            json!({"type":"function","function":{"name":"terminal"}}),
-            json!({"type":"function","function":{"name":"cli_agent"}}),
-            json!({"type":"function","function":{"name":"web_search"}}),
-            json!({"type":"function","function":{"name":"browser"}}),
-            json!({"type":"function","function":{"name":"spawn_agent"}}),
-            json!({"type":"function","function":{"name":"remember_fact"}}),
-        ];
-        let filtered = filter_tool_defs_for_delegation(&defs);
-        let names: Vec<&str> = filtered
-            .iter()
-            .filter_map(|d| d.get("function"))
-            .filter_map(|f| f.get("name"))
-            .filter_map(|n| n.as_str())
-            .collect();
-        assert_eq!(
-            names,
-            vec!["cli_agent", "web_search", "spawn_agent", "remember_fact"]
-        );
     }
 
     #[test]

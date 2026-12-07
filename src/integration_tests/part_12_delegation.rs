@@ -103,7 +103,10 @@ impl crate::traits::ToolSemantics for HighImpactCliAgentMock {
 }
 
 #[tokio::test]
-async fn test_delegation_executor_hides_competing_tools_when_cli_agent_available() {
+/// An executor keeps `terminal` and `browser` beside `cli_agent`: the
+/// delegated coding agent's sandbox has no network, so without them a
+/// fetch, an install or a page could only be reported as blocked.
+async fn test_executor_keeps_terminal_and_browser_beside_cli_agent() {
     let provider =
         MockProvider::with_responses(vec![MockProvider::text_response("executor finished")]);
     let extra_tools = vec![
@@ -139,8 +142,8 @@ async fn test_delegation_executor_hides_competing_tools_when_cli_agent_available
     let names = extract_tool_names(&calls.last().unwrap().tools);
 
     assert!(names.contains(&"cli_agent".to_string()));
-    assert!(!names.contains(&"terminal".to_string()));
-    assert!(!names.contains(&"browser".to_string()));
+    assert!(names.contains(&"terminal".to_string()));
+    assert!(names.contains(&"browser".to_string()));
 }
 
 #[tokio::test]

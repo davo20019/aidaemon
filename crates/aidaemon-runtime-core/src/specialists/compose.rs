@@ -311,9 +311,7 @@ pub fn compose_executor_prompt_from_registry(
     };
 
     if has_cli_agent {
-        prompt.push_str(&delegation_mode_note(
-            &crate::helper_run::DELEGATED_CLI_SANDBOX,
-        ));
+        prompt.push_str(&cli_agent_note(&crate::helper_run::DELEGATED_CLI_SANDBOX));
     }
 
     prompt
@@ -379,30 +377,23 @@ fn working_directory_section(
     out
 }
 
-/// What an executor in delegation mode is told: `terminal` and `browser`
-/// are withheld (`recall_guardrails::is_delegation_blocked_tool`), and
-/// `cli_agent` can do only what its sandbox allows, rendered from `sandbox`.
-pub fn delegation_mode_note(sandbox: &crate::helper_run::CliSandbox) -> String {
+/// What an executor with `cli_agent` is told about it: what its sandbox
+/// cannot do, rendered from `sandbox`, and that `terminal` covers the rest.
+pub fn cli_agent_note(sandbox: &crate::helper_run::CliSandbox) -> String {
     let cannot = sandbox.cannot();
     let limits = if cannot.is_empty() {
         String::new()
     } else {
         format!(
-            " Its sandbox cannot {}: work that needs those cannot be done here, so report it \
-             as a blocker naming what it needs.",
+            " It runs sandboxed: it cannot {}. Run work that needs those (a fetch, an install, a \
+             test suite that downloads dependencies) with `terminal` yourself.",
             cannot.join(", or ")
         )
     };
-    let curl = if sandbox.network {
-        " or ask `cli_agent` to run curl"
-    } else {
-        ""
-    };
     format!(
-        "\n- Delegation mode is active: `terminal` and `browser` are not in your tools.\n\
-         Use direct file tools (`read_file`, `edit_file`, `write_file`, `search_files`) for narrow file work.\n\
-         Use `cli_agent` for local shell/test flows or multi-step coding work in a repository it is given.{limits}\n\
-         For public URL reachability or returned text, use an available HTTP read tool{curl}; do not require browser access unless the task is visual or interactive.\n\
+        "\n- `cli_agent` is available for multi-step coding work in a repository it is given.{limits}\n\
+         Use direct file tools (`read_file`, `edit_file`, `write_file`, `search_files`) for narrow file work and \
+         `terminal` for single commands.\n\
          When you use `cli_agent`, always provide `action=\"run\"`, a concrete `prompt`, and `working_dir` when you know the repo path."
     )
 }
@@ -792,15 +783,13 @@ mod tests {
     }
 
     #[test]
-    fn executor_prompt_mentions_cli_delegate_mode_when_cli_present() {
+    fn executor_prompt_mentions_cli_agent_when_cli_present() {
         let prompt = exec_prompt("refactor auth", "user request", 2, 4, true, None, None);
-        assert!(prompt.contains("Delegation mode is active"));
-        assert!(prompt.contains("`terminal` and `browser` are not in your tools"));
-        assert!(!prompt.contains("prefer `terminal` directly"));
+        assert!(prompt.contains("`cli_agent` is available"));
         assert!(prompt.contains("action=\"run\""));
         assert!(prompt.contains("working_dir"));
-        assert!(prompt.contains("public URL reachability"));
-        assert!(prompt.contains("do not require browser access"));
+        let without = exec_prompt("refactor auth", "user request", 2, 4, false, None, None);
+        assert!(!without.contains("`cli_agent` is available"));
     }
 
     #[test]
@@ -1054,21 +1043,21 @@ mod tests {
         );
     }
 
-    /// Delegation mode states what the CLI agent's sandbox withholds, from
-    /// the sandbox itself.
+    /// An executor offered `cli_agent` is told what its sandbox withholds,
+    /// from the sandbox itself, and that `terminal` stays its own.
     #[test]
-    fn delegation_mode_states_the_cli_sandbox() {
+    fn the_cli_agent_note_states_its_sandbox() {
         let prompt = exec_prompt("refactor auth", "user request", 2, 4, true, None, None);
         for cannot in crate::helper_run::DELEGATED_CLI_SANDBOX.cannot() {
             assert!(prompt.contains(cannot), "{prompt}");
         }
-        assert!(!prompt.contains("ask `cli_agent` to run curl"), "{prompt}");
-        let open = delegation_mode_note(&crate::helper_run::CliSandbox {
+        assert!(!prompt.contains("are not in your tools"), "{prompt}");
+        assert!(prompt.contains("with `terminal` yourself"), "{prompt}");
+        let open = cli_agent_note(&crate::helper_run::CliSandbox {
             network: true,
             programs_outside_its_paths: true,
         });
-        assert!(open.contains("ask `cli_agent` to run curl"), "{open}");
-        assert!(!open.contains("Its sandbox cannot"), "{open}");
+        assert!(!open.contains("sandboxed"), "{open}");
     }
 
     struct Named(&'static str);

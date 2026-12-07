@@ -29,7 +29,6 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::TurnEngine;
-use crate::policy::recall_guardrails;
 use crate::spawn::*;
 use crate::specialists::compose;
 use crate::turn::memory_writer::RunTaint;
@@ -1166,31 +1165,22 @@ impl TurnEngine<'_> {
                         .filter(|t| matches!(t.tool_role(), ToolRole::Action | ToolRole::Universal))
                         .cloned()
                         .collect();
-                    // Scheduled goals keep full tool access (terminal, browser, etc.)
-                    // since they run unattended and need reliability over delegation elegance.
-                    let is_scheduled_goal = if let Some(gid) = goal_id {
-                        aidaemon_work::scheduled_runs::goal_has_scheduled_provenance(
-                            self.work(),
-                            gid,
-                            task_id,
-                        )
-                        .await
-                    } else {
-                        false
-                    };
-                    let effective_delegation_mode =
-                        has_cli_agent && !is_scheduled_goal && mandate.is_none();
                     if let Some(mandate) = mandate.as_ref() {
                         tools.retain(|tool| {
                             !aidaemon_work::mandates::policy::is_non_delegable(tool.as_ref())
                                 && mandate.authority.allows_tool(tool.name())
                         });
                     }
-                    if effective_delegation_mode {
-                        // Delegation mode: avoid competing execution surfaces when
-                        // cli_agent is available for the same task.
-                        tools.retain(|t| !recall_guardrails::is_delegation_blocked_tool(t.name()));
-                    }
+                    // Executors keep `terminal` and `browser` beside
+                    // `cli_agent`: the delegated coding agent's sandbox has
+                    // no network, so withholding them left work that needs
+                    // a fetch, an install or a page only reportable as
+                    // blocked. The kernel judges each of their calls as for
+                    // any run. The prompt says what `cli_agent` cannot do.
+                    let offers_cli_agent = has_cli_agent
+                        && tools
+                            .iter()
+                            .any(|t| t.name() == "cli_agent" && t.is_available());
                     // The claimed attempt's blocker report (kept past the
                     // specialist's allowlist in `spawn_child_inner`).
                     let has_report_blocker = if let Some(tid) = task_id
@@ -1221,7 +1211,7 @@ impl TurnEngine<'_> {
                         mission,
                         child_depth,
                         self.turn_limits().max_depth,
-                        effective_delegation_mode,
+                        offers_cli_agent,
                         task_id,
                         // A claimed durable task receives its attempt workspace
                         // in `spawn_child_inner`. Do not pin the earlier broad

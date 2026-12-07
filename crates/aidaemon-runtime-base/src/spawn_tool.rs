@@ -1434,6 +1434,16 @@ impl SpawnAgentTool {
                         "It may have done part of the work.".to_string(),
                     ),
                     Ok(run) => {
+                        // Its reply goes on its record, so its card shows it.
+                        if !run.response.trim().is_empty() {
+                            runs.result(
+                                &background_id,
+                                aidaemon_channels::turns::RunResult {
+                                    text: run.response.clone(),
+                                    ..Default::default()
+                                },
+                            );
+                        }
                         let mut report = run.response.clone();
                         report.push_str(&coordination_trailer(tree_for_bg.as_ref(), &run.session));
                         if let Some(note) = tree_for_bg
@@ -1815,6 +1825,20 @@ impl SpawnAgentTool {
         // How it ended goes on its record; its header on the turn's card is
         // drawn from that record, with the time the runtime measured: the
         // owner reads the time there, never as the parent's arithmetic.
+        // Its reply goes on its record too, so its card shows what it said
+        // (a helper's card read "It ended without a reply" although the
+        // parent got its answer: only coding agents' runs recorded one).
+        if let Ok(run) = &result
+            && !run.response.trim().is_empty()
+        {
+            runs.result(
+                &run_id,
+                aidaemon_channels::turns::RunResult {
+                    text: run.response.clone(),
+                    ..Default::default()
+                },
+            );
+        }
         let ended = runs.finish(
             &run_id,
             run_end.clone(),
