@@ -108,15 +108,18 @@ fn resolve_injected_working_dir(
     if backend.kind() != aidaemon_tools::BackendKind::Local {
         return project_dir.to_string();
     }
-    let resolved = aidaemon_tools::fs_utils::validate_path(backend, project_dir).ok();
-    if let Some(path) = resolved
-        && !path.is_dir()
-        && let Some(parent) = path.parent()
-        && parent.is_dir()
-    {
-        return parent.to_string_lossy().to_string();
+    let Ok(path) = aidaemon_tools::fs_utils::validate_path(backend, project_dir) else {
+        return project_dir.to_string();
+    };
+    // The nearest directory that exists: a command that creates the
+    // project (`mkdir -p a/b/c`) may name several levels not made yet, and
+    // a shell cannot start in a directory that is not there (live
+    // 2026-12-07: two missing levels, so `ls` failed with "No such file or
+    // directory").
+    match path.ancestors().find(|dir| dir.is_dir()) {
+        Some(dir) => dir.to_string_lossy().to_string(),
+        None => project_dir.to_string(),
     }
-    project_dir.to_string()
 }
 
 fn workspace_policy_allows_injected_working_dir(
@@ -685,6 +688,26 @@ mod tests {
 
         assert_eq!(injected, parent.to_string_lossy());
         assert!(updated.contains(r#""working_dir":"#));
+    }
+
+    #[test]
+    fn working_dir_injection_climbs_past_every_missing_level() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let existing = tmp.path().join("projects");
+        std::fs::create_dir_all(&existing).expect("create parent");
+        let target = existing.join("new-site").join(".git").join("hooks");
+        for argument in [
+            ProjectDirArgument::WorkingDir,
+            ProjectDirArgument::ShellWorkingDir,
+        ] {
+            let (_, injected) = maybe_inject_project_dir_into_tool_args(
+                argument,
+                r#"{"command":"ls"}"#,
+                Some(target.to_string_lossy().as_ref()),
+            )
+            .expect("injection");
+            assert_eq!(injected, existing.to_string_lossy(), "{argument:?}");
+        }
     }
 
     #[test]
