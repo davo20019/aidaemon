@@ -544,8 +544,8 @@ fn plan_limit(
 pub const REASONING_ITEMS_KEY: &str = "chatgpt_reasoning_items";
 
 /// A stable cache-routing key. The seed is hashed so a conversation id never
-/// leaves the machine.
-fn prompt_cache_key(seed: &str) -> String {
+/// leaves the machine. Shared by every adapter that sends one.
+pub(crate) fn prompt_cache_key(seed: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(seed.as_bytes());
     let hex: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();

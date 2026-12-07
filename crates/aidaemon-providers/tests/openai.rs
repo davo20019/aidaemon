@@ -514,6 +514,23 @@ fn subq_takes_only_auto_or_none_and_a_top_level_reasoning_effort() {
     }
 }
 
+/// SubQ gets the conversation's cache key, hashed (a conversation id never
+/// leaves the machine), the same for each call of the conversation; other
+/// servers get none.
+#[test]
+fn subq_gets_a_hashed_conversation_cache_key() {
+    let mut req = request(vec![Message::user("x")]);
+    assert!(subq().request_body(&req).get("prompt_cache_key").is_none());
+    req.options.cache_key = Some("telegram:synthetic-user-1".into());
+    let first = subq().request_body(&req)["prompt_cache_key"].clone();
+    let key = first.as_str().expect("a cache key");
+    assert!(key.starts_with("aidaemon-"), "{key}");
+    assert!(!key.contains("synthetic-user-1"), "{key}");
+    assert_eq!(subq().request_body(&req)["prompt_cache_key"], first);
+    let other = OpenAiCompatible::builder().api_key("k").build().unwrap();
+    assert!(other.request_body(&req).get("prompt_cache_key").is_none());
+}
+
 #[test]
 fn other_servers_keep_forced_tool_choices() {
     let provider = OpenAiCompatible::builder().api_key("k").build().unwrap();
