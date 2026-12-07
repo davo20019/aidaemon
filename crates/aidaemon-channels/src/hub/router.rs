@@ -651,23 +651,25 @@ impl ChannelHub {
     /// connected at runtime.
     async fn owner_reach_targets(
         &self,
-        origin: &Arc<dyn HubChannel>,
-        origin_session: &str,
+        origin: Option<(&Arc<dyn HubChannel>, &str)>,
     ) -> Vec<(Arc<dyn HubChannel>, String)> {
         let channels = self.channels.read().await.clone();
-        let origin_name = origin.name();
-        let origin_platform = platform_of(&origin_name);
-        let skip_origin_platform = origin
-            .owner_chats()
-            .await
-            .iter()
-            .any(|session| session == origin_session);
+        let (origin_name, origin_session, skip_platform) = match origin {
+            Some((origin, session)) => {
+                let name = origin.name();
+                // Asked in the owner's own chat there: that platform has it.
+                let in_owner_chat = origin.owner_chats().await.iter().any(|s| s == session);
+                let skip = in_owner_chat.then(|| platform_of(&name).to_string());
+                (name, session, skip)
+            }
+            None => (String::new(), "", None),
+        };
         let mut platforms = std::collections::HashSet::new();
         let mut targets = Vec::new();
         for channel in channels {
             let name = channel.name();
             let platform = platform_of(&name).to_string();
-            if skip_origin_platform && platform == origin_platform {
+            if skip_platform.as_deref() == Some(platform.as_str()) {
                 continue;
             }
             let chats = channel.owner_chats().await;
@@ -682,6 +684,29 @@ impl ChannelHub {
             }
         }
         targets
+    }
+
+    /// How long a card waits before it reaches the owner's other chats;
+    /// `None`: it never does.
+    pub fn owner_reach_after(&self) -> Option<std::time::Duration> {
+        self.owner_reach_after
+    }
+
+    /// Send `text` to the owner's private chats on the bots (one bot per
+    /// platform, as cards reach them). A notice only: for what a chat may
+    /// not answer, such as a settings change only a paired device approves.
+    /// Returns how many chats it reached.
+    pub async fn tell_owner_chats(&self, text: &str) -> usize {
+        let mut told = 0;
+        for (channel, session) in self.owner_reach_targets(None).await {
+            match channel.send_text(&session, text).await {
+                Ok(()) => told += 1,
+                Err(error) => {
+                    warn!(channel = %channel.name(), %error, "Could not tell the owner's chat")
+                }
+            }
+        }
+        told
     }
 
     /// Ask `request` on the bot its session belongs to (and through the
@@ -755,7 +780,7 @@ impl ChannelHub {
                     _ => return std::future::pending().await,
                 };
                 tokio::time::sleep(after).await;
-                let targets = self.owner_reach_targets(&ch, &routed_session).await;
+                let targets = self.owner_reach_targets(Some((&ch, &routed_session))).await;
                 if targets.is_empty() {
                     return std::future::pending().await;
                 }
@@ -764,20 +789,18 @@ impl ChannelHub {
                     chats = targets.len(),
                     "Approval still unanswered; showing it in the owner's other chats"
                 );
-                let mut warnings = vec![format!(
-                    "Asked in {origin}. Answering here answers it there too."
-                )];
-                warnings.extend(base_warnings.iter().cloned());
+                let warnings = base_warnings.clone();
                 let mut asks = tokio::task::JoinSet::new();
                 for (target, session) in targets {
                     let command = command.clone();
                     let card = card.clone();
                     let warnings = warnings.clone();
-                    // Dropped inside the scope, so a card closed by an
-                    // answer given elsewhere says where.
-                    asks.spawn(crate::prompts::ANSWERED_ELSEWHERE.scope(
-                        note.clone(),
-                        async move {
+                    // The copy opens naming where the card was asked, and,
+                    // dropped inside the scope, a copy closed by an answer
+                    // given elsewhere says where.
+                    asks.spawn(crate::prompts::ASKED_IN.scope(
+                        origin.clone(),
+                        crate::prompts::ANSWERED_ELSEWHERE.scope(note.clone(), async move {
                             let ask = crate::approval_render::ApprovalAsk {
                                 command: &command,
                                 card: card.as_deref(),
@@ -791,7 +814,7 @@ impl ChannelHub {
                                 warn!("Approval request failed on {}: {}", target.name(), e);
                             }
                             (answer, target.name())
-                        },
+                        }),
                     ));
                 }
                 while let Some(joined) = asks.join_next().await {
@@ -1840,10 +1863,12 @@ mod tests {
             session_id: &str,
             ask: &crate::approval_render::ApprovalAsk<'_>,
         ) -> anyhow::Result<ApprovalResponse> {
+            let mut notes = ask.warnings.to_vec();
+            notes.extend(crate::prompts::asked_in_line());
             self.asked
                 .lock()
                 .unwrap()
-                .push((session_id.to_string(), ask.warnings.to_vec()));
+                .push((session_id.to_string(), notes));
             match self.answer.clone() {
                 Some(answer) => Ok(answer),
                 None => {
@@ -1928,12 +1953,15 @@ mod tests {
 
         assert_eq!(telegram.asked_sessions(), vec!["telegram-owner"]);
         assert_eq!(slack.asked_sessions(), vec!["slack:U-owner"]);
-        let warnings = telegram.asked.lock().unwrap()[0].1.clone();
-        assert!(
-            warnings[0].starts_with("Asked in the app."),
-            "the copy says where the card was asked: {warnings:?}"
+        let notes = telegram.asked.lock().unwrap()[0].1.clone();
+        assert_eq!(
+            notes,
+            vec![
+                "Deletes files".to_string(),
+                "↪ Asked in the app. Answering here answers it there too.".to_string()
+            ],
+            "the copy keeps the card's notes and opens naming where it was asked"
         );
-        assert_eq!(warnings[1], "Deletes files", "the card's own notes follow");
         assert!(
             eventually(|| !slack.closed.lock().unwrap().is_empty()).await,
             "the card still open in Slack is closed"
@@ -1964,6 +1992,11 @@ mod tests {
 
         let answer = ask_card(&hub, "telegram-group", ApprovalKind::Command).await;
         assert!(matches!(answer.await.unwrap(), ApprovalResponse::Deny));
+        assert_eq!(
+            telegram.asked.lock().unwrap()[0].1,
+            vec!["Deletes files".to_string()],
+            "the card where it was asked names no other place"
+        );
         tokio::time::sleep(REACH_AFTER * 3).await;
         assert_eq!(telegram.asked_sessions(), vec!["telegram-group"]);
         assert!(slack.asked_sessions().is_empty());

@@ -39,6 +39,21 @@ tokio::task_local! {
     pub(crate) static ANSWERED_ELSEWHERE: Arc<std::sync::Mutex<Option<String>>>;
 }
 
+tokio::task_local! {
+    /// Set by the hub around a copy of a card shown in one of the owner's
+    /// other chats: where the card was asked ("the app", "Slack"), which the
+    /// copy names first.
+    pub(crate) static ASKED_IN: String;
+}
+
+/// The line a card's copy in another chat opens with, naming where it was
+/// asked; `None` for the card where it was asked.
+pub(crate) fn asked_in_line() -> Option<String> {
+    ASKED_IN
+        .try_with(|place| format!("↪ Asked in {place}. Answering here answers it there too."))
+        .ok()
+}
+
 /// The closing line set for the card being dropped, if it was answered
 /// elsewhere.
 fn answered_elsewhere() -> Option<String> {
@@ -208,7 +223,10 @@ impl Prompts {
         } else {
             approval_choices(session_button, ask.one_time_only)
         };
-        let text = approval_render::build_approval_ask_markdown(ask);
+        let mut text = approval_render::build_approval_ask_markdown(ask);
+        if let Some(line) = asked_in_line() {
+            text = format!("{line}\n\n{text}");
+        }
         info!(
             risk = %ask.risk_level,
             mode = %ask.permission_mode,
@@ -799,6 +817,43 @@ mod tests {
 
     /// A card closed because it was answered elsewhere (the hub sets the
     /// line around the ask) says that answer, not "expired".
+    /// A copy of a card shown in another of the owner's chats opens naming
+    /// where it was asked; the card where it was asked does not.
+    #[tokio::test]
+    async fn a_card_copy_names_where_it_was_asked() {
+        use crate::testing::{TestChannel, direct};
+        let channel = Arc::new(TestChannel::new("synthetic").with_buttons(true));
+        let prompts = Prompts::default();
+        let conversation = direct("synthetic-user-1");
+        let ask = approval_render::ApprovalAsk {
+            command: "rm -rf build/",
+            card: None,
+            risk_level: RiskLevel::High,
+            warnings: &[],
+            permission_mode: PermissionMode::Default,
+            one_time_only: true,
+        };
+        for asked_in in [Some("the app"), None] {
+            let shown = prompts.approval_ask(channel.clone(), &conversation, &ask);
+            let shown = async {
+                match asked_in {
+                    Some(place) => ASKED_IN.scope(place.to_string(), shown).await,
+                    None => shown.await,
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_millis(50), shown).await;
+        }
+        let prompts = channel.prompts();
+        assert!(
+            prompts[0]
+                .text
+                .starts_with("↪ Asked in the app. Answering here answers it there too.\n\n"),
+            "{}",
+            prompts[0].text
+        );
+        assert!(!prompts[1].text.contains("Asked in"), "{}", prompts[1].text);
+    }
+
     #[tokio::test]
     async fn a_card_answered_elsewhere_says_so() {
         use crate::testing::{TestChannel, direct};

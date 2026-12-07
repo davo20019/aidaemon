@@ -350,6 +350,17 @@ async fn fixture_on(
     earlier: &[(&str, Event)],
     host: Arc<dyn ClientHost>,
 ) -> Fixture {
+    fixture_with(risk, earlier, host, None).await
+}
+
+/// The fixture over `host`, its hub showing waiting cards in the owner's
+/// chats after `reach`.
+async fn fixture_with(
+    risk: RiskLevel,
+    earlier: &[(&str, Event)],
+    host: Arc<dyn ClientHost>,
+    reach: Option<Duration>,
+) -> Fixture {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .min_connections(1)
@@ -388,7 +399,11 @@ async fn fixture_on(
         background: std::sync::Mutex::default(),
     });
     let session_map = aidaemon_channels::hub::SessionMap::default();
-    let hub = Arc::new(ChannelHub::new(Vec::new(), session_map.clone()));
+    let hub = ChannelHub::new(Vec::new(), session_map.clone());
+    let hub = Arc::new(match reach {
+        Some(after) => hub.with_owner_reach(after),
+        None => hub,
+    });
     tokio::spawn(hub.clone().approval_listener(approvals_rx));
     let deps = TurnDeps {
         agent: agent.clone(),
@@ -4237,6 +4252,100 @@ async fn trust_all_on_from_an_app_asks_like_settings() {
     let _laptop = f.pair(vec![Scope::Chat]).await;
     let other = reply(f.post_as(&grant.access_token, &trust_all("t-2")).await);
     assert!(other.contains("another of your devices"), "{other}");
+}
+
+/// The owner's private chat with a bot: records what it is told and every
+/// card it is asked.
+#[derive(Default)]
+struct OwnerChat {
+    told: std::sync::Mutex<Vec<(String, String)>>,
+    asked: AtomicUsize,
+}
+
+#[async_trait]
+impl HubChannel for OwnerChat {
+    fn name(&self) -> String {
+        "telegram".into()
+    }
+    fn capabilities(&self) -> ChannelCapabilities {
+        ChannelCapabilities {
+            markdown: true,
+            inline_buttons: true,
+            media: true,
+            max_message_len: 4096,
+        }
+    }
+    async fn owner_chats(&self) -> Vec<String> {
+        vec!["telegram:synthetic-owner".into()]
+    }
+    async fn send_text(&self, session_id: &str, text: &str) -> anyhow::Result<()> {
+        self.told
+            .lock()
+            .unwrap()
+            .push((session_id.to_string(), text.to_string()));
+        Ok(())
+    }
+    async fn send_media(&self, _: &str, _: &MediaMessage) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn request_approval(
+        &self,
+        _: &str,
+        _: &str,
+        _: RiskLevel,
+        _: &[String],
+        _: PermissionMode,
+        _: bool,
+    ) -> anyhow::Result<ApprovalResponse> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+/// A settings change waiting on another device: after the reach delay the
+/// owner's chats are told it waits, with no card to answer, since a chat
+/// never approves a settings change.
+#[tokio::test]
+async fn a_waiting_settings_change_is_told_to_the_owners_chats_not_asked_there() {
+    let f = fixture_with(
+        RiskLevel::Medium,
+        &[],
+        Arc::new(Host),
+        Some(Duration::from_millis(50)),
+    )
+    .await;
+    let chat = Arc::new(OwnerChat::default());
+    f.hub.register_channel(chat.clone()).await;
+    let phone = f.pair(vec![Scope::Chat, Scope::Control]).await;
+    let _laptop = f.pair(vec![Scope::Chat]).await;
+    let grant: AccessGrant = f.sign_in(&phone).await.json().await.unwrap();
+    let frame = command(
+        "t-1",
+        Command::RunSlash {
+            session_id: "app:synthetic".into(),
+            command: "/trustall".into(),
+            args: "on".into(),
+        },
+    );
+    f.post_as(&grant.access_token, &frame).await;
+
+    let mut told = Vec::new();
+    for _ in 0..100 {
+        told = chat.told.lock().unwrap().clone();
+        if !told.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "telegram:synthetic-owner");
+    assert!(
+        told[0].1.contains("Give AIDaemon full access")
+            && told[0].1.contains("a chat can't approve settings"),
+        "{}",
+        told[0].1
+    );
+    assert_eq!(chat.asked.load(Ordering::SeqCst), 0, "no card in the chat");
 }
 
 /// `/trustall on` from a chat: the owner's paired devices approve it, never

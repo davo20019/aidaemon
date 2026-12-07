@@ -596,6 +596,16 @@ pub struct SettingsDone {
 /// The session a settings change's approval card belongs to.
 pub const SETTINGS_SESSION: &str = "app:settings";
 
+/// What the owner's chats are told when a settings change waits on a paired
+/// device: what it is and where to answer it. No buttons: a chat never
+/// approves a settings change.
+fn settings_waiting_notice(summary: &str) -> String {
+    format!(
+        "⏳ A settings change waits for your approval in the AIDaemon app: {summary}\n\n\
+         Approve or deny it on a paired device; a chat can't approve settings."
+    )
+}
+
 /// A new app conversation's id.
 pub fn new_app_session_id() -> String {
     format!("{APP_SESSION_PREFIX}{}", uuid::Uuid::new_v4().simple())
@@ -2564,6 +2574,16 @@ impl ClientGateway {
         self.runner
             .register_session(SETTINGS_SESSION, APP_CHANNEL)
             .await;
+        // A chat never approves a settings change, so where the owner may
+        // not see the apps, their chats are only told one waits.
+        let notice = self.hub.owner_reach_after().map(|after| {
+            let hub = self.hub.clone();
+            let text = settings_waiting_notice(&summary);
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                hub.tell_owner_chats(&text).await;
+            })
+        });
         let (approval_id, answer) = self.approvals.ask(approvals::OwnAsk {
             session_id: SETTINGS_SESSION.to_string(),
             summary,
@@ -2591,6 +2611,9 @@ impl ClientGateway {
                     _
                 ))
             );
+            if let Some(notice) = notice {
+                notice.abort();
+            }
             let answered = answer.is_some();
             approvals.settle(&id, answer);
             let (ok, message) = if approved {
