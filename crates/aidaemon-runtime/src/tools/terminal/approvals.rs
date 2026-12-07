@@ -337,6 +337,7 @@ impl TerminalTool {
             args.working_dir.as_deref(),
             &read_paths,
             access,
+            self.call_wait(args),
         )
         .await?;
         let exit_code = Some(run.output.exit_code);

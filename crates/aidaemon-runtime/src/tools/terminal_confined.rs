@@ -265,14 +265,18 @@ pub(crate) struct ConfinedRun {
 }
 
 /// Run `command` confined with `access`, in `working_dir` (default: the
-/// backend's workspace root), able to read `read_paths` too.
+/// backend's workspace root), able to read `read_paths` too, for at most
+/// `limit` (at least [`CONFINED_TIER_TIMEOUT`]: a call's `timeout_s` may
+/// give a long build more, never less).
 pub(crate) async fn run_confined(
     backend: &SharedExecutionBackend,
     command: &str,
     working_dir: Option<&str>,
     read_paths: &[String],
     access: ConfinedAccess,
+    limit: Duration,
 ) -> anyhow::Result<ConfinedRun> {
+    let limit = limit.max(CONFINED_TIER_TIMEOUT);
     let command = command.trim();
     let dir = match working_dir {
         Some(dir) => backend.resolve_path(dir).await?,
@@ -384,11 +388,11 @@ pub(crate) async fn run_confined(
                 .insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
         }
     }
-    let execution = backend.execute(request, CONFINED_TIER_TIMEOUT).await?;
+    let execution = backend.execute(request, limit).await?;
     if execution.timed_out {
         return Err(aidaemon_tools::ToolTimedOut(format!(
             "Command timed out after {}s",
-            CONFINED_TIER_TIMEOUT.as_secs()
+            limit.as_secs()
         ))
         .into());
     }
@@ -551,6 +555,7 @@ mod tests {
             dir.path().to_str(),
             &[],
             ConfinedAccess::ReadOnly,
+            CONFINED_TIER_TIMEOUT,
         )
         .await
         .unwrap();
@@ -567,6 +572,7 @@ mod tests {
             dir.path().to_str(),
             &[],
             ConfinedAccess::ReadOnly,
+            CONFINED_TIER_TIMEOUT,
         )
         .await
         .err()
