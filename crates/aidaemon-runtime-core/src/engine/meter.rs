@@ -16,8 +16,9 @@ use async_trait::async_trait;
 
 use aidaemon_core as sdk;
 
-/// Marks the meter's line: written by the daemon, never by a tool.
-pub const METER_MARKER: &str = "[meter]";
+/// Marks the meter's line: written by the daemon, never by a tool. Shared
+/// with the context window, whose stubs leave it out.
+pub const METER_MARKER: &str = aidaemon_policies::RUN_METER_MARKER;
 
 pub struct RunMeter {
     started: Instant,

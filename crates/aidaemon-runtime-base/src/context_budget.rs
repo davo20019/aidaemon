@@ -59,6 +59,12 @@ pub fn calibrated_tokens(model: &str, raw: usize) -> usize {
     ((raw as f64) * token_estimate_correction(model)).ceil() as usize
 }
 
+/// `tokens` as `model` counts them, in the raw chars/4 estimate the
+/// context window counts: the inverse of [`calibrated_tokens`].
+pub fn raw_tokens(model: &str, tokens: usize) -> usize {
+    ((tokens as f64) / token_estimate_correction(model)).floor() as usize
+}
+
 /// The context window a model call to `model` is fitted to: the model's
 /// window (configured, known or learned from an overflow) less the
 /// response reserve, in the raw chars/4 estimate `ContextWindow` counts,

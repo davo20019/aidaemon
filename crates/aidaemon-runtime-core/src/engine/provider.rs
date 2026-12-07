@@ -350,6 +350,34 @@ pub struct FittedRequest {
 /// follow, with old tool results stubbed and the oldest rounds dropped in
 /// coarse, stable steps when the request would pass the budget. Pinned
 /// messages are never trimmed; a tool call keeps its results.
+/// The request window for one model call of a run: `window` (the model's
+/// own), narrowed so a long run stops carrying every old result. A request
+/// may grow to twice its fixed part (the turn's starting context and the
+/// tool definitions) plus `run_room` (raw estimate tokens) before the oldest
+/// results become stubs; the window then cuts back to half, which leaves the
+/// run at least `run_room` of whole messages, however long the turn's
+/// starting context. The fixed part does not change within a run, so the
+/// cut points stay put between cuts and the prompt cache keeps its prefix.
+/// `run_room` 0 leaves the model's window.
+pub fn run_context_window(
+    window: aidaemon_policies::ContextWindow,
+    prefix: &[Value],
+    tools: &[sdk::ToolSpec],
+    run_room: usize,
+) -> aidaemon_policies::ContextWindow {
+    if run_room == 0 {
+        return window;
+    }
+    let fixed = estimate_multimodal_message_tokens(prefix)
+        + aidaemon_policies::tool_spec_chars(tools).div_ceil(4);
+    let budget = fixed.saturating_add(run_room).saturating_mul(2);
+    if budget >= window.budget_tokens() {
+        window
+    } else {
+        aidaemon_policies::ContextWindow::new(budget)
+    }
+}
+
 pub fn fit_request(
     prefix: &[Value],
     run: Vec<RunMessage>,
@@ -1038,6 +1066,57 @@ mod tests {
             run.push(sdk::Message::tool_result(id, long(&format!("output {i}"))));
         }
         run
+    }
+
+    /// A long run under a large-window model is cut back to its run room:
+    /// older results become stubs that say what they were, the newest round
+    /// stays whole, every call keeps its result and the prefix is untouched.
+    /// With no run room the model's window alone applies.
+    #[test]
+    fn a_long_run_keeps_its_run_room_not_every_result() {
+        let model_window = window(1_000_000);
+        let whole = fit_request(&prefix(), kernel(rounds(40)), &[], &model_window);
+        assert!(!whole.messages.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("earlier tool result elided"))
+        }));
+        let off = run_context_window(model_window.clone(), &prefix(), &[], 0);
+        assert_eq!(off.budget_tokens(), model_window.budget_tokens());
+
+        let narrowed = run_context_window(model_window, &prefix(), &[], 2_000);
+        assert!(narrowed.budget_tokens() < 1_000_000);
+        let fitted = fit_request(&prefix(), kernel(rounds(40)), &[], &narrowed);
+        assert_eq!(
+            fitted.messages[..5],
+            prefix()[..],
+            "the prefix is never trimmed"
+        );
+        assert_tool_pairs_valid(&fitted.messages);
+        let contents: Vec<&str> = fitted
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert!(
+            contents
+                .iter()
+                .any(|c| c.contains("earlier tool result elided")),
+            "older results are stubbed"
+        );
+        assert!(
+            contents.iter().any(|c| c.starts_with("output 39 ")),
+            "the newest round stays whole"
+        );
+        assert!(fitted.estimated_tokens <= narrowed.budget_tokens());
+        assert!(whole.estimated_tokens > fitted.estimated_tokens);
+    }
+
+    /// The run room never widens a model's own window.
+    #[test]
+    fn the_run_room_never_passes_the_models_window() {
+        let narrowed = run_context_window(window(5_000), &prefix(), &[], 1_000_000);
+        assert_eq!(narrowed.budget_tokens(), 5_000);
     }
 
     /// The prefix, the tool definitions and the run are all counted: the

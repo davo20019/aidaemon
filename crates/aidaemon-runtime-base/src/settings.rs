@@ -171,6 +171,15 @@ pub struct ContextWindowConfig {
     /// compaction. Unset, a quarter of the compaction threshold.
     #[serde(default = "default_summary_recent_tokens")]
     pub summary_recent_tokens: usize,
+    /// How much of a run's own messages (its tool calls and results) one
+    /// request keeps whole after the oldest are cut back to short stubs, in
+    /// model tokens (default 48000; 0 turns it off). A request may grow to
+    /// twice the turn's starting context plus this before older results are
+    /// stubbed again, never past the model's window
+    /// (`engine::provider::run_context_window`). Without it a large-window
+    /// model sends every result of a long run with every call.
+    #[serde(default = "default_run_context_tokens")]
+    pub run_context_tokens: usize,
 }
 
 impl Default for ContextWindowConfig {
@@ -186,6 +195,7 @@ impl Default for ContextWindowConfig {
             summarize_threshold: default_summarize_threshold(),
             summarize_token_threshold: default_summarize_token_threshold(),
             summary_recent_tokens: default_summary_recent_tokens(),
+            run_context_tokens: default_run_context_tokens(),
         }
     }
 }
@@ -366,6 +376,10 @@ fn default_summarize_token_threshold() -> usize {
 }
 fn default_summary_recent_tokens() -> usize {
     usize::MAX
+}
+
+fn default_run_context_tokens() -> usize {
+    48_000
 }
 
 // ---- Received files: where they go, and what a model may be shown ----

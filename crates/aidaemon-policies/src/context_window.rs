@@ -54,6 +54,11 @@ pub fn tool_spec_chars(tools: &[ToolSpec]) -> usize {
         .sum()
 }
 
+/// Starts the run meter's line, which the daemon appends to a round's last
+/// tool result (`aidaemon_runtime_core::engine::meter`). A daemon-written
+/// marker: a stub quotes the result's own lines, never the meter.
+pub const RUN_METER_MARKER: &str = "[meter]";
+
 /// Longest arguments and quoted output line a stub carries.
 const STUB_ARGS_CHARS: usize = 200;
 const STUB_LINE_CHARS: usize = 120;
@@ -417,7 +422,12 @@ fn stub_for(m: &Message, calls: &HashMap<String, ToolCall>, seen: bool) -> Optio
         None => ("unknown", String::new()),
     };
     let chars = m.content.chars().count();
-    let mut lines = m.content.lines().map(str::trim).filter(|l| !l.is_empty());
+    // Daemon marker (see RUN_METER_MARKER): the meter is not the result's.
+    let mut lines = m
+        .content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with(RUN_METER_MARKER));
     let first_last = match (lines.next(), lines.next_back()) {
         (Some(first), Some(last)) => {
             format!(
@@ -751,5 +761,33 @@ mod tests {
         let before = m.clone();
         ContextWindow::new(10).compact(&mut m);
         assert_eq!(m, before);
+    }
+}
+
+#[cfg(test)]
+mod meter_stub_tests {
+    use super::*;
+
+    /// A stub quotes the result's own last line, not the run meter the
+    /// daemon appended after it.
+    #[test]
+    fn a_stub_quotes_the_results_lines_not_the_meter() {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "terminal".into(),
+            arguments: serde_json::json!({"command": "cargo test"}),
+            provider_data: None,
+        };
+        let calls = HashMap::from([("c1".to_string(), call)]);
+        let result = Message::tool_result(
+            "c1",
+            format!(
+                "running 12 tests\n{}\nexit_code: 0\n\n{RUN_METER_MARKER} turn 3 | context 40.1K tokens",
+                "ok\n".repeat(400)
+            ),
+        );
+        let stub = stub_for(&result, &calls, true).expect("a shorter stub");
+        assert!(stub.contains("exit_code: 0"), "{stub}");
+        assert!(!stub.contains(RUN_METER_MARKER), "{stub}");
     }
 }

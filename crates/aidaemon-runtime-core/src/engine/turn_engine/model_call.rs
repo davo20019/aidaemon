@@ -327,6 +327,15 @@ impl TurnEngine<'_> {
         };
         // The one request budget: the policies' context window over the
         // prefix, the tool definitions and the run.
+        let window = crate::engine::provider::run_context_window(
+            window,
+            &prefix,
+            &request.tools,
+            crate::context_budget::raw_tokens(
+                &call_model,
+                self.turn_runtime().context_window_config.run_context_tokens,
+            ),
+        );
         let fitted = fit_request(&prefix, run, &request.tools, &window);
         let messages = fitted.messages;
         self.observe_sent(scope.run_id, &messages);
