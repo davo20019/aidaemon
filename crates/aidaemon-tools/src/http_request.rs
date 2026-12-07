@@ -1763,7 +1763,7 @@ impl HttpRequestTool {
         })
     }
 
-    /// What a session approval of a write covers ([`Self::request_shape`]
+    /// What a session approval of a write covers (`Self::request_shape`
     /// with the credential profile it sends): later writes of the same shape
     /// with the same profile run without a card. `None` for a call that
     /// needs no card, a read of a local site (its card covers that site),
