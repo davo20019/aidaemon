@@ -234,15 +234,6 @@ fn build_body(request: &ModelRequest, defaults: &Defaults, dialect: Dialect) -> 
         };
         body["parallel_tool_calls"] = json!(true);
     }
-    // SubQ routes its prompt cache by `prompt_cache_key` (the OpenAI field):
-    // without one a long run's calls landed on cold shards (live
-    // 2026-12-07: 5% and 22% cache reuse on two 24-file reads, against
-    // 77-97% for short runs). Only the conversation's key, hashed.
-    if dialect == Dialect::Subq
-        && let Some(seed) = request.options.cache_key.as_deref()
-    {
-        body["prompt_cache_key"] = json!(crate::chatgpt::prompt_cache_key(seed));
-    }
     // Audio models otherwise default to answering in audio.
     if request.messages.iter().any(|m| !m.audio.is_empty()) {
         body["modalities"] = json!(["text"]);
