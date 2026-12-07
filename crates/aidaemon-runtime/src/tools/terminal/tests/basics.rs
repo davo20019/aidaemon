@@ -116,7 +116,12 @@ async fn a_calls_timeout_s_sets_its_wait_up_to_the_maximum() {
         wait(r#"{"action":"run","command":"cargo build","timeout_s":900,"background":true}"#),
         None
     );
-    assert_eq!(wait(r#"{"action":"check","pid":1,"timeout_s":900}"#), None);
+    assert_eq!(
+        wait(r#"{"action":"check","pid":1,"timeout_s":900}"#),
+        Some(Duration::from_secs(600))
+    );
+    assert_eq!(wait(r#"{"action":"check","pid":1}"#), None);
+    assert_eq!(wait(r#"{"action":"kill","pid":1,"timeout_s":900}"#), None);
     // The configured maximum never exceeds the kernel-bounded ceiling.
     let capped = terminal_with_default_wait_secs(30)
         .await
@@ -141,4 +146,37 @@ async fn a_command_within_its_timeout_s_finishes_in_the_call() {
         .unwrap();
     assert!(response.contains("long-build-done"), "{response}");
     assert!(!response.contains("Moved to background"), "{response}");
+}
+
+/// A check with `timeout_s` waits for a background process to finish and
+/// returns its result in that call, instead of "still running".
+#[tokio::test]
+async fn a_check_with_timeout_s_waits_for_the_end() {
+    let tool = terminal_with_default_wait_secs(1).await;
+    let facts = aidaemon_tools::testing::call_facts("s1");
+    let launched = tool
+        .call_with(
+            r#"{"action":"run","command":"sleep 3; echo waited-check-done"}"#,
+            facts.clone(),
+        )
+        .await
+        .unwrap();
+    let pid: u32 = launched
+        .split("pid=")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|digits| digits.parse().ok())
+        })
+        .unwrap_or_else(|| panic!("no pid in: {launched}"));
+    let checked = tool
+        .call_with(
+            &format!(r#"{{"action":"check","pid":{pid},"timeout_s":30}}"#),
+            facts,
+        )
+        .await
+        .unwrap();
+    assert!(checked.contains("waited-check-done"), "{checked}");
+    assert!(!checked.contains("still running"), "{checked}");
 }

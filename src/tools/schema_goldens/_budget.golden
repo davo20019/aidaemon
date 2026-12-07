@@ -41,11 +41,11 @@ shared_terminal 1185 297
 skill_resources 631 158
 spawn_agent 6608 1652
 system_info 267 67
-terminal 4245 1062
+terminal 4333 1084
 track_requirements 7263 1816
 use_skill 483 121
 web_fetch 647 162
 web_search 1326 332
 write_file 1068 267
-TOTAL 84581 21146 (48 tools)
-PER_CALL 36142 9036 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)
+TOTAL 84669 21168 (48 tools)
+PER_CALL 36230 9058 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)

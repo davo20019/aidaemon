@@ -225,6 +225,17 @@ const CHECK_WAIT: Duration = Duration::from_millis(600);
 #[cfg(not(test))]
 const CHECK_WAIT: Duration = Duration::from_secs(60);
 
+/// How long a `check` waits: the call's `wait_s`, never shorter than the
+/// default long poll ([`CHECK_WAIT`]: a shorter one would invite the tight
+/// loop it prevents) nor longer than the terminal's call maximum. A run
+/// that takes 20 minutes is then one check, not twenty, and never trips the
+/// same-call guard (eight identical checks).
+fn check_wait(wait_s: Option<u64>) -> Duration {
+    wait_s.map_or(CHECK_WAIT, |secs| {
+        Duration::from_secs(secs).clamp(CHECK_WAIT, crate::tools::terminal::MAX_CALL_WAIT)
+    })
+}
+
 /// Loop detection: window size for tracking recent lines
 const LOOP_DETECTION_WINDOW: usize = 100;
 
@@ -414,5 +425,22 @@ pub(super) fn owner_delivery_reply(
         OwnerDelivery::OnBoard => {
             format!("{name} has no session to go on in: your message is on its team's board.")
         }
+    }
+}
+
+#[cfg(test)]
+mod check_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_check_waits_as_asked_within_the_long_poll_and_the_call_maximum() {
+        assert_eq!(check_wait(None), CHECK_WAIT);
+        // Shorter than the long poll would invite tight polling.
+        assert_eq!(check_wait(Some(0)), CHECK_WAIT);
+        assert_eq!(check_wait(Some(600)), Duration::from_secs(600));
+        assert_eq!(
+            check_wait(Some(24 * 3600)),
+            crate::tools::terminal::MAX_CALL_WAIT
+        );
     }
 }

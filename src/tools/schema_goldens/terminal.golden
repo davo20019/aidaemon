@@ -68,7 +68,7 @@
           "type": "string"
         },
         "timeout_s": {
-          "description": "For action=run: how many seconds this call waits for the command to finish before moving it to the background. Set it to what the command needs (e.g. 900 for a long build or test run) to get its result in this call instead of checking on it later. Omit for the short default; capped by the daemon's maximum.",
+          "description": "How many seconds this call waits for the command to finish: for action=run, before moving it to the background; for action=check, before reporting a process still running. Set it to what the command needs (e.g. 900 for a long build or test run) to get its result in one call instead of checking again and again. Omit for the short default (check: report at once); capped by the daemon's maximum.",
           "minimum": 1,
           "type": "integer"
         },

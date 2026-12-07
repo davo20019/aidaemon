@@ -97,6 +97,11 @@ impl Tool for CliAgentTool {
                         "type": "string",
                         "description": "Task ID"
                     },
+                    "wait_s": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "For check: seconds to wait for the run to finish before reporting it still running (default 60). Set it to how long the work needs, to get the result in one check instead of many."
+                    },
                     "system_instruction": {
                         "type": "string",
                         "description": "Optional system instruction shaping the agent into a specialist (e.g. 'You are a security auditor')"
@@ -1442,7 +1447,8 @@ impl CliAgentTool {
                 let task_id = args.task_id.as_ref().ok_or_else(|| {
                     anyhow::anyhow!("Missing 'task_id' parameter for action=check")
                 })?;
-                self.handle_check(task_id, &session_id).await
+                self.handle_check_waiting(task_id, &session_id, check_wait(args.wait_s))
+                    .await
             }
             "cancel" => {
                 let task_id = args.task_id.as_ref().ok_or_else(|| {

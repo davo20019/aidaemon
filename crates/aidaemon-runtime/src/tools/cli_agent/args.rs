@@ -63,6 +63,11 @@ pub(super) struct CliAgentArgs {
     #[serde(default)]
     pub(super) workspace_mode: CliWorkspaceMode,
     pub(super) task_id: Option<String>,
+    /// For `check`: how many seconds to wait for the run to finish before
+    /// reporting it still running, at least the default long poll
+    /// ([`CHECK_WAIT`]) and at most the terminal's call maximum.
+    #[serde(default)]
+    pub(super) wait_s: Option<u64>,
     /// Optional system instruction to shape the CLI agent into a specialist
     pub(super) system_instruction: Option<String>,
     /// If true, start the task in background and return immediately with task_id

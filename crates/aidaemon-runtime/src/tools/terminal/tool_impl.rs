@@ -91,7 +91,7 @@ impl Tool for TerminalTool {
                     "timeout_s": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "For action=run: how many seconds this call waits for the command to finish before moving it to the background. Set it to what the command needs (e.g. 900 for a long build or test run) to get its result in this call instead of checking on it later. Omit for the short default; capped by the daemon's maximum."
+                        "description": "How many seconds this call waits for the command to finish: for action=run, before moving it to the background; for action=check, before reporting a process still running. Set it to what the command needs (e.g. 900 for a long build or test run) to get its result in one call instead of checking again and again. Omit for the short default (check: report at once); capped by the daemon's maximum."
                     },
                     "pid": {
                         "type": "integer",
@@ -199,7 +199,12 @@ impl crate::tools::traits::ToolSemantics for TerminalTool {
 
     fn requested_call_wait(&self, arguments: &str) -> Option<Duration> {
         let args = serde_json::from_str::<TerminalArgs>(arguments).ok()?;
-        if !TerminalAction::parse(&args.action).runs_command() || args.detach || args.background {
+        let waits = match TerminalAction::parse(&args.action) {
+            // A check may wait for its process to finish.
+            TerminalAction::Check => true,
+            action => action.runs_command() && !args.detach && !args.background,
+        };
+        if !waits {
             return None;
         }
         args.timeout_s.map(|_| self.call_wait(&args))

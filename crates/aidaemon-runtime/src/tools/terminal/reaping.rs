@@ -33,6 +33,9 @@ pub(super) const SUB_AGENT_FOREGROUND_WAIT: Duration = Duration::from_secs(240);
 /// waits, never how long the command may run.
 pub const MAX_CALL_WAIT: Duration = Duration::from_secs(25 * 60);
 
+/// How often a waiting `check` looks whether its process has finished.
+pub(super) const CHECK_WAIT_POLL: Duration = Duration::from_millis(250);
+
 /// How long a run waits for its command before moving it to the background:
 /// a detached or background launch only for the startup grace; a sub-agent's
 /// command (`notifications_reach` false: nothing else reports its result) up

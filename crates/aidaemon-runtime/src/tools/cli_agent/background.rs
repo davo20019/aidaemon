@@ -295,7 +295,19 @@ impl CliAgentTool {
         task_id: &str,
         session_id: &str,
     ) -> anyhow::Result<String> {
-        self.wait_for_finish(task_id, CHECK_WAIT).await;
+        self.handle_check_waiting(task_id, session_id, CHECK_WAIT)
+            .await
+    }
+
+    /// Check on a background CLI agent task, first waiting up to `wait`
+    /// for it to finish ([`check_wait`]).
+    pub(super) async fn handle_check_waiting(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        wait: Duration,
+    ) -> anyhow::Result<String> {
+        self.wait_for_finish(task_id, wait).await;
         let running = self.running.lock().await;
 
         let Some(agent) = running.get(task_id) else {

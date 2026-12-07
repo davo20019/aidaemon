@@ -5,6 +5,36 @@ use super::*;
 impl TerminalTool {
     /// Check on a background process: return partial output or final result.
     pub(super) async fn handle_check(&self, pid: u32) -> anyhow::Result<ToolCallOutcome> {
+        self.handle_check_waiting(pid, None).await
+    }
+
+    /// Check on a background process, first waiting up to `wait` (the
+    /// call's `timeout_s`) for it to finish: one call that waits for the
+    /// end instead of a check after a check, each a model call that sends
+    /// the whole context again. A process that is gone or ends returns at
+    /// once.
+    pub(super) async fn handle_check_waiting(
+        &self,
+        pid: u32,
+        wait: Option<Duration>,
+    ) -> anyhow::Result<ToolCallOutcome> {
+        if let Some(wait) = wait {
+            let deadline = tokio::time::Instant::now() + wait;
+            loop {
+                // The lock is never held across the sleep: kill and the
+                // reaper take it too.
+                let running = self
+                    .running
+                    .lock()
+                    .await
+                    .get(&pid)
+                    .map(|proc| !proc.reader_handle.is_finished());
+                if running != Some(true) || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(CHECK_WAIT_POLL).await;
+            }
+        }
         let mut running = self.running.lock().await;
 
         let Some(proc) = running.get(&pid) else {
@@ -84,7 +114,7 @@ impl TerminalTool {
                 output.push_str(&format!("\n\nRecent stderr:\n{}", stderr_tail));
             }
             output.push_str(&format!(
-                "\n\nUse action=\"check\" pid={} to check again, or action=\"kill\" pid={} to stop.",
+                "\n\nUse action=\"check\" pid={} to check again (with timeout_s to wait for it to finish in that call), or action=\"kill\" pid={} to stop.",
                 pid, pid
             ));
             // Looking at a running process starts nothing: the check is a
@@ -185,7 +215,8 @@ impl TerminalTool {
                 let pid = args
                     .pid
                     .ok_or_else(|| anyhow::anyhow!("pid is required for action=\"check\""))?;
-                self.handle_check(pid).await?
+                let wait = args.timeout_s.is_some().then(|| self.call_wait(&args));
+                self.handle_check_waiting(pid, wait).await?
             }
             TerminalAction::Kill => {
                 let pid = args
