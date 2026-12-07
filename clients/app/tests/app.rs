@@ -604,8 +604,8 @@ fn a_coding_agent_s_mode_is_picked_and_full_access_waits_for_approval() -> Resul
     app.press("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
-        r#""restart_pending": false}"#,
-        r#""restart_pending": false, "coding_agents": [{"name": "claude", "program": "Claude Code", "mode": "checked", "modes": ["checked", "every_command", "full_access"]}, {"name": "synthetic-agent", "program": "Acme Coder", "modes": ["full_access"], "note": "Acme Coder's requests cannot be checked."}]}"#,
+        r#""restart_pending": false, "#,
+        r#""restart_pending": false, "coding_agents": [{"name": "claude", "program": "Claude Code", "mode": "checked", "modes": ["checked", "every_command", "full_access"]}, {"name": "synthetic-agent", "program": "Acme Coder", "modes": ["full_access"], "note": "Acme Coder's requests cannot be checked."}], "#,
     );
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
@@ -657,8 +657,8 @@ fn a_coding_agents_usage_left_shows_under_it_on_the_models_tab() -> Result<(), S
     app.press("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
-        r#""restart_pending": false}"#,
-        r#""restart_pending": false, "coding_agents": [{"name": "agy", "program": "Antigravity CLI", "mode": "every_command", "modes": ["every_command", "full_access"], "readiness": "ready", "takes_model": true, "usage": [{"group": "Synthetic Models", "window": "Weekly", "remaining_percent": 64}, {"group": "Synthetic Models", "window": "5-hour", "remaining_percent": 0}]}]}"#,
+        r#""restart_pending": false, "#,
+        r#""restart_pending": false, "coding_agents": [{"name": "agy", "program": "Antigravity CLI", "mode": "every_command", "modes": ["every_command", "full_access"], "readiness": "ready", "takes_model": true, "usage": [{"group": "Synthetic Models", "window": "Weekly", "remaining_percent": 64}, {"group": "Synthetic Models", "window": "5-hour", "remaining_percent": 0}]}], "#,
     );
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
@@ -683,10 +683,10 @@ fn a_coding_agents_thinking_level_follows_the_model_it_runs() -> Result<(), Stri
     let id = wait_sent_new("get_settings", before)?;
     let agent = |model: &str| {
         format!(
-            r#""restart_pending": false, "coding_agents": [{{"name": "claude", "program": "Claude Code", "mode": "checked", "modes": ["checked"], "readiness": "ready", "takes_model": true, "default_model": "synthetic-large",{model} "effort": "xhigh", "models": [{{"id": "synthetic-large", "name": "Synthetic Large", "efforts": [{{"id": "low", "name": "Low"}}, {{"id": "high", "name": "High"}}, {{"id": "max", "name": "Max"}}], "default_effort": "high"}}, {{"id": "synthetic-small", "name": "Synthetic Small"}}]}}]}}"#
+            r#""restart_pending": false, "coding_agents": [{{"name": "claude", "program": "Claude Code", "mode": "checked", "modes": ["checked"], "readiness": "ready", "takes_model": true, "default_model": "synthetic-large",{model} "effort": "xhigh", "models": [{{"id": "synthetic-large", "name": "Synthetic Large", "efforts": [{{"id": "low", "name": "Low"}}, {{"id": "high", "name": "High"}}, {{"id": "max", "name": "Max"}}], "default_effort": "high"}}, {{"id": "synthetic-small", "name": "Synthetic Small"}}]}}], "#
         )
     };
-    let result = SETTINGS.replace(r#""restart_pending": false}"#, &agent(""));
+    let result = SETTINGS.replace(r#""restart_pending": false, "#, &agent(""));
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
     ))]);
@@ -725,7 +725,7 @@ fn a_coding_agents_thinking_level_follows_the_model_it_runs() -> Result<(), Stri
     )]);
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
-        r#""restart_pending": false}"#,
+        r#""restart_pending": false, "#,
         &agent(r#" "model": "synthetic-small","#),
     );
     feed([frame(&format!(
@@ -749,8 +749,8 @@ fn agy_s_sign_in_is_picked_in_the_app_and_a_key_is_pasted_there() -> Result<(), 
     app.press("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
-        r#""restart_pending": false}"#,
-        r#""restart_pending": false, "coding_agents": [{"name": "agy", "program": "Antigravity CLI", "mode": "every_command", "modes": ["every_command", "full_access"], "readiness": "ready", "takes_model": true, "sign_ins": ["gemini_api_key"], "sign_in_note": {"text": "Google prefers third-party apps to use agy with a Gemini API key.", "link": "https://antigravity.google/docs/faq"}}]}"#,
+        r#""restart_pending": false, "#,
+        r#""restart_pending": false, "coding_agents": [{"name": "agy", "program": "Antigravity CLI", "mode": "every_command", "modes": ["every_command", "full_access"], "readiness": "ready", "takes_model": true, "sign_ins": ["gemini_api_key"], "sign_in_note": {"text": "Google prefers third-party apps to use agy with a Gemini API key.", "link": "https://antigravity.google/docs/faq"}}], "#,
     );
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
@@ -803,8 +803,8 @@ fn each_coding_agent_says_whether_it_is_ready_and_check_again_asks() -> Result<(
     app.press("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
-        r#""restart_pending": false}"#,
-        r#""restart_pending": false, "coding_agents": [{"name": "claude", "program": "Claude Code", "mode": "checked", "modes": ["checked", "every_command", "full_access"], "readiness": "ready"}, {"name": "synthetic-agent", "program": "Acme Coder", "mode": "full_access", "modes": ["full_access"], "readiness": "not_usable", "readiness_reason": "Acme Coder is not signed in.", "readiness_fix": "Run acme-coder login, then check again."}, {"name": "other-agent", "program": "Other Coder", "modes": ["full_access"]}]}"#,
+        r#""restart_pending": false, "#,
+        r#""restart_pending": false, "coding_agents": [{"name": "claude", "program": "Claude Code", "mode": "checked", "modes": ["checked", "every_command", "full_access"], "readiness": "ready"}, {"name": "synthetic-agent", "program": "Acme Coder", "mode": "full_access", "modes": ["full_access"], "readiness": "not_usable", "readiness_reason": "Acme Coder is not signed in.", "readiness_fix": "Run acme-coder login, then check again."}, {"name": "other-agent", "program": "Other Coder", "modes": ["full_access"]}], "#,
     );
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
