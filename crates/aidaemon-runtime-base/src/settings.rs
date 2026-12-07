@@ -173,7 +173,7 @@ pub struct ContextWindowConfig {
     pub summary_recent_tokens: usize,
     /// How much of a run's own messages (its tool calls and results) one
     /// request keeps whole after the oldest are cut back to short stubs, in
-    /// model tokens (default 48000; 0 turns it off). A request may grow to
+    /// model tokens (default 24000; 0 turns it off). A request may grow to
     /// twice the turn's starting context plus this before older results are
     /// stubbed again, never past the model's window
     /// (`engine::provider::run_context_window`). Without it a large-window
@@ -378,8 +378,12 @@ fn default_summary_recent_tokens() -> usize {
     usize::MAX
 }
 
+/// With a typical ~25K starting context a run is first cut back near 100K
+/// tokens, where Anthropic's context editing clears old tool results by
+/// default; masking old observations at a recency window halved cost at an
+/// unchanged solve rate in JetBrains' "The Complexity Trap" (2025).
 fn default_run_context_tokens() -> usize {
-    48_000
+    24_000
 }
 
 // ---- Received files: where they go, and what a model may be shown ----
