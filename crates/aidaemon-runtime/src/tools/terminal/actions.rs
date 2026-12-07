@@ -364,6 +364,7 @@ impl TerminalTool {
                         tool_call_id: exec_ctx.tool_call_id.as_deref(),
                         detach: args.detach,
                         background: args.background,
+                        wait: self.call_wait(&args),
                         network: args.network,
                         confined: run_is_confined(self.confinement),
                         status_tx,

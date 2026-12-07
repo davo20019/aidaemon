@@ -67,6 +67,11 @@
           "description": "A multi-step POSIX shell workflow for action=run, passed through stdin to /bin/sh -eu -s so a failed step stops later steps without nested command-string quoting. Mutually exclusive with command.",
           "type": "string"
         },
+        "timeout_s": {
+          "description": "For action=run: how many seconds this call waits for the command to finish before moving it to the background. Set it to what the command needs (e.g. 900 for a long build or test run) to get its result in this call instead of checking on it later. Omit for the short default; capped by the daemon's maximum.",
+          "minimum": 1,
+          "type": "integer"
+        },
         "working_dir": {
           "description": "Explicit execution directory for action=run; relative command paths resolve from this directory",
           "type": "string"

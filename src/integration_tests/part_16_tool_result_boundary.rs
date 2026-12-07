@@ -37,6 +37,13 @@ async fn tool_messages_seen_by_model(
         .collect()
 }
 
+/// A result without the run meter's line, which the daemon adds after the
+/// round's last result (`engine::meter`). Split on the daemon's own marker.
+fn without_meter(content: &str) -> &str {
+    let marker = format!("\n\n{}", aidaemon_runtime::engine::meter::METER_MARKER);
+    content.split_once(&marker).map_or(content, |(result, _)| result)
+}
+
 #[tokio::test]
 async fn test_sdk_untrusted_tool_output_reaches_model_wrapped() {
     let page =
@@ -68,6 +75,15 @@ async fn test_sdk_untrusted_tool_output_reaches_model_wrapped() {
         .iter()
         .find(|content| content.contains("Weather is sunny."))
         .expect("the model saw the web_fetch result");
+    // The run meter follows the block, never inside it.
+    assert!(
+        fetched.contains(&format!(
+            "[END UNTRUSTED EXTERNAL DATA]\n\n{}",
+            aidaemon_runtime::engine::meter::METER_MARKER
+        )),
+        "{fetched}"
+    );
+    let fetched = without_meter(fetched);
     // Only the runtime's own receipt footer may precede the envelope; every
     // byte of tool output sits inside it.
     let body = fetched
@@ -120,6 +136,7 @@ async fn test_sdk_capped_untrusted_result_stays_one_block() {
         .iter()
         .find(|content| content.contains("row 0123456789"))
         .expect("the model saw the page");
+    let page = without_meter(page);
     assert_eq!(
         page.matches("[UNTRUSTED EXTERNAL DATA").count(),
         1,

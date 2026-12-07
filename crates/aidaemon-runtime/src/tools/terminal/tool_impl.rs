@@ -88,6 +88,11 @@ impl Tool for TerminalTool {
                         "type": "boolean",
                         "description": "Run finite work (a build, a count, a long script) in the background: after a ~1.5s startup check this turn ends and the result is sent to the user when the command finishes. Do not wait for it, poll it or start another command to watch it. A command that exits within the startup check is reported synchronously."
                     },
+                    "timeout_s": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "For action=run: how many seconds this call waits for the command to finish before moving it to the background. Set it to what the command needs (e.g. 900 for a long build or test run) to get its result in this call instead of checking on it later. Omit for the short default; capped by the daemon's maximum."
+                    },
                     "pid": {
                         "type": "integer",
                         "description": "Process ID for check/kill"
@@ -190,6 +195,14 @@ impl crate::tools::traits::ToolSemantics for TerminalTool {
 
     fn validate_arguments(&self, arguments: &str) -> Result<(), ToolArgumentContractViolation> {
         validate_terminal_argument_contract(arguments)
+    }
+
+    fn requested_call_wait(&self, arguments: &str) -> Option<Duration> {
+        let args = serde_json::from_str::<TerminalArgs>(arguments).ok()?;
+        if !TerminalAction::parse(&args.action).runs_command() || args.detach || args.background {
+            return None;
+        }
+        args.timeout_s.map(|_| self.call_wait(&args))
     }
 
     fn dispatch_facts(&self) -> crate::tools::traits::ToolDispatchFacts {

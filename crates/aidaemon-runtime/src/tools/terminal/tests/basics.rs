@@ -78,3 +78,67 @@ fn terminal_receipt_protocol_is_selected_per_action() {
         crate::tools::traits::ToolReceiptKind::Generic
     );
 }
+
+async fn terminal_with_default_wait_secs(secs: u64) -> TerminalTool {
+    let db_file = tempfile::NamedTempFile::new().unwrap();
+    let db_url = format!("sqlite:{}", db_file.path().display());
+    let pool = SqlitePool::connect(&db_url).await.unwrap();
+    TerminalTool::new(
+        aidaemon_tools::testing::active_execution_backend(),
+        vec!["*".to_string()],
+        secs,
+        4000,
+        PermissionMode::Yolo,
+        pool,
+    )
+    .await
+}
+
+/// A call's `timeout_s` is how long that call waits, up to the configured
+/// maximum; a background or detached launch, or another action, asks for
+/// no wait.
+#[tokio::test]
+async fn a_calls_timeout_s_sets_its_wait_up_to_the_maximum() {
+    let tool = terminal_with_default_wait_secs(30)
+        .await
+        .with_max_call_wait(Duration::from_secs(600));
+    let wait = |arguments: &str| tool.requested_call_wait(arguments);
+    assert_eq!(
+        wait(r#"{"action":"run","command":"cargo build","timeout_s":900}"#),
+        Some(Duration::from_secs(600))
+    );
+    assert_eq!(
+        wait(r#"{"action":"run","command":"cargo build","timeout_s":120}"#),
+        Some(Duration::from_secs(120))
+    );
+    assert_eq!(wait(r#"{"action":"run","command":"cargo build"}"#), None);
+    assert_eq!(
+        wait(r#"{"action":"run","command":"cargo build","timeout_s":900,"background":true}"#),
+        None
+    );
+    assert_eq!(wait(r#"{"action":"check","pid":1,"timeout_s":900}"#), None);
+    // The configured maximum never exceeds the kernel-bounded ceiling.
+    let capped = terminal_with_default_wait_secs(30)
+        .await
+        .with_max_call_wait(Duration::from_secs(24 * 3600));
+    assert_eq!(
+        capped.requested_call_wait(r#"{"action":"run","command":"x","timeout_s":86400}"#),
+        Some(MAX_CALL_WAIT)
+    );
+}
+
+/// A command that outlives the default wait but not the call's `timeout_s`
+/// returns its result in the call instead of moving to the background.
+#[tokio::test]
+async fn a_command_within_its_timeout_s_finishes_in_the_call() {
+    let tool = terminal_with_default_wait_secs(1).await;
+    let response = tool
+        .call_with(
+            r#"{"action":"run","command":"sleep 2; echo long-build-done","timeout_s":30}"#,
+            aidaemon_tools::testing::call_facts("s1"),
+        )
+        .await
+        .unwrap();
+    assert!(response.contains("long-build-done"), "{response}");
+    assert!(!response.contains("Moved to background"), "{response}");
+}

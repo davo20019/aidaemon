@@ -584,6 +584,11 @@ pub struct AgentEngineConfig {
     /// Model turns per agent turn before the run stops.
     #[serde(default)]
     pub max_turns: Option<u32>,
+    /// After each round of tool calls, one line telling the model where its
+    /// run stands (turn, context size, tokens, time). Default on; `false`
+    /// leaves it out, to compare runs with and without it.
+    #[serde(default)]
+    pub meter: Option<bool>,
 }
 
 impl AgentConfig {
@@ -1263,6 +1268,12 @@ pub struct TerminalConfig {
     pub daemon_shell: Option<String>,
     #[serde(default = "default_initial_timeout_secs")]
     pub initial_timeout_secs: u64,
+    /// The longest one call may ask to wait for its command (the terminal's
+    /// `timeout_s`) before it moves to the background. At most 1500 (the
+    /// kernel stops any call at 30 minutes); how long one call waits, never
+    /// how long the command may run.
+    #[serde(default = "default_max_wait_secs")]
+    pub max_wait_secs: u64,
     #[serde(default = "default_max_output_chars")]
     pub max_output_chars: usize,
     /// Permission persistence mode:
@@ -1292,6 +1303,7 @@ impl Default for TerminalConfig {
             daemon_device_id: None,
             daemon_shell: None,
             initial_timeout_secs: default_initial_timeout_secs(),
+            max_wait_secs: default_max_wait_secs(),
             max_output_chars: default_max_output_chars(),
             permission_mode: PermissionMode::default(),
             confinement: crate::types::TerminalConfinement::default(),
@@ -1321,6 +1333,7 @@ impl fmt::Debug for TerminalConfig {
             .field("daemon_device_id", &self.daemon_device_id)
             .field("daemon_shell", &self.daemon_shell)
             .field("initial_timeout_secs", &self.initial_timeout_secs)
+            .field("max_wait_secs", &self.max_wait_secs)
             .field("max_output_chars", &self.max_output_chars)
             .field("permission_mode", &self.permission_mode)
             .finish()
@@ -1411,6 +1424,9 @@ pub use aidaemon_runtime::settings::PathAliasConfig;
 
 fn default_initial_timeout_secs() -> u64 {
     30
+}
+fn default_max_wait_secs() -> u64 {
+    25 * 60
 }
 fn default_max_output_chars() -> usize {
     // 85% of the outputs cut at the old 4,000 fit in 16k (2026-11-20); the

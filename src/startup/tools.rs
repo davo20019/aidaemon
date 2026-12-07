@@ -1353,6 +1353,9 @@ async fn build_base_tool(
                 )
                 .await
                 .with_confinement(config.terminal.confinement)
+                .with_max_call_wait(std::time::Duration::from_secs(
+                    config.terminal.max_wait_secs,
+                ))
                 .with_event_store(event_store)
                 .with_stores(
                     state.clone() as Arc<dyn crate::traits::GoalStore>,

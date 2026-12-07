@@ -2900,6 +2900,14 @@ pub trait ToolSemantics: Send + Sync {
         ToolDispatchFacts::default()
     }
 
+    /// How long this exact call asks to wait, when the tool's schema lets
+    /// the model choose (the terminal's `timeout_s`), already capped by the
+    /// tool. The dispatcher's per-call watchdog allows at least this, so a
+    /// wait the tool honors is never cut short. Default: none.
+    fn requested_call_wait(&self, _arguments: &str) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Capability metadata used by the execution policy and risk gate.
     /// Defaults are intentionally conservative.
     fn capabilities(&self) -> ToolCapabilities {

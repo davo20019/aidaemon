@@ -552,6 +552,8 @@ pub trait ToolDispatch: TurnHost {
         let Some(timeout_dur) = self.turn_limits().llm_call_timeout else {
             return self.execute_tool_outcome(name, arguments, ctx).await;
         };
+        let timeout_dur =
+            watchdog_limit(timeout_dur, self.requested_call_wait(name, arguments, ctx));
         match run_within_work_time(timeout_dur, self.execute_tool_outcome(name, arguments, ctx))
             .await
         {
@@ -586,6 +588,21 @@ pub trait ToolDispatch: TurnHost {
             .or_else(|| ctx.mcp_tool.filter(|tool| tool.name() == name))
             .map(|tool| tool.dispatch_facts())
             .unwrap_or_default()
+    }
+
+    /// How long the tool running a call of `name` says this call waits
+    /// (`ToolSemantics::requested_call_wait`), from the tool itself.
+    fn requested_call_wait(
+        &self,
+        name: &str,
+        arguments: &str,
+        ctx: &ToolExecCtx<'_>,
+    ) -> Option<Duration> {
+        self.tools()
+            .iter()
+            .find(|tool| tool.name() == name)
+            .or_else(|| ctx.mcp_tool.filter(|tool| tool.name() == name))
+            .and_then(|tool| tool.requested_call_wait(arguments))
     }
 
     /// The typed facts a tool sees about one call of `name`, from the turn
@@ -910,6 +927,18 @@ pub trait ToolDispatch: TurnHost {
 
 impl<H: TurnHost + ?Sized> ToolDispatch for H {}
 
+/// What a call takes past the wait it asked for before the watchdog may stop
+/// it: the tool's hand-off of a command still running after that wait.
+const REQUESTED_WAIT_GRACE: Duration = Duration::from_secs(60);
+
+/// The watchdog's limit for one call: the configured per-call limit, or the
+/// wait the call asked for plus [`REQUESTED_WAIT_GRACE`] when that is longer.
+fn watchdog_limit(configured: Duration, requested: Option<Duration>) -> Duration {
+    requested.map_or(configured, |wait| {
+        configured.max(wait.saturating_add(REQUESTED_WAIT_GRACE))
+    })
+}
+
 /// Run `call` for at most `limit` of working time: while the turn waits on
 /// the owner (an approval card, or a server's confirmation asked inside the
 /// call) the limit does not run, so a card left open is never withdrawn and
@@ -932,9 +961,25 @@ async fn run_within_work_time<F: std::future::Future>(
 
 #[cfg(test)]
 mod work_time_tests {
-    use super::run_within_work_time;
+    use super::{REQUESTED_WAIT_GRACE, run_within_work_time, watchdog_limit};
+
     use aidaemon_channels::owner_wait::OwnerWaitClock;
     use std::time::Duration;
+
+    #[test]
+    fn a_call_asking_for_a_longer_wait_gets_it_and_its_hand_off() {
+        let configured = Duration::from_secs(300);
+        assert_eq!(watchdog_limit(configured, None), configured);
+        // A shorter wait never lowers the configured limit.
+        assert_eq!(
+            watchdog_limit(configured, Some(Duration::from_secs(30))),
+            configured
+        );
+        assert_eq!(
+            watchdog_limit(configured, Some(Duration::from_secs(900))),
+            Duration::from_secs(900) + REQUESTED_WAIT_GRACE
+        );
+    }
 
     #[tokio::test]
     async fn a_wait_on_the_owner_does_not_use_up_a_call_limit() {

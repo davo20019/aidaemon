@@ -89,6 +89,7 @@ impl TerminalTool {
             completed: Arc::new(Mutex::new(HashMap::new())),
             launch_trust: Arc::new(std::sync::Mutex::new(HashMap::new())),
             initial_timeout: Duration::from_secs(initial_timeout_secs),
+            max_call_wait: MAX_CALL_WAIT,
             max_output_chars,
             pool: Some(pool),
             event_store: None,
@@ -115,6 +116,24 @@ impl TerminalTool {
         self.inbox_dir = inbox_dir;
         self.outbox_dirs = outbox_dirs;
         self
+    }
+
+    /// The longest a call may ask to wait for its command (`timeout_s`;
+    /// `[terminal] max_wait_secs`), never above [`MAX_CALL_WAIT`] nor below
+    /// the default wait.
+    pub fn with_max_call_wait(mut self, max: Duration) -> Self {
+        self.max_call_wait = max.min(MAX_CALL_WAIT).max(self.initial_timeout);
+        self
+    }
+
+    /// How long this run call waits for its command before moving it to
+    /// the background: the `timeout_s` it asked for up to the maximum, else
+    /// the configured default.
+    pub(super) fn call_wait(&self, args: &TerminalArgs) -> Duration {
+        match args.timeout_s.filter(|secs| *secs > 0) {
+            Some(secs) => Duration::from_secs(secs).min(self.max_call_wait),
+            None => self.initial_timeout,
+        }
     }
 
     /// Choose host or sandbox execution (see `[terminal] confinement`).

@@ -74,6 +74,7 @@ pub(crate) fn settings_from_config(
         outbound_secrets: aidaemon_runtime::approvals::ConfiguredSecrets::new(
             config.outbound_secret_values(),
         ),
+        meter: engine.meter.unwrap_or(true),
     };
     info!(model_override = ?settings.model_override, "Agent engine: SDK kernel");
     log_configured_trust_roots(

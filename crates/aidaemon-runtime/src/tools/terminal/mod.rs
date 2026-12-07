@@ -114,6 +114,9 @@ pub struct TerminalTool {
     /// untrusted. Daemon-held; the model can only name a pid.
     launch_trust: Arc<std::sync::Mutex<HashMap<u32, aidaemon_core::SourceTrust>>>,
     initial_timeout: Duration,
+    /// The longest a call may ask to wait (`timeout_s`), at most
+    /// [`MAX_CALL_WAIT`].
+    max_call_wait: Duration,
     max_output_chars: usize,
     pool: Option<SqlitePool>,
     event_store: Option<Arc<EventStore>>,

@@ -3,7 +3,7 @@
 use super::*;
 
 impl TerminalTool {
-    /// Run a command: spawn, wait up to initial_timeout, return output or move to background.
+    /// Run a command: spawn, wait up to the call's wait, return output or move to background.
     pub(super) async fn handle_run(
         &self,
         request: TerminalRunRequest<'_>,
@@ -23,6 +23,7 @@ impl TerminalTool {
             tool_call_id,
             detach,
             background,
+            wait,
             network,
             confined,
             status_tx,
@@ -163,14 +164,10 @@ impl TerminalTool {
             exit_code
         });
 
-        // Wait up to initial_timeout for the reader (and thus the process) to
+        // Wait up to the call's wait for the reader (and thus the process) to
         // finish. A detached or background launch waits only for the startup
         // grace.
-        let foreground_wait = foreground_wait(
-            self.initial_timeout,
-            detach || background,
-            notifications_reach,
-        );
+        let foreground_wait = foreground_wait(wait, detach || background, notifications_reach);
         // While it runs, the latest line it printed is its progress, at
         // most every few seconds: a helper's card line shows it (live
         // 2026-11-13: a 60 s count showed nothing until it ended).
@@ -269,7 +266,7 @@ impl TerminalTool {
                             write_paths,
                             write_roots,
                             capabilities,
-                            self.initial_timeout,
+                            wait,
                         )
                         .await
                         {

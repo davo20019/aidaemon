@@ -27,6 +27,12 @@ pub(super) const DETACH_STARTUP_GRACE: Duration = Duration::from_millis(1500);
 /// goes to the background and the run's stop is held until it ends.
 pub(super) const SUB_AGENT_FOREGROUND_WAIT: Duration = Duration::from_secs(240);
 
+/// The longest one call may wait for its command (`timeout_s`): under the
+/// kernel's 30-minute limit on a call (`engine::TOOL_TIMEOUT`), with room
+/// for the hand-off of a command still running after it. How long one call
+/// waits, never how long the command may run.
+pub const MAX_CALL_WAIT: Duration = Duration::from_secs(25 * 60);
+
 /// How long a run waits for its command before moving it to the background:
 /// a detached or background launch only for the startup grace; a sub-agent's
 /// command (`notifications_reach` false: nothing else reports its result) up

@@ -1314,3 +1314,97 @@ async fn kernel_call_without_a_judged_mcp_tool_runs_nothing() {
         Ok(outcome) => panic!("an unjudged MCP tool ran: {}", outcome.output),
     }
 }
+
+/// A slow tool whose call asks to wait longer than the watchdog's limit,
+/// as the terminal's `timeout_s` does.
+struct SlowWaitTool;
+
+#[async_trait::async_trait]
+impl Tool for SlowWaitTool {
+    fn name(&self) -> &str {
+        "slow_wait_tool"
+    }
+
+    fn description(&self) -> &str {
+        "Sleeps for the wait its call asked for"
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "name": "slow_wait_tool",
+            "description": "Sleeps for the wait its call asked for",
+            "parameters": {
+                "type": "object",
+                "properties": {}
+            }
+        })
+    }
+
+    async fn execute(
+        &self,
+        _arguments: &str,
+        _facts: &crate::traits::ToolCallContext,
+    ) -> anyhow::Result<crate::traits::ToolCallOutcome> {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        Ok(crate::traits::ToolCallOutcome::from_output(
+            "done".to_string(),
+        ))
+    }
+}
+
+impl crate::traits::ToolSemantics for SlowWaitTool {
+    fn requested_call_wait(&self, _arguments: &str) -> Option<Duration> {
+        Some(Duration::from_millis(300))
+    }
+}
+
+#[tokio::test]
+async fn execute_tool_watchdog_allows_the_wait_a_call_asked_for() {
+    let mut harness = setup_test_agent(MockProvider::new())
+        .await
+        .expect("setup test harness");
+    harness.agent.test_tools_mut().push(Arc::new(SlowWaitTool));
+    harness
+        .agent
+        .set_test_llm_call_timeout(Some(Duration::from_millis(30)));
+
+    let result = harness
+        .agent
+        .execute_tool_with_watchdog_outcome(
+            "slow_wait_tool",
+            "{}",
+            &ToolExecCtx {
+                project: None,
+                file_fence: None,
+                produced_files: None,
+                mcp_tool: None,
+                owner_approval_by_kernel: false,
+                session_id: "test-session",
+                task_id: Some("task-1"),
+                user_text: None,
+                status_tx: None,
+                channel_visibility: ChannelVisibility::Private,
+                channel_id: None,
+                project_scope: None,
+                trusted: false,
+                user_role: UserRole::Owner,
+                workspace_grant: None,
+                mandate_authority: None,
+                tool_call_id: None,
+                mutation_forbidden: false,
+                scope_escalation: None,
+                turn_authority: None,
+                trust_roots: None,
+                lone_root_call: false,
+                nested: None,
+                detached_judge: None,
+                continuation_origin: None,
+                device_cap: None,
+            },
+        )
+        .await
+        .expect("tool outcome");
+
+    assert_eq!(result.output, "done");
+    assert!(!result.metadata.timed_out);
+}

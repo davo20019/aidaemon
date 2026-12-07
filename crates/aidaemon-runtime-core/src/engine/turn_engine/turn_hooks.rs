@@ -33,6 +33,9 @@ pub enum HookSlot {
     DeviceCeiling,
     Dispatch,
     Coordination,
+    /// The run meter (`engine::meter`): last, so its line follows a result
+    /// every other hook has shaped.
+    Meter,
 }
 
 /// The turn's hooks, registered in the pinned order: the canonical form of
@@ -64,6 +67,8 @@ pub struct TurnHooks {
     pub dispatch: DispatchGate,
     pub coordination: crate::coordination::CoordinationHook,
     pub after_call: AfterCallRecord,
+    /// `None` when `[agent.engine] meter = false`.
+    pub meter: Option<crate::engine::meter::RunMeter>,
 }
 
 impl TurnHooks {
@@ -89,6 +94,9 @@ impl TurnHooks {
         chain.push((HookSlot::Approval, Arc::new(self.approval)));
         chain.push((HookSlot::Dispatch, Arc::new(self.dispatch)));
         chain.push((HookSlot::Coordination, Arc::new(self.coordination)));
+        if let Some(meter) = self.meter {
+            chain.push((HookSlot::Meter, Arc::new(meter)));
+        }
         chain
     }
 }

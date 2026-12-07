@@ -24,6 +24,9 @@ pub struct SdkEngineSettings {
     pub trusted_roots: Vec<String>,
     /// The configured API keys and tokens the outbound secret scan refuses.
     pub outbound_secrets: crate::approvals::ConfiguredSecrets,
+    /// `[agent.engine] meter`: the run meter line after each tool round
+    /// (`engine::meter`). On by default.
+    pub meter: bool,
 }
 
 impl Default for SdkEngineSettings {
@@ -34,6 +37,7 @@ impl Default for SdkEngineSettings {
             permissions: crate::permissions::Permissions::default(),
             trusted_roots: Vec::new(),
             outbound_secrets: Default::default(),
+            meter: true,
         }
     }
 }

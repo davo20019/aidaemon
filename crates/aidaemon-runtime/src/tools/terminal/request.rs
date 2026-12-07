@@ -68,6 +68,9 @@ pub(super) struct TerminalRunRequest<'a> {
     /// startup check, then hands off like any job that outlived the
     /// foreground wait.
     pub(super) background: bool,
+    /// How long a foreground run waits before moving the command to the
+    /// background (`TerminalTool::call_wait`).
+    pub(super) wait: Duration,
     /// Outbound network granted for this run.
     pub(super) network: bool,
     /// Sandbox this run (false = host execution).
@@ -246,6 +249,12 @@ pub(super) struct TerminalArgs {
     /// capability grant for the command.
     #[serde(default)]
     pub(super) network: bool,
+    /// How long this call waits for the command before moving it to the
+    /// background, in seconds: the model's estimate of what the command
+    /// needs, capped by the configured maximum (`TerminalTool::call_wait`).
+    /// How long one call waits, never a limit on the command itself.
+    #[serde(default)]
+    pub(super) timeout_s: Option<u64>,
 }
 
 /// The turn's facts the terminal's approval ladder and hard blocks read:
