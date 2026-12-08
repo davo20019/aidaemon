@@ -793,6 +793,27 @@ fn checked_out_at(listing: &str, branch: &str) -> Option<String> {
     None
 }
 
+/// AIDaemon's own turns in a conversation work where its coding agents
+/// would: its own worktree once the owner chose one (or it already has one
+/// not yet merged). Unlike a coding agent's run, a turn of AIDaemon's is
+/// never moved off a folder another conversation's run holds: a question
+/// about the project should not cost a worktree.
+#[async_trait::async_trait]
+impl crate::host::ConversationWorkspaces for CliAgentTool {
+    async fn place(
+        &self,
+        session_id: &str,
+        folder: &str,
+    ) -> Option<crate::host::ConversationWorkPlace> {
+        let place = self.conversation_place(session_id, folder, false).await?;
+        let worktree = place.worktree?;
+        Some(crate::host::ConversationWorkPlace {
+            dir: place.dir,
+            note: worktree.aidaemon_note(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,26 +886,5 @@ mod tests {
             Some("/cache/conv/x")
         );
         assert_eq!(checked_out_at(listing, "other"), None);
-    }
-}
-
-/// AIDaemon's own turns in a conversation work where its coding agents
-/// would: its own worktree once the owner chose one (or it already has one
-/// not yet merged). Unlike a coding agent's run, a turn of AIDaemon's is
-/// never moved off a folder another conversation's run holds: a question
-/// about the project should not cost a worktree.
-#[async_trait::async_trait]
-impl crate::host::ConversationWorkspaces for CliAgentTool {
-    async fn place(
-        &self,
-        session_id: &str,
-        folder: &str,
-    ) -> Option<crate::host::ConversationWorkPlace> {
-        let place = self.conversation_place(session_id, folder, false).await?;
-        let worktree = place.worktree?;
-        Some(crate::host::ConversationWorkPlace {
-            dir: place.dir,
-            note: worktree.aidaemon_note(),
-        })
     }
 }
