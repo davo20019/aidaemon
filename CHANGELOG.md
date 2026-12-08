@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Meta Model API as a model provider.** Connect it with an API key from dev.meta.ai: Muse Spark 1.3 answers, Muse Ember 1.1 does quick work and Muse Wonder 1.0 the hardest. Meta accepts only automatic tool choice, so a call that needs one tool is offered just that tool.
+
 ## [0.30.1] - 2026-12-08
 
 ### Added

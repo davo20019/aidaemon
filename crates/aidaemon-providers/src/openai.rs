@@ -33,30 +33,38 @@ pub struct OpenAiCompatible {
     headers: HeaderMap,
     timeout: Duration,
     defaults: Defaults,
-    dialect: Dialect,
+    dialect: ChatDialect,
 }
 
-/// Where a server departs from OpenAI's Chat Completions parameters.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Dialect {
-    tool_choice: ToolChoices,
-    reasoning: ReasoningField,
+/// Where a server departs from OpenAI's Chat Completions parameters. A
+/// provider in the catalog names its server's
+/// ([`crate::catalog::CatalogEntry::dialect`]); a server at any other
+/// address speaks [`ChatDialect::STANDARD`] unless the builder is told
+/// otherwise ([`OpenAiCompatibleBuilder::dialect`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ChatDialect {
+    pub tool_choice: ToolChoices,
+    pub reasoning: ReasoningField,
 }
 
 /// The `tool_choice` values a server takes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ToolChoices {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ToolChoices {
     /// `auto`, `none`, `required` and a named function.
     All,
-    /// `auto` or `none`; anything else is a 400.
+    /// `auto` or `none`; anything else is a 400. A forced call to one tool
+    /// is sent as `auto` with only that tool offered.
     AutoOrNone,
-    /// Only `auto`.
+    /// Only `auto`; a call that may use no tools is offered none.
     AutoOnly,
 }
 
 /// How a request's reasoning effort is sent.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ReasoningField {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReasoningField {
     /// `reasoning: {effort}` (OpenRouter and compatible servers).
     Nested,
     /// A top-level `reasoning_effort`. The models always reason: `none`
@@ -64,33 +72,29 @@ enum ReasoningField {
     TopLevelAlwaysOn,
 }
 
-impl Dialect {
-    const STANDARD: Self = Self {
+impl ChatDialect {
+    /// OpenAI's own parameters.
+    pub const STANDARD: Self = Self {
         tool_choice: ToolChoices::All,
         reasoning: ReasoningField::Nested,
     };
-    /// SubQ (`api.subq.ai`).
-    const SUBQ: Self = Self {
-        tool_choice: ToolChoices::AutoOrNone,
-        reasoning: ReasoningField::TopLevelAlwaysOn,
-    };
-    /// Meta Model API (`api.meta.ai`).
-    const META: Self = Self {
-        tool_choice: ToolChoices::AutoOnly,
-        reasoning: ReasoningField::TopLevelAlwaysOn,
-    };
 
-    /// The dialect of the server at `base_url`. Matches the URL's host, a
-    /// machine format.
-    fn of(base_url: &str) -> Self {
-        let host = reqwest::Url::parse(base_url.trim())
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
-        match host.as_deref() {
-            Some("api.subq.ai") => Self::SUBQ,
-            Some("api.meta.ai") => Self::META,
-            _ => Self::STANDARD,
-        }
+    /// This dialect with `tool_choice` taking `choices`.
+    pub const fn with_tool_choices(mut self, choices: ToolChoices) -> Self {
+        self.tool_choice = choices;
+        self
+    }
+
+    /// This dialect with reasoning sent as `field`.
+    pub const fn with_reasoning(mut self, field: ReasoningField) -> Self {
+        self.reasoning = field;
+        self
+    }
+}
+
+impl Default for ChatDialect {
+    fn default() -> Self {
+        Self::STANDARD
     }
 }
 
@@ -122,6 +126,7 @@ pub struct OpenAiCompatibleBuilder {
     timeout: Duration,
     connect_timeout: Duration,
     defaults: Defaults,
+    dialect: Option<ChatDialect>,
 }
 
 impl Default for OpenAiCompatibleBuilder {
@@ -134,6 +139,7 @@ impl Default for OpenAiCompatibleBuilder {
             timeout: DEFAULT_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             defaults: Defaults::default(),
+            dialect: None,
         }
     }
 }
@@ -190,6 +196,13 @@ impl OpenAiCompatibleBuilder {
         self
     }
 
+    /// The parameters the server takes, for a server the catalog does not
+    /// know (default: its catalog entry's, else [`ChatDialect::STANDARD`]).
+    pub fn dialect(mut self, dialect: ChatDialect) -> Self {
+        self.dialect = Some(dialect);
+        self
+    }
+
     pub fn build(self) -> Result<OpenAiCompatible, ConfigError> {
         crate::transport::check_base_url(&self.base_url)?;
         Ok(OpenAiCompatible {
@@ -200,7 +213,10 @@ impl OpenAiCompatibleBuilder {
             headers: header_map(&self.headers)?,
             timeout: self.timeout,
             defaults: self.defaults,
-            dialect: Dialect::of(&self.base_url),
+            dialect: self
+                .dialect
+                .or_else(|| crate::catalog::entry_at(&self.base_url).map(|entry| entry.dialect))
+                .unwrap_or_default(),
         })
     }
 }
@@ -233,7 +249,7 @@ impl Provider for OpenAiCompatible {
     }
 }
 
-fn build_body(request: &ModelRequest, defaults: &Defaults, dialect: Dialect) -> Value {
+fn build_body(request: &ModelRequest, defaults: &Defaults, dialect: ChatDialect) -> Value {
     let mut body = json!({
         "model": request.model,
         "messages": wire_messages(&request.messages),

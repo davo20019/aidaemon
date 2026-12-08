@@ -276,33 +276,8 @@ impl ContextWindowConfig {
     }
 }
 
-/// Context budgets for hosted model families, by the model name's prefix
-/// (a provider route such as `openrouter/` or `models/` is ignored). Each is
-/// about 85% of the family's input window: the daemon's token count is an
-/// estimate, and reasoning output shares the window on some APIs. GPT models
-/// use the window the ChatGPT/Codex backend serves (272k), not the larger
-/// public API one.
 /// How many times the global tool-result cap a large-window model may get.
 pub const MAX_TOOL_RESULT_SCALE: usize = 4;
-
-/// Context windows by model-name prefix; the first match wins, so specific
-/// prefixes come before their family's. Claude stays at 200K although the
-/// current models take 1M: the window also sets when history is summarized,
-/// and a 1M history would multiply every call's cost on an API key.
-const KNOWN_CONTEXT_WINDOWS: &[(&str, usize)] = &[
-    ("gpt-6", 272_000),
-    ("gpt-5", 272_000),
-    ("gpt-4.1", 1_000_000),
-    ("o3", 200_000),
-    ("o4", 200_000),
-    ("claude-", 200_000),
-    ("gemini-", 1_000_000),
-    ("grok-4", 256_000),
-    // Serves 4M; 1M for the same reason as Claude's 200K.
-    ("subq-savant", 1_000_000),
-    // Meta's Muse Wonder, Spark and Ember: 1,048,576.
-    ("muse-", 1_000_000),
-];
 
 /// Budgets learned this process from providers rejecting a request as too
 /// long, by model.
@@ -339,21 +314,24 @@ pub fn record_context_overflow(
     *entry
 }
 
-/// The budget for a model family listed in `KNOWN_CONTEXT_WINDOWS`.
+/// The context budget for a model family with a known window
+/// ([`aidaemon_providers::models`]), by the model name's prefix (a provider
+/// route such as `openrouter/` or `models/` is ignored): about 85% of the
+/// window, as the daemon's token count is an estimate and reasoning output
+/// shares the window on some APIs.
 pub fn known_context_budget(model: &str) -> Option<usize> {
     let name = model
         .rsplit('/')
         .next()
         .unwrap_or(model)
         .to_ascii_lowercase();
-    KNOWN_CONTEXT_WINDOWS
-        .iter()
+    aidaemon_providers::models::context_windows()
         .find(|(prefix, _)| name.starts_with(prefix))
-        .map(|(_, window)| *window)
+        .map(|(_, window)| window)
         // A later version of a listed family has at least its window.
         .or_else(|| {
             crate::policy::model_family::closest_family_pattern(
-                KNOWN_CONTEXT_WINDOWS.iter().map(|(p, w)| (*p, *w)),
+                aidaemon_providers::models::context_windows(),
                 &name,
             )
         })
@@ -616,35 +594,9 @@ fn default_vision_mime_types() -> Vec<String> {
     ]
 }
 fn default_vision_model_patterns() -> Vec<String> {
-    vec![
-        "gpt-4o".to_string(),
-        "gpt-4".to_string(),
-        "gpt-5".to_string(),
-        "gpt-6".to_string(),
-        "o1".to_string(),
-        "o3".to_string(),
-        "o4".to_string(),
-        "gemini".to_string(),
-        "claude-3".to_string(),
-        "claude-sonnet".to_string(),
-        "claude-opus".to_string(),
-        "claude-haiku".to_string(),
-        "fable".to_string(),
-        "gemma".to_string(),
-        "llava".to_string(),
-        "qwen-vl".to_string(),
-        "qwen2-vl".to_string(),
-        "qwen2.5-vl".to_string(),
-        "qwen3-vl".to_string(),
-        "internvl".to_string(),
-        "vision".to_string(),
-        "pixtral".to_string(),
-        "mistral-large".to_string(),
-        "subq-savant".to_string(),
-        "muse-wonder".to_string(),
-        "muse-spark".to_string(),
-        "muse-ember".to_string(),
-    ]
+    aidaemon_providers::models::vision_patterns()
+        .map(str::to_string)
+        .collect()
 }
 fn default_audio_enabled() -> bool {
     true

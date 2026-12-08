@@ -371,10 +371,7 @@ impl AppConfig {
             if trimmed.is_empty() {
                 return true;
             }
-            reqwest::Url::parse(trimmed)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-                .is_some_and(|host| host == "api.openai.com")
+            aidaemon_providers::catalog::serves("openai", trimmed)
         }
         fn find(provider: &ProviderConfig) -> Option<String> {
             if provider.kind == ProviderKind::OpenaiCompatible
@@ -397,11 +394,7 @@ impl AppConfig {
     /// provider chain, so one SubQ key serves both Savant and Snap.
     pub fn subq_provider_api_key(&self) -> Option<String> {
         fn find(provider: &ProviderConfig) -> Option<String> {
-            // The base URL's host: a machine format.
-            let is_subq = reqwest::Url::parse(provider.base_url.trim())
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-                .is_some_and(|host| host == "api.subq.ai");
+            let is_subq = aidaemon_providers::catalog::serves("subq", &provider.base_url);
             if provider.kind == ProviderKind::OpenaiCompatible
                 && is_subq
                 && !provider.api_key.trim().is_empty()

@@ -147,6 +147,11 @@ background tasks`.
 - Channels: bots in `crates/aidaemon-channel-{telegram,slack,discord}`, hub,
   turns and prompts in `crates/aidaemon-channels`; `src/channels/` is the
   daemon's side (config, commands).
+- Model providers: `crates/aidaemon-providers`. A new provider is one
+  `CatalogEntry` in `catalog.rs` (its Chat Completions dialect included)
+  plus its model families in `models.rs`; the catalog's "Adding a provider"
+  docs list the rest. Recognize a service by `catalog::serves`, never by
+  matching its host.
 - `src/setup/`: first run and connecting a model. No config writes the
   starter config (no `[provider]`: no model, `ProviderKind::None`) and the
   daemon starts; a model is optional. The running daemon's client host

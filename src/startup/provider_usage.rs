@@ -63,13 +63,9 @@ fn tables(config: &toml::Table) -> Vec<&toml::Table> {
         .collect()
 }
 
-/// Whether `url`'s host is OpenRouter's. A machine format (a URL), matched
-/// on its parsed host.
+/// Whether `url` is OpenRouter's.
 fn is_openrouter(url: &str) -> bool {
-    reqwest::Url::parse(url.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .is_some_and(|host| host == "openrouter.ai")
+    aidaemon_providers::catalog::serves("openrouter", url)
 }
 
 /// Where `provider` (written as `table`) reports its usage, if anywhere.

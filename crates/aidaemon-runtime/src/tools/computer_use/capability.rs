@@ -3,32 +3,6 @@
 use crate::settings::VisionConfig;
 use aidaemon_providers::routing::ProviderKind;
 
-const DEFAULT_VISION_MODEL_PATTERNS: &[&str] = &[
-    "gpt-4o",
-    "gpt-4",
-    "gpt-5",
-    "gpt-6",
-    "o1",
-    "o3",
-    "o4",
-    "gemini",
-    "claude-3",
-    "claude-sonnet",
-    "claude-opus",
-    "claude-haiku",
-    "fable",
-    "gemma",
-    "llava",
-    "qwen-vl",
-    "qwen2-vl",
-    "qwen2.5-vl",
-    "qwen3-vl",
-    "internvl",
-    "vision",
-    "pixtral",
-    "mistral-large",
-];
-
 /// The GUI loop speaks the OpenAI-style multimodal wire format (image_url
 /// content blocks; tool screenshots re-enter as user-role observations).
 /// Providers qualify when their adapter consumes that format: the
@@ -45,9 +19,8 @@ pub fn provider_supports_computer_use(kind: ProviderKind) -> bool {
 pub fn model_supports_computer_use_vision(model: &str, vision: &VisionConfig) -> bool {
     if vision.model_patterns.is_empty() {
         let model_lower = model.to_ascii_lowercase();
-        return DEFAULT_VISION_MODEL_PATTERNS
-            .iter()
-            .any(|pattern| model_lower.contains(&pattern.to_ascii_lowercase()));
+        return aidaemon_providers::models::vision_patterns()
+            .any(|pattern| model_lower.contains(pattern));
     }
     vision.model_supports_vision(model)
 }

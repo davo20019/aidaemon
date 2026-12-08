@@ -47,15 +47,8 @@ impl KeyEndpoint {
             .then_some(self.base_url.as_str())
     }
 
-    fn host(&self) -> Option<String> {
-        reqwest::Url::parse(&self.base_url)
-            .ok()?
-            .host_str()
-            .map(str::to_string)
-    }
-
     fn is_openrouter(&self) -> bool {
-        self.host().as_deref() == Some("openrouter.ai")
+        crate::catalog::serves("openrouter", &self.base_url)
     }
 
     /// The provider's name, for the owner.
@@ -64,9 +57,15 @@ impl KeyEndpoint {
             ProviderKind::Anthropic => "Anthropic".to_string(),
             ProviderKind::GoogleGenai => "Google".to_string(),
             ProviderKind::XaiNative => "xAI".to_string(),
-            _ if self.is_openrouter() => "OpenRouter".to_string(),
-            _ if self.base_url == OPENAI_DEFAULT_BASE_URL => "OpenAI".to_string(),
-            _ => self.host().unwrap_or_else(|| self.base_url.clone()),
+            // A service the catalog knows goes by its name, any other by
+            // its host.
+            _ => match crate::catalog::entry_at(&self.base_url) {
+                Some(entry) => entry.display_name.to_string(),
+                None => reqwest::Url::parse(&self.base_url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_string))
+                    .unwrap_or_else(|| self.base_url.clone()),
+            },
         }
     }
 

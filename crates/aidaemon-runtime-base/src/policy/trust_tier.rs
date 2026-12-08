@@ -44,26 +44,6 @@ impl TrustTierSetting {
     }
 }
 
-/// Model-id substrings that mark frontier families. Matched against the
-/// lowercased id so provider prefixes ("anthropic/", "us.anthropic.") and
-/// version suffixes pass through. A family version such as `gpt-6` or
-/// `gemini-3` also covers every later version of that family
-/// ([`super::model_family`]), so a new release needs no entry here.
-const AUTONOMOUS_FAMILY_MARKERS: &[&str] = &[
-    "claude-",
-    "gpt-4",
-    "gpt-5",
-    "gpt-6",
-    "gemini-2.5",
-    "gemini-3",
-    "grok-3",
-    "grok-4",
-    // Meta's Muse Wonder, Spark and Ember (Ember is its Haiku-class model).
-    "muse-wonder",
-    "muse-spark",
-    "muse-ember",
-];
-
 /// Classify the active model into a trust tier, honoring the config override.
 pub fn classify_model_trust(model: &str, setting: TrustTierSetting) -> ModelTrustTier {
     match setting {
@@ -72,8 +52,12 @@ pub fn classify_model_trust(model: &str, setting: TrustTierSetting) -> ModelTrus
         TrustTierSetting::Auto => {}
     }
     let id = model.to_ascii_lowercase();
-    if AUTONOMOUS_FAMILY_MARKERS
-        .iter()
+    // Frontier families ([`aidaemon_providers::models`]), matched against
+    // the lowercased id so provider prefixes ("anthropic/", "us.anthropic.")
+    // and version suffixes pass through. A family version such as `gpt-6`
+    // also covers every later version of that family, so a new release
+    // needs no entry.
+    if aidaemon_providers::models::frontier_patterns()
         .any(|f| id.contains(f) || super::model_family::covers_later_version(f, &id))
     {
         return ModelTrustTier::Autonomous;

@@ -10,6 +10,24 @@
 //! change faster than releases, so a setup screen should offer what
 //! [`list_models`] returns and use [`Models::primary`] only to preselect it
 //! when the account has it.
+//!
+//! # Adding a provider
+//!
+//! 1. One [`CatalogEntry`] in [`CATALOG`]: its address, starting models,
+//!    key variables and key page. A server that speaks OpenAI's Chat
+//!    Completions needs no adapter; where its parameters differ, say how in
+//!    [`CatalogEntry::dialect`] (extend [`crate::ChatDialect`] when no
+//!    existing value describes it). The OpenAI-compatible provider finds
+//!    the dialect by the address ([`entry_at`]); setup, settings, the key
+//!    check and the provider's name for the owner all read this entry.
+//! 2. Its model families in [`crate::models::MODEL_FAMILIES`]: window,
+//!    vision, frontier. The context budget, image input, trust tier and
+//!    computer use follow that table.
+//! 3. Code that must recognize the service by its address asks
+//!    [`serves`], never matches the host itself.
+//!
+//! Outside this crate, only presentation remains: a mark in the app's
+//! `provider_glyph` (optional) and the README's provider list.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +35,7 @@ use std::time::Duration;
 use aidaemon_core::{Message, ModelRequest, Provider, ProviderError, RequestOptions};
 use serde_json::Value;
 
+use crate::openai::{ChatDialect, ReasoningField, ToolChoices};
 use crate::routing::ProviderKind;
 use crate::transport::ConfigError;
 use crate::{Anthropic, GoogleGenai, OpenAiCompatible, Xai};
@@ -78,8 +97,10 @@ impl OfferedModels {
     }
 }
 
-/// One provider.
+/// One provider. Made only in [`CATALOG`], so a new fact about providers
+/// is a new field without breaking anyone who reads entries.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct CatalogEntry {
     /// Stable id (`anthropic_native`, `openai_chatgpt`, ...).
     pub id: &'static str,
@@ -98,6 +119,9 @@ pub struct CatalogEntry {
     pub custom_base_url: bool,
     /// Takes a Cloudflare AI Gateway token as well.
     pub gateway_token: bool,
+    /// Where its Chat Completions depart from OpenAI's (OpenAI-compatible
+    /// entries; the native adapters ignore it).
+    pub dialect: ChatDialect,
 }
 
 impl CatalogEntry {
@@ -203,6 +227,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::Plan,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "anthropic_native",
@@ -228,6 +253,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "openai",
@@ -244,6 +270,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "google_ai_studio",
@@ -268,6 +295,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "openrouter",
@@ -284,6 +312,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "xai",
@@ -300,6 +329,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "deepseek",
@@ -320,6 +350,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "moonshot",
@@ -340,6 +371,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "minimax",
@@ -360,6 +392,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "subq",
@@ -376,6 +409,10 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect {
+            tool_choice: ToolChoices::AutoOrNone,
+            reasoning: ReasoningField::TopLevelAlwaysOn,
+        },
     },
     CatalogEntry {
         id: "meta",
@@ -397,6 +434,10 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect {
+            tool_choice: ToolChoices::AutoOnly,
+            reasoning: ReasoningField::TopLevelAlwaysOn,
+        },
     },
     CatalogEntry {
         id: "custom_openai_compatible",
@@ -413,6 +454,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: true,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "cloudflare_gateway",
@@ -429,6 +471,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: true,
         gateway_token: true,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "anthropic_openrouter",
@@ -453,6 +496,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::PerToken,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "ollama",
@@ -466,6 +510,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::Local,
         custom_base_url: false,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
     CatalogEntry {
         id: "llamacpp",
@@ -482,6 +527,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         billing: Billing::Local,
         custom_base_url: true,
         gateway_token: false,
+        dialect: ChatDialect::STANDARD,
     },
 ];
 
@@ -501,6 +547,37 @@ pub fn find(name: &str) -> Option<&'static CatalogEntry> {
             || normalize(entry.display_name) == needle
             || entry.aliases.iter().any(|alias| normalize(alias) == needle)
     })
+}
+
+/// `url`'s host and port, lowercased: a machine format.
+fn origin(url: &str) -> Option<(String, Option<u16>)> {
+    let url = reqwest::Url::parse(url.trim()).ok()?;
+    Some((
+        url.host_str()?.to_ascii_lowercase(),
+        url.port_or_known_default(),
+    ))
+}
+
+/// The entry whose own address is at `base_url`'s host and port (the first
+/// in catalog order when several share one). An entry whose address the
+/// owner names never matches.
+pub fn entry_at(base_url: &str) -> Option<&'static CatalogEntry> {
+    let origin = origin(base_url)?;
+    CATALOG.iter().find(|entry| {
+        !entry.custom_base_url
+            && !entry.base_url.is_empty()
+            && self::origin(entry.base_url).as_ref() == Some(&origin)
+    })
+}
+
+/// Whether `base_url` is at the service of the entry with id `id`
+/// (`openrouter`, `subq`...).
+pub fn serves(id: &str, base_url: &str) -> bool {
+    let Some(entry) = CATALOG.iter().find(|entry| entry.id == id) else {
+        return false;
+    };
+    !entry.base_url.is_empty()
+        && origin(entry.base_url).is_some_and(|o| origin(base_url) == Some(o))
 }
 
 /// The models a provider of `kind` starts with, when one catalog entry is
@@ -741,6 +818,48 @@ fn plain(error: &ProviderError) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_address_finds_its_entry() {
+        assert_eq!(entry_at("https://api.meta.ai/v1").unwrap().id, "meta");
+        assert_eq!(entry_at("https://API.SUBQ.AI/v1/").unwrap().id, "subq");
+        // Shared by two entries: the first in catalog order.
+        assert_eq!(
+            entry_at("https://openrouter.ai/api/v1").unwrap().id,
+            "openrouter"
+        );
+        // The port counts; an entry whose address the owner names
+        // (llama.cpp's default 8080) is never found by it.
+        assert_eq!(entry_at("http://localhost:11434/v1").unwrap().id, "ollama");
+        assert!(entry_at("http://localhost:8080/v1").is_none());
+        assert!(entry_at("http://localhost:9999/v1").is_none());
+        assert!(entry_at("https://example.test/v1").is_none());
+        assert!(entry_at("").is_none());
+
+        assert!(serves("openrouter", "https://openrouter.ai/api/v1/"));
+        assert!(serves("subq", " https://api.subq.ai/v1 "));
+        assert!(!serves("openrouter", "https://api.openai.com/v1"));
+        assert!(!serves("custom_openai_compatible", "https://example.test"));
+        assert!(!serves("no-such-id", "https://openrouter.ai"));
+    }
+
+    /// The dialect is found by address, so entries at one address must
+    /// agree on it.
+    #[test]
+    fn entries_at_one_address_speak_one_dialect() {
+        for entry in CATALOG
+            .iter()
+            .filter(|e| !e.custom_base_url && !e.base_url.is_empty())
+        {
+            assert_eq!(
+                entry_at(entry.base_url).unwrap().dialect,
+                entry.dialect,
+                "{}",
+                entry.id
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -66,6 +66,7 @@ mod errors;
 mod google;
 pub mod key_check;
 pub mod model_upgrade;
+pub mod models;
 mod no_model;
 mod openai;
 mod responses;
@@ -90,6 +91,9 @@ pub use google::{
     TEXT_ONLY_RESPONSE_MARKER,
 };
 pub use no_model::NoModel;
-pub use openai::{OPENAI_DEFAULT_BASE_URL, OpenAiCompatible, OpenAiCompatibleBuilder};
+pub use openai::{
+    ChatDialect, OPENAI_DEFAULT_BASE_URL, OpenAiCompatible, OpenAiCompatibleBuilder,
+    ReasoningField, ToolChoices,
+};
 pub use transport::{ConfigError, TransportFailure, base_url_refusal};
 pub use xai::{XAI_DEFAULT_BASE_URL, Xai, XaiBuilder};
