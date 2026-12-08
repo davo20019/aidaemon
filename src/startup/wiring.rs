@@ -102,6 +102,10 @@ pub async fn wire_hub_cycles(
         cat.set_hub(Arc::downgrade(&outbound));
         let runtime: Arc<dyn ConversationRuntime> = agent.clone();
         cat.set_agent(Arc::downgrade(&runtime));
+        // A conversation's own turns work in the worktree its coding agents
+        // use.
+        let places: Arc<dyn aidaemon_runtime::host::ConversationWorkspaces> = cat.clone();
+        agent.set_conversation_workspaces(places);
     }
 
     // Give the agent a reference to the hub for background task notifications.

@@ -72,17 +72,40 @@ impl ConversationWorktree {
             path = self.path,
             branch = self.branch,
             port = self.port,
-            needs = match &self.setup_failed {
-                Some(failed) => format!(
-                    " The project's setup command failed as the worktree was made: {failed}. \
-                     Set things up yourself before the task."
-                ),
-                None => setup_needs(&self.git_root)
-                    .iter()
-                    .map(|need| format!(" In this repository {need}."))
-                    .collect::<String>(),
-            },
+            needs = self.needs(),
         )
+    }
+
+    /// What AIDaemon's own turns are told, under the workspace they work
+    /// in: the same worktree and branch, for its own tools.
+    pub(super) fn aidaemon_note(&self) -> String {
+        format!(
+            "This conversation works in its own git worktree of {root}, on branch `{branch}`, \
+             as the owner chose. Make changes there and commit them to that branch; the owner \
+             reviews and merges it into {root}. Leave {root} itself unchanged. It is a fresh \
+             checkout: files git ignores (installed dependencies, build output) are not there \
+             unless copied in, so install or build what the task needs. If you start a server, \
+             use port {port} (set PORT={port}).{needs}",
+            root = self.git_root,
+            branch = self.branch,
+            port = self.port,
+            needs = self.needs(),
+        )
+    }
+
+    /// What a fresh checkout of it still needs: the setup command's failure,
+    /// else what this repository's checkouts lack.
+    fn needs(&self) -> String {
+        match &self.setup_failed {
+            Some(failed) => format!(
+                " The project's setup command failed as the worktree was made: {failed}. \
+                 Set things up yourself before the task."
+            ),
+            None => setup_needs(&self.git_root)
+                .iter()
+                .map(|need| format!(" In this repository {need}."))
+                .collect::<String>(),
+        }
     }
 }
 
@@ -150,6 +173,7 @@ impl CliAgentTool {
         &self,
         session_id: &str,
         dir: &str,
+        on_contention: bool,
     ) -> Option<ConversationPlace> {
         let backend = self.backend.as_ref();
         let canonical = |path: &str| {
@@ -181,7 +205,7 @@ impl CliAgentTool {
         let git_root = canonical(&Path::new(&common).parent()?.to_string_lossy());
         let in_checkout = rebase(&canonical(dir), &from_root, &git_root);
         let worktree = self
-            .conversation_worktree(session_id, &git_root, &in_checkout)
+            .conversation_worktree(session_id, &git_root, &in_checkout, on_contention)
             .await;
         let to_root = worktree
             .as_ref()
@@ -201,6 +225,7 @@ impl CliAgentTool {
         session_id: &str,
         git_root: &str,
         working_dir: &str,
+        on_contention: bool,
     ) -> Option<ConversationWorktree> {
         let backend = self.backend.as_ref();
         let git_root = git_root.to_string();
@@ -254,6 +279,7 @@ impl CliAgentTool {
         // Not its choice: it gets one only while another conversation's run
         // holds the folder, and is told so.
         let moved_off_busy_folder = !wants
+            && on_contention
             && self
                 .held_by_another_conversation(session_id, working_dir)
                 .await;
@@ -839,5 +865,26 @@ mod tests {
             Some("/cache/conv/x")
         );
         assert_eq!(checked_out_at(listing, "other"), None);
+    }
+}
+
+/// AIDaemon's own turns in a conversation work where its coding agents
+/// would: its own worktree once the owner chose one (or it already has one
+/// not yet merged). Unlike a coding agent's run, a turn of AIDaemon's is
+/// never moved off a folder another conversation's run holds: a question
+/// about the project should not cost a worktree.
+#[async_trait::async_trait]
+impl crate::host::ConversationWorkspaces for CliAgentTool {
+    async fn place(
+        &self,
+        session_id: &str,
+        folder: &str,
+    ) -> Option<crate::host::ConversationWorkPlace> {
+        let place = self.conversation_place(session_id, folder, false).await?;
+        let worktree = place.worktree?;
+        Some(crate::host::ConversationWorkPlace {
+            dir: place.dir,
+            note: worktree.aidaemon_note(),
+        })
     }
 }

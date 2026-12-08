@@ -393,6 +393,7 @@ async fn build_isolated_mandate_bootstrap(
         None,
         None,
         None,
+        None,
     )
     .await?;
     anyhow::ensure!(
@@ -1582,6 +1583,7 @@ pub async fn run_bootstrap(
         preserve_conversation_context,
         project_instruction_scope,
         turn_context.bound_workspace.as_deref(),
+        turn_context.workspace_note.as_deref(),
         crate::turn::memory::memory_project(
             turn_context.project.as_ref(),
             user_role,

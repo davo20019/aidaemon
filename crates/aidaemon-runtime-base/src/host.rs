@@ -62,6 +62,34 @@ pub trait TurnWorkspace: Send + Sync {
     fn execution_backend(&self) -> &dyn ExecutionBackend;
     /// Configured project roots path references resolve against.
     fn project_roots(&self) -> &[String];
+    /// Where a conversation placed in a project works when that is not the
+    /// project's folder (its own git worktree); `None` on a host without
+    /// conversation worktrees.
+    fn conversation_workspaces(&self) -> Option<std::sync::Arc<dyn ConversationWorkspaces>> {
+        None
+    }
+}
+
+/// Where a conversation's own turns work instead of its project's folder:
+/// the git worktree the owner chose for it (or the one it already works
+/// in), the same one its coding agents use.
+#[async_trait::async_trait]
+pub trait ConversationWorkspaces: Send + Sync {
+    /// Where conversation `session_id`, placed in a project whose folder is
+    /// `folder`, works now; `None`: in `folder` itself. Making the worktree
+    /// the first time is part of the answer.
+    async fn place(&self, session_id: &str, folder: &str) -> Option<ConversationWorkPlace>;
+}
+
+/// A conversation's working folder other than its project's, and what the
+/// model is told about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationWorkPlace {
+    /// The folder the turn works in.
+    pub dir: String,
+    /// What the model is told: whose worktree it is, its branch, and what
+    /// a fresh checkout lacks.
+    pub note: String,
 }
 
 pub use crate::decisions::DecisionRecorder;

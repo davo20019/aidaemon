@@ -73,6 +73,12 @@ impl TurnWorkspace for Agent {
     fn project_roots(&self) -> &[String] {
         &self.path_aliases.projects
     }
+
+    fn conversation_workspaces(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::host::ConversationWorkspaces>> {
+        self.conversation_workspaces.get().cloned()
+    }
 }
 
 #[async_trait::async_trait]

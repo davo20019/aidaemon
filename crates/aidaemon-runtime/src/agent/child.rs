@@ -157,6 +157,7 @@ impl Agent {
             self_ref: RwLock::new(None),
             task_registry: std::sync::OnceLock::new(),
             oauth_gateway: std::sync::OnceLock::new(),
+            conversation_workspaces: std::sync::OnceLock::new(),
             // A child answers in its parent's chat: its follow-ups show there.
             turn_watch: self.turn_watch.clone(),
             path_aliases: self.path_aliases.clone(),

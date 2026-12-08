@@ -58,6 +58,10 @@ pub struct TurnContext {
     /// Where `bound_workspace` came from: only an explicit binding is a
     /// trusted root (`explicit_workspace`).
     pub bound_workspace_origin: Option<crate::turn::project_scope::WorkspaceBindingOrigin>,
+    /// What the model is told about `bound_workspace` beyond where it is:
+    /// set when it is the conversation's own git worktree (its branch, and
+    /// what a fresh checkout lacks).
+    pub workspace_note: Option<String>,
     pub primary_project_scope: Option<String>,
     /// Exact path authorities named by the current request (or inherited from
     /// its structurally-linked open request). Unlike `primary_project_scope`,
@@ -504,12 +508,31 @@ pub trait TurnHistory: TurnHost {
         // * the folder of the project the owner placed this conversation in
         //   (the app's projects), for a conversation's own turns; a goal's
         //   binding and a parent's handed-over workspace come first.
+        //   When the conversation works in a git worktree of its own (the
+        //   owner chose one, or it already has one), that worktree is the
+        //   folder, as for its coding agents.
+        let mut workspace_note = None;
         let bound_goal_scope = match bound_goal_scope {
             Some(scope) => Some(scope),
             None if self.inherited_project_scope().is_none()
                 && self.role() != aidaemon_events::traits::AgentRole::Executor =>
             {
-                session_project_folder(self.projects(), session_id).await
+                match session_project_folder(self.projects(), session_id).await {
+                    Some(folder) => {
+                        let place = match self.conversation_workspaces() {
+                            Some(places) => places.place(session_id, &folder).await,
+                            None => None,
+                        };
+                        match place {
+                            Some(place) => {
+                                workspace_note = Some(place.note);
+                                Some(place.dir)
+                            }
+                            None => Some(folder),
+                        }
+                    }
+                    None => None,
+                }
             }
             None => None,
         };
@@ -701,6 +724,7 @@ pub trait TurnHistory: TurnHost {
             visible_antecedent_user_message_id: None,
             bound_workspace,
             bound_workspace_origin,
+            workspace_note,
             primary_project_scope,
             authorized_project_scopes,
             allow_multi_project_scope,

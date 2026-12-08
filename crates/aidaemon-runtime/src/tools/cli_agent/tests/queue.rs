@@ -1600,7 +1600,7 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
 
     // Nobody holds the folder and the conversation has no worktree: its run
     // works in the folder itself.
-    let place = tool.conversation_place(&second, &root).await.unwrap();
+    let place = tool.conversation_place(&second, &root, true).await.unwrap();
     assert_eq!(
         (place.dir.as_str(), place.worktree.as_ref()),
         (root.as_str(), None)
@@ -1654,11 +1654,15 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
         });
     // Its own run in the folder is not "another conversation".
     let own = tool
-        .conversation_place("app:synthetic-holder", &root)
+        .conversation_place("app:synthetic-holder", &root, true)
         .await
         .unwrap();
     assert_eq!(own.worktree, None);
-    let place = tool.conversation_place(&second, &root).await.unwrap();
+    // AIDaemon's own turn is not moved off a folder another conversation
+    // holds: it did not choose a worktree.
+    use crate::host::ConversationWorkspaces;
+    assert_eq!(tool.place(&second, &root).await, None);
+    let place = tool.conversation_place(&second, &root, true).await.unwrap();
     let worktree = place
         .worktree
         .clone()
@@ -1700,7 +1704,7 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
     git(&worktree.path, &["add", "NOTES.md"]);
     git(&worktree.path, &["commit", "-m", "notes"]);
     for from in [&root, &worktree.path] {
-        let again = tool.conversation_place(&second, from).await.unwrap();
+        let again = tool.conversation_place(&second, from, true).await.unwrap();
         assert_eq!(again.worktree.as_ref(), Some(&worktree), "from {from}");
         assert_eq!(again.dir, worktree.path);
     }
@@ -1709,7 +1713,7 @@ async fn a_conversation_works_in_its_own_worktree_while_another_holds_the_folder
     // worktree works in the checkout again, and the branch is gone.
     git(&root, &["merge", "--ff-only", &worktree.branch]);
     let back = tool
-        .conversation_place(&second, &worktree.path)
+        .conversation_place(&second, &worktree.path, true)
         .await
         .unwrap();
     assert_eq!(
@@ -1804,13 +1808,13 @@ async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
     let squashed = make("squash");
     let unused = make("unused");
     let squashed_tree = tool
-        .conversation_place(&squashed, &root)
+        .conversation_place(&squashed, &root, true)
         .await
         .unwrap()
         .worktree
         .unwrap();
     let unused_tree = tool
-        .conversation_place(&unused, &root)
+        .conversation_place(&unused, &root, true)
         .await
         .unwrap()
         .worktree
@@ -1827,7 +1831,10 @@ async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
     git(&root, &["merge", "--squash", &squashed_tree.branch]);
     git(&root, &["commit", "-m", "squashed"]);
 
-    let back = tool.conversation_place(&squashed, &root).await.unwrap();
+    let back = tool
+        .conversation_place(&squashed, &root, true)
+        .await
+        .unwrap();
     assert_eq!(
         (back.dir.as_str(), back.worktree.as_ref()),
         (root.as_str(), None)
@@ -1837,7 +1844,7 @@ async fn a_squash_merged_branch_is_merged_and_an_unused_one_is_kept() {
     // The unused branch is an ancestor of the moved checkout, but it was
     // never worked on: the conversation keeps its worktree.
     // Reopened as its own, not moved off a busy folder this time.
-    let kept = tool.conversation_place(&unused, &root).await.unwrap();
+    let kept = tool.conversation_place(&unused, &root, true).await.unwrap();
     assert_eq!(
         kept.worktree
             .as_ref()
@@ -1883,7 +1890,10 @@ async fn every_conversation_gets_a_worktree_with_its_included_files() {
 
     let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let session = format!("app:synthetic{unique}");
-    let place = tool.conversation_place(&session, &root).await.unwrap();
+    let place = tool
+        .conversation_place(&session, &root, true)
+        .await
+        .unwrap();
     let worktree = place
         .worktree
         .expect("its own worktree with the setting on");
@@ -1932,7 +1942,7 @@ async fn a_branch_checked_out_into_the_checkout_keeps_the_conversation_there() {
     let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let session = format!("app:synthetic{unique}");
     let worktree = tool
-        .conversation_place(&session, &root)
+        .conversation_place(&session, &root, true)
         .await
         .unwrap()
         .worktree
@@ -1944,7 +1954,10 @@ async fn a_branch_checked_out_into_the_checkout_keeps_the_conversation_there() {
     git(&root, &["worktree", "remove", &worktree.path]);
     git(&root, &["switch", &worktree.branch]);
 
-    let place = tool.conversation_place(&session, &root).await.unwrap();
+    let place = tool
+        .conversation_place(&session, &root, true)
+        .await
+        .unwrap();
     assert_eq!(
         (place.dir.as_str(), place.worktree.as_ref()),
         (root.as_str(), None)
@@ -1992,13 +2005,21 @@ async fn a_conversation_works_where_it_chose_at_its_start() {
         .await
         .unwrap();
 
-    let own = tool.conversation_place(&chose, &root).await.unwrap();
+    let own = tool.conversation_place(&chose, &root, true).await.unwrap();
     let worktree = own.worktree.expect("it chose its own worktree");
-    let here = tool.conversation_place(&folder, &root).await.unwrap();
+    let here = tool.conversation_place(&folder, &root, true).await.unwrap();
     assert_eq!(
         (here.dir.as_str(), here.worktree.as_ref()),
         (root.as_str(), None)
     );
+    // AIDaemon's own turns work in the same worktree, and are told its
+    // branch; the conversation that kept the folder works in the folder.
+    use crate::host::ConversationWorkspaces;
+    let aidaemon = tool.place(&chose, &root).await.expect("its worktree");
+    assert_eq!(aidaemon.dir, worktree.path);
+    assert!(aidaemon.note.contains(&format!("`{}`", worktree.branch)));
+    assert!(!aidaemon.note.contains("list_conversations"));
+    assert_eq!(tool.place(&folder, &root).await, None);
     git(&["worktree", "remove", "--force", &worktree.path]);
 }
 
@@ -2035,7 +2056,7 @@ async fn a_worktree_beyond_the_kept_number_is_released_and_comes_back() {
     let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let session = format!("app:synthetic{unique}");
     let worktree = tool
-        .conversation_place(&session, &root)
+        .conversation_place(&session, &root, true)
         .await
         .unwrap()
         .worktree
@@ -2058,7 +2079,10 @@ async fn a_worktree_beyond_the_kept_number_is_released_and_comes_back() {
     assert!(!std::path::Path::new(&worktree.path).exists());
     assert!(git(&root, &["ls-tree", "--name-only", &worktree.branch]).contains("left.md"));
 
-    let back = tool.conversation_place(&session, &root).await.unwrap();
+    let back = tool
+        .conversation_place(&session, &root, true)
+        .await
+        .unwrap();
     let back = back.worktree.expect("checked out again");
     assert_eq!(
         (back.path.as_str(), back.branch.as_str()),
@@ -2110,7 +2134,7 @@ async fn a_projects_setup_command_runs_in_its_new_worktrees() {
     );
     let unique = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let worktree = tool
-        .conversation_place(&format!("app:synthetic{unique}a"), &root)
+        .conversation_place(&format!("app:synthetic{unique}a"), &root, true)
         .await
         .unwrap()
         .worktree
@@ -2134,7 +2158,7 @@ async fn a_projects_setup_command_runs_in_its_new_worktrees() {
     tool.worktree_setup
         .insert(root.clone(), failing.to_string());
     let failed = tool
-        .conversation_place(&format!("app:synthetic{unique}b"), &root)
+        .conversation_place(&format!("app:synthetic{unique}b"), &root, true)
         .await
         .unwrap()
         .worktree

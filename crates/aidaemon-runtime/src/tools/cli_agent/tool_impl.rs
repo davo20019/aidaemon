@@ -1189,7 +1189,7 @@ impl CliAgentTool {
                     Some(dir)
                         if in_agent_conversation && !read_only_run && thread_wait.is_none() =>
                     {
-                        self.conversation_place(&session_id, &dir).await
+                        self.conversation_place(&session_id, &dir, true).await
                     }
                     _ => None,
                 };

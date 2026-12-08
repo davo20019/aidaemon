@@ -293,6 +293,7 @@ mod tests {
                 None,
                 Some("/home/synthetic/acme-site"),
                 None,
+                None,
             )
             .await
             .expect("build new-task prompt");
@@ -470,6 +471,7 @@ mod tests {
                 project_dir.path().to_str(),
                 None,
                 None,
+                None,
             )
             .await
             .expect("build mandate prompt");
@@ -602,6 +604,7 @@ mod tests {
             None,
             false,
             project_dir.path().to_str(),
+            None,
             None,
             None,
         )
@@ -1000,6 +1003,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .expect("build stalled mandate lead prompt");
@@ -1054,6 +1058,7 @@ mod tests {
                 1,
                 None,
                 false,
+                None,
                 None,
                 None,
                 None,

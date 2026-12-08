@@ -229,6 +229,11 @@ pub struct Agent {
     /// The OAuth gateway, for finishing a sign-in from its callback address
     /// pasted as a message. Set after tool startup; absent on sub-agents.
     oauth_gateway: std::sync::OnceLock<aidaemon_tools::services::oauth::OAuthGateway>,
+    /// Where a conversation placed in a project works when it has a git
+    /// worktree of its own (the coding-agent tool's worktrees). Set after
+    /// construction (`set_conversation_workspaces`); `None` on sub-agents,
+    /// which work where their parent hands them.
+    conversation_workspaces: std::sync::OnceLock<Arc<dyn crate::host::ConversationWorkspaces>>,
     /// Configured path alias roots (for example, `projects/...`).
     path_aliases: PathAliasConfig,
     /// Where received attachments are saved: daemon storage, never a project.
@@ -437,6 +442,7 @@ impl Agent {
             task_registry: std::sync::OnceLock::new(),
             turn_watch: std::sync::OnceLock::new(),
             oauth_gateway: std::sync::OnceLock::new(),
+            conversation_workspaces: std::sync::OnceLock::new(),
             path_aliases,
             inbox_dir,
             inherited_project_scope,
@@ -517,6 +523,15 @@ impl Agent {
     /// ([`aidaemon_channels::ports::ChannelAgentRuntime::complete_pasted_sign_in`]).
     pub fn set_oauth_gateway(&self, gateway: aidaemon_tools::services::oauth::OAuthGateway) {
         let _ = self.oauth_gateway.set(gateway);
+    }
+
+    /// Where conversations placed in a project work when they have a git
+    /// worktree of their own: the same worktrees their coding agents use.
+    pub fn set_conversation_workspaces(
+        &self,
+        places: Arc<dyn crate::host::ConversationWorkspaces>,
+    ) {
+        let _ = self.conversation_workspaces.set(places);
     }
 
     /// Report this agent's background follow-up turns where channel turns

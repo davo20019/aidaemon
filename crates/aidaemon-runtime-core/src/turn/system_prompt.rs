@@ -49,6 +49,7 @@ pub async fn build_system_prompt_for_message(
     preserve_conversation_context: bool,
     project_instruction_scope: Option<&str>,
     workspace: Option<&str>,
+    workspace_note: Option<&str>,
     project: Option<&aidaemon_core::ProjectRef>,
 ) -> anyhow::Result<(
     String,
@@ -307,6 +308,12 @@ pub async fn build_system_prompt_for_message(
         if let Some(workspace) = workspace.map(str::trim).filter(|w| !w.is_empty()) {
             environment.push_str("\n\n");
             environment.push_str(&render_workspace_section(workspace));
+            // The conversation's own worktree: its branch, and what a fresh
+            // checkout lacks.
+            if let Some(note) = workspace_note.map(str::trim).filter(|n| !n.is_empty()) {
+                environment.push('\n');
+                environment.push_str(note);
+            }
         }
         for tail in [&mut fresh_tail, &mut continuation_tail] {
             tail.push_str("\n\n");
