@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-07
+
 ### Added
 
 - **Approval cards reach you wherever you are.** A card left unanswered for a minute also shows in your private chats with each connected bot (Telegram, Slack, Discord, including bots connected at runtime), not only where it was asked: a request from the app can be answered from Telegram and the other way round. The first answer anywhere wins, and the other copies close saying where it was answered. Never in a group chat; goal confirmations stay where they were asked. A copy opens naming where the card was asked. A settings change waiting on a paired device is never approved from a chat: after the same wait, your chats are told it waits, with no buttons. Questions from MCP servers reach your chats the same way, and a question asked in a bot's chat now shows in the apps too. A card asked in the apps goes to your chats at once when no app is connected. A late press on a card already answered elsewhere says where it was answered and changes nothing. `[approvals] reach_owner_chats` (on) and `reach_owner_chats_after_secs` (60; 0 shows it at once).
@@ -14,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A command that creates a new folder no longer fails before it runs.** When a request named a folder several levels that did not exist yet, the shell was started in a missing directory and the command failed with "No such file or directory"; it now starts in the nearest folder that exists.
+- **A Code conversation with its own worktree works there when AIDaemon does the work**, not only when a coding agent does: AIDaemon's own edits and commands use the conversation's worktree and branch instead of the project's folder.
+- **A command's approval card says where it runs**: its working folder, not only the backend's workspace.
+- **A step that ran and failed is no longer reported as not started.** A script that ran and exited with an error counts as an attempt, so the reply says it failed instead of "I didn't start this part".
+- **The run meter leaves time waiting for your answer out of the run's minutes** and states it apart, so a run is no longer said to have taken six minutes when five of them were your approval.
 
 ## [0.30.0] - 2026-12-07
 

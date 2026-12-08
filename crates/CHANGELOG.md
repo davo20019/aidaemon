@@ -12,6 +12,17 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-07
+
+### Added
+
+- `aidaemon-channels`: the hub can show an unanswered prompt in the owner's other private chats after a wait (approval cards and MCP elicitations); the first answer anywhere ends it and the other copies say where it was answered.
+- `aidaemon-client-gateway`: counts its open client sockets so a card asked in the apps reaches the owner's chats at once when no app is connected.
+
+### Fixed
+
+- `aidaemon-events`: the run meter keeps time spent waiting for the owner out of the run's working minutes.
+
 ## [0.30.0] - 2026-12-07
 
 ### Changed (breaking)
