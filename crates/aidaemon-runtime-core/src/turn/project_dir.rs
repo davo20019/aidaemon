@@ -116,7 +116,10 @@ fn resolve_injected_working_dir(
     // a shell cannot start in a directory that is not there (live
     // 2026-12-07: two missing levels, so `ls` failed with "No such file or
     // directory").
+    // A directory that exists keeps the argument as written (on Windows the
+    // validated path is the absolute form, `D:\tmp` for `/tmp`).
     match path.ancestors().find(|dir| dir.is_dir()) {
+        Some(dir) if dir == path => project_dir.to_string(),
         Some(dir) => dir.to_string_lossy().to_string(),
         None => project_dir.to_string(),
     }
