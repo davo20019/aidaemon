@@ -415,6 +415,23 @@ async fn semantic_dangerous_command_requests_owner_approval() {
             .any(|warning| warning.contains("external_mutation"))
     );
     assert!(request.warnings[0].starts_with("Execution target:"));
+    // A command with its working folder names that folder, not the
+    // backend's workspace.
+    let in_folder = serde_json::json!({
+        "action": "run",
+        "command": "git push synthetic-remote main",
+        "working_dir": "/home/synthetic/acme-site-worktree"
+    });
+    let request_in_folder = tool
+        .owner_approval_request(&in_folder, &owner_trust())
+        .await
+        .unwrap()
+        .expect("a dangerous command asks the owner");
+    assert!(
+        request_in_folder.warnings[0].ends_with("runs in /home/synthetic/acme-site-worktree"),
+        "{:?}",
+        request_in_folder.warnings[0]
+    );
     // The card shows the command collapsed under a plain sentence, and
     // warns only about what it sends.
     let card = request.card.expect("a command card");

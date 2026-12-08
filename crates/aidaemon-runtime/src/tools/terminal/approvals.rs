@@ -665,14 +665,31 @@ impl TerminalTool {
             _ => return Ok(None),
         };
         let mut warnings = ask.warnings;
+        // Where the command runs: its working folder (the turn's prepared
+        // one is in the arguments by now), else the backend's workspace. A
+        // card naming only the workspace read as if a command in a
+        // conversation's worktree would run in the daemon's own folder
+        // (live 2026-12-07).
+        let runs_in = args
+            .working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty());
         warnings.insert(
             0,
-            format!(
-                "Execution target: {} ({}) workspace {}",
-                self.backend.kind().as_str(),
-                self.backend.id(),
-                self.backend.workspace_root()
-            ),
+            match runs_in {
+                Some(dir) => format!(
+                    "Execution target: {} ({}) runs in {dir}",
+                    self.backend.kind().as_str(),
+                    self.backend.id(),
+                ),
+                None => format!(
+                    "Execution target: {} ({}) workspace {}",
+                    self.backend.kind().as_str(),
+                    self.backend.id(),
+                    self.backend.workspace_root()
+                ),
+            },
         );
         if let Some(store) = &self.event_store {
             let emitter =
