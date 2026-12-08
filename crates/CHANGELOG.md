@@ -12,7 +12,7 @@ stability promise.
 
 ## [Unreleased]
 
-## [0.30.1] - 2026-12-07
+## [0.30.1] - 2026-12-08
 
 ### Added
 
