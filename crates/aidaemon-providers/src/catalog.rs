@@ -378,6 +378,27 @@ pub const CATALOG: &[CatalogEntry] = &[
         gateway_token: false,
     },
     CatalogEntry {
+        id: "meta",
+        aliases: &["metamodelapi", "metaai", "muse"],
+        display_name: "Meta Model API",
+        kind: ProviderKind::OpenaiCompatible,
+        base_url: "https://api.meta.ai/v1",
+        models: Models {
+            primary: "muse-spark-1.3",
+            fast: "muse-ember-1.1",
+            smart: "muse-wonder-1.0",
+        },
+        offered: OfferedModels::Listed(&["muse-spark-1.3", "muse-ember-1.1", "muse-wonder-1.0"]),
+        credential: Credential::ApiKey {
+            // Meta's docs name `MODEL_API_KEY`.
+            env: &["META_MODEL_API_KEY", "MODEL_API_KEY"],
+            key_url: "https://dev.meta.ai/",
+        },
+        billing: Billing::PerToken,
+        custom_base_url: false,
+        gateway_token: false,
+    },
+    CatalogEntry {
         id: "custom_openai_compatible",
         aliases: &["custom", "openaicompatible"],
         display_name: "Another OpenAI-compatible service",

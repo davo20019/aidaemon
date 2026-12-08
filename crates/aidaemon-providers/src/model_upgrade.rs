@@ -240,6 +240,21 @@ mod tests {
     }
 
     #[test]
+    fn a_contributor_build_is_its_own_line() {
+        let offered = [
+            "muse-spark-1.4-contributor",
+            "muse-spark-1.4",
+            "muse-ember-1.2",
+        ];
+        assert_eq!(next("muse-spark-1.3", &offered), Some("muse-spark-1.4"));
+        assert_eq!(
+            next("muse-spark-1.3-contributor", &offered),
+            Some("muse-spark-1.4-contributor")
+        );
+        assert_eq!(next("muse-ember-1.1", &offered), Some("muse-ember-1.2"));
+    }
+
+    #[test]
     fn previews_and_snapshots() {
         let offered = [
             "gemini-3-pro",

@@ -58,6 +58,10 @@ const AUTONOMOUS_FAMILY_MARKERS: &[&str] = &[
     "gemini-3",
     "grok-3",
     "grok-4",
+    // Meta's Muse Wonder, Spark and Ember (Ember is its Haiku-class model).
+    "muse-wonder",
+    "muse-spark",
+    "muse-ember",
 ];
 
 /// Classify the active model into a trust tier, honoring the config override.
@@ -122,6 +126,9 @@ mod tests {
             "grok-4",
             "grok-5",
             "xai/grok-3-mini",
+            "muse-wonder-1.0",
+            "muse-spark-1.3-contributor",
+            "muse-ember-1.1",
         ] {
             assert_eq!(
                 auto(model),

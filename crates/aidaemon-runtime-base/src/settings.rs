@@ -300,6 +300,8 @@ const KNOWN_CONTEXT_WINDOWS: &[(&str, usize)] = &[
     ("grok-4", 256_000),
     // Serves 4M; 1M for the same reason as Claude's 200K.
     ("subq-savant", 1_000_000),
+    // Meta's Muse Wonder, Spark and Ember: 1,048,576.
+    ("muse-", 1_000_000),
 ];
 
 /// Budgets learned this process from providers rejecting a request as too
@@ -639,6 +641,9 @@ fn default_vision_model_patterns() -> Vec<String> {
         "pixtral".to_string(),
         "mistral-large".to_string(),
         "subq-savant".to_string(),
+        "muse-wonder".to_string(),
+        "muse-spark".to_string(),
+        "muse-ember".to_string(),
     ]
 }
 fn default_audio_enabled() -> bool {

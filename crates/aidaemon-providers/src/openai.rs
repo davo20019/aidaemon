@@ -37,17 +37,49 @@ pub struct OpenAiCompatible {
 }
 
 /// Where a server departs from OpenAI's Chat Completions parameters.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum Dialect {
-    #[default]
-    Standard,
-    /// SubQ (`api.subq.ai`): `tool_choice` takes only `auto` or `none`
-    /// (a 400 otherwise), and reasoning is the top-level `reasoning_effort`,
-    /// which cannot be turned off.
-    Subq,
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Dialect {
+    tool_choice: ToolChoices,
+    reasoning: ReasoningField,
+}
+
+/// The `tool_choice` values a server takes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ToolChoices {
+    /// `auto`, `none`, `required` and a named function.
+    All,
+    /// `auto` or `none`; anything else is a 400.
+    AutoOrNone,
+    /// Only `auto`.
+    AutoOnly,
+}
+
+/// How a request's reasoning effort is sent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ReasoningField {
+    /// `reasoning: {effort}` (OpenRouter and compatible servers).
+    Nested,
+    /// A top-level `reasoning_effort`. The models always reason: `none`
+    /// is a 400, so `off` and `none` leave the server's default.
+    TopLevelAlwaysOn,
 }
 
 impl Dialect {
+    const STANDARD: Self = Self {
+        tool_choice: ToolChoices::All,
+        reasoning: ReasoningField::Nested,
+    };
+    /// SubQ (`api.subq.ai`).
+    const SUBQ: Self = Self {
+        tool_choice: ToolChoices::AutoOrNone,
+        reasoning: ReasoningField::TopLevelAlwaysOn,
+    };
+    /// Meta Model API (`api.meta.ai`).
+    const META: Self = Self {
+        tool_choice: ToolChoices::AutoOnly,
+        reasoning: ReasoningField::TopLevelAlwaysOn,
+    };
+
     /// The dialect of the server at `base_url`. Matches the URL's host, a
     /// machine format.
     fn of(base_url: &str) -> Self {
@@ -55,8 +87,9 @@ impl Dialect {
             .ok()
             .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
         match host.as_deref() {
-            Some("api.subq.ai") => Self::Subq,
-            _ => Self::Standard,
+            Some("api.subq.ai") => Self::SUBQ,
+            Some("api.meta.ai") => Self::META,
+            _ => Self::STANDARD,
         }
     }
 }
@@ -149,8 +182,8 @@ impl OpenAiCompatibleBuilder {
     }
 
     /// The reasoning effort for requests that set none, sent as
-    /// `reasoning: {effort}` (OpenRouter and compatible servers; SubQ takes
-    /// `reasoning_effort`); `off` sends nothing.
+    /// `reasoning: {effort}` (OpenRouter and compatible servers; SubQ and Meta
+    /// take `reasoning_effort`); `off` sends nothing.
     pub fn reasoning_effort(mut self, effort: impl Into<String>) -> Self {
         let effort = effort.into();
         self.defaults.reasoning_effort = (!effort.trim().is_empty()).then_some(effort);
@@ -207,28 +240,35 @@ fn build_body(request: &ModelRequest, defaults: &Defaults, dialect: Dialect) -> 
         "stream": true,
         "stream_options": {"include_usage": true},
     });
-    if !request.tools.is_empty() {
-        // A server that cannot force a call gets `auto`; a forced call to one
-        // tool offers only that tool, so the model can still only call it.
-        let only = match (&request.tool_choice, dialect) {
-            (ToolChoice::Specific(name), Dialect::Subq)
-                if request.tools.iter().any(|spec| spec.name == *name) =>
-            {
-                Some(name.as_str())
-            }
-            _ => None,
-        };
-        body["tools"] = request
-            .tools
+    // A server that cannot force a call gets `auto`; a forced call to one
+    // tool offers only that tool, so the model can still only call it. One
+    // that cannot take `none` is offered no tools instead.
+    let forced = dialect.tool_choice != ToolChoices::All;
+    let offered: Vec<_> = match &request.tool_choice {
+        ToolChoice::None if dialect.tool_choice == ToolChoices::AutoOnly => Vec::new(),
+        ToolChoice::Specific(name)
+            if forced && request.tools.iter().any(|spec| spec.name == *name) =>
+        {
+            request
+                .tools
+                .iter()
+                .filter(|spec| spec.name == *name)
+                .collect()
+        }
+        _ => request.tools.iter().collect(),
+    };
+    if !offered.is_empty() {
+        body["tools"] = offered
             .iter()
-            .filter(|spec| only.is_none_or(|name| spec.name == name))
             .map(|spec| json!({"type": "function", "function": spec}))
             .collect();
-        body["tool_choice"] = match (&request.tool_choice, dialect) {
+        body["tool_choice"] = match (&request.tool_choice, dialect.tool_choice) {
             (ToolChoice::None, _) => json!("none"),
-            (ToolChoice::Auto, _) | (_, Dialect::Subq) => json!("auto"),
-            (ToolChoice::Required, Dialect::Standard) => json!("required"),
-            (ToolChoice::Specific(name), Dialect::Standard) => {
+            (ToolChoice::Auto, _) | (_, ToolChoices::AutoOrNone | ToolChoices::AutoOnly) => {
+                json!("auto")
+            }
+            (ToolChoice::Required, ToolChoices::All) => json!("required"),
+            (ToolChoice::Specific(name), ToolChoices::All) => {
                 json!({"type": "function", "function": {"name": name}})
             }
         };
@@ -246,10 +286,9 @@ fn build_body(request: &ModelRequest, defaults: &Defaults, dialect: Dialect) -> 
         .reasoning_effort
         .as_deref()
         .or(defaults.reasoning_effort.as_deref());
-    match (effort.filter(|effort| *effort != "off"), dialect) {
-        (Some(effort), Dialect::Standard) => body["reasoning"] = json!({"effort": effort}),
-        // SubQ rejects `none`; `off` and `none` leave its default.
-        (Some(effort), Dialect::Subq) if effort != "none" => {
+    match (effort.filter(|effort| *effort != "off"), dialect.reasoning) {
+        (Some(effort), ReasoningField::Nested) => body["reasoning"] = json!({"effort": effort}),
+        (Some(effort), ReasoningField::TopLevelAlwaysOn) if effort != "none" => {
             body["reasoning_effort"] = json!(effort);
         }
         _ => {}

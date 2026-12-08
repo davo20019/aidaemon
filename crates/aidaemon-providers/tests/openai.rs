@@ -514,6 +514,58 @@ fn subq_takes_only_auto_or_none_and_a_top_level_reasoning_effort() {
     }
 }
 
+fn meta() -> OpenAiCompatible {
+    OpenAiCompatible::builder()
+        .base_url("https://api.meta.ai/v1")
+        .api_key("k")
+        .reasoning_effort("medium")
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn meta_takes_only_auto_and_a_top_level_reasoning_effort() {
+    let memo = ToolSpec {
+        name: "record_facts".into(),
+        description: "Store facts".into(),
+        parameters: json!({"type": "object", "properties": {}}),
+    };
+    let mut req = request(vec![Message::user("x")]);
+    req.tools = vec![weather_tool(), memo];
+
+    req.tool_choice = ToolChoice::Specific("record_facts".into());
+    let body = meta().request_body(&req);
+    assert_eq!(body["tool_choice"], "auto");
+    let names: Vec<_> = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["record_facts"]);
+
+    req.tool_choice = ToolChoice::Required;
+    let body = meta().request_body(&req);
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["tools"].as_array().unwrap().len(), 2);
+
+    // `none` is a 400 there: no tools are offered instead.
+    req.tool_choice = ToolChoice::None;
+    let body = meta().request_body(&req);
+    assert!(body.get("tools").is_none());
+    assert!(body.get("tool_choice").is_none());
+    assert!(body.get("parallel_tool_calls").is_none());
+
+    assert_eq!(body["reasoning_effort"], "medium");
+    assert!(body.get("reasoning").is_none());
+    for off in ["off", "none"] {
+        req.options.reasoning_effort = Some(off.into());
+        let body = meta().request_body(&req);
+        assert!(body.get("reasoning_effort").is_none(), "{off}");
+        assert!(body.get("reasoning").is_none(), "{off}");
+    }
+}
+
 #[test]
 fn other_servers_keep_forced_tool_choices() {
     let provider = OpenAiCompatible::builder().api_key("k").build().unwrap();
