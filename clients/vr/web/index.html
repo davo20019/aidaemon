@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="aidaemon-remote" content="remote/aidaemon_app_remote.js">
+<title>AIDaemon Room</title>
+<link rel="icon" href="icon.svg">
+<style>
+  :root { color-scheme: dark; --bg: #0b0d12; --fg: #e8eaf0; --dim: #9aa1b2; --accent: #7aa7ff; --amber: #ffb547; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #hud { position: fixed; inset: 16px 16px auto 16px; display: flex; gap: 12px; align-items: center;
+    pointer-events: none; }
+  #hud > * { pointer-events: auto; }
+  #status { padding: 6px 12px; border-radius: 999px; background: #1a1e28; color: var(--dim); }
+  #status[data-state="online"] { color: #8fe3a8; }
+  #status[data-state="needs_pairing"], #status[data-state="offline"] { color: var(--amber); }
+  button { font: inherit; color: var(--fg); background: #232838; border: 1px solid #343b50;
+    border-radius: 10px; padding: 8px 14px; cursor: pointer; }
+  button:hover { background: #2c3347; }
+  button[hidden] { display: none; }
+  #caption { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: min(720px, 90vw);
+    padding: 10px 16px; border-radius: 12px; background: #141822ee; text-align: center; }
+  #caption:empty { display: none; }
+  #pairing { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); }
+  #pairing[hidden] { display: none; }
+  #pairing .card { width: min(420px, 90vw); padding: 24px; border-radius: 16px; background: #141822; }
+  #pairing h1 { margin: 0 0 8px; font-size: 22px; }
+  #pairing p { color: var(--dim); }
+  #help { color: var(--dim); font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <span id="status" data-state="connecting">Connecting…</span>
+  <button id="enter" hidden>Enter the room</button>
+  <span id="help">Click a room to bring it close. Hold Space (or pinch and hold an agent) to talk.</span>
+</div>
+<div id="caption" aria-live="polite"></div>
+<div id="pairing" hidden>
+  <div class="card">
+    <h1>Pair this headset</h1>
+    <p id="pair-words">Open AIDaemon on your computer: Settings → Paired devices → Pair a headset, and open its link here.</p>
+    <button id="pair" hidden>Pair</button>
+  </div>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+/target
+/node_modules
+/dist
+/test-results
+/playwright-report
+# The repository ignores these kinds of file; the page's own are sources.
+!/package.json
+!/package-lock.json
+!/web/index.html
+!/web/icon.svg

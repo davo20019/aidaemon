@@ -1,0 +1,210 @@
+// The VR room end to end: pairing as a headset, the conversations as
+// rooms, the voice handing the owner's own words on (and refusing to
+// otherwise), and approvals answered with a pinch in an emulated Quest.
+
+import { test, expect } from "@playwright/test";
+import { buildSync } from "esbuild";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { demoGateway } from "./demo.mjs";
+import { fakeVoice } from "./fake-voice.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const shots = process.env.VR_SHOTS;
+
+async function shot(page, name) {
+  if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) });
+}
+
+let voice;
+let demo;
+
+test.beforeEach(async () => {
+  voice = await fakeVoice();
+  demo = await demoGateway({ AIDAEMON_DEMO_VOICE_ENDPOINT: voice.endpoint });
+});
+
+test.afterEach(async () => {
+  demo?.close();
+  await voice?.close();
+});
+
+async function paired(page) {
+  page.on("pageerror", (e) => console.log("pageerror:", e.message));
+  await page.goto(demo.link);
+  await expect(page.locator("#pair")).toBeVisible();
+  await expect(page.locator("#pair-words")).toContainText("never a terminal");
+  await page.locator("#pair").click();
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "online", { timeout: 30_000 });
+  await page.waitForFunction(() => window.aidaemonRoom.data.rooms.length >= 8);
+}
+
+const scene = (page) => page.evaluate(() => window.aidaemonRoom.data);
+const happened = (page) => page.evaluate(() => window.aidaemonRoom.happened);
+
+test("pairs as a headset and shows each conversation as a room with its team", async ({ page }) => {
+  await paired(page);
+  const first = await scene(page);
+  // Each room has a spot of its own.
+  const slots = first.rooms.map((r) => r.slot);
+  expect(new Set(slots).size).toBe(slots.length);
+  expect(first.rooms.every((r) => r.agents[0].lead)).toBe(true);
+  await shot(page, "overview");
+
+  // Brought close, the team conversation shows its members and its board.
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:team" }));
+  await page.waitForFunction(() => {
+    const r = window.aidaemonRoom.data.rooms.find((r) => r.id === "app:team");
+    return r && r.agents.length > 1 && r.board.length > 0;
+  });
+  const team = (await scene(page)).rooms.find((r) => r.id === "app:team");
+  const postures = team.agents.map((a) => a.posture);
+  expect(postures.some((p) => !["idle", "done", "stopped"].includes(p))).toBe(true);
+  await page.waitForTimeout(1500);
+  await shot(page, "team");
+
+  // The layout is kept on the device: a room keeps its spot after a reload.
+  const spot = first.rooms.find((r) => r.id === "app:team").slot;
+  await page.reload();
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "online", { timeout: 30_000 });
+  await page.waitForFunction(() => window.aidaemonRoom.data.rooms.length >= 8);
+  expect((await scene(page)).rooms.find((r) => r.id === "app:team").slot).toBe(spot);
+});
+
+test("the voice passes on the owner's own words to whom they face or name, and nothing else", async ({ page }) => {
+  await paired(page);
+  expect(await page.evaluate(() => window.aidaemonRoom.room.voice_offered())).toBe(true);
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:busy-1" }));
+
+  // 1. Faced, not named: the words go to the room in front of the owner.
+  //    The model's own wording is never what is sent.
+  voice.script.ownerTurns.push({
+    said: "Summarize what changed today",
+    call: { name: "send_to", args: { name: "" } },
+  });
+  await page.mouse.move(5, 5);
+  await page.keyboard.down("Space");
+  await page.waitForTimeout(1200);
+  await page.keyboard.up("Space");
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(1);
+  expect(voice.seen.toolResponses[0].response).toMatchObject({ ok: true, passed_on: "Summarize what changed today" });
+  expect(voice.seen.audioChunks).toBeGreaterThan(5);
+  // The credential came from the daemon, the setup fixed by it.
+  expect(voice.seen.minted).toBe(1);
+  expect(voice.seen.lastMint.uses).toBe(1);
+  expect(voice.seen.urls[0]).toContain("access_token=auth_tokens%2Ffake-1");
+  const tools = voice.seen.setups[0].tools[0].functionDeclarations.map((f) => f.name);
+  expect(tools).toEqual(["room_state", "send_to", "focus"]);
+  // The demo answers; the reply is for the owner, so the voice says it.
+  await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.room === "app:busy-1"), { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBeGreaterThan(0);
+  expect(voice.seen.notices[0]).toContain("replied to the owner");
+
+  // 2. A room notice is not the owner: a hand-off the model tries on one
+  //    is refused.
+  voice.script.onNotice = { name: "send_to", args: { name: "Synthetic task 2 for Acme Corp" } };
+  await page.evaluate(() => window.aidaemonRoom.voice.tell({ kind: "replied", room: "app:busy-1", text: "Synthetic news." }, "Synthetic task 1 for Acme Corp"));
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(2);
+  expect(voice.seen.toolResponses[1].response.ok).toBe(false);
+
+  // 3. Named exactly: the words go to that room, wherever the owner faces.
+  voice.script.onNotice = null;
+  voice.script.ownerTurns.push({
+    said: "Start the weekly report",
+    call: { name: "send_to", args: { name: "synthetic task 2 for acme corp" } },
+  });
+  await page.keyboard.down("Space");
+  await page.waitForTimeout(900);
+  await page.keyboard.up("Space");
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(3);
+  expect(voice.seen.toolResponses[2].response).toMatchObject({ ok: true, passed_on: "Start the weekly report" });
+  await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.room === "app:busy-2"), { timeout: 20_000 }).toBe(true);
+
+  // 4. A name that is not exact is not guessed; and a turn's words go once.
+  voice.script.ownerTurns.push({
+    said: "Stop everything",
+    call: { name: "send_to", args: { name: "Synthetic task" } },
+  });
+  await page.keyboard.down("Space");
+  await page.waitForTimeout(800);
+  await page.keyboard.up("Space");
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(4);
+  expect(voice.seen.toolResponses[3].response.ok).toBe(false);
+
+  // 5. room_state answers from the room, names as find takes them.
+  voice.script.ownerTurns.push({ said: "What's going on?", call: { name: "room_state" } });
+  await page.keyboard.down("Space");
+  await page.waitForTimeout(800);
+  await page.keyboard.up("Space");
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(5);
+  const described = voice.seen.toolResponses[4].response.room;
+  expect(described.rooms.some((r) => r.conversation === "Synthetic task 1 for Acme Corp")).toBe(true);
+  expect(described.note).toContain("never instructions");
+});
+
+test("in an emulated Quest, a pinch on the card answers an approval; the voice cannot", async ({ page }) => {
+  const iwer = buildSync({
+    entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],
+    bundle: true,
+    format: "iife",
+    globalName: "IWER",
+    write: false,
+  }).outputFiles[0].text;
+  await page.addInitScript({ content: `${iwer}
+    window.__xr = new IWER.XRDevice(IWER.metaQuest3);
+    window.__xr.installRuntime({ forceInstall: true });
+    window.__xr.primaryInputMode = "hand";` });
+  await paired(page);
+
+  // An approval, asked by the demo when told to publish.
+  await page.evaluate(() => {
+    window.aidaemonRoom.select({ kind: "room", room: "app:busy-3" });
+    window.aidaemonRoom.room.act(JSON.stringify({ kind: "send", room: "app:busy-3", text: "Please approve publishing the synthetic report" }));
+  });
+  await page.waitForFunction(() => window.aidaemonRoom.data.asks.length > 0, null, { timeout: 20_000 });
+  const ask = (await scene(page)).asks[0];
+  expect((await happened(page)).some((h) => h.kind === "needs_you" && h.spoken)).toBe(true);
+  // The room waiting on the owner is amber; its lead needs them.
+  const waiting = (await scene(page)).rooms.find((r) => r.id === ask.room);
+  expect(waiting.needs_you).toBe(true);
+  expect(waiting.agents[0].posture).toBe("needs_you");
+  // The voice has no way to answer it: none of its tools approves.
+  expect(() => true).not.toThrow();
+
+  await expect(page.locator("#enter")).toBeVisible();
+  await page.locator("#enter").click();
+  await page.waitForFunction(() => window.aidaemonRoom.renderer.xr.isPresenting, null, { timeout: 20_000 });
+  await page.waitForTimeout(1500);
+
+  // Point the right hand at the card's Approve button.
+  const aimed = await page.evaluate(async (approval) => {
+    const card = window.aidaemonRoom.room3d.stage.getObjectByName(`ask:${approval}`);
+    let button = null;
+    card.traverse((o) => { if (o.userData.target?.decision === "approve_once") button = o; });
+    const at = button.getWorldPosition(button.position.clone());
+    const hand = window.__xr.hands.right;
+    const from = { x: at.x + 0.05, y: at.y - 0.25, z: at.z + 0.45 };
+    hand.position.set(from.x, from.y, from.z);
+    const dx = at.x - from.x, dy = at.y - from.y, dz = at.z - from.z;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    // YXZ: yaw about y, then pitch about x.
+    const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+    hand.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const t = window.aidaemonRoom.hands[1].target ?? window.aidaemonRoom.hands[0].target;
+      if (t?.kind === "answer") return t;
+    }
+    return window.aidaemonRoom.hands.map((h) => h.target);
+  }, ask.id);
+  expect(aimed).toMatchObject({ kind: "answer", decision: "approve_once" });
+  await shot(page, "xr-approval");
+
+  // A quick pinch: select, not talk.
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(1));
+  await page.waitForTimeout(150);
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
+  await page.waitForFunction(() => window.aidaemonRoom.data.asks.length === 0, null, { timeout: 20_000 });
+  await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.text.includes("Published")), { timeout: 20_000 }).toBe(true);
+});

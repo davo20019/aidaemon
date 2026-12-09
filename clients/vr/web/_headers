@@ -1,0 +1,8 @@
+/*
+  Permissions-Policy: xr-spatial-tracking=(self), microphone=(self)
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+/pkg/*
+  Cache-Control: no-cache
+/*.js
+  Cache-Control: no-cache

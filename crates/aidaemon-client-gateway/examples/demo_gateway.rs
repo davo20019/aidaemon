@@ -301,6 +301,18 @@ fn demo_channel_step() -> aidaemon_client_protocol::SetupState {
 
 #[async_trait]
 impl ClientHost for Host {
+    /// A voice model at `AIDAEMON_DEMO_VOICE_ENDPOINT` (a stand-in for
+    /// Gemini's API, as the VR room's tests run one), with a synthetic key.
+    fn voice(&self) -> Option<aidaemon_client_gateway::voice::VoiceConfig> {
+        let endpoint = std::env::var("AIDAEMON_DEMO_VOICE_ENDPOINT").ok()?;
+        Some(aidaemon_client_gateway::voice::VoiceConfig {
+            api_key: "synthetic-demo-key".into(),
+            model: "synthetic-live".into(),
+            voice: None,
+            endpoint,
+        })
+    }
+
     fn model_connected(&self) -> bool {
         model_connected().load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -1577,6 +1589,12 @@ async fn main() -> anyhow::Result<()> {
         "pair: http://127.0.0.1:{port}/client/v1/app#offer={}&code={}&fp={}",
         offer.offer_id, offer.code, offer.fingerprint
     );
+    // The VR room's build (clients/vr) served as the app: a headset pairs
+    // from this link, same origin.
+    println!(
+        "next: http://127.0.0.1:{port}/client/v1/next/#offer={}&code={}&fp={}",
+        offer.offer_id, offer.code, offer.fingerprint
+    );
     println!(
         "tui:  aidaemon-tui --url ws://127.0.0.1:{port}/client/v1/ws --token-file {}",
         token_copy.display()
@@ -1607,6 +1625,9 @@ async fn serve_remote(
     gateway
         .pairing()
         .set_web_app(std::env::var("AIDAEMON_DEMO_WEB_APP").ok());
+    gateway
+        .pairing()
+        .set_vr_app(std::env::var("AIDAEMON_DEMO_VR_APP").ok());
     let pairing = gateway.pairing().clone();
     let access = aidaemon_remote::Access::Only(Arc::new(move |peer| {
         pairing.admits(&aidaemon_remote::endpoint_hex(peer))

@@ -1,0 +1,362 @@
+// The VR room's page: the Rust room (link, reducer, model) drawn with
+// three.js, entered with WebXR (passthrough where the headset has it),
+// pointed at with hands (a pinch selects; a held pinch on an agent talks to
+// it) or, on a computer, a mouse (click; hold Space to talk).
+
+import * as THREE from "three";
+import init, * as room from "./pkg/aidaemon_vr.js";
+import { Room3D } from "./room3d.js";
+import { Voice } from "./voice.js";
+
+const LAYOUT_KEY = "aidaemon.vr.layout";
+const ANCHOR_KEY = "aidaemon.vr.anchor";
+const HOLD_MS = 350;
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status");
+const captionEl = $("caption");
+
+// The scene.
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType("local-floor");
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const BACKGROUND = new THREE.Color(0x0b0d12);
+scene.background = BACKGROUND;
+scene.add(new THREE.HemisphereLight(0xdfe6ff, 0x1a1d26, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(1, 3, 2);
+scene.add(sun);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 60);
+camera.position.set(0, 1.6, 0.4);
+let yaw = 0;
+let pitch = -0.38;
+const room3d = new Room3D(scene);
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+let caption = { text: "", until: 0 };
+function say(text, who, seconds = 6) {
+  const prefix = who === "you" ? "You: " : who === "room" ? "" : "";
+  caption = { text: prefix + text, until: performance.now() + seconds * 1000 };
+  captionEl.textContent = caption.text;
+}
+
+let data = { rooms: [], asks: [] };
+const happened = [];
+let focused = null;
+
+function setFocus(id) {
+  focused = id;
+  room3d.setFocus(id);
+  room.focus(id ?? undefined);
+}
+
+function roomName(id) {
+  return data.rooms.find((r) => r.id === id)?.name ?? "a conversation";
+}
+
+// What the owner faces or points at: the target a word goes to.
+let hovered = null;
+function facing() {
+  const t = hovered;
+  if (t?.kind === "agent") return { room: t.room, agent: t.agent === "lead" ? null : t.agent };
+  if (t?.kind === "room") return { room: t.room, agent: null };
+  if (focused) return { room: focused, agent: null };
+  return null;
+}
+
+function act(intent) {
+  try {
+    return JSON.parse(room.act(JSON.stringify(intent)));
+  } catch (error) {
+    say(String(error?.message ?? error), "room");
+    return null;
+  }
+}
+
+/** A pinch or click landed on `target`. */
+function select(target) {
+  if (!target) {
+    if (focused) setFocus(null);
+    return;
+  }
+  if (target.kind === "answer") {
+    // Approving takes the owner's hands, never the voice.
+    if (act({ kind: "approve", approval: target.approval, decision: target.decision })) {
+      say(target.decision === "deny" ? "Denied." : "Approved.", "room", 3);
+    }
+    return;
+  }
+  if (target.room && target.room !== focused) setFocus(target.room);
+}
+
+// The voice.
+const voice = new Voice({
+  room,
+  where: (t) => {
+    const p = room3d.where(t.room, t.agent ?? "lead");
+    return p && { x: p.x, y: p.y, z: p.z };
+  },
+  listener: () => {
+    const cam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+    const position = new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld);
+    const q = new THREE.Quaternion().setFromRotationMatrix(cam.matrixWorld);
+    return {
+      position,
+      forward: new THREE.Vector3(0, 0, -1).applyQuaternion(q),
+      up: new THREE.Vector3(0, 1, 0).applyQuaternion(q),
+    };
+  },
+  onCaption: (text, who) => say(text, who),
+  onState: (state) => { document.body.dataset.voice = state; },
+  onFocus: (id) => setFocus(id),
+  onSent: (acted) => say(`Passed on: “${acted.text}”`, "room", 4),
+});
+
+// Spoken news, one at a time.
+let telling = Promise.resolve();
+function tell(h) {
+  telling = telling.then(() => voice.tell(h, roomName(h.room))).catch(() => {});
+}
+
+function status(json) {
+  const s = JSON.parse(json);
+  statusEl.dataset.state = s.state;
+  statusEl.textContent =
+    s.state === "online" ? "Connected" :
+    s.state === "needs_pairing" ? "Not paired" :
+    s.state === "connecting" ? "Connecting…" : `Offline${s.reason ? ": " + s.reason : ""}`;
+  const pairing = s.state === "needs_pairing";
+  $("pairing").hidden = !pairing;
+  $("pair").hidden = !(pairing && room.pairing_offered());
+  if (pairing && room.pairing_offered()) {
+    $("pair-words").textContent = "This link pairs this headset with your AIDaemon. It can watch, talk with your agents and answer approvals; never a terminal or a screen.";
+  }
+}
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  // The user agent names the headset (a machine format).
+  const quest = /Quest\s*\d*/i.exec(ua);
+  return quest ? `Meta ${quest[0]}` : "VR headset";
+}
+
+$("pair").addEventListener("click", async () => {
+  $("pair").disabled = true;
+  $("pair-words").textContent = "Approve this headset in AIDaemon on a device you already use.";
+  try {
+    await room.pair(deviceName());
+  } catch (error) {
+    $("pair-words").textContent = String(error?.message ?? error);
+    $("pair").disabled = false;
+  }
+});
+
+// A mouse: look by dragging, point by hovering, click to select.
+const pointer = new THREE.Vector2();
+const ray = new THREE.Raycaster();
+let drag = null;
+renderer.domElement.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, yaw, pitch, moved: false }; });
+addEventListener("pointermove", (e) => {
+  pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  if (drag) {
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+    yaw = drag.yaw - dx * 0.004;
+    pitch = Math.max(-1.2, Math.min(0.8, drag.pitch - dy * 0.004));
+  }
+});
+addEventListener("pointerup", () => {
+  if (drag && !drag.moved) {
+    ray.setFromCamera(pointer, camera);
+    select(room3d.pick(ray));
+  }
+  drag = null;
+});
+addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !e.repeat && !voiceBlocked()) {
+    e.preventDefault();
+    voice.talkStart(facing());
+  }
+  if (e.code === "Escape") setFocus(null);
+});
+addEventListener("keyup", (e) => {
+  if (e.code === "Space") voice.talkEnd();
+});
+function voiceBlocked() {
+  if (voice.available()) return false;
+  say("No voice model is set up on your AIDaemon ([voice] in its config).", "room", 4);
+  return true;
+}
+
+// Hands (or controllers): a ray from each, a pinch selects, a held pinch
+// on an agent or a room talks to it.
+const hands = [0, 1].map((i) => {
+  const controller = renderer.xr.getController(i);
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+    new THREE.LineBasicMaterial({ color: 0x9cc2ff, transparent: true, opacity: 0.6 }),
+  );
+  line.scale.z = 3;
+  controller.add(line);
+  scene.add(controller);
+  const hand = { controller, line, target: null, pinch: null };
+  controller.addEventListener("selectstart", () => {
+    const target = hand.target;
+    hand.pinch = { at: performance.now(), target, talking: false };
+    hand.pinch.timer = setTimeout(() => {
+      if (hand.pinch && target && (target.kind === "agent" || target.kind === "room") && !voiceBlocked()) {
+        hand.pinch.talking = true;
+        voice.talkStart(target.kind === "agent"
+          ? { room: target.room, agent: target.agent === "lead" ? null : target.agent }
+          : { room: target.room, agent: null });
+      }
+    }, HOLD_MS);
+  });
+  controller.addEventListener("selectend", () => {
+    const pinch = hand.pinch;
+    hand.pinch = null;
+    if (!pinch) return;
+    clearTimeout(pinch.timer);
+    if (pinch.talking) voice.talkEnd();
+    else select(pinch.target);
+  });
+  return hand;
+});
+
+// The stage, anchored once where the owner first stood, facing where they
+// faced; rooms are placed relative to it (a site may keep few anchors).
+let anchor = null;
+let anchoring = false;
+async function anchorStage(frame, space) {
+  const session = frame.session;
+  if (anchoring || anchor || !frame.createAnchor) return;
+  anchoring = true;
+  try {
+    const kept = localStorage.getItem(ANCHOR_KEY);
+    if (kept && session.restorePersistentAnchor) {
+      try {
+        anchor = await session.restorePersistentAnchor(kept);
+        return;
+      } catch {
+        localStorage.removeItem(ANCHOR_KEY);
+      }
+    }
+    const viewer = frame.getViewerPose(space);
+    if (!viewer) return;
+    const p = viewer.transform.position;
+    const q = new THREE.Quaternion(viewer.transform.orientation.x, viewer.transform.orientation.y, viewer.transform.orientation.z, viewer.transform.orientation.w);
+    const facingYaw = new THREE.Euler().setFromQuaternion(q, "YXZ").y;
+    const level = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, facingYaw, 0));
+    anchor = await frame.createAnchor(
+      new XRRigidTransform({ x: p.x, y: 0, z: p.z }, { x: level.x, y: level.y, z: level.z, w: level.w }),
+      space,
+    );
+    if (anchor?.requestPersistentHandle) {
+      localStorage.setItem(ANCHOR_KEY, await anchor.requestPersistentHandle());
+    }
+  } catch {
+    anchor = null;
+  } finally {
+    anchoring = false;
+  }
+}
+
+const enter = $("enter");
+async function xrMode() {
+  if (!navigator.xr) return null;
+  if (await navigator.xr.isSessionSupported("immersive-ar").catch(() => false)) return "immersive-ar";
+  if (await navigator.xr.isSessionSupported("immersive-vr").catch(() => false)) return "immersive-vr";
+  return null;
+}
+xrMode().then((mode) => {
+  if (!mode) return;
+  enter.hidden = false;
+  enter.addEventListener("click", async () => {
+    const session = await navigator.xr.requestSession(mode, {
+      requiredFeatures: ["local-floor"],
+      optionalFeatures: ["hand-tracking", "anchors"],
+    });
+    // Passthrough: the owner's own room behind the agents.
+    scene.background = mode === "immersive-ar" ? null : BACKGROUND;
+    anchor = null;
+    session.addEventListener("end", () => { scene.background = BACKGROUND; anchor = null; room3d.stage.matrixAutoUpdate = true; });
+    await renderer.xr.setSession(session);
+  });
+});
+
+// For the page's browser tests (tests/): what it holds, read only.
+window.aidaemonRoom = { room, room3d, voice, happened, select, facing, hands, renderer, get data() { return data; }, get focused() { return focused; } };
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop((time, frame) => {
+  const dt = Math.min(0.1, clock.getDelta());
+  const t = time / 1000;
+  const xr = renderer.xr.isPresenting;
+  if (!xr) {
+    camera.rotation.set(pitch, yaw, 0, "YXZ");
+    ray.setFromCamera(pointer, camera);
+    hovered = drag ? hovered : room3d.pick(ray);
+  } else if (frame) {
+    const space = renderer.xr.getReferenceSpace();
+    anchorStage(frame, space);
+    const pose = anchor && frame.trackedAnchors?.has(anchor) ? frame.getPose(anchor.anchorSpace, space) : null;
+    if (pose) {
+      room3d.stage.matrixAutoUpdate = false;
+      room3d.stage.matrix.fromArray(pose.transform.matrix);
+      room3d.stage.matrixWorldNeedsUpdate = true;
+    }
+    // A hand pointing at something beats where the head faces.
+    hovered = null;
+    for (const hand of hands) {
+      ray.setFromXRController(hand.controller);
+      hand.target = room3d.pick(ray);
+      hand.line.material.color.setHex(hand.target ? 0xffffff : 0x9cc2ff);
+      hovered ??= hand.target;
+    }
+    if (!hovered) {
+      const head = renderer.xr.getCamera();
+      ray.set(new THREE.Vector3().setFromMatrixPosition(head.matrixWorld), new THREE.Vector3(0, 0, -1).applyQuaternion(head.quaternion));
+      hovered = room3d.pick(ray);
+    }
+  }
+  renderer.domElement.style.cursor = hovered ? "pointer" : "default";
+  if (caption.text && performance.now() > caption.until) {
+    caption.text = "";
+    captionEl.textContent = "";
+  }
+  voice.place();
+  room3d.update(t, dt, xr ? renderer.xr.getCamera() : camera);
+  renderer.render(scene, camera);
+});
+
+await init();
+room.start(
+  (json) => {
+    data = JSON.parse(json);
+    room3d.set(data);
+    if (focused && !data.rooms.some((r) => r.id === focused)) setFocus(null);
+    try { localStorage.setItem(LAYOUT_KEY, room.layout()); } catch {}
+  },
+  (json) => {
+    const list = JSON.parse(json);
+    happened.push(...list);
+    room3d.happen(list);
+    for (const h of list) {
+      if (h.spoken) tell(h);
+      if (h.kind === "replied") say(`${roomName(h.room)}: ${h.text}`, "room", 10);
+      if (h.kind === "needs_you") say(`${roomName(h.room)} needs you: ${h.summary}`, "room", 10);
+    }
+  },
+  status,
+  localStorage.getItem(LAYOUT_KEY) ?? "",
+);

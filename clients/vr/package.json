@@ -1,0 +1,19 @@
+{
+  "name": "aidaemon-vr",
+  "private": true,
+  "description": "AIDaemon's VR room: the page (three.js, WebXR) and its browser tests",
+  "type": "module",
+  "scripts": {
+    "build": "./build.sh",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "esbuild": "0.28.2",
+    "iwer": "2.9.2",
+    "ws": "8.23.1"
+  }
+}
