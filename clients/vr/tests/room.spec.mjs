@@ -123,10 +123,14 @@ test("the voice passes on the owner's own words to whom they face or name, and n
     call: { name: "send_to", args: { name: "synthetic task 2 for acme corp" } },
   });
   const heard1 = voice.seen.audioChunks;
-  await page.keyboard.down("Space");
+  // This time with the on-screen button, held with the mouse.
+  await expect(page.locator("#talk")).toBeVisible();
+  await page.locator("#talk").hover();
+  await page.mouse.down();
+  await expect(page.locator("#talk-words")).toHaveText(/Listening/);
   // Held until the voice hears the owner, not for a fixed time.
   await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard1 + 5);
-  await page.keyboard.up("Space");
+  await page.mouse.up();
   await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(3);
   expect(voice.seen.toolResponses[2].response).toMatchObject({ ok: true, passed_on: "Start the weekly report" });
   await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.room === "app:busy-2"), { timeout: 20_000 }).toBe(true);

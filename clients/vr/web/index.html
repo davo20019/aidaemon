@@ -41,6 +41,16 @@
   @media (max-width: 760px), (pointer: coarse) and (hover: none) {
     #help, kbd { display: none; }
   }
+  /* Hold to talk, for a mouse or a thumb (Space does the same). */
+  #talk { position: fixed; right: 20px; bottom: 24px; display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px 14px 18px;
+    font-size: 15px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #talk .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--teal); }
+  body[data-voice="listening"] #talk { background: var(--teal); color: #062b26; border-color: transparent; transform: scale(1.04); }
+  body[data-voice="listening"] #talk .dot { background: #062b26; animation: pulse 1s var(--ease) infinite; }
+  body[data-voice="thinking"] #talk .dot { background: var(--amber); animation: pulse .6s var(--ease) infinite; }
+  @keyframes pulse { 50% { transform: scale(1.6); opacity: .5; } }
+  @media (max-width: 760px) { #talk { left: 50%; right: auto; transform: translateX(-50%); bottom: 84px; }
+    body[data-voice="listening"] #talk { transform: translateX(-50%) scale(1.04); } }
   #caption { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: min(720px, 90vw);
     padding: 11px 18px; border-radius: 14px; background: var(--surface); backdrop-filter: blur(14px);
     border: 1px solid var(--line); text-align: center; animation: rise .35s var(--ease); }
@@ -65,9 +75,10 @@
   <button id="enter" class="primary" hidden>Enter the deck</button>
   <button id="enter-here" hidden>In your own room</button>
   <button id="panel-button">Control panel<kbd>C</kbd></button>
-  <span id="help">Click a room to bring it close. Hold Space (or pinch and hold an agent) to talk.</span>
+  <span id="help">Click a room to bring it close, Esc to go back. Hold Space or the talk button to speak to the room you face (in a headset: pinch and hold an agent).</span>
 </div>
 <div id="caption" aria-live="polite"></div>
+<button id="talk" hidden aria-label="Hold to talk"><span class="dot"></span><span id="talk-words">Hold to talk</span></button>
 <div id="pairing" hidden>
   <div class="card">
     <h1>Pair this headset</h1>

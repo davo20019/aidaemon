@@ -169,7 +169,10 @@ const voice = new Voice({
     };
   },
   onCaption: (text, who) => say(text, who),
-  onState: (state) => { document.body.dataset.voice = state; },
+  onState: (state) => {
+    document.body.dataset.voice = state;
+    $("talk-words").textContent = state === "listening" ? "Listening… let go to send" : state === "thinking" ? "Passing it on…" : state === "starting" ? "Starting the voice…" : "Hold to talk";
+  },
   onFocus: (id) => setFocus(id),
   onSent: (acted) => {
     // The owner's words go to the agent as a card from them.
@@ -190,6 +193,7 @@ function tell(h) {
 function status(json) {
   const s = JSON.parse(json);
   statusEl.dataset.state = s.state;
+  $("talk").hidden = s.state !== "online";
   statusEl.textContent =
     s.state === "online" ? "Connected" :
     s.state === "needs_pairing" ? "Not paired" :
@@ -282,6 +286,17 @@ $("panel-button").addEventListener("click", () => togglePanel());
 addEventListener("keyup", (e) => {
   if (e.code === "Space") voice.talkEnd();
 });
+// Hold to talk with a mouse or a finger: pressed, the room listens to whom
+// the owner faces; let go, it passes the words on.
+const talk = $("talk");
+talk.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  if (voiceBlocked()) return;
+  talk.setPointerCapture(e.pointerId);
+  voice.talkStart(facing());
+});
+for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(end, () => { if (voice.talking) voice.talkEnd(); });
+talk.addEventListener("contextmenu", (e) => e.preventDefault());
 function voiceBlocked() {
   if (voice.available()) return false;
   say("No voice model is set up on your AIDaemon ([voice] in its config).", "room", 4);
