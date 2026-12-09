@@ -1219,6 +1219,22 @@ impl ClientHost for Host {
                 }
                 format!("Stored the secret for `{key}`.")
             }
+            SettingsChange::Set { key, value } => {
+                let setting = settings
+                    .groups
+                    .iter_mut()
+                    .flat_map(|g| g.settings.iter_mut())
+                    .find(|s| s.key == key)
+                    .ok_or("No such setting")?;
+                setting.value = value;
+                let applies = setting.applies;
+                match applies {
+                    aidaemon_client_protocol::Applies::Reload => settings.reload_pending = true,
+                    aidaemon_client_protocol::Applies::Restart => settings.restart_pending = true,
+                    _ => {}
+                }
+                format!("Saved `{key}`.")
+            }
             SettingsChange::Apply { .. } => {
                 settings.reload_pending = false;
                 "Reloaded.".into()
@@ -1405,9 +1421,85 @@ fn demo_settings() -> &'static std::sync::Mutex<Settings> {
             ],
             chatgpt_signed_in: true,
             coding_agents: demo_coding_agents(),
+            groups: demo_setting_groups(),
             ..Settings::default()
         })
     })
+}
+
+/// A few synthetic settings of each kind, so a client's settings list (the
+/// VR control panel's switches among them) has something to show.
+fn demo_setting_groups() -> Vec<aidaemon_client_protocol::SettingGroup> {
+    use aidaemon_client_protocol::{Applies, Setting, SettingGroup, SettingKind};
+    let setting =
+        |key: &str, value: Option<&str>, kind, description: &str, applies, guarded| Setting {
+            key: key.into(),
+            value: value.map(Into::into),
+            kind,
+            secret_set: false,
+            description: description.into(),
+            example: None,
+            applies,
+            guarded,
+        };
+    vec![
+        SettingGroup {
+            name: "memory".into(),
+            settings: vec![
+                setting(
+                    "memory.consolidation",
+                    Some("true"),
+                    SettingKind::Bool,
+                    "Fold related memories together overnight.",
+                    Applies::Now,
+                    false,
+                ),
+                setting(
+                    "memory.people",
+                    Some("false"),
+                    SettingKind::Bool,
+                    "Remember the people you mention.",
+                    Applies::Reload,
+                    false,
+                ),
+            ],
+        },
+        SettingGroup {
+            name: "terminal".into(),
+            settings: vec![
+                setting(
+                    "terminal.allow_network",
+                    Some("false"),
+                    SettingKind::Bool,
+                    "Let commands reach the network without asking.",
+                    Applies::Reload,
+                    true,
+                ),
+                setting(
+                    "terminal.shell",
+                    None,
+                    SettingKind::Text,
+                    "The shell commands run in.",
+                    Applies::Restart,
+                    false,
+                ),
+            ],
+        },
+        SettingGroup {
+            name: "provider".into(),
+            settings: vec![Setting {
+                secret_set: true,
+                ..setting(
+                    "provider.api_key",
+                    None,
+                    SettingKind::Secret,
+                    "The main provider's key.",
+                    Applies::Reload,
+                    true,
+                )
+            }],
+        },
+    ]
 }
 
 /// Two synthetic coding agents whose models list thinking levels, so the

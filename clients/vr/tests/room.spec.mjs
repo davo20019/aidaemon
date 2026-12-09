@@ -293,6 +293,28 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
   expect(pressed).toBe("Paused");
   await shot(page, "xr-panel");
 
+  // On Settings, a fingertip flips a yes/no switch, and the next page key
+  // turns the list.
+  const poke = (which) => page.evaluate(async (which) => {
+    const p = window.aidaemonRoom.panel;
+    const region = p.regions.find(which.kind ? (r) => r.kind === which.kind : (r) => r.id === which.id);
+    if (!region) return null;
+    const point = p.regionPoint(region.id);
+    const before = p.toast?.at;
+    await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
+    for (let i = 0; i < 30 && p.toast?.at === before; i++) await new Promise((r) => requestAnimationFrame(r));
+    return { id: region.id, on: region.on, toast: p.toast?.at === before ? null : p.toast?.text };
+  }, which);
+  await page.evaluate(() => window.aidaemonRoom.panel.show("settings"));
+  await page.waitForFunction(() => window.aidaemonRoom.panel.regions.some((r) => r.kind === "switch"), null, { timeout: 10_000 });
+  const flipped = await poke({ kind: "switch" });
+  expect(flipped.on).toBe(true);
+  expect(flipped.toast).toBe("Turned off");
+  await expect.poll(() => page.evaluate((id) => window.aidaemonRoom.panel.regions.find((r) => r.id === id)?.on, flipped.id), { timeout: 10_000 }).toBe(false);
+  const firstRow = await page.evaluate(() => window.aidaemonRoom.panel.regions.find((r) => r.kind === "switch").id);
+  await poke({ id: "page:1" });
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.panel.regions.find((r) => r.kind === "switch")?.id), { timeout: 5_000 }).not.toBe(firstRow);
+
   // With the panel open and a room close, a frame (both eyes) stays within
   // a Quest's budget.
   await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:team" }));

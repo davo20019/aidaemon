@@ -35,6 +35,12 @@
   button[hidden] { display: none; }
   kbd { font: 600 11px "Inter", sans-serif; color: var(--ink3); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; margin-left: 6px; }
   #help { color: var(--ink3); font-size: 13px; }
+  #hud { flex-wrap: wrap; }
+  button, #status { white-space: nowrap; }
+  /* A phone or a narrow window: the keyboard hints say nothing to a thumb. */
+  @media (max-width: 760px), (pointer: coarse) and (hover: none) {
+    #help, kbd { display: none; }
+  }
   #caption { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: min(720px, 90vw);
     padding: 11px 18px; border-radius: 14px; background: var(--surface); backdrop-filter: blur(14px);
     border: 1px solid var(--line); text-align: center; animation: rise .35s var(--ease); }
@@ -42,7 +48,7 @@
   @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
   #pairing { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(ellipse at 50% 30%, #17191d, var(--bg)); }
   #pairing[hidden] { display: none; }
-  #pairing .card { width: min(420px, 90vw); padding: 28px; border-radius: 20px; background: #16171b; border: 1px solid var(--line);
+  #pairing .card { box-sizing: border-box; width: min(420px, 92vw); padding: 28px; border-radius: 20px; background: #16171b; border: 1px solid var(--line);
     animation: rise-card .5s var(--ease); }
   @keyframes rise-card { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
   #pairing h1 { margin: 0 0 8px; font: 700 26px/1.2 "Figtree", "Inter", sans-serif; letter-spacing: -0.01em; }

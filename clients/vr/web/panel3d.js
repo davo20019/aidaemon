@@ -307,7 +307,7 @@ export class Panel {
   }
 
   note(text, tone = "good") {
-    this.toast = { text, tone, until: performance.now() + 2600 };
+    this.toast = { text, tone, at: performance.now(), until: performance.now() + 2600 };
     this.dirty = true;
     this.draw();
     clearTimeout(this.toastTimer);
