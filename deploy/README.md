@@ -10,6 +10,7 @@ lookup run n0's open-source iroh servers at the iroh version the code uses
 | `app.aidaemon.ai` (`web/`) | The web app on a site of its own: static files on a Cloudflare Worker. A phone with no app pairs there from a QR code and reaches its daemon by key through the relay; this site never sees that traffic. | 443/tcp (Cloudflare) |
 | `bridge.aidaemon.ai` (`bridge/`) | E-ink access's bridge (`aidaemon-bridge`): a daemon dials out to it and e-ink readers reach that daemon through it. It relays end-to-end encrypted frames only, rate-limits logins, pairing waits and joins per address, and keeps no access log. Runs on the lookup server behind its Caddy (`cohost-on-lookup.sh`), or on its own machine (`cloud-init.sh`). | 443/tcp, 80/tcp (certificates) |
 | `eink.aidaemon.ai` (`eink/`) | The e-ink page: static files on a Cloudflare Worker, with a strict content policy, for a reader's old browser. | 443/tcp (Cloudflare) |
+| `vr.aidaemon.ai` (`vr/`) | The VR room (`clients/vr`): static files on a Cloudflare Worker. A headset pairs there from its link and reaches its daemon by key through the relay, like the web app; its voice goes to the voice model on a single-use credential the daemon mints. | 443/tcp (Cloudflare) |
 | `dns.aidaemon.ai` (`lookup/`) | Address lookup: a daemon on the project's relays publishes which relay it is on (signed with its key, the relay URL only), so an app whose saved relay is stale still finds it. | 443/tcp, 80/tcp |
 
 Each `cloud-init.sh` installs the server, its firewall rules (IPv4 and IPv6),
@@ -30,6 +31,13 @@ as root on one.
 5. Relay only: `relay/build-relay.sh` builds `iroh-relay` with the AIDaemon
    landing page (`relay/index.html`), cross-compiled with `cargo zigbuild`,
    and deploys it (`HOST=`, `TARGET=aarch64-unknown-linux-musl` for ARM).
+
+## The VR room
+
+`vr/build.sh` builds `clients/vr` (with the app's iroh module and service
+worker) into `vr/dist`; `cd vr && npx wrangler deploy` publishes it. To host
+your own copy, serve `vr/dist` with the headers in its `_headers` and set
+`vr_app` under `[client_gateway.remote]` to its address.
 
 ## The web app
 

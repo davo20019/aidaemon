@@ -142,7 +142,7 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   expect(described.note).toContain("never instructions");
 });
 
-test("in an emulated Quest, a pinch on the card answers an approval; the voice cannot", async ({ page }) => {
+test("in an emulated Quest, a pinch on the card answers an approval", async ({ page }) => {
   const iwer = buildSync({
     entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],
     bundle: true,
@@ -168,8 +168,6 @@ test("in an emulated Quest, a pinch on the card answers an approval; the voice c
   const waiting = (await scene(page)).rooms.find((r) => r.id === ask.room);
   expect(waiting.needs_you).toBe(true);
   expect(waiting.agents[0].posture).toBe("needs_you");
-  // The voice has no way to answer it: none of its tools approves.
-  expect(() => true).not.toThrow();
 
   await expect(page.locator("#enter")).toBeVisible();
   await page.locator("#enter").click();

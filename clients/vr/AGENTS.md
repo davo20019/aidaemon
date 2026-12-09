@@ -1,0 +1,49 @@
+# clients/vr: agent guide
+
+The VR room (vr.aidaemon.ai): the owner's conversations as rooms around
+them in a headset, each with its lead agent and team, and a voice to talk
+with them. `CLAUDE.md` is a symlink to this file. Its own Cargo workspace
+(the root excludes it) plus a page:
+
+- `src/`: a wasm crate. `link.rs` drives `aidaemon-client-core`'s
+  `LinkMachine` over the page's socket, through the app's own browser
+  module (`clients/app/js/browser.js`, copied beside the build, never
+  forked: device key, pairing link, iroh carriage). `lib.rs` holds one
+  `Client` and the room model (`aidaemon_client_core::room`: scene, layout,
+  happenings, intents) and exports them to the page as JSON.
+- `web/`: the page. `room3d.js` draws (three.js), `voice.js` talks with the
+  realtime voice model, `main.js` wires hands, mouse and keys to both.
+- `tests/`: Playwright, against the demo gateway with a stand-in voice API
+  (`fake-voice.mjs`) and an emulated Quest 3 (IWER).
+
+## Build, test
+
+```sh
+npm install
+SKIP_REMOTE=1 ./build.sh          # dist/: served by a gateway itself
+./build.sh dist-site              # with the app's iroh module: a site of its own
+cargo build -p aidaemon-client-gateway --example demo_gateway   # from the repo root
+npx playwright test               # rooms, voice guards, pinch approvals
+VR_IROH=1 npx playwright test tests/iroh.spec.mjs   # over the real relays
+```
+
+`tests/live.spec.mjs` talks with the real voice model through a real
+daemon (its header says how). Deploy: `deploy/vr/build.sh`, then
+`npx wrangler deploy` in `deploy/vr`.
+
+## Invariants
+
+- The room decides nothing the shared client does not: what a room holds,
+  who is in it and their posture come from typed state in
+  `aidaemon_client_core::room`; the page only draws. A new fact goes there
+  first, with a unit test.
+- The headset pairs as `ClientKind::Headset`: watch, chat and approve,
+  never a terminal, a screen or settings (the gateway clamps it).
+- The voice model's key stays in the daemon: the page gets a single-use
+  credential locked to the daemon's setup (`Command::StartVoice`).
+- The voice only talks. A hand-off passes the owner's own transcribed
+  words, once, during the owner's own turn or just after it, to the agent
+  named exactly or the one faced; anything it reads from the room is data.
+  It never approves: an approval takes the owner's hand.
+- The room works with no voice: everything the voice does, hands and keys
+  do too.

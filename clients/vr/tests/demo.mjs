@@ -20,7 +20,7 @@ function freePort() {
   });
 }
 
-export async function demoGateway(env = {}) {
+export async function demoGateway(env = {}, linkLine = /^next: (\S+)/m) {
   const port = await freePort();
   const binary = process.env.AIDAEMON_DEMO_GATEWAY ?? path.join(root, "target/debug/examples/demo_gateway");
   const child = spawn(binary, [String(port)], {
@@ -29,10 +29,10 @@ export async function demoGateway(env = {}) {
   });
   let out = "";
   const link = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`the demo gateway printed no link:\n${out}`)), 20_000);
+    const timer = setTimeout(() => reject(new Error(`the demo gateway printed no link:\n${out}`)), 60_000);
     const read = (chunk) => {
       out += chunk;
-      const found = /^next: (\S+)/m.exec(out);
+      const found = linkLine.exec(out);
       if (found) {
         clearTimeout(timer);
         resolve(found[1]);

@@ -1,0 +1,13 @@
+# The VR room (https://vr.aidaemon.ai): clients/vr's build on a site of its
+# own, static files only. A headset pairs there from its link and reaches
+# its daemon by key over iroh; nothing here sees that traffic, nor the
+# voice, which goes from the headset to the voice model on a credential the
+# daemon mints. Build with ./build.sh, then `npx wrangler deploy` here.
+name = "aidaemon-vr"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "vr.aidaemon.ai", custom_domain = true }]
+
+[assets]
+directory = "./dist"
+not_found_handling = "none"

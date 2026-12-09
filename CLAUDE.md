@@ -160,6 +160,8 @@ background tasks`.
   model the provider is the `NoModel` stand-in and `has_model()` gates
   side calls, background work, automations and sends.
 - Clients: `clients/app/` is the one nsh (Native Shell) Rust app for desktop, web and terminal (its own Cargo workspace; read `clients/app/AGENTS.md`). Shared client logic is `crates/aidaemon-client-core` (`machine::LinkMachine`, reducer, sign-in). The gateway serves its web build (installed to `~/.aidaemon/app-web`) at `/client/v1/next/`; releases ship `aidaemon-app` and `aidaemon-app-web.tar.gz`.
+- `clients/vr/`: the VR room (vr.aidaemon.ai), its own workspace and page
+  (read `clients/vr/AGENTS.md`); its model is `aidaemon_client_core::room`.
 - `deploy/`: setup for the project's public servers, `relay.aidaemon.ai`
   (iroh-relay, the remote-access default) and `dns.aidaemon.ai` (address
   lookup). They must run the workspace's iroh version; see `deploy/README.md`.

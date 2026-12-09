@@ -45,6 +45,7 @@ jobs:
       actions: write
     outputs:
       app: ${{ steps.app.outputs.app }}
+      vr: ${{ steps.app.outputs.vr }}
     steps:
       # A release lands as the same commit pushed to release/X.Y.Z and to
       # master, which started two full CI runs side by side: ~60 jobs on
@@ -84,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          all() { echo "$1: the app's jobs run."; echo "app=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          all() { echo "$1: the app's jobs run."; printf 'app=true\nvr=true\n' >> "$GITHUB_OUTPUT"; exit 0; }
           if [ "$EVENT" = pull_request ]; then
             base="$PR_BASE"; head="$PR_HEAD"
           elif [ "$EVENT" = push ] && [ "$REF_NAME" != master ]; then
@@ -101,10 +102,18 @@ jobs:
           fi
           mapfile -t changed < <(git diff --name-only "$base...$head")
           if [ "${#changed[@]}" -gt 0 ] && python3 scripts/ci-app-inputs.py --changed "${changed[@]}"; then
-            echo "app=true" >> "$GITHUB_OUTPUT"
+            printf 'app=true\nvr=true\n' >> "$GITHUB_OUTPUT"
           else
             echo "No change to what the app is built from since $base: its jobs skip."
             echo "app=false" >> "$GITHUB_OUTPUT"
+            # The VR room is built from the app's inputs (its browser module,
+            # the shared client) and its own, and tested on the demo gateway.
+            # Paths, a machine format.
+            if printf '%s\n' "${changed[@]}" | grep -qE '^(clients/vr/|deploy/vr/|crates/aidaemon-client-gateway/)'; then
+              echo "vr=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "vr=false" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
   release-tag-guard:
@@ -910,6 +919,59 @@ jobs:
           nsh package --target web
           test -f .nsh/out/AIDaemon/index.html
 
+
+  # The VR room (clients/vr, its own Cargo workspace and page): the wasm
+  # crate's lint, the site's build and its browser tests in Chromium
+  # against the demo gateway (a stand-in voice model, an emulated headset).
+  vr-room:
+    name: VR room
+    needs: changes
+    if: needs.changes.outputs.vr == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      WASM_BINDGEN_CLI_VERSION: "0.2.129"
+      CC_wasm32_unknown_unknown: clang-18
+      AR_wasm32_unknown_unknown: llvm-ar-18
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - name: Install wasm C toolchain
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang-18 llvm-18
+      - name: Install wasm-bindgen CLI
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_CLI_VERSION }}
+      - name: Cache cargo registry and dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-vr-room
+          workspaces: |
+            clients/vr
+            .
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Clippy (wasm)
+        working-directory: clients/vr
+        env:
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+        run: cargo clippy --locked --release --target wasm32-unknown-unknown -- -D warnings
+      - name: Build the site
+        working-directory: clients/vr
+        run: |
+          npm ci --no-audit --no-fund
+          SKIP_REMOTE=1 ./build.sh
+      - name: Build the demo gateway
+        run: cargo build --locked -p aidaemon-client-gateway --example demo_gateway
+      - name: Browser tests
+        working-directory: clients/vr
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test
 
   # The phone apps, as nsh packages them: an Android APK (debug key) and an
   # iOS simulator build. They build the app's library alone, so a desktop- or

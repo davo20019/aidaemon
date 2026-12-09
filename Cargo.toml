@@ -72,7 +72,7 @@ members = [
 ]
 # The app (clients/app, nsh) is its own Cargo workspace: its dependencies
 # stay out of the daemon's builds, tests, clippy and publish.
-exclude = ["clients/app"]
+exclude = ["clients/app", "clients/vr"]
 resolver = "2"
 
 [[bin]]
