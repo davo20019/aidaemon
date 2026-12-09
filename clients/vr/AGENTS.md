@@ -13,12 +13,13 @@ with them. `CLAUDE.md` is a symlink to this file. Its own Cargo workspace
   happenings, intents) and exports them to the page as JSON.
 - `web/`: the page. `ui.js` is its design system (the brand's fonts and
   colours, text chips, springs, sounds): draw text and motion through it.
-  `panel3d.js` is the control panel console. `room3d.js` draws the rooms (three.js), `peek.js` is
-  each agent (the mascot, the Peek: its look and how it attends to the
-  owner), `world.js` the light, materials and props, `voice.js` talks with
+  `panel3d.js` is the control panel console. `room3d.js` draws the rooms
+  (hover platforms, three.js), `peek.js` is each agent (the mascot, the
+  Peek, in its hover pod: its look and how it attends to the owner),
+  `world.js` the command deck (made in code: deck, sky, light, materials), `voice.js` talks with
   the realtime voice model, `main.js` wires hands, mouse and keys to them.
-  `web/assets/` holds CC0 photographed light, textures and models
-  (`CREDITS.md`); keep the room under ~250 draw calls for the Quest.
+  `web/assets/` holds fonts and hand meshes (`CREDITS.md`); keep the
+  room under ~250 draw calls an eye for the Quest.
 - `tests/`: Playwright, against the demo gateway with a stand-in voice API
   (`fake-voice.mjs`) and an emulated Quest 3 (IWER).
 

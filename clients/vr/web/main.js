@@ -378,7 +378,7 @@ xrMode().then((mode) => {
 });
 
 // For the page's browser tests (tests/): what it holds, read only.
-window.aidaemonRoom = { room, room3d, panel, togglePanel, voice, happened, select, facing, hands, renderer, camera, lookAt, get data() { return data; }, get focused() { return focused; } };
+window.aidaemonRoom = { room, room3d, world, scene, panel, togglePanel, voice, happened, select, facing, hands, renderer, camera, lookAt, get data() { return data; }, get focused() { return focused; } };
 
 let last = null;
 let lastHover = null;
@@ -453,6 +453,7 @@ renderer.setAnimationLoop((time, frame) => {
   const eyes = xr ? renderer.xr.getCamera() : camera;
   room3d.update(t, dt, eyes);
   panel.update(t, dt);
+  world.update(t);
   sound.listen(eyes);
   renderer.render(scene, camera);
 });

@@ -1,11 +1,14 @@
 // The Peek, AIDaemon's mascot, as each agent in the room, built from the
 // brand art: a wide, soft kitten head with rounded pointed ears, two oval
 // eyes and a small smile, and two mittens, peeking over a teal arc. In the
-// room the arc is its workstation: a curved teal desk it peeks over, with a
-// small computer it works on and a keyboard it types on. Warm ivory
-// shading to a warm grey below, as the art does (ivory #f3f1ea, ink
-// #16171a, teal #46d3c0). Every agent is a Peek; the badge on its desk (a
-// colour and a letter) tells them apart.
+// room the arc is the cowling of its pod: a small hover cockpit it sits in,
+// where it flies, works and talks. A dark hull ringed with light floats
+// over a thruster's glow; a holographic screen shows its work, a holo
+// keyboard takes its typing (its arms reach from inside the hull), and a
+// comms ring and antenna light when it talks. Warm ivory shading to a warm
+// grey below, as the art does (ivory #f3f1ea, ink #16171a, teal #46d3c0).
+// Every agent is a Peek; the badge on its cowling (a colour and a letter)
+// tells them apart.
 //
 // It behaves as someone you talk with: it turns from its screen and rises
 // over its desk to look at you when you look at it or talk to it, leans in
@@ -32,7 +35,9 @@ const COLLARS = [0x7aa7ff, 0xf08c6a, 0xb18cff, 0x6fcf97, 0xff8fb1, 0x8fd3ff, 0xd
 const HX = 0.212;
 const HY = 0.18;
 const HZ = 0.17;
-const RIM = 0.2; // the desk's top, above the table
+const RIM = 0.2; // the cowling's top, above the pod's floor
+const HOVER = 0.1; // how high the pod floats
+const TAPER = 0.8; // the cowling's width at its foot, of its top's
 const DESK_IN = 0.17; // the desk's curve, around the Peek
 const DESK_OUT = 0.32;
 const DESK_SPAN = (78 * Math.PI) / 180; // each side of straight ahead
@@ -82,9 +87,13 @@ function materials() {
       color: 0xffffff, vertexColors: true, roughness: 0.5, sheen: 0.45, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xffffff),
       clearcoat: 0.18, clearcoatRoughness: 0.45,
     }),
-    desk: new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.36, clearcoat: 0.4, clearcoatRoughness: 0.3 }),
-    seat: new THREE.MeshStandardMaterial({ color: TEAL_DEEP, roughness: 0.6 }),
-    keys: new THREE.MeshStandardMaterial({ roughness: 0.55, map: keyboardTexture() }),
+    desk: new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.3, metalness: 0.15, clearcoat: 0.8, clearcoatRoughness: 0.15 }),
+    hull: new THREE.MeshPhysicalMaterial({ color: 0x2a313c, metalness: 0.85, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.2, side: THREE.DoubleSide }),
+    light: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x7fe9da), toneMapped: false }),
+    glow: new THREE.MeshBasicMaterial({ color: TEAL, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, alphaMap: blob() }),
+    holo: new THREE.MeshBasicMaterial({ color: TEAL, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+    shield: new THREE.MeshPhysicalMaterial({ color: 0x9ff3e6, transparent: true, opacity: 0.18, roughness: 0.05, metalness: 0, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false }),
+    keys: new THREE.MeshBasicMaterial({ map: keyboardTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
     // Glossy eyes: the room's light makes their catchlights.
     eye: new THREE.MeshPhysicalMaterial({ color: INK, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 }),
     ink: new THREE.MeshStandardMaterial({ color: INK, roughness: 0.5 }),
@@ -151,23 +160,65 @@ function geometries() {
   });
   desk.rotateX(-Math.PI / 2);
   desk.translate(0, bevel, 0);
+  // Narrower below, as a craft's body: it curves in under the cowling.
+  const dp = desk.attributes.position;
+  for (let i = 0; i < dp.count; i++) {
+    const f = TAPER + (1 - TAPER) * clamp(dp.getY(i) / RIM, 0, 1);
+    dp.setX(i, dp.getX(i) * f);
+    dp.setZ(i, dp.getZ(i) * f);
+  }
+  desk.computeVertexNormals();
   shade(desk, RIM - 0.02, 0.03, TEAL, TEAL_DEEP);
-  // A low seat behind the desk, so it sits somewhere from every side.
-  const seat = new THREE.CylinderGeometry(0.12, 0.13, 0.11, 32).translate(0, 0.055, -0.02);
-  // Its computer: a slim screen on a stand, and a keyboard.
-  const monitor = mergeGeometries([
-    new THREE.BoxGeometry(0.215, 0.14, 0.012).translate(0, 0.115, 0),
-    new THREE.CylinderGeometry(0.008, 0.008, 0.05, 12).translate(0, 0.03, -0.01),
-    new THREE.BoxGeometry(0.07, 0.006, 0.05).translate(0, 0.003, -0.01),
+  // The hull it sits in: a rounded tub of dark metal behind the cowling,
+  // with a short antenna at the back.
+  const profile = [[0.0, 0.0], [0.12, 0.004], [0.2, 0.022], [0.255, 0.06], [0.285, 0.12], [0.296, RIM - 0.025], [0.29, RIM - 0.008], [0.272, RIM - 0.004]]
+    .map(([r, y]) => new THREE.Vector2(r, y));
+  // Its back rises into a seat back, behind the head.
+  const BACK = 1.9; // radians of the seat back, centred behind
+  const backTop = RIM + 0.17;
+  // An engine each side: a nacelle on a short pylon, its exhaust behind.
+  const engines = [-1, 1].flatMap((side) => [
+    new THREE.CapsuleGeometry(0.046, 0.17, 6, 18).rotateX(Math.PI / 2).translate(side * 0.355, 0.1, -0.05),
+    new THREE.BoxGeometry(0.08, 0.026, 0.1).translate(side * 0.3, 0.11, -0.05),
+    // A fin on top, swept back.
+    new THREE.BoxGeometry(0.008, 0.06, 0.1).translate(0, 0.03, 0).applyMatrix4(new THREE.Matrix4().makeRotationX(-0.45)).translate(side * 0.355, 0.15, -0.09),
   ]);
-  const keyboard = new THREE.BoxGeometry(0.17, 0.008, 0.06);
+  const hull = mergeGeometries([
+    new THREE.LatheGeometry(profile, 56),
+    new THREE.CylinderGeometry(0.287, 0.292, backTop - RIM + 0.03, 28, 1, true, Math.PI - BACK / 2, BACK).translate(0, (backTop + RIM - 0.03) / 2, 0),
+    // The antenna, at the seat back's right shoulder.
+    new THREE.CylinderGeometry(0.004, 0.006, 0.15, 8).translate(0.15, backTop + 0.06, -0.24),
+    ...engines,
+  ].map((g) => g.toNonIndexed()));
+  // Light: the hull's lip, the seat back's edge, the engines' exhausts and
+  // intakes, and the thruster ring beneath.
+  const trim = mergeGeometries([
+    new THREE.TorusGeometry(0.293, 0.005, 6, 72).rotateX(Math.PI / 2).translate(0, RIM - 0.03, 0),
+    new THREE.TorusGeometry(0.289, 0.005, 6, 32, BACK).rotateX(Math.PI / 2).rotateY(BACK / 2 + Math.PI / 2).translate(0, backTop, 0),
+    new THREE.TorusGeometry(0.1, 0.01, 8, 48).rotateX(Math.PI / 2).translate(0, 0.006, 0),
+    ...[-1, 1].flatMap((side) => [
+      new THREE.CircleGeometry(0.036, 24).rotateY(Math.PI).translate(side * 0.355, 0.1, -0.188),
+      new THREE.TorusGeometry(0.03, 0.005, 6, 24).translate(side * 0.355, 0.1, 0.088),
+    ]),
+  ].map((g) => g.toNonIndexed()));
+  const tip = new THREE.SphereGeometry(0.011, 12, 8).translate(0.15, backTop + 0.14, -0.24);
+  // A low windscreen over the cowling's front, swept back.
+  const shield = new THREE.CylinderGeometry(0.29, 0.318, 0.055, 40, 1, true, -0.95, 1.9).translate(0, RIM + 0.03, 0);
+  const glow = new THREE.PlaneGeometry(0.62, 0.62).rotateX(-Math.PI / 2);
+  // The comms ring: two thin rings of light, side by side in the air.
+  const comms = mergeGeometries([new THREE.RingGeometry(0.036, 0.042, 40), new THREE.RingGeometry(0.018, 0.022, 32), new THREE.CircleGeometry(0.008, 16)]);
+  // Its screen floats in a frame of light; the keyboard is light on air.
+  const frame = new THREE.PlaneGeometry(0.218, 0.142);
+  const keyboard = new THREE.PlaneGeometry(0.17, 0.06).rotateX(-Math.PI / 2);
+  // An arm: a soft tapered limb, from the shoulder (0) to the wrist (1).
+  const arm = shade(new THREE.CylinderGeometry(0.019, 0.024, 1, 12, 1).translate(0, 0.5, 0), 1, 0, IVORY, SHADE);
   const tag = new THREE.CircleGeometry(0.036, 40);
   const screen = new THREE.PlaneGeometry(0.2, 0.126);
   const shadow = new THREE.PlaneGeometry(0.9, 0.9);
   shadow.rotateX(-Math.PI / 2);
   const halo = new THREE.RingGeometry(DESK_OUT + 0.04, DESK_OUT + 0.085, 64);
   halo.rotateX(-Math.PI / 2);
-  geometry = { head, ear, eye, smile, mouth, mittenR, mittenL, desk, seat, monitor, keyboard, tag, screen, shadow, halo };
+  geometry = { head, ear, eye, smile, mouth, mittenR, mittenL, desk, hull, trim, tip, shield, glow, comms, frame, keyboard, arm, tag, screen, shadow, halo };
   return geometry;
 }
 
@@ -227,9 +278,13 @@ function keyboardTexture() {
   c.width = 512;
   c.height = 180;
   const g = c.getContext("2d");
-  g.fillStyle = "#1b1d22";
+  // Keys drawn in light on a faint plate (it is shown additively).
+  g.fillStyle = "rgba(69,210,191,0.12)";
   g.fillRect(0, 0, 512, 180);
-  g.fillStyle = "#30333b";
+  g.strokeStyle = "rgba(127,233,218,0.95)";
+  g.lineWidth = 3;
+  g.strokeRect(2, 2, 508, 176);
+  g.fillStyle = "rgba(127,233,218,0.55)";
   const rows = [14, 14, 13, 12];
   rows.forEach((n, r) => {
     const w = (512 - 24 - (n - 1) * 6) / n;
@@ -278,6 +333,7 @@ function wrapLines(text, n) {
   return out;
 }
 
+const UP = new THREE.Vector3(0, 1, 0);
 const damp = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -293,31 +349,47 @@ export class Peek {
     const m = materials();
     const g = geometries();
     this.root = new THREE.Group();
-    // Its station stays put: the desk, its seat, its computer and keyboard.
+    // The pod floats, bobbing a little, over its thruster's glow.
+    this.craft = new THREE.Group();
+    this.craft.position.y = HOVER;
+    this.root.add(this.craft);
+    this.thrust = new THREE.Mesh(g.glow, m.glow);
+    this.thrust.position.y = 0.004;
+    this.thrust.renderOrder = -1;
+    this.root.add(this.thrust);
+    // Its station turns with nothing: the cowling, hull, screen, keyboard, comms.
     this.station = new THREE.Group();
-    this.root.add(this.station);
+    this.craft.add(this.station);
     const desk = new THREE.Mesh(g.desk, m.desk);
-    const seat = new THREE.Mesh(g.seat, m.seat);
+    const hull = new THREE.Mesh(g.hull, m.hull);
+    const trim = new THREE.Mesh(g.trim, m.light);
+    this.tip = new THREE.Mesh(g.tip, m.light);
     this.tag = new THREE.Mesh(g.tag, new THREE.MeshPhysicalMaterial({ roughness: 0.4, clearcoat: 0.6, map: tagTexture(this.letter(agent), collarOf(agent)) }));
-    // On the desk's front.
-    this.tag.position.set(0, RIM * 0.5, DESK_OUT + 0.0165);
+    // On the cowling's front.
+    this.tag.position.set(0, RIM * 0.5, DESK_OUT * (1 + TAPER) / 2 + 0.012);
+    this.tag.rotation.x = Math.atan((DESK_OUT * (1 - TAPER)) / RIM);
     this.monitor = new THREE.Group();
-    const monitorBody = new THREE.Mesh(g.monitor, m.glass);
-    this.screenMaterial = new THREE.MeshBasicMaterial({ toneMapped: false });
+    this.frame = new THREE.Mesh(g.frame, m.holo);
+    this.screenMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.94, side: THREE.DoubleSide });
     this.screen = new THREE.Mesh(g.screen, this.screenMaterial);
-    this.screen.position.set(0, 0.115, 0.0062);
-    this.monitor.add(monitorBody, this.screen);
-    // At the desk's left, turned to share its screen between the Peek and you.
-    this.monitor.position.set(-0.215, RIM + 0.002, 0.125);
-    this.monitor.rotation.set(-0.08, 1.05, 0, "YXZ");
+    this.screen.position.z = 0.002;
+    this.monitor.add(this.frame, this.screen);
+    // Floating at the cowling's left, turned to share it between the Peek and you.
+    this.monitor.position.set(-0.235, RIM + 0.13, 0.11);
+    this.monitor.rotation.set(-0.12, 1.0, 0, "YXZ");
     this.keyboard = new THREE.Mesh(g.keyboard, m.keys);
-    this.keyboard.position.set(0.02, RIM + 0.006, 0.235);
-    this.keyboard.rotation.y = 0.12;
-    this.station.add(desk, seat, this.tag, this.monitor, this.keyboard);
+    this.keyboard.position.set(0.02, RIM + 0.018, 0.232);
+    this.keyboard.rotation.set(0.18, 0.12, 0, "YXZ");
+    // The comms ring at its right, facing out: it lights as it talks.
+    this.comms = new THREE.Mesh(g.comms, m.holo.clone());
+    this.comms.position.set(0.27, RIM + 0.1, 0.1);
+    this.comms.rotation.y = -0.9;
+    this.shield = new THREE.Mesh(g.shield, m.shield);
+    this.station.add(desk, hull, trim, this.tip, this.shield, this.tag, this.monitor, this.keyboard, this.comms);
 
     // The Peek turns to face what it attends to.
     this.body = new THREE.Group();
-    this.root.add(this.body);
+    this.craft.add(this.body);
 
     // The head rises and sinks behind the desk and turns where it looks.
     this.head = new THREE.Group();
@@ -361,6 +433,14 @@ export class Peek {
       new THREE.Mesh(g.mittenR, m.ivory),
     ];
     this.body.add(...this.mittens);
+    // Arms from shoulders inside the hull to the mittens.
+    this.shoulders = [new THREE.Vector3(-0.13, RIM - 0.035, 0.0), new THREE.Vector3(0.13, RIM - 0.035, 0.0)];
+    this.arms = this.shoulders.map((s) => {
+      const arm = new THREE.Mesh(g.arm, m.ivory);
+      arm.position.copy(s);
+      this.body.add(arm);
+      return arm;
+    });
     this.rest = [new THREE.Vector3(-0.118, RIM + 0.03, 0.226), new THREE.Vector3(0.118, RIM + 0.03, 0.226)];
     this.mittens.forEach((mitten, i) => mitten.position.copy(this.rest[i]));
 
@@ -371,7 +451,7 @@ export class Peek {
     this.halo = new THREE.Mesh(g.halo, haloMaterial(0x7aa7ff));
     this.halo.position.y = 0.006;
     this.root.add(this.shadow, this.halo);
-    this.casters = [desk, seat, monitorBody, skull, ...this.mittens, ...this.ears.map((e) => e.pivot.children[0])];
+    this.casters = [desk, hull, skull, ...this.mittens, ...this.arms, ...this.ears.map((e) => e.pivot.children[0])];
 
     this.phase = Math.random() * 100;
     this.blinkAt = 1 + Math.random() * 4;
@@ -423,6 +503,9 @@ export class Peek {
     this.tag.visible = full;
     this.keyboard.visible = full;
     this.screen.visible = full;
+    this.frame.visible = full;
+    this.comms.visible = full;
+    this.tip.visible = full;
     if (!full) this.mouth.visible = false;
   }
 
@@ -477,7 +560,7 @@ export class Peek {
     let yaw = 0;
     let pitch = 0;
     if (target) {
-      const local = this.root.worldToLocal(target.clone());
+      const local = this.craft.worldToLocal(target.clone());
       local.y -= this.head.position.y;
       yaw = Math.atan2(local.x, local.z);
       pitch = -Math.atan2(local.y, Math.hypot(local.x, local.z));
@@ -585,7 +668,24 @@ export class Peek {
       mitten.rotation.x = damp(mitten.rotation.x, (1 - up) * 0.25, 8, dt);
       mitten.rotation.z = damp(mitten.rotation.z, (i === 0 ? 1 : -1) * up * 0.25, 8, dt);
     }
+    // Arms follow the mittens, from the shoulder to the wrist.
+    for (const [i, arm] of this.arms.entries()) {
+      const wrist = this._wrist ??= new THREE.Vector3();
+      wrist.copy(this.mittens[i].position).add(this._down ??= new THREE.Vector3(0, -0.035, -0.01));
+      const dir = wrist.sub(this.shoulders[i]);
+      const length = dir.length();
+      arm.quaternion.setFromUnitVectors(UP, dir.divideScalar(length));
+      arm.scale.y = length;
+    }
     this.halo.scale.setScalar(1 + 0.04 * Math.sin(p * 3));
+    // The pod bobs; its thruster breathes; the antenna blinks; comms light
+    // with the voice (its own or the owner's while it listens).
+    this.craft.position.y = HOVER + Math.sin(p * 1.1) * 0.006;
+    this.thrust.material.opacity = 0.45 + 0.1 * Math.sin(p * 5.3);
+    this.tip.visible = this.detail && Math.sin(p * 2.4) > 0.6;
+    const talk = attention === "speaking" ? level : listening ? clamp((ctx.mic ?? 0) * 3, 0, 1) : 0;
+    this.comms.material.opacity = 0.22 + talk * 0.7 + (attention ? 0.15 : 0);
+    this.comms.scale.setScalar(1 + talk * 0.25);
   }
 
   /** Where something handed to it lands (over its desk), world space. */
@@ -603,5 +703,6 @@ export class Peek {
     this.tag.material.dispose();
     this.screenMaterial.map?.dispose();
     this.screenMaterial.dispose();
+    this.comms.material.dispose();
   }
 }

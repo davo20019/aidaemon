@@ -72,8 +72,8 @@ function geo(name, make) {
 }
 
 /** A shared mesh (geometry and material never disposed with a room). */
-function solid(geometry, material) {
-  const mesh = new THREE.Mesh(geometry, material);
+function solid(geometry, material, Kind = THREE.Mesh) {
+  const mesh = new Kind(geometry, material);
   mesh.userData.shared = true;
   mesh.userData.sharedMaterial = true;
   return mesh;
@@ -215,7 +215,7 @@ function stickyNote(text, color, author) {
   return canvasTexture(c);
 }
 
-/** A conversation's plinth: its floor, agents, board, props and asks. */
+/** A conversation's platform: its floor, agents, board and asks. */
 class RoomView {
   constructor(room, world) {
     this.id = room.id;
@@ -223,29 +223,28 @@ class RoomView {
     const s = surfaces();
     this.group = new THREE.Group();
     this.group.name = `room:${room.id}`;
-    // Oak top with a brass edge.
-    this.top = new THREE.Mesh(geo("plinth", () => new THREE.CylinderGeometry(PLINTH_R, PLINTH_R * 0.985, 0.08, 72).translate(0, -0.04, 0)), s.oak);
+    // A hover platform: dark plated glass-metal with an edge of light.
+    this.top = new THREE.Mesh(geo("plinth", () => new THREE.CylinderGeometry(PLINTH_R, PLINTH_R * 0.94, 0.08, 72).translate(0, -0.04, 0)), s.platform);
     this.top.userData.shared = true;
     this.top.userData.sharedMaterial = true;
     this.top.receiveShadow = true;
     this.top.userData.target = { kind: "room", room: room.id };
-    const rim = solid(geo("rim", () => new THREE.TorusGeometry(PLINTH_R, 0.022, 10, 96).rotateX(-Math.PI / 2)), s.brass);
+    const rim = solid(geo("rim", () => new THREE.TorusGeometry(PLINTH_R, 0.014, 8, 96).rotateX(-Math.PI / 2)), s.lightRing);
     // The state inlay: teal while it works, amber when it needs the owner.
     this.inlayMaterial = new THREE.MeshBasicMaterial({ color: TEAL, transparent: true, opacity: 0, toneMapped: false });
     const inlay = new THREE.Mesh(geo("inlay", () => new THREE.RingGeometry(PLINTH_R - 0.09, PLINTH_R - 0.05, 96).rotateX(-Math.PI / 2).translate(0, 0.002, 0)), this.inlayMaterial);
     inlay.userData.shared = true;
     this.group.add(this.top, rim, inlay);
 
-    // The board: frosted glass on black steel legs, at the back.
+    // The board: a hologram floating at the back, framed in light.
     this.board = new THREE.Group();
     this.board.position.set(0, 0, -1.32);
-    const panel = solid(geo("panel", () => new THREE.BoxGeometry(1.7, 0.95, 0.018).translate(0, 1.5, 0)), s.frost);
-    panel.castShadow = true;
-    for (const x of [-0.8, 0.8]) {
-      const leg = solid(geo("leg", () => new THREE.CylinderGeometry(0.014, 0.014, 2.0, 12).translate(0, 1.0, -0.02)), s.blackSteel);
-      leg.position.x = x;
-      this.board.add(leg);
-    }
+    const panel = solid(geo("panel", () => new THREE.BoxGeometry(1.7, 0.95, 0.012).translate(0, 1.5, 0)), s.holo);
+    const frame = solid(geo("panelFrame", () => {
+      const e = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.72, 0.97, 0.014));
+      return e.translate(0, 1.5, 0);
+    }), s.lightRing, THREE.LineSegments);
+    this.board.add(frame);
     this.notes = new THREE.Group();
     this.notes.position.set(0, 1.5, 0.012);
     this.board.add(panel, this.notes);
@@ -255,7 +254,6 @@ class RoomView {
     this.links = new THREE.Group();
     this.asks = new THREE.Group();
     this.group.add(this.links, this.asks);
-    this.props = null;
     this.place = new THREE.Vector3();
     this.yaw = 0;
     this.focus = 0;
@@ -269,8 +267,11 @@ class RoomView {
 
     // Its stand and its name live on the stage (they do not grow with it).
     this.stand = new THREE.Group();
-    const stem = solid(geo("stem", () => new THREE.CylinderGeometry(0.011, 0.011, TABLE_Y - 0.012, 16).translate(0, (TABLE_Y - 0.012) / 2, 0)), s.brass);
-    const base = solid(geo("base", () => new THREE.CylinderGeometry(0.09, 0.1, 0.014, 40).translate(0, 0.007, 0)), s.blackSteel);
+    // It floats on a column of light from an emitter on the deck.
+    const stem = solid(geo("stem", () => new THREE.CylinderGeometry(0.03, 0.1, TABLE_Y - 0.012, 32, 1, true).translate(0, (TABLE_Y - 0.012) / 2, 0)), s.beam);
+    const base = solid(geo("base", () => new THREE.CylinderGeometry(0.12, 0.14, 0.02, 40).translate(0, 0.01, 0)), s.blackSteel);
+    const emitter = solid(geo("emitter", () => new THREE.TorusGeometry(0.12, 0.008, 6, 40).rotateX(-Math.PI / 2).translate(0, 0.021, 0)), s.lightRing);
+    this.stand.add(emitter);
     base.receiveShadow = true;
     const floorShadow = new THREE.Mesh(
       geo("standShadow", () => new THREE.PlaneGeometry(0.5, 0.5).rotateX(-Math.PI / 2).translate(0, 0.002, 0)),
@@ -462,21 +463,6 @@ class RoomView {
     return cardGroup;
   }
 
-  /** Lazily add the plant and table when the room first comes close. */
-  furnish() {
-    if (this.props || !this.world?.props.plant) return;
-    this.props = new THREE.Group();
-    const plant = this.world.prop("plant");
-    plant.position.set(-1.2, 0, -0.95);
-    plant.scale.setScalar(2.2);
-    const table = this.world.prop("table");
-    table.position.set(1.12, 0, -0.78);
-    table.rotation.y = -0.5;
-    this.props.add(plant, table);
-    this.props.traverse((o) => { o.userData.shared = true; o.userData.sharedMaterial = true; });
-    this.group.add(this.props);
-  }
-
   agentChest(id) {
     return (this.agents.get(id) ?? this.agents.get("lead"))?.chest();
   }
@@ -521,8 +507,6 @@ class RoomView {
       this.beacon.position.set(0.0, 0.07 + 0.01 * Math.sin(t * 4), 0);
     }
     const near1 = e > 0.5;
-    if (near1) this.furnish();
-    if (this.props) this.props.visible = e > 0.3;
     this.board.visible = e > 0.3;
     this.top.receiveShadow = near1;
     this.inlayMaterial.color.setHex(this.needs ? AMBER : TEAL);
