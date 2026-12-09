@@ -379,28 +379,30 @@ async function anchorStage(frame, space) {
   }
 }
 
+// Two ways in: the command deck (the room's own world, the default) and,
+// on a headset with passthrough, the owner's own room behind the agents.
 const enter = $("enter");
-async function xrMode() {
-  if (!navigator.xr) return null;
-  if (await navigator.xr.isSessionSupported("immersive-ar").catch(() => false)) return "immersive-ar";
-  if (await navigator.xr.isSessionSupported("immersive-vr").catch(() => false)) return "immersive-vr";
-  return null;
-}
-xrMode().then((mode) => {
-  if (!mode) return;
-  enter.hidden = false;
-  enter.addEventListener("click", async () => {
-    const session = await navigator.xr.requestSession(mode, {
-      requiredFeatures: ["local-floor"],
-      optionalFeatures: ["hand-tracking", "anchors"],
-    });
-    // Passthrough: the owner's own room behind the agents.
-    world.setPassthrough(mode === "immersive-ar");
-    for (const hand of hands) hand.model.visible = mode !== "immersive-ar";
-    anchor = null;
-    session.addEventListener("end", () => { world.setPassthrough(false); anchor = null; room3d.stage.matrixAutoUpdate = true; });
-    await renderer.xr.setSession(session);
+const enterHere = $("enter-here");
+const supports = (mode) => navigator.xr ? navigator.xr.isSessionSupported(mode).catch(() => false) : Promise.resolve(false);
+async function begin(mode) {
+  const session = await navigator.xr.requestSession(mode, {
+    requiredFeatures: ["local-floor"],
+    optionalFeatures: ["hand-tracking", "anchors"],
   });
+  world.setPassthrough(mode === "immersive-ar");
+  for (const hand of hands) hand.model.visible = mode !== "immersive-ar";
+  anchor = null;
+  session.addEventListener("end", () => { world.setPassthrough(false); anchor = null; room3d.stage.matrixAutoUpdate = true; });
+  await renderer.xr.setSession(session);
+}
+Promise.all([supports("immersive-vr"), supports("immersive-ar")]).then(([vr, ar]) => {
+  if (!vr && !ar) return;
+  enter.hidden = false;
+  enter.addEventListener("click", () => begin(vr ? "immersive-vr" : "immersive-ar"));
+  if (vr && ar) {
+    enterHere.hidden = false;
+    enterHere.addEventListener("click", () => begin("immersive-ar"));
+  }
 });
 
 // For the page's browser tests (tests/): what it holds, read only.

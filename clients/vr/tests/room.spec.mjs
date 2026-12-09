@@ -197,8 +197,9 @@ test("in an emulated Quest, a pinch on the card answers an approval", async ({ p
     // YXZ: yaw about y, then pitch about x.
     const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
     hand.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
-    for (let i = 0; i < 60; i++) {
-      await new Promise((r) => requestAnimationFrame(r));
+    // By time, not page frames: the headset's frames come slower than the page's.
+    for (const until = performance.now() + 8000; performance.now() < until;) {
+      await new Promise((r) => setTimeout(r, 50));
       const t = window.aidaemonRoom.hands[1].target ?? window.aidaemonRoom.hands[0].target;
       if (t?.kind === "answer") return t;
     }
@@ -230,9 +231,13 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
     window.__xr.installRuntime({ forceInstall: true });
     window.__xr.primaryInputMode = "hand";` });
   await paired(page);
+  // A Quest offers both ways in; the deck is the default.
+  await expect(page.locator("#enter-here")).toBeVisible();
   await page.locator("#enter").click();
   await page.waitForFunction(() => window.aidaemonRoom.renderer.xr.isPresenting, null, { timeout: 20_000 });
   await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => ({ blend: window.aidaemonRoom.renderer.xr.getSession().environmentBlendMode, deck: window.aidaemonRoom.world.deck.visible })))
+    .toEqual({ blend: "opaque", deck: true });
 
   // Move the right index fingertip to a world point, as a hand reaching.
   await page.evaluate(() => {
