@@ -100,16 +100,36 @@ enum Phone {
 /// pairing page link (the phone's camera opens it, and the page opens the
 /// app, which pairs at once), then the owner approves the phone here.
 pub fn pair_phone(store: Store) -> View {
-    phone_pairing(store, false, None)
+    phone_pairing(store, false, None, Pairs::Phone)
+}
+
+/// Pair a VR headset: the offer's link at the VR room's site
+/// ([`PairingOffer::headset_link`](aidaemon_client_protocol::PairingOffer::headset_link)),
+/// opened in the headset's browser; the owner approves it here. A headset
+/// watches, talks with agents and answers approvals, never more.
+pub fn pair_headset(store: Store) -> View {
+    phone_pairing(store, false, None, Pairs::Headset)
+}
+
+/// What a pairing card pairs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pairs {
+    Phone,
+    Headset,
 }
 
 /// [`pair_phone`] for first-run setup: the code shows at once, and
 /// `on_paired` runs once a phone is paired.
 pub fn pair_phone_now(store: Store, on_paired: std::rc::Rc<dyn Fn()>) -> View {
-    phone_pairing(store, true, Some(on_paired))
+    phone_pairing(store, true, Some(on_paired), Pairs::Phone)
 }
 
-fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn()>>) -> View {
+fn phone_pairing(
+    store: Store,
+    auto: bool,
+    on_paired: Option<std::rc::Rc<dyn Fn()>>,
+    pairs: Pairs,
+) -> View {
     use aidaemon_client_protocol::EnrollmentState;
     use link::owner_pairing;
 
@@ -231,9 +251,57 @@ fn phone_pairing(store: Store, auto: bool, on_paired: Option<std::rc::Rc<dyn Fn(
         let now = phase.get();
         Some(untracked(move || match now {
             Phone::Idle | Phone::Starting => view().flex_row().child(
-                btn("Pair a phone", Variant::Secondary, Size::Sm, start)
-                    .disabled(move || phase.with(|p| matches!(p, Phone::Starting))),
+                btn(
+                    if pairs == Pairs::Headset {
+                        "Pair a headset"
+                    } else {
+                        "Pair a phone"
+                    },
+                    Variant::Secondary,
+                    Size::Sm,
+                    start,
+                )
+                .disabled(move || phase.with(|p| matches!(p, Phone::Starting))),
             ),
+            Phone::Showing(offer) if pairs == Pairs::Headset => {
+                let mut card = ui::inset().gap_3().items_start();
+                let Some(link) = offer.headset_link() else {
+                    return card
+                        .child(ui::banner(
+                            "A headset reaches AIDaemon by its key, through remote access \
+                             ([client_gateway.remote] in config.toml), at the VR room's site \
+                             (vr_app there). Turn them on first.",
+                            Tone::Warning,
+                        ))
+                        .child(ui::row_action("Cancel", move || phase.set(Phone::Idle)));
+                };
+                if let Some(qr) = ui::qr_code(&link, 200.0) {
+                    card = card.child(qr);
+                }
+                card.child(hint(
+                    "Open this link in your headset's browser: send it with your \
+                     headset maker's phone app (Send to headset), or in a message \
+                     you read on the headset. Then press Pair there and approve it \
+                     here. A headset sees your chats, talks with your agents and \
+                     answers approvals; it never opens a terminal or a screen.",
+                ))
+                .child(hint(format!(
+                    "Code {} · valid 10 minutes · daemon {}",
+                    offer.code,
+                    short(&offer.fingerprint)
+                )))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(ui::row_action("Copy link", {
+                            let link = link.clone();
+                            move || drop(set_clipboard(link.clone()))
+                        }))
+                        .child(ui::row_action("Cancel", move || phase.set(Phone::Idle))),
+                )
+            }
             Phone::Showing(offer) => {
                 let mut card = ui::inset().gap_3().items_start();
                 if !owner_pairing::reachable_elsewhere(&offer) {

@@ -2040,7 +2040,9 @@ fn devices(store: Store) -> View {
                     let this_device = store.this_device();
                     let mut list = view().gap_2();
                     if can_change && crate::link::owner_pairing::available() {
-                        list = list.child(crate::features::pairing::pair_phone(store));
+                        list = list
+                            .child(crate::features::pairing::pair_phone(store))
+                            .child(crate::features::pairing::pair_headset(store));
                     }
                     if devices.is_empty() {
                         return list
