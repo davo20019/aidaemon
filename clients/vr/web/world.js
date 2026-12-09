@@ -308,6 +308,11 @@ export class World {
       }),
     );
     floor.receiveShadow = true;
+    // Nothing is under the floor, so it hides nothing: drawn first and
+    // writing no depth. In a headset's view its depth could otherwise win
+    // over the rooms above it (seen in an emulated Quest looking level).
+    floor.renderOrder = -2;
+    floor.material.depthWrite = false;
     // Guide rings of light: around the owner and where rooms stand.
     const rings = [[0.9, 0.012], [3.2, 0.018], [6.4, 0.025], [DECK_R - 0.6, 0.04]].map(([r, w]) => new THREE.RingGeometry(r, r + w, 128));
     const ringMesh = new THREE.Mesh(
