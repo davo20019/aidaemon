@@ -161,7 +161,7 @@ class AgentView {
       billboard(this.tagline, camera);
       readable(this.tagline, ctx.eye);
       for (const c of this.tagline.children) c.material.opacity = shown;
-      this.tagline.position.y = 0.76 + (1 - shown) * 0.03;
+      this.tagline.position.y = 0.76 + (this.tagRaise ?? 0) + (1 - shown) * 0.03;
     }
     if (this.bubble) {
       // It fades in its last moments, then goes.
@@ -220,10 +220,10 @@ function stickyNote(text, color, author) {
   fold.addColorStop(1, "rgba(0,0,0,0)");
   g.fillStyle = fold;
   g.fillRect(0, 0, 384, 60);
-  setType(g, "overline", "#3a3d44", 1.5);
-  g.fillText(clip(author, 26).toUpperCase(), 26, 50);
-  setType(g, "heading", "#1d1f24", 1.15);
-  wrapText(g, text, 384 - 52, 7).forEach((line, i) => g.fillText(line, 26, 104 + i * 38));
+  setType(g, "overline", "#3a3d44", 1.6);
+  g.fillText(clip(author, 24).toUpperCase(), 24, 52);
+  setType(g, "heading", "#1d1f24", 1.6);
+  wrapText(g, text, 384 - 48, 5).forEach((line, i) => g.fillText(line, 24, 112 + i * 54));
   return canvasTexture(c);
 }
 
@@ -248,17 +248,19 @@ class RoomView {
     inlay.userData.shared = true;
     this.group.add(this.top, rim, inlay);
 
-    // The board: a hologram floating at the back, framed in light.
+    // The board: a hologram floating at the back, framed in light, wide
+    // and at eye height: from where the owner stands, about 4 m off, its
+    // notes read at a glance (a line about 1.2° tall).
     this.board = new THREE.Group();
     this.board.position.set(0, 0, -1.32);
-    const panel = solid(geo("panel", () => new THREE.BoxGeometry(1.7, 0.95, 0.012).translate(0, 1.5, 0)), s.holo);
+    const panel = solid(geo("panel", () => new THREE.BoxGeometry(2.3, 0.78, 0.012).translate(0, 1.46, 0)), s.holo);
     const frame = solid(geo("panelFrame", () => {
-      const e = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.72, 0.97, 0.014));
-      return e.translate(0, 1.5, 0);
+      const e = new THREE.EdgesGeometry(new THREE.BoxGeometry(2.32, 0.8, 0.014));
+      return e.translate(0, 1.46, 0);
     }), s.lightRing, THREE.LineSegments);
     this.board.add(frame);
     this.notes = new THREE.Group();
-    this.notes.position.set(0, 1.5, 0.012);
+    this.notes.position.set(0, 1.46, 0.012);
     this.board.add(panel, this.notes);
     this.group.add(this.board);
 
@@ -363,6 +365,8 @@ class RoomView {
         // Around the lead, far enough apart for their bowls.
         const a = side * (44 + 36 * Math.floor(i / 2)) * (Math.PI / 180);
         view.group.position.set(Math.sin(a) * 1.12, 0, -0.45 + Math.cos(a) * 1.12 * 0.75);
+        // A row farther back carries its tag higher, clear of the row before.
+        view.tagRaise = 0.2 * Math.floor(i / 2);
       }
       // Each faces the owner's side of the room.
       view.group.rotation.set(0, Math.atan2(-view.group.position.x, 3 - view.group.position.z), 0);
@@ -395,14 +399,14 @@ class RoomView {
       this.boardKey = boardKey;
       this.notes.children.slice().forEach((c) => { this.notes.remove(c); dispose(c); });
       const names = Object.fromEntries(room.agents.map((a) => [a.id, a.name]));
-      room.board.slice(-4).forEach((n, i) => {
+      room.board.slice(-3).forEach((n, i) => {
         const author = `${names[n.from] ?? n.from}${n.to ? " → " + (names[n.to] ?? n.to) : ""}`;
         const note = new THREE.Mesh(
-          geo("note", () => new THREE.PlaneGeometry(0.34, 0.34)),
+          geo("note", () => new THREE.PlaneGeometry(0.66, 0.66)),
           new THREE.MeshStandardMaterial({ map: stickyNote(n.text, NOTES[i % NOTES.length], author), roughness: 0.9 }),
         );
         note.userData.shared = true;
-        note.position.set(-0.6 + i * 0.4, 0.02 * Math.sin(i * 2.3), 0);
+        note.position.set((i - (Math.min(room.board.length, 3) - 1) / 2) * 0.74, 0.015 * Math.sin(i * 2.3), 0);
         note.rotation.z = 0.05 * Math.sin(i * 1.7 + 1);
         this.notes.add(note);
       });

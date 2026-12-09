@@ -13,6 +13,8 @@ function rules(dir) {
   for (const line of fs.readFileSync(path.join(dir, "_headers"), "utf8").split("\n")) {
     if (!line.trim() || line.startsWith("#")) continue;
     if (!line.startsWith(" ")) out.push((current = { pattern: line.trim(), headers: [] }));
+    // "! Name" takes away what an earlier rule set (the host's syntax).
+    else if (line.trim().startsWith("!")) current.headers.push([line.trim().slice(1).trim(), null]);
     else current.headers.push(line.trim().split(/:\s(.*)/s).slice(0, 2));
   }
   return out;
@@ -31,7 +33,7 @@ export async function staticSite(dir) {
       res.end();
       return;
     }
-    for (const rule of headerRules) if (matches(rule.pattern, url)) for (const [k, v] of rule.headers) res.setHeader(k, v);
+    for (const rule of headerRules) if (matches(rule.pattern, url)) for (const [k, v] of rule.headers) v === null ? res.removeHeader(k) : res.setHeader(k, v);
     res.setHeader("content-type", types[path.extname(file)] ?? "application/octet-stream");
     res.end(fs.readFileSync(file));
   });
