@@ -10,8 +10,14 @@
 //
 // It stays cheap for a Quest: the sky costs one texture lookup a pixel,
 // repeated parts are instanced, and the deck is about a dozen draw calls.
+//
+// The deck itself is baked: `art/deck.py` builds it in Blender from
+// Kenney's Space Station Kit and lights it in Cycles, and `assets/deck/`
+// holds the mesh and its light. Until that loads (or if it cannot) the
+// deck made here stands in.
 
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 export function setupRenderer(renderer) {
@@ -27,6 +33,8 @@ const TEAL = new THREE.Color(0x45d2bf);
 const DECK_R = 10;
 const WALL_H = 1.0; // the wall below the windows
 const WINDOW_TOP = 4.3;
+// The baked light's brightness against the live lights on the rooms.
+const LIGHTMAP_GAIN = 0.9;
 
 /** A canvas texture, made by `draw(g, w, h)`. */
 function painted(w, h, draw, { repeat = 1, color = true } = {}) {
@@ -229,7 +237,55 @@ export class World {
     this.deck = this.buildDeck();
     scene.add(this.deck);
     this.passthrough = false;
-    this.ready = Promise.resolve(this);
+    this.ready = this.loadBaked().then(
+      () => this,
+      (error) => {
+        console.warn("the baked deck did not load; the made one stays:", error);
+        return this;
+      },
+    );
+  }
+
+  /** The baked deck, in place of the made one's floor, walls and roof. */
+  async loadBaked() {
+    const base = new URL("./assets/deck/", import.meta.url);
+    const [gltf, light, floorLight, meta] = await Promise.all([
+      new GLTFLoader().loadAsync(new URL("deck.glb", base).href),
+      new THREE.TextureLoader().loadAsync(new URL("deck-light.jpg", base).href),
+      new THREE.TextureLoader().loadAsync(new URL("floor-light.jpg", base).href),
+      fetch(new URL("deck-light.json", base)).then((r) => r.json()),
+    ]);
+    light.colorSpace = THREE.SRGBColorSpace;
+    light.flipY = false;
+    light.anisotropy = 4;
+    // The bake stored light over `scale`; three's lightmap is irradiance,
+    // so a white surface lit by 1 needs pi.
+    const intensity = meta.scale * Math.PI * LIGHTMAP_GAIN;
+    gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const m = o.material;
+      if (m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.01) {
+        // Lamps, strips, screens: their own colour, unlit.
+        const strength = m.emissiveIntensity ?? 1;
+        o.material = new THREE.MeshBasicMaterial({ color: m.emissive.clone().multiplyScalar(Math.min(strength, 1.25)), toneMapped: false });
+        m.dispose();
+        return;
+      }
+      m.lightMap = light;
+      m.lightMapIntensity = intensity;
+      m.envMapIntensity = 0.55;
+      m.side = THREE.FrontSide;
+      o.receiveShadow = true;
+    });
+    // The floor stays the one made here, its plating a texture; the bake
+    // lit it from above, in the disk's own UVs.
+    floorLight.colorSpace = THREE.SRGBColorSpace;
+    this.floor.material.lightMap = floorLight;
+    this.floor.material.lightMapIntensity = meta.floor_scale * Math.PI * LIGHTMAP_GAIN;
+    this.floor.material.needsUpdate = true;
+    for (const part of this.made) part.visible = false;
+    this.deck.add(gltf.scene);
+    this.baked = gltf.scene;
   }
 
   buildDeck() {
@@ -373,6 +429,9 @@ export class World {
     };
     deck.add(floor, ringMesh, pad, wall, rib, strip, roof, sill, halo, rack,
       readout(-120, 2.7, "graph"), readout(120, 2.7, "bars"), readout(180, 2.9, "log"));
+    // What the baked deck replaces.
+    this.made = [ringMesh, wall, rib, strip, roof, sill, halo, rack];
+    this.floor = floor;
     return deck;
   }
 

@@ -115,8 +115,10 @@ test("the voice passes on the owner's own words to whom they face or name, and n
     said: "Start the weekly report",
     call: { name: "send_to", args: { name: "synthetic task 2 for acme corp" } },
   });
+  const heard1 = voice.seen.audioChunks;
   await page.keyboard.down("Space");
-  await page.waitForTimeout(900);
+  // Held until the voice hears the owner, not for a fixed time.
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard1 + 5);
   await page.keyboard.up("Space");
   await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(3);
   expect(voice.seen.toolResponses[2].response).toMatchObject({ ok: true, passed_on: "Start the weekly report" });
@@ -127,16 +129,20 @@ test("the voice passes on the owner's own words to whom they face or name, and n
     said: "Stop everything",
     call: { name: "send_to", args: { name: "Synthetic task" } },
   });
+  const heard2 = voice.seen.audioChunks;
   await page.keyboard.down("Space");
-  await page.waitForTimeout(800);
+  // Held until the voice hears the owner, not for a fixed time.
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard2 + 5);
   await page.keyboard.up("Space");
   await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(4);
   expect(voice.seen.toolResponses[3].response.ok).toBe(false);
 
   // 5. room_state answers from the room, names as find takes them.
   voice.script.ownerTurns.push({ said: "What's going on?", call: { name: "room_state" } });
+  const heard3 = voice.seen.audioChunks;
   await page.keyboard.down("Space");
-  await page.waitForTimeout(800);
+  // Held until the voice hears the owner, not for a fixed time.
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard3 + 5);
   await page.keyboard.up("Space");
   await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(5);
   const described = voice.seen.toolResponses[4].response.room;
