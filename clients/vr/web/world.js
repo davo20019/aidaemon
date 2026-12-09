@@ -249,18 +249,19 @@ export class World {
   /** The baked deck, in place of the made one's floor, walls and roof. */
   async loadBaked() {
     const base = new URL("./assets/deck/", import.meta.url);
-    const [gltf, light, floorLight, meta] = await Promise.all([
+    const [gltf, light, floorLight] = await Promise.all([
       new GLTFLoader().loadAsync(new URL("deck.glb", base).href),
       new THREE.TextureLoader().loadAsync(new URL("deck-light.jpg", base).href),
       new THREE.TextureLoader().loadAsync(new URL("floor-light.jpg", base).href),
-      fetch(new URL("deck-light.json", base)).then((r) => r.json()),
     ]);
     light.colorSpace = THREE.SRGBColorSpace;
     light.flipY = false;
     light.anisotropy = 4;
     // The bake stored light over `scale`; three's lightmap is irradiance,
     // so a white surface lit by 1 needs pi.
-    const intensity = meta.scale * Math.PI * LIGHTMAP_GAIN;
+    // The scales the bake stored them over, in the deck mesh's extras.
+    const meta = gltf.scene.getObjectByName("deck").userData;
+    const intensity = meta.light_scale * Math.PI * LIGHTMAP_GAIN;
     gltf.scene.traverse((o) => {
       if (!o.isMesh) return;
       const m = o.material;
@@ -281,7 +282,7 @@ export class World {
     // lit it from above, in the disk's own UVs.
     floorLight.colorSpace = THREE.SRGBColorSpace;
     this.floor.material.lightMap = floorLight;
-    this.floor.material.lightMapIntensity = meta.floor_scale * Math.PI * LIGHTMAP_GAIN;
+    this.floor.material.lightMapIntensity = meta.floor_light_scale * Math.PI * LIGHTMAP_GAIN;
     this.floor.material.needsUpdate = true;
     for (const part of this.made) part.visible = false;
     this.deck.add(gltf.scene);
