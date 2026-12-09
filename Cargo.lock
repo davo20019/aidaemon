@@ -427,6 +427,7 @@ dependencies = [
 name = "aidaemon-client-gateway"
 version = "0.30.1"
 dependencies = [
+ "aes-gcm 0.11.1",
  "aidaemon-channels",
  "aidaemon-client-core",
  "aidaemon-client-gateway",
@@ -455,6 +456,7 @@ dependencies = [
  "http-body-util",
  "ignore",
  "p256",
+ "pbkdf2",
  "rand 0.10.3",
  "reqwest 0.13.5",
  "russh",
@@ -10062,7 +10064,6 @@ dependencies = [
 name = "workspace-hack"
 version = "0.1.0"
 dependencies = [
- "aead 0.6.1",
  "aes 0.9.4",
  "aes-gcm 0.11.1",
  "aho-corasick",

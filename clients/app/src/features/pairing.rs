@@ -407,6 +407,93 @@ fn send_to_phone(link: String) {
 
 /// What a paired e-ink reader may do, in the owner's words (the daemon
 /// fixes it: `aidaemon-client-gateway`'s `eink` module).
+/// What a headset may do, said before it is paired.
+const HEADSET_AUTHORITY: &str = "It can watch your conversations, talk with your agents and answer \
+     approvals with your hand. No terminal, no screens, no settings that need typing.";
+
+/// Pair a VR headset by the code it shows, as a TV pairs: open
+/// vr.aidaemon.ai (or the VR room your daemon serves) in the headset, type
+/// the twelve letters and digits it shows here, and it pairs. Works from
+/// any device that may pair, a phone included.
+pub fn pair_headset_code(store: Store) -> View {
+    use aidaemon_client_core::headset::HeadsetPairing;
+    let open = signal(false);
+    let sent = signal(false);
+    let code = signal(String::new());
+    let start = move || {
+        store.clear_headset_pairing();
+        code.set(String::new());
+        sent.set(false);
+        open.set(true);
+    };
+    let close = move || {
+        store.clear_headset_pairing();
+        sent.set(false);
+        open.set(false);
+    };
+    let pair = move || {
+        if store.pair_headset_code(&code.get_untracked()) {
+            sent.set(true);
+        }
+    };
+    let answer = move || {
+        let message = match store.headset_pairing() {
+            HeadsetPairing::Idle => return None,
+            HeadsetPairing::Pairing => (
+                "Pairing: keep the headset's page open (up to 2 minutes).".to_owned(),
+                Tone::Accent,
+            ),
+            HeadsetPairing::Paired(name) => (format!("Paired: {name}"), Tone::Success),
+            HeadsetPairing::Failed(why) => (why, Tone::Danger),
+        };
+        Some(message)
+    };
+    view().gap_2().child(dynamic(move || {
+        let shown = open.get();
+        let done = sent.get();
+        Some(untracked(move || {
+            if !shown {
+                return view()
+                    .flex_row()
+                    .child(ui::action("Pair a headset by its code", start));
+            }
+            let panel = ui::inset()
+                .gap_3()
+                .child(ui::card_title("Pair a headset"))
+                .child(hint(
+                    "In the headset's browser, open vr.aidaemon.ai (or the VR room your \
+                     daemon serves) and type the code it shows.",
+                ))
+                .child(hint(HEADSET_AUTHORITY));
+            let panel = if done {
+                panel
+            } else {
+                panel.child(ui::labeled(
+                    "Code",
+                    field("The 12-character code in the headset", code)
+                        .auto_correct(false)
+                        .label("Headset pairing code"),
+                ))
+            };
+            panel
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(ui::submit("Pair", pair).disabled(move || {
+                            code.with(|c| c.trim().is_empty())
+                                || store.headset_pairing() == HeadsetPairing::Pairing
+                        }))
+                        .child(ui::row_action(if done { "Done" } else { "Cancel" }, close)),
+                )
+                .child(dynamic(move || {
+                    let (message, tone) = answer()?;
+                    Some(untracked(move || status_message(message, tone)))
+                }))
+        }))
+    }))
+}
+
 const EINK_AUTHORITY: &str = "It gets Full access: it can chat, see runs, start and steer coding \
      sessions, and answer agent approvals up to high risk once. No shell, no settings. Lower it \
      any time under Paired devices.";

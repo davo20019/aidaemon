@@ -50,6 +50,14 @@ daemon (its header says how). Deploy: `deploy/vr/build.sh`, then
   pausing, resuming or running an automation, archiving, restoring or
   forgetting a memory), each checked against what the panel shows; nothing
   that needs typing (keys, models, instructions) is changed from VR.
+- A headset with no pairing link shows a code (`web/pairing.js`) the
+  owner types in the app (Settings → Paired devices → Pair a headset by
+  its code, `Command::PairHeadset`). The daemon seals the link with the
+  code (`aidaemon_client_gateway::headset_code`) and leaves it in a
+  mailbox: the gateway's `/client/v1/headset-pair/{nameplate}`, and on
+  vr.aidaemon.ai the Worker's `/api/pair/{nameplate}`
+  (`deploy/vr/worker.js`), which cannot open it. The offer pairs a headset
+  only, at once.
 - The voice model's key stays in the daemon: the page gets a single-use
   credential locked to the daemon's setup (`Command::StartVoice`).
 - The voice only talks. A hand-off passes the owner's own transcribed

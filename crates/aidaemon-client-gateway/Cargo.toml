@@ -22,6 +22,9 @@ ssh = ["dep:russh", "dep:getrandom"]
 
 [dependencies]
 dunce = "1.0"
+# A headset's code seals its pairing link (headset_code.rs).
+aes-gcm = "0.11"
+pbkdf2 = "0.13"
 aidaemon-channels = { version = "0.30.1", path = "../aidaemon-channels" }
 aidaemon-client-protocol = { version = "0.30.1", path = "../client-protocol" }
 aidaemon-core = { version = "0.30.1", path = "../aidaemon-core" }

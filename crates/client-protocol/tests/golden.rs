@@ -410,6 +410,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::ListDevices => "list_devices",
         Command::SetDeviceScopes { .. } => "set_device_scopes",
         Command::PairEinkDevice { .. } => "pair_eink_device",
+        Command::PairHeadset { .. } => "pair_headset",
         Command::SetEinkAccess { .. } => "set_eink_access",
         Command::RevokeDevice { .. } => "revoke_device",
         Command::StartVoice => "start_voice",
@@ -477,6 +478,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::ScreenShared { .. } => "screen_shared",
         CommandResult::Devices { .. } => "devices",
         CommandResult::EinkPaired { .. } => "eink_paired",
+        CommandResult::HeadsetPaired { .. } => "headset_paired",
         CommandResult::EinkAccessChanged { .. } => "eink_access_changed",
         CommandResult::VoiceSession(_) => "voice_session",
         CommandResult::Unknown => "unknown",
@@ -995,6 +997,12 @@ fn client_samples() -> Vec<ClientFrame> {
             },
         ),
         command("5d0c2b1e-0045", Command::StartVoice),
+        command(
+            "5d0c2b1e-0046",
+            Command::PairHeadset {
+                code: "K7Q2 9F4M XW3T".into(),
+            },
+        ),
         command(
             "5d0c2b1e-0041",
             Command::SetEinkAccess {
@@ -2198,6 +2206,9 @@ fn server_samples() -> Vec<ServerFrame> {
         }),
         ack(CommandResult::EinkPaired {
             name: "Synthetic Kindle".into(),
+        }),
+        ack(CommandResult::HeadsetPaired {
+            name: "Synthetic Quest".into(),
         }),
         ack(CommandResult::EinkAccessChanged {
             device_id: "dv-synthetic-kindle".into(),

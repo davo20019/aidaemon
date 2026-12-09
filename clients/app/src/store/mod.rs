@@ -1259,6 +1259,21 @@ impl Store {
         self.act(|c| c.clear_eink_pairing());
     }
 
+    /// Pair the VR headset whose screen shows `code` (false, with the
+    /// reason in [`Self::headset_pairing`], when it is not one).
+    pub fn pair_headset_code(&self, code: &str) -> bool {
+        self.act(|c| c.pair_headset(code))
+    }
+
+    /// Where pairing a headset by its code stands (tracked).
+    pub fn headset_pairing(&self) -> aidaemon_client_core::headset::HeadsetPairing {
+        self.read(|c| c.headset_pairing.clone())
+    }
+
+    pub fn clear_headset_pairing(&self) {
+        self.act(|c| c.clear_headset_pairing());
+    }
+
     /// Set an e-ink reader's access level (a raise is approved first).
     pub fn set_eink_terminal(&self, device_id: &str, allowed: bool) {
         self.act(|c| c.set_eink_terminal(device_id, allowed));

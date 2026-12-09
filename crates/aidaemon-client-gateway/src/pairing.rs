@@ -76,6 +76,9 @@ fn random_hex() -> String {
     )
 }
 
+/// How long a headset has to pick up the link its code sealed.
+pub const HEADSET_CODE_WAIT: Duration = Duration::from_secs(120);
+
 /// Pairs an e-ink device over the bridge (the daemon's bridge connector).
 #[async_trait::async_trait]
 pub trait BridgePairer: Send + Sync {
@@ -282,6 +285,11 @@ pub struct Pairing {
     /// Devices whose next event socket gets a snapshot, not a resume: what
     /// was held back from it before the raise (shells, surfaces) is sent.
     refresh_owed: Mutex<HashSet<String>>,
+    /// Offers made for a headset's code (`pair_headset`): the owner typed
+    /// the code, so the offer approves its redeemer, a headset only.
+    headset_offers: Mutex<HashSet<String>>,
+    /// Sealed pairing links waiting for the headsets that showed the codes.
+    pub(crate) headset_mail: crate::headset_code::Mailbox,
 }
 
 /// Whether `new` gives a device anything `old` did not: a scope, or a
@@ -476,6 +484,8 @@ impl Pairing {
             unbound_logged: Mutex::default(),
             raised: tokio::sync::broadcast::channel(64).0,
             refresh_owed: Mutex::default(),
+            headset_offers: Mutex::default(),
+            headset_mail: crate::headset_code::Mailbox::default(),
         }
     }
 
@@ -736,6 +746,88 @@ impl Pairing {
         pairer.pair(code).await
     }
 
+    /// Pair the headset whose screen shows `code` ([`crate::headset_code`]):
+    /// the owner read it there and typed it on a device they already use.
+    /// Opens an offer, leaves its link sealed for that headset in this
+    /// gateway's mailbox and the VR site's, and answers the headset's name
+    /// once it has redeemed the offer (approved at once: typing the code was
+    /// the owner's word), or a refusal after [`HEADSET_CODE_WAIT`].
+    pub async fn pair_headset(self: &Arc<Self>, code: &str) -> Result<String, ProtocolError> {
+        let Some(code) = crate::headset_code::parse(code) else {
+            return Err(ProtocolError::new(
+                ErrorCode::Invalid,
+                "That is not a headset code: type the twelve letters and digits the headset shows",
+            ));
+        };
+        let offer = self.offer(None).await?;
+        let link = serde_json::json!({
+            "offer": offer.offer_id,
+            "code": offer.code,
+            "fp": offer.fingerprint,
+            "remote": self.remote_url(),
+        });
+        let sealed = crate::headset_code::seal(&code, link.to_string().as_bytes());
+        self.headset_offers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(offer.offer_id.clone());
+        let until = now_ms() + ms(HEADSET_CODE_WAIT);
+        self.headset_mail
+            .put(&code.nameplate, sealed.clone(), until);
+        // The hosted page waits on its own site's mailbox.
+        if let Some(site) = offer.vr_app.as_deref() {
+            let url = format!("{}/api/pair/{}", site.trim_end_matches('/'), code.nameplate);
+            let posted = reqwest::Client::new()
+                .post(&url)
+                .timeout(Duration::from_secs(10))
+                .body(sealed)
+                .send()
+                .await
+                .and_then(|r| r.error_for_status());
+            if let Err(error) = posted {
+                warn!(%error, "Could not leave a headset's pairing link on the VR site");
+            }
+        }
+        let settled = self.wait_for_headset(&offer.offer_id, until).await;
+        self.headset_mail.remove(&code.nameplate);
+        self.headset_offers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&offer.offer_id);
+        settled
+    }
+
+    async fn wait_for_headset(&self, offer_id: &str, until: u64) -> Result<String, ProtocolError> {
+        loop {
+            let row = self
+                .log
+                .offer(offer_id)
+                .await
+                .map_err(internal)?
+                .ok_or_else(|| not_found("No such offer"))?;
+            match row.status.as_str() {
+                "approved" => return Ok(row.device_name.unwrap_or_else(|| "VR headset".into())),
+                "denied" => {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Conflict,
+                        "The pairing was refused",
+                    ));
+                }
+                _ => {}
+            }
+            if now_ms() >= until {
+                // Nobody redeemed it: no one else may now.
+                let _ = self.log.decide_offer(offer_id, "denied", None).await;
+                self.close_offer(offer_id);
+                return Err(ProtocolError::new(
+                    ErrorCode::Conflict,
+                    "The headset did not pick up its code in time: check the code, keep the headset's page open, and try again",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+
     /// The public keys (65-byte SEC1) of the active e-ink devices, for the
     /// bridge connector to find the one a handshake names.
     pub async fn active_bridge_keys(&self) -> Vec<Vec<u8>> {
@@ -848,6 +940,9 @@ impl Pairing {
     /// with [`Self::decide`]. Never paired at once: a code seen over a
     /// shoulder, on a shared screen or in a screenshot would pair a
     /// stranger with a shell. The device polls [`Self::enrollment`].
+    /// One exception: an offer made for a headset's code
+    /// ([`Self::pair_headset`]) pairs a headset at once, since the owner
+    /// typed the code the headset shows, and pairs nothing else.
     pub async fn redeem(
         self: &std::sync::Arc<Self>,
         request: RedeemRequest,
@@ -873,6 +968,19 @@ impl Pairing {
             return Err(ProtocolError::new(
                 ErrorCode::Invalid,
                 "An e-ink reader pairs over the bridge, not with an offer",
+            ));
+        }
+        let for_headset = self
+            .headset_offers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&request.offer_id);
+        // A headset's code pairs a headset, with a headset's reach, and
+        // nothing else.
+        if for_headset && request.device_kind != ClientKind::Headset {
+            return Err(ProtocolError::new(
+                ErrorCode::Invalid,
+                "This offer pairs a headset only",
             ));
         }
         let scopes = if request.scopes.is_empty() {
@@ -922,6 +1030,10 @@ impl Pairing {
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("No such offer"))?;
+        // The owner typed the headset's code: that was their word.
+        if for_headset {
+            return self.decide(&request.offer_id, true).await;
+        }
         if let Some(session) = row.origin_session.clone() {
             let pairing = self.clone();
             tokio::spawn(async move { pairing.confirm_in_chat(row, session).await });

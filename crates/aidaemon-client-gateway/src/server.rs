@@ -62,6 +62,7 @@ pub fn router(gateway: Arc<ClientGateway>) -> Router {
         .route("/client/v1/sessions/challenge", post(challenge))
         .route("/client/v1/sessions", post(open_session))
         .route("/client/v1/bridge/pair", post(pair_bridge_device))
+        .route("/client/v1/headset-pair/{nameplate}", get(headset_mail))
         .route("/client/v1/devices", get(devices))
         .route("/client/v1/devices/{device_id}/revoke", post(revoke_device))
         .route(
@@ -520,6 +521,26 @@ async fn pair_bridge_device(
             .await
             .map(|name| serde_json::json!({ "paired": name })),
     )
+}
+
+/// A headset's mailbox ([`crate::headset_code`]): the pairing link sealed
+/// for the code it shows, once the owner has typed that code, else 404.
+/// Anyone may ask: only the headset showing the code can open it.
+async fn headset_mail(
+    State(gateway): State<Arc<ClientGateway>>,
+    Path(nameplate): Path<String>,
+) -> Response {
+    if !crate::headset_code::is_nameplate(&nameplate) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match gateway
+        .pairing
+        .headset_mail
+        .get(&nameplate, crate::bus::now_ms())
+    {
+        Some(sealed) => ([(axum::http::header::CACHE_CONTROL, "no-store")], sealed).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn create_offer(

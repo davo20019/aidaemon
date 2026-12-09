@@ -25,6 +25,7 @@
 pub mod bridge;
 pub mod client;
 pub mod eink;
+pub mod headset;
 pub mod keystore;
 #[cfg(feature = "native")]
 pub mod link;

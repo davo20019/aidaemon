@@ -19,7 +19,6 @@ unused_dependencies = "allow"
 
 ### BEGIN HAKARI SECTION
 [dependencies]
-aead = { version = "0.6", default-features = false, features = ["alloc", "getrandom"] }
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 aho-corasick = { version = "1" }
@@ -116,7 +115,6 @@ winnow = { version = "1" }
 zeroize = { version = "1" }
 
 [build-dependencies]
-aead = { version = "0.6", default-features = false, features = ["alloc", "getrandom"] }
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 aho-corasick = { version = "1" }

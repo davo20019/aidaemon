@@ -55,6 +55,7 @@ mod eink;
 pub mod files;
 pub mod first_run;
 pub mod git;
+pub mod headset_code;
 mod observer;
 mod pair_page;
 pub mod pairing;
@@ -710,6 +711,7 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         Command::SetDeviceScopes { .. } => None,
         // And more, checked below: no ceiling, not an e-ink reader.
         Command::PairEinkDevice { .. }
+        | Command::PairHeadset { .. }
         | Command::SetEinkAccess { .. }
         | Command::RevokeDevice { .. } => Some(Scope::Approve),
         // Talking with the voice ends in messages the device could send.
@@ -2260,6 +2262,12 @@ impl ClientGateway {
                 eink::may_pair(&caller.principal)?;
                 let name = self.pairing.pair_bridge_device(&code).await?;
                 Ok(CommandResult::EinkPaired { name })
+            }
+            Command::PairHeadset { code } => {
+                eink::may_pair(&caller.principal)?;
+                let name = self.pairing.pair_headset(&code).await?;
+                info!(name, "Paired a headset by its code");
+                Ok(CommandResult::HeadsetPaired { name })
             }
             Command::SetEinkAccess { device_id, level } => {
                 eink::may_pair(&caller.principal)?;

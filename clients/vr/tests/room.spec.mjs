@@ -84,7 +84,9 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   });
   await page.mouse.move(5, 5);
   await page.keyboard.down("Space");
-  await page.waitForTimeout(1200);
+  // Held until the voice has heard the owner (the socket opens first, which
+  // takes longer on a loaded machine), not for a fixed time.
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(5);
   await page.keyboard.up("Space");
   await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(1);
   expect(voice.seen.toolResponses[0].response).toMatchObject({ ok: true, passed_on: "Summarize what changed today" });

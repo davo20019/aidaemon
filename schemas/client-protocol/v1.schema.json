@@ -3225,6 +3225,23 @@
           "type": "object"
         },
         {
+          "description": "Pair the VR headset whose screen shows `code` (protocol 1.92): the\ntwelve Crockford Base32 characters it shows, spaces and dashes\nallowed. Who may: as `pair_eink_device`. The daemon leaves the\nheadset its pairing link, sealed with the code, and approves the\nheadset as it redeems it (typing the code is the owner's word); a\nheadset may watch, talk and approve, no more. Answers with\n`headset_paired` once it has, or a refusal after two minutes.",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "type": {
+              "const": "pair_headset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "code"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A voice session for the device asking (protocol 1.91, capability\n`voice`, scope `chat`): a single-use credential for the voice model,\nvalid for one session started within a minute. The daemon fixes the\nmodel, its instructions and its tools in the credential, so a page\ncannot widen what the voice may do. Answers with `voice_session`.",
           "properties": {
             "type": {
@@ -4241,6 +4258,23 @@
             },
             "type": {
               "const": "eink_paired",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`pair_headset` (protocol 1.92): the headset is paired, under the\nname it gave.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "headset_paired",
               "type": "string"
             }
           },

@@ -743,6 +743,9 @@ pub struct Client {
     /// Pairing an e-ink reader (protocol 1.62; [`crate::eink`]).
     pub eink_pairing: crate::eink::EinkPairing,
     pub(crate) eink_pair_request: Option<String>,
+    /// Pairing a VR headset by its code (protocol 1.92; [`crate::headset`]).
+    pub headset_pairing: crate::headset::HeadsetPairing,
+    pub(crate) headset_pair_request: Option<String>,
     /// An e-ink reader's level change (protocol 1.63) under way, and why
     /// the last one was refused.
     pub(crate) eink_access_request: Option<String>,
@@ -5365,6 +5368,9 @@ impl Client {
     /// Answers to the live view's own commands.
     fn live_answer(&mut self, frame: &ServerFrame, out: &mut Vec<Effect>) -> bool {
         if self.eink_answer(frame) {
+            return true;
+        }
+        if self.headset_answer(frame) {
             return true;
         }
         match frame {

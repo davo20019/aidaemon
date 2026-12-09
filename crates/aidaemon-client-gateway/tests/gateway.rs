@@ -2461,6 +2461,99 @@ async fn a_device_pairs_signs_in_and_is_held_to_its_scopes() {
     assert!(devices[0].last_seen_ms.is_some());
 }
 
+/// A headset shows a code; the owner types it on a device they already
+/// use; the headset finds its pairing link, sealed for that code, in its
+/// mailbox, redeems the offer as a headset and is paired at once.
+#[tokio::test]
+async fn a_headset_pairs_by_the_code_it_shows() {
+    use aidaemon_client_gateway::headset_code;
+    let f = fixture(RiskLevel::Medium).await;
+    let refused = f
+        .post_as(
+            &f.token,
+            &command(
+                "h-0",
+                Command::PairHeadset {
+                    code: "K7Q2".into(),
+                },
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&refused, ServerFrame::Error { error, .. } if error.code == ErrorCode::Invalid),
+        "{refused:?}"
+    );
+    let typed = "k7q2 9f4m xw3t";
+    let code = headset_code::parse(typed).unwrap();
+    let mailbox = format!("http://{}/client/v1/headset-pair/{}", f.url, code.nameplate);
+    let key = SigningKey::generate_from_rng(&mut rand::rng());
+    let headset = async {
+        // The headset waits on its mailbox.
+        let sealed = loop {
+            let response = f.http().get(&mailbox).send().await.unwrap();
+            if response.status().is_success() {
+                break response.text().await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let other = headset_code::parse("K7Q2 9F4M XW3V").unwrap();
+        assert!(
+            headset_code::open(&other, &sealed).is_none(),
+            "only its code opens it"
+        );
+        let link: serde_json::Value =
+            serde_json::from_slice(&headset_code::open(&code, &sealed).unwrap()).unwrap();
+        let redeem = |kind: ClientKind, key: &SigningKey| RedeemRequest {
+            offer_id: link["offer"].as_str().unwrap().into(),
+            code: link["code"].as_str().unwrap().into(),
+            device_name: "Synthetic Quest".into(),
+            device_kind: kind,
+            public_key: URL_SAFE_NO_PAD.encode(key.verifying_key().to_sec1_point(false).as_bytes()),
+            scopes: Vec::new(),
+        };
+        // The link pairs a headset only, never a phone with a shell.
+        let phone = f
+            .http()
+            .post(format!("http://{}/client/v1/enrollments/redeem", f.url))
+            .json(&redeem(ClientKind::Web, &key))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(phone.status(), 400);
+        let response = f
+            .http()
+            .post(format!("http://{}/client/v1/enrollments/redeem", f.url))
+            .json(&redeem(ClientKind::Headset, &key))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        let enrollment: Enrollment = response.json().await.unwrap();
+        assert_eq!(enrollment.state, EnrollmentState::Approved);
+        enrollment.device_id.unwrap()
+    };
+    let pair = command("h-1", Command::PairHeadset { code: typed.into() });
+    let owner = f.post_as(&f.token, &pair);
+    let (paired, device_id) = tokio::join!(owner, headset);
+    assert!(
+        matches!(&paired, ServerFrame::Ack { result: CommandResult::HeadsetPaired { name }, .. } if name == "Synthetic Quest"),
+        "{paired:?}"
+    );
+    // Its reach is a headset's: watch, talk, approve.
+    let grant: AccessGrant = f
+        .sign_in(&Device { key, device_id })
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        grant.scopes,
+        vec![Scope::Observe, Scope::Chat, Scope::Approve]
+    );
+    // The mailbox is empty again.
+    assert_eq!(f.http().get(&mailbox).send().await.unwrap().status(), 404);
+}
+
 #[tokio::test]
 async fn revoking_a_device_closes_its_socket_and_its_tokens() {
     let f = fixture(RiskLevel::Medium).await;

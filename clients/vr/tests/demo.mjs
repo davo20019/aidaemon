@@ -42,5 +42,10 @@ export async function demoGateway(env = {}, linkLine = /^next: (\S+)/m) {
     child.stderr.on("data", (c) => (out += c));
     child.on("exit", (code) => reject(new Error(`the demo gateway exited (${code}):\n${out}`)));
   });
-  return { link, port, close: () => child.kill() };
+  // The owner's local token, for a test that acts as the owner's app.
+  const tokenFile = async () => {
+    for (let i = 0; i < 100 && !/--token-file (\S+)/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
+    return /--token-file (\S+)/.exec(out)[1];
+  };
+  return { link, port, tokenFile, close: () => child.kill() };
 }

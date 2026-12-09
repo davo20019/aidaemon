@@ -11,6 +11,7 @@ import { Room3D } from "./room3d.js";
 import { Spring, sound } from "./ui.js";
 import { Voice } from "./voice.js";
 import { World, setupRenderer } from "./world.js";
+import { CodePairing, linkFragment, pairsNow } from "./pairing.js";
 
 const LAYOUT_KEY = "aidaemon.vr.layout";
 const ANCHOR_KEY = "aidaemon.vr.anchor";
@@ -178,12 +179,32 @@ function status(json) {
     s.state === "needs_pairing" ? "Not paired" :
     s.state === "connecting" ? "Connecting…" : `Offline${s.reason ? ": " + s.reason : ""}`;
   const pairing = s.state === "needs_pairing";
+  const linked = pairing && room.pairing_offered();
   $("pairing").hidden = !pairing;
-  $("pair").hidden = !(pairing && room.pairing_offered());
-  if (pairing && room.pairing_offered()) {
+  $("pair").hidden = !linked || pairsNow();
+  // No link: this headset shows a code for the owner to type.
+  if (pairing && !linked) codePairing.start();
+  else codePairing.stop();
+  $("pair-code").hidden = !pairing || linked;
+  if (linked) {
+    $("pair-note").textContent = "";
     $("pair-words").textContent = "This link pairs this headset with your AIDaemon. It can watch, talk with your agents and answer approvals; never a terminal or a screen.";
+    // The owner typed this headset's code: that was their word.
+    if (pairsNow() && !pairingStarted) startPairing();
   }
 }
+
+// Pairing by code: the code on screen, its link once the owner typed it.
+const codePairing = new CodePairing({
+  show: (code) => { $("pair-code").textContent = code; },
+  found: (link) => {
+    $("pair-words").textContent = "Pairing…";
+    $("pair-code").hidden = true;
+    location.hash = linkFragment(link);
+    // The fragment's offer starts the page afresh (browser.js); in case not:
+    setTimeout(() => location.reload(), 400);
+  },
+});
 
 function deviceName() {
   const ua = navigator.userAgent;
@@ -192,16 +213,21 @@ function deviceName() {
   return quest ? `Meta ${quest[0]}` : "VR headset";
 }
 
-$("pair").addEventListener("click", async () => {
+let pairingStarted = false;
+async function startPairing() {
+  pairingStarted = true;
   $("pair").disabled = true;
-  $("pair-words").textContent = "Approve this headset in AIDaemon on a device you already use.";
+  $("pair-words").textContent = pairsNow() ? "Pairing…" : "Approve this headset in AIDaemon on a device you already use.";
   try {
     await room.pair(deviceName());
   } catch (error) {
     $("pair-words").textContent = String(error?.message ?? error);
     $("pair").disabled = false;
+    $("pair").hidden = false;
+    pairingStarted = false;
   }
-});
+}
+$("pair").addEventListener("click", startPairing);
 
 // A mouse: look by dragging, point by hovering, click to select.
 const pointer = new THREE.Vector2();

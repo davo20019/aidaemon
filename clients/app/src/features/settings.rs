@@ -2032,6 +2032,7 @@ fn devices(store: Store) -> View {
         // Outside the list: a devices read (after pairing one) rebuilds the
         // list, and this keeps where its pairing stands.
         .child(crate::features::pairing::pair_eink(store))
+        .child(crate::features::pairing::pair_headset_code(store))
         .child(dynamic(move || {
             let read = store.devices();
             Some(untracked(move || match read {

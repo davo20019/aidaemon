@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 91;
+pub const PROTOCOL_MINOR: u16 = 92;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -754,6 +754,14 @@ pub enum Command {
     /// `eink_paired` once the reader finishes its handshake through the
     /// bridge (up to two minutes).
     PairEinkDevice { code: String },
+    /// Pair the VR headset whose screen shows `code` (protocol 1.92): the
+    /// twelve Crockford Base32 characters it shows, spaces and dashes
+    /// allowed. Who may: as `pair_eink_device`. The daemon leaves the
+    /// headset its pairing link, sealed with the code, and approves the
+    /// headset as it redeems it (typing the code is the owner's word); a
+    /// headset may watch, talk and approve, no more. Answers with
+    /// `headset_paired` once it has, or a refusal after two minutes.
+    PairHeadset { code: String },
     /// A voice session for the device asking (protocol 1.91, capability
     /// `voice`, scope `chat`): a single-use credential for the voice model,
     /// valid for one session started within a minute. The daemon fixes the
@@ -1424,6 +1432,11 @@ pub enum CommandResult {
     /// `pair_eink_device` (protocol 1.62): the reader is paired, under the
     /// name it gave.
     EinkPaired {
+        name: String,
+    },
+    /// `pair_headset` (protocol 1.92): the headset is paired, under the
+    /// name it gave.
+    HeadsetPaired {
         name: String,
     },
     /// `set_eink_access` (protocol 1.63): the reader's level now.
