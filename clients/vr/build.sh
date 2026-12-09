@@ -29,6 +29,8 @@ fi
 npx esbuild web/main.js --bundle --format=esm --target=es2022 --minify \
   --external:./pkg/aidaemon_vr.js --outfile="$out/main.js" --log-level=warning
 cp web/index.html web/icon.svg web/_headers web/mic-worklet.js "$out/"
+rm -rf "$out/assets"
+cp -R web/assets "$out/assets"
 # The app's browser module, shared as is (pkg/ imports it as ../browser.js).
 cp ../app/js/browser.js "$out/browser.js"
 if [ "${SKIP_REMOTE:-}" != 1 ]; then

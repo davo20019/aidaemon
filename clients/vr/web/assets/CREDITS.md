@@ -1,0 +1,12 @@
+# Assets
+
+All from Poly Haven (https://polyhaven.com), CC0: free to use, no attribution
+required, credited here anyway.
+
+- `loft_1k.hdr`, `loft_4k.jpg`: "Photo Studio Loft Hall" HDRI (the 4k JPG is
+  Poly Haven's tonemapped JPG, scaled down), lighting and the loft around the
+  room when passthrough is off.
+- `oak_diff.jpg`, `oak_nor_gl.jpg`, `oak_rough.jpg`: "Oak Veneer 01" texture
+  (1k), the plinths and floors.
+- `models/potted_plant_04/`: "Potted Plant 04" (1k glTF).
+- `models/modern_coffee_table_01/`: "Modern Coffee Table 01" (1k glTF).

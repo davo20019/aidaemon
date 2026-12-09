@@ -11,8 +11,12 @@ with them. `CLAUDE.md` is a symlink to this file. Its own Cargo workspace
   forked: device key, pairing link, iroh carriage). `lib.rs` holds one
   `Client` and the room model (`aidaemon_client_core::room`: scene, layout,
   happenings, intents) and exports them to the page as JSON.
-- `web/`: the page. `room3d.js` draws (three.js), `voice.js` talks with the
-  realtime voice model, `main.js` wires hands, mouse and keys to both.
+- `web/`: the page. `room3d.js` draws the rooms (three.js), `peek.js` is
+  each agent (the mascot, the Peek: its look and how it attends to the
+  owner), `world.js` the light, materials and props, `voice.js` talks with
+  the realtime voice model, `main.js` wires hands, mouse and keys to them.
+  `web/assets/` holds CC0 photographed light, textures and models
+  (`CREDITS.md`); keep the room under ~250 draw calls for the Quest.
 - `tests/`: Playwright, against the demo gateway with a stand-in voice API
   (`fake-voice.mjs`) and an emulated Quest 3 (IWER).
 

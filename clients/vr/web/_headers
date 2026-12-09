@@ -9,3 +9,6 @@
   Cache-Control: no-cache
 /*.js
   Cache-Control: no-cache
+# Photographed light, textures and models: they change only with their name.
+/assets/*
+  Cache-Control: public, max-age=86400

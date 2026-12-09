@@ -9,3 +9,6 @@
 !/web/index.html
 !/web/icon.svg
 /dist-site
+
+# Local screenshot and measuring specs.
+tests/*.tmp.spec.mjs

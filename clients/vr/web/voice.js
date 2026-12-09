@@ -57,6 +57,30 @@ export class Voice {
     // The model's turn answers the owner's own (not a room notice): only
     // then may it pass their words on.
     this.ownerTurn = false;
+    this.micLevel = 0;
+    this.synth = null;
+  }
+
+  /** The voice's loudness now, 0..1 (0 when nothing plays). */
+  outputLevel() {
+    if (this.synth) return 0.18 + 0.12 * Math.sin(performance.now() / 70) * Math.sin(performance.now() / 23);
+    if (!this.analyser || !this.speaking()) return 0;
+    this.analyser.getFloatTimeDomainData(this.levels);
+    let sum = 0;
+    for (let i = 0; i < this.levels.length; i++) sum += this.levels[i] * this.levels[i];
+    return Math.sqrt(sum / this.levels.length);
+  }
+
+  /** Whom the voice speaks for while it plays: {room, agent}, or null. */
+  speaking() {
+    if (this.synth) return this.synth;
+    if (!this.ctx || !this.playing.size || this.ctx.currentTime > this.playHead) return null;
+    return this.from;
+  }
+
+  /** Whom the owner is talking to now, or waits on for an answer. */
+  addressed() {
+    return this.utterance?.target ?? null;
   }
 
   available() {
@@ -75,6 +99,11 @@ export class Voice {
     this.ctx = new AudioContext();
     this.out = this.ctx.createGain();
     this.out.connect(this.ctx.destination);
+    // How loud the voice is now: the speaking agent's mouth follows it.
+    this.analyser = this.ctx.createAnalyser();
+    this.analyser.fftSize = 512;
+    this.levels = new Float32Array(this.analyser.fftSize);
+    this.out.connect(this.analyser);
     await this.ctx.audioWorklet.addModule(new URL("mic-worklet.js", document.baseURI).href);
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -82,6 +111,12 @@ export class Voice {
     const source = this.ctx.createMediaStreamSource(stream);
     this.mic = new AudioWorkletNode(this.ctx, "aidaemon-mic");
     this.mic.port.onmessage = (e) => {
+      // The owner's level: the agent they talk to nods as they pause.
+      const pcm = new Int16Array(e.data);
+      let sum = 0;
+      for (let i = 0; i < pcm.length; i += 4) sum += (pcm[i] / 0x8000) ** 2;
+      const rms = Math.sqrt(sum / Math.max(1, pcm.length / 4));
+      this.micLevel = this.talking ? Math.min(1, rms * 6) : 0;
       if (this.talking && this.ws?.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64(e.data), mimeType: "audio/pcm;rate=16000" } } }));
       }
@@ -138,6 +173,8 @@ export class Voice {
     this.ownerTurn = true;
     this.stopPlaying();
     this.utterance = { target, startedAt: performance.now(), endedAt: null, transcript: "", sent: false };
+    // The answer comes from whom they talk to.
+    this.from = target ? { room: target.room, agent: target.agent ?? "lead" } : null;
     this.state("listening");
     try {
       await this.audio();
@@ -338,7 +375,11 @@ export class Voice {
       const words = happening.kind === "needs_you"
         ? `${roomName} needs you: ${happening.summary}`
         : `${roomName}: ${String(happening.text).slice(0, 280)}`;
-      speechSynthesis.speak(new SpeechSynthesisUtterance(words));
+      const said = new SpeechSynthesisUtterance(words);
+      const from = this.from;
+      said.onstart = () => { this.synth = from; };
+      said.onend = said.onerror = () => { this.synth = null; };
+      speechSynthesis.speak(said);
     }
   }
 }

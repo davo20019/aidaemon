@@ -5,8 +5,10 @@
 
 import * as THREE from "three";
 import init, * as room from "./pkg/aidaemon_vr.js";
+import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { Room3D } from "./room3d.js";
 import { Voice } from "./voice.js";
+import { World, setupRenderer } from "./world.js";
 
 const LAYOUT_KEY = "aidaemon.vr.layout";
 const ANCHOR_KEY = "aidaemon.vr.anchor";
@@ -18,23 +20,20 @@ const captionEl = $("caption");
 
 // The scene.
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+setupRenderer(renderer);
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType("local-floor");
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
-const BACKGROUND = new THREE.Color(0x0b0d12);
-scene.background = BACKGROUND;
-scene.add(new THREE.HemisphereLight(0xdfe6ff, 0x1a1d26, 1.6));
-const sun = new THREE.DirectionalLight(0xffffff, 1.4);
-sun.position.set(1, 3, 2);
-scene.add(sun);
+scene.background = new THREE.Color(0x1d1b19);
+const world = new World(renderer, scene);
 const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 60);
 camera.position.set(0, 1.6, 0.4);
 let yaw = 0;
 let pitch = -0.38;
-const room3d = new Room3D(scene);
+const room3d = new Room3D(scene, world);
 
 addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;
@@ -42,11 +41,20 @@ addEventListener("resize", () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
+// What is said shows where it is said: over the agent who says it (or
+// who is spoken to), else as a note where the owner looks. The page's own
+// caption line repeats it on a computer.
 let caption = { text: "", until: 0 };
-function say(text, who, seconds = 6) {
-  const prefix = who === "you" ? "You: " : who === "room" ? "" : "";
+function say(text, who, seconds = 6, about = null) {
+  const prefix = who === "you" ? "You: " : "";
   caption = { text: prefix + text, until: performance.now() + seconds * 1000 };
   captionEl.textContent = caption.text;
+  const target = about ?? (who === "you" ? voice?.addressed() ?? leadOf(focused) : who === "voice" ? voice?.speaking() ?? voice?.from ?? leadOf(focused) : null);
+  if (!room3d.say(target, text, who, seconds)) room3d.toast(prefix + text, seconds);
+}
+
+function leadOf(id) {
+  return id ? { room: id, agent: "lead" } : null;
 }
 
 let data = { rooms: [], asks: [] };
@@ -118,7 +126,14 @@ const voice = new Voice({
   onCaption: (text, who) => say(text, who),
   onState: (state) => { document.body.dataset.voice = state; },
   onFocus: (id) => setFocus(id),
-  onSent: (acted) => say(`Passed on: “${acted.text}”`, "room", 4),
+  onSent: (acted) => {
+    // The owner's words go to the agent as a card from them.
+    const from = voice.from;
+    const head = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+    const chest = new THREE.Vector3(0, -0.35, -0.25).applyMatrix4(head.matrixWorld);
+    if (from) room3d.handTo(from, chest);
+    say(`Passed on: “${acted.text}”`, "room", 4);
+  },
 });
 
 // Spoken news, one at a time.
@@ -200,16 +215,27 @@ function voiceBlocked() {
 
 // Hands (or controllers): a ray from each, a pinch selects, a held pinch
 // on an agent or a room talks to it.
+const handModels = new XRHandModelFactory();
+const cursorGeo = new THREE.SphereGeometry(0.008, 12, 8);
 const hands = [0, 1].map((i) => {
   const controller = renderer.xr.getController(i);
   const line = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
-    new THREE.LineBasicMaterial({ color: 0x9cc2ff, transparent: true, opacity: 0.6 }),
+    new THREE.LineBasicMaterial({ color: 0xf3f1ea, transparent: true, opacity: 0.35 }),
   );
   line.scale.z = 3;
   controller.add(line);
   scene.add(controller);
-  const hand = { controller, line, target: null, pinch: null };
+  // Where the ray lands: a small light dot.
+  const cursor = new THREE.Mesh(cursorGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
+  cursor.visible = false;
+  scene.add(cursor);
+  // The owner's hands, drawn when they cannot see their own (no passthrough).
+  const handSpace = renderer.xr.getHand(i);
+  const model = handModels.createHandModel(handSpace, "mesh");
+  handSpace.add(model);
+  scene.add(handSpace);
+  const hand = { controller, line, cursor, handSpace, model, target: null, pinch: null, pressed: null };
   controller.addEventListener("selectstart", () => {
     const target = hand.target;
     hand.pinch = { at: performance.now(), target, talking: false };
@@ -232,6 +258,40 @@ const hands = [0, 1].map((i) => {
   });
   return hand;
 });
+
+// A fingertip pressing a card's button presses it, as a real one: it
+// gives way and clicks.
+const tip = new THREE.Vector3();
+function poke(hand) {
+  const joint = hand.handSpace.joints?.["index-finger-tip"];
+  if (!joint || !joint.visible) { hand.pressed = null; return; }
+  joint.getWorldPosition(tip);
+  let touching = null;
+  for (const b of room3d.buttons()) {
+    const local = b.object.worldToLocal(tip.clone());
+    if (Math.abs(local.x) < 0.11 && Math.abs(local.y) < 0.045 && local.z < 0.03 && local.z > -0.04) { touching = b; break; }
+  }
+  if (touching && !hand.pressed) {
+    hand.pressed = touching.target;
+    click();
+    select(touching.target);
+  } else if (!touching) hand.pressed = null;
+}
+
+let clickCtx = null;
+function click() {
+  try {
+    clickCtx ??= new AudioContext();
+    const o = clickCtx.createOscillator();
+    const g = clickCtx.createGain();
+    o.frequency.value = 1800;
+    g.gain.setValueAtTime(0.25, clickCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, clickCtx.currentTime + 0.05);
+    o.connect(g).connect(clickCtx.destination);
+    o.start();
+    o.stop(clickCtx.currentTime + 0.06);
+  } catch {}
+}
 
 // The stage, anchored once where the owner first stood, facing where they
 // faced; rooms are placed relative to it (a site may keep few anchors).
@@ -287,9 +347,10 @@ xrMode().then((mode) => {
       optionalFeatures: ["hand-tracking", "anchors"],
     });
     // Passthrough: the owner's own room behind the agents.
-    scene.background = mode === "immersive-ar" ? null : BACKGROUND;
+    world.setPassthrough(mode === "immersive-ar");
+    for (const hand of hands) hand.model.visible = mode !== "immersive-ar";
     anchor = null;
-    session.addEventListener("end", () => { scene.background = BACKGROUND; anchor = null; room3d.stage.matrixAutoUpdate = true; });
+    session.addEventListener("end", () => { world.setPassthrough(false); anchor = null; room3d.stage.matrixAutoUpdate = true; });
     await renderer.xr.setSession(session);
   });
 });
@@ -297,9 +358,10 @@ xrMode().then((mode) => {
 // For the page's browser tests (tests/): what it holds, read only.
 window.aidaemonRoom = { room, room3d, voice, happened, select, facing, hands, renderer, get data() { return data; }, get focused() { return focused; } };
 
-const clock = new THREE.Clock();
+let last = null;
 renderer.setAnimationLoop((time, frame) => {
-  const dt = Math.min(0.1, clock.getDelta());
+  const dt = last === null ? 0 : Math.min(0.1, (time - last) / 1000);
+  last = time;
   const t = time / 1000;
   const xr = renderer.xr.isPresenting;
   if (!xr) {
@@ -319,9 +381,14 @@ renderer.setAnimationLoop((time, frame) => {
     hovered = null;
     for (const hand of hands) {
       ray.setFromXRController(hand.controller);
-      hand.target = room3d.pick(ray);
-      hand.line.material.color.setHex(hand.target ? 0xffffff : 0x9cc2ff);
-      hovered ??= hand.target;
+      const hit = room3d.pick(ray);
+      hand.target = hit;
+      hand.line.material.opacity = hit ? 0.7 : 0.3;
+      hand.line.scale.z = hit ? Math.max(0.05, hit.point.distanceTo(ray.ray.origin)) : 3;
+      hand.cursor.visible = !!hit;
+      if (hit) hand.cursor.position.copy(hit.point);
+      hovered ??= hit;
+      poke(hand);
     }
     if (!hovered) {
       const head = renderer.xr.getCamera();
@@ -330,6 +397,21 @@ renderer.setAnimationLoop((time, frame) => {
     }
   }
   renderer.domElement.style.cursor = hovered ? "pointer" : "default";
+  // The agents follow the conversation: whom the owner looks at, talks
+  // to and waits on, who speaks, how loud.
+  const gazed = hovered?.kind === "agent" ? { room: hovered.room, agent: hovered.agent }
+    : hovered?.kind === "room" ? { room: hovered.room, agent: "lead" } : null;
+  const addressed = voice.addressed() ?? leadOf(focused);
+  room3d.setAttention({
+    gazed,
+    listening: voice.talking ? addressed : null,
+    awaiting: document.body.dataset.voice === "thinking" ? addressed : null,
+    speaking: voice.speaking(),
+    voice: voice.outputLevel(),
+    mic: voice.micLevel,
+    hovered,
+    pressed: hands.find((h) => h.pressed)?.pressed ?? null,
+  });
   if (caption.text && performance.now() > caption.until) {
     caption.text = "";
     captionEl.textContent = "";
@@ -353,8 +435,8 @@ room.start(
     room3d.happen(list);
     for (const h of list) {
       if (h.spoken) tell(h);
-      if (h.kind === "replied") say(`${roomName(h.room)}: ${h.text}`, "room", 10);
-      if (h.kind === "needs_you") say(`${roomName(h.room)} needs you: ${h.summary}`, "room", 10);
+      if (h.kind === "replied") say(h.text, "voice", 12, leadOf(h.room));
+      if (h.kind === "needs_you") say(`I need your OK: ${h.summary}`, "voice", 12, { room: h.room, agent: h.agent ?? "lead" });
     }
   },
   status,
