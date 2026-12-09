@@ -2843,7 +2843,7 @@ impl Client {
     /// Who works in Code conversation `id`, as a list shows them: first
     /// the one its messages go to by default (the coding agent it is set to,
     /// else AIDaemon), then every other coding agent whose sessions worked
-    /// there (its kept runs, [`SessionSummary::run_agents`], and any run since),
+    /// there (its kept runs, [`SessionSummary::run_agents`](aidaemon_client_protocol::SessionSummary::run_agents), and any run since),
     /// each once, in the order each first started. Empty for a chat.
     pub fn workers(&self, id: &str) -> Vec<Worker> {
         if !self.is_coding(id) {

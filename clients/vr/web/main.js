@@ -248,7 +248,8 @@ function voiceBlocked() {
 
 // Hands (or controllers): a ray from each, a pinch selects, a held pinch
 // on an agent or a room talks to it.
-const handModels = new XRHandModelFactory();
+// The hand meshes ship with the page (no outside fetch at run time).
+const handModels = new XRHandModelFactory().setPath(new URL("assets/hands/", document.baseURI).href);
 const cursorGeo = new THREE.SphereGeometry(0.008, 12, 8);
 const hands = [0, 1].map((i) => {
   const controller = renderer.xr.getController(i);

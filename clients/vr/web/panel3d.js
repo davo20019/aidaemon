@@ -583,6 +583,18 @@ export class Panel {
 
   // ----- Pointing and pressing ---------------------------------------------
 
+  /** Where a region (by its label or id) is on the glass, in the world. */
+  regionPoint(labelOrId, out = 0) {
+    const r = this.regions.find((x) => x.label === labelOrId || x.id === labelOrId);
+    if (!r) return null;
+    const local = new THREE.Vector3(
+      this.screen.position.x - SCREEN_W / 2 + ((r.x + r.w / 2) / LW) * SCREEN_W,
+      SCREEN_H / 2 - ((r.y + r.h / 2) / LH) * SCREEN_H,
+      0,
+    );
+    return this.screen.localToWorld(local.sub(this.screen.position).add(new THREE.Vector3(0, 0, out)));
+  }
+
   /** Screen uv → the region under it. */
   regionAt(uv) {
     if (!uv) return null;

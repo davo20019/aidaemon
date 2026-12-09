@@ -206,3 +206,103 @@ test("in an emulated Quest, a pinch on the card answers an approval", async ({ p
   await page.waitForFunction(() => window.aidaemonRoom.data.asks.length === 0, null, { timeout: 20_000 });
   await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.text.includes("Published")), { timeout: 20_000 }).toBe(true);
 });
+
+test("in an emulated Quest, a fingertip works the control panel, hands come from the page, and frames stay in budget", async ({ page }) => {
+  const iwer = buildSync({
+    entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],
+    bundle: true,
+    format: "iife",
+    globalName: "IWER",
+    write: false,
+  }).outputFiles[0].text;
+  const outside = [];
+  page.on("request", (r) => { if (!new URL(r.url()).host.startsWith("127.0.0.1") && !r.url().startsWith("data:") && !r.url().startsWith("blob:")) outside.push(r.url()); });
+  await page.addInitScript({ content: `${iwer}
+    window.__xr = new IWER.XRDevice(IWER.metaQuest3);
+    window.__xr.installRuntime({ forceInstall: true });
+    window.__xr.primaryInputMode = "hand";` });
+  await paired(page);
+  await page.locator("#enter").click();
+  await page.waitForFunction(() => window.aidaemonRoom.renderer.xr.isPresenting, null, { timeout: 20_000 });
+  await page.waitForTimeout(1500);
+
+  // Move the right index fingertip to a world point, as a hand reaching.
+  await page.evaluate(() => {
+    window.__reach = async (p) => {
+      const hand = window.__xr.hands.right;
+      // The emulated right hand's fingertip: of the two, the one nearer it.
+      const tipOf = (h) => { const j = h.handSpace.joints["index-finger-tip"]; return j.getWorldPosition(j.position.clone()); };
+      const near = (h) => tipOf(h).distanceTo(tipOf(h).set(hand.position.x, hand.position.y, hand.position.z));
+      const right = [...window.aidaemonRoom.hands].sort((a, b) => near(a) - near(b))[0];
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => requestAnimationFrame(r));
+        const tip = tipOf(right);
+        const d = { x: p.x - tip.x, y: p.y - tip.y, z: p.z - tip.z };
+        if (Math.hypot(d.x, d.y, d.z) < 0.002) return true;
+        hand.position.set(hand.position.x + d.x, hand.position.y + d.y, hand.position.z + d.z);
+      }
+      return false;
+    };
+    // A press: come in from 6 cm in front of a point, push 1.5 cm past its
+    // surface (a key gives way), and back.
+    window.__poke = async (point, normal) => {
+      const at = (k) => ({ x: point.x + normal.x * k, y: point.y + normal.y * k, z: point.z + normal.z * k });
+      await window.__reach(at(0.06));
+      await window.__reach(at(-0.015));
+      for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+      await window.__reach(at(0.06));
+    };
+    window.__normal = (object, axis) => {
+      const q = object.getWorldQuaternion(object.quaternion.clone());
+      const n = axis.clone().applyQuaternion(q);
+      return { x: n.x, y: n.y, z: n.z };
+    };
+  });
+
+  // The hands are the page's own meshes (in VR they are drawn; nothing is
+  // fetched from elsewhere).
+  await expect.poll(() => page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("assets/hands/right.glb"))), { timeout: 15_000 }).toBe(true);
+
+  // The pedestal's key opens the panel.
+  await page.evaluate(async () => {
+    const p = window.aidaemonRoom.panel;
+    const point = p.puck.getWorldPosition(p.puck.position.clone());
+    const up = window.__normal(p.puck, p.puck.up.clone());
+    await window.__poke({ x: point.x, y: point.y + 0.02 * up.y, z: point.z + 0.02 * up.z }, up);
+  });
+  await page.waitForFunction(() => window.aidaemonRoom.panel.isOpen && window.aidaemonRoom.panel.lift.value > 0.95, null, { timeout: 10_000 });
+
+  // A key changes the page.
+  await page.evaluate(async () => {
+    const p = window.aidaemonRoom.panel;
+    const key = p.keys.find((k) => k.id === "automations").key;
+    const face = key.localToWorld(key.position.clone().set(0, 0, 0.024));
+    await window.__poke(face, window.__normal(key, key.position.clone().set(0, 0, 1)));
+  });
+  await page.waitForFunction(() => window.aidaemonRoom.panel.tab === "automations" && window.aidaemonRoom.panel.page?.state === "ready", null, { timeout: 10_000 });
+
+  // A finger on the glass presses Pause.
+  const pressed = await page.evaluate(async () => {
+    const p = window.aidaemonRoom.panel;
+    const point = p.regionPoint("Pause");
+    if (!point) return "no Pause on the glass";
+    await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
+    for (let i = 0; i < 30 && !p.toast; i++) await new Promise((r) => requestAnimationFrame(r));
+    return p.toast?.text ?? "nothing happened";
+  });
+  expect(pressed).toBe("Paused");
+  await shot(page, "xr-panel");
+
+  // With the panel open and a room close, a frame (both eyes) stays within
+  // a Quest's budget.
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:team" }));
+  await page.waitForTimeout(2500);
+  const frame = await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => {
+    const r = window.aidaemonRoom.renderer;
+    ok({ calls: r.info.render.calls, triangles: r.info.render.triangles, eyes: r.xr.getCamera().cameras.length });
+  })));
+  console.log("xr frame", JSON.stringify(frame));
+  expect(frame.calls / Math.max(1, frame.eyes)).toBeLessThan(250);
+  expect(frame.triangles / Math.max(1, frame.eyes)).toBeLessThan(400_000);
+  expect(outside).toEqual([]);
+});
