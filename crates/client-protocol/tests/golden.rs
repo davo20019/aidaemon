@@ -412,6 +412,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::PairEinkDevice { .. } => "pair_eink_device",
         Command::SetEinkAccess { .. } => "set_eink_access",
         Command::RevokeDevice { .. } => "revoke_device",
+        Command::StartVoice => "start_voice",
         Command::Unknown => "unknown",
     }
 }
@@ -477,6 +478,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::Devices { .. } => "devices",
         CommandResult::EinkPaired { .. } => "eink_paired",
         CommandResult::EinkAccessChanged { .. } => "eink_access_changed",
+        CommandResult::VoiceSession(_) => "voice_session",
         CommandResult::Unknown => "unknown",
     }
 }
@@ -992,6 +994,7 @@ fn client_samples() -> Vec<ClientFrame> {
                 code: "K7F2-9QXM4HTAPZ6CR-VTPVXVT2".into(),
             },
         ),
+        command("5d0c2b1e-0045", Command::StartVoice),
         command(
             "5d0c2b1e-0041",
             Command::SetEinkAccess {
@@ -2202,6 +2205,14 @@ fn server_samples() -> Vec<ServerFrame> {
             awaiting_approval: None,
             other_device: false,
         }),
+        ack(CommandResult::VoiceSession(VoiceSession {
+            url: "wss://voice.example.invalid/live?access_token=auth_tokens%2Fsynthetic".into(),
+            token: "auth_tokens/synthetic".into(),
+            model: "models/synthetic-live".into(),
+            setup: serde_json::json!({"setup": {"model": "models/synthetic-live"}}),
+            starts_before_ms: 1_767_226_260_000,
+            expires_at_ms: 1_767_228_000_000,
+        })),
         ack(CommandResult::Unknown),
         ServerFrame::Error {
             request_id: Some("5d0c2b1e-0003".into()),
@@ -2299,6 +2310,7 @@ fn http_samples() -> Vec<(&'static str, Value)> {
                 fingerprint: "3b1f".into(),
                 public_url: Some("https://app.example.com".into()),
                 web_app: None,
+                vr_app: None,
             })
             .unwrap(),
         ),

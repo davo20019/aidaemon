@@ -333,9 +333,42 @@ pub struct AppConfig {
     pub authority: AuthorityConfig,
     #[serde(default)]
     pub decisions: DecisionsConfig,
+    #[serde(default)]
+    pub voice: VoiceConfig,
 }
 
 pub use aidaemon_runtime::settings::{DecisionMode, DecisionsConfig};
+
+/// `[voice]`: the realtime speech model the owner's devices talk with (the
+/// VR room). On whenever a Gemini key is found: its own `api_key`, else the
+/// first Gemini provider's in the chain.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// A Gemini API key for voice alone; `"keychain"` reads it from the
+    /// keychain (`voice_api_key`). Empty: the provider chain's Gemini key.
+    #[serde(default)]
+    pub api_key: String,
+    /// The realtime model; empty: `gemini-4-live`.
+    #[serde(default)]
+    pub model: String,
+    /// One of the model's prebuilt voices ("Puck"); empty: its default.
+    #[serde(default)]
+    pub voice: String,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            api_key: String::new(),
+            model: String::new(),
+            voice: String::new(),
+        }
+    }
+}
 
 impl AppConfig {
     /// Whether a model of AIDaemon's own is configured: false for a config
@@ -360,6 +393,40 @@ impl AppConfig {
                 .find_map(find)
         }
         find(&self.provider)
+    }
+
+    /// The voice model's settings (`[voice]`), with its key: its own, else
+    /// a Gemini key from the provider chain. A failover the owner turned
+    /// off still lends its key here: turning off failover says not to
+    /// answer chats with it, not that the key is no good. `None` when voice
+    /// is off or there is no key.
+    pub fn voice_setup(&self) -> Option<aidaemon_client_gateway::voice::VoiceConfig> {
+        fn any_gemini(provider: &ProviderConfig) -> Option<String> {
+            if provider.kind == ProviderKind::GoogleGenai && !provider.api_key.trim().is_empty() {
+                return Some(provider.api_key.trim().to_string());
+            }
+            provider.fallbacks.iter().find_map(any_gemini)
+        }
+        if !self.voice.enabled {
+            return None;
+        }
+        let own = self.voice.api_key.trim();
+        let api_key = if own.is_empty() {
+            self.gemini_provider_api_key()
+                .or_else(|| any_gemini(&self.provider))?
+        } else {
+            own.to_string()
+        };
+        let model = match self.voice.model.trim() {
+            "" => aidaemon_client_gateway::voice::DEFAULT_VOICE_MODEL.to_string(),
+            model => model.trim_start_matches("models/").to_string(),
+        };
+        Some(aidaemon_client_gateway::voice::VoiceConfig {
+            api_key,
+            model,
+            voice: Some(self.voice.voice.trim().to_string()).filter(|v| !v.is_empty()),
+            endpoint: aidaemon_client_gateway::voice::GEMINI_API.to_string(),
+        })
     }
 
     /// The API key of the first direct OpenAI (`api.openai.com`) provider in
@@ -2742,6 +2809,14 @@ impl AppConfig {
         if self.search.api_key == "keychain" {
             self.search.api_key = resolve_from_keychain("search_api_key")?;
         }
+        if self.voice.api_key == "keychain" {
+            // A missing key turns voice off; it never stops the daemon.
+            self.voice.api_key = resolve_from_keychain("voice_api_key").unwrap_or_else(|error| {
+                tracing::warn!(%error, "voice api key not found; voice is off");
+                self.voice.enabled = false;
+                String::new()
+            });
+        }
         if self.decisions.api_key == "keychain" {
             // A missing key turns the optional decision layer off; it never
             // stops the daemon from starting.
@@ -3048,6 +3123,59 @@ required_tool_choice_ignored_models = ["gemma-4-26b"]
         )
         .unwrap();
         assert!(!config.cli_agents.enabled);
+    }
+
+    #[test]
+    fn voice_uses_a_gemini_key_even_from_a_failover_turned_off() {
+        let config: AppConfig = toml::from_str(
+            r#"
+            [provider]
+            kind = "anthropic"
+            api_key = "synthetic-anthropic"
+
+            [[provider.fallbacks]]
+            kind = "google_genai"
+            api_key = "synthetic-gemini"
+            enabled = false
+            "#,
+        )
+        .unwrap();
+        let voice = config.voice_setup().expect("a Gemini key is configured");
+        assert_eq!(voice.api_key, "synthetic-gemini");
+        assert_eq!(voice.model, "gemini-4-live");
+        assert_eq!(voice.voice, None);
+        // Decisions still take only an enabled provider's key.
+        assert_eq!(config.gemini_provider_api_key(), None);
+    }
+
+    #[test]
+    fn voice_has_its_own_key_model_and_off_switch() {
+        let config: AppConfig = toml::from_str(
+            r#"
+            [provider]
+            kind = "anthropic"
+            api_key = "synthetic-anthropic"
+
+            [voice]
+            api_key = "synthetic-voice"
+            model = "models/synthetic-live"
+            voice = "Puck"
+            "#,
+        )
+        .unwrap();
+        let voice = config.voice_setup().unwrap();
+        assert_eq!(voice.api_key, "synthetic-voice");
+        assert_eq!(voice.model, "synthetic-live");
+        assert_eq!(voice.voice.as_deref(), Some("Puck"));
+        let config: AppConfig = toml::from_str(
+            "[provider]\nkind = \"anthropic\"\napi_key = \"x\"\n\n[voice]\nenabled = false\napi_key = \"y\"\n",
+        )
+        .unwrap();
+        assert!(config.voice_setup().is_none());
+        // No Gemini key anywhere: no voice.
+        let config: AppConfig =
+            toml::from_str("[provider]\nkind = \"anthropic\"\napi_key = \"x\"\n").unwrap();
+        assert!(config.voice_setup().is_none());
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 90;
+pub const PROTOCOL_MINOR: u16 = 91;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -201,6 +201,11 @@ pub enum ClientKind {
     /// daemon sets (protocol 1.62). Only the daemon records this kind; a
     /// client cannot pair as one.
     Eink,
+    /// A VR headset's room (protocol 1.91): it watches, talks and approves,
+    /// never more. Whatever its pairing asks for, the daemon grants it
+    /// [`HEADSET_SCOPES`] at most, so it never reaches a shell or a live
+    /// surface.
+    Headset,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -244,6 +249,10 @@ pub enum Capability {
     /// shell events, and `open_terminal`, `attach_shell` and
     /// `get_terminal_options`. Needs [`Capability::Shells`] too.
     Terminals,
+    /// A voice session for the owner (protocol 1.91): `start_voice` gives a
+    /// short-lived credential for a speech model whose setup the daemon
+    /// fixed. Offered only while the daemon has a voice model configured.
+    Voice,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -745,6 +754,12 @@ pub enum Command {
     /// `eink_paired` once the reader finishes its handshake through the
     /// bridge (up to two minutes).
     PairEinkDevice { code: String },
+    /// A voice session for the device asking (protocol 1.91, capability
+    /// `voice`, scope `chat`): a single-use credential for the voice model,
+    /// valid for one session started within a minute. The daemon fixes the
+    /// model, its instructions and its tools in the credential, so a page
+    /// cannot widen what the voice may do. Answers with `voice_session`.
+    StartVoice,
     /// Set what e-ink reader `device_id` may do (protocol 1.63): the owner's
     /// local token, or a device that may answer every approval, never an
     /// e-ink reader. Applies at once, raising too: the device asking is
@@ -1423,9 +1438,33 @@ pub enum CommandResult {
         #[serde(default)]
         other_device: bool,
     },
+    /// `start_voice` (protocol 1.91): connect to `url` with `token` before
+    /// `starts_before_ms`, and send `setup` as the session's first message.
+    VoiceSession(VoiceSession),
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
+}
+
+/// A voice session the daemon arranged ([`CommandResult::VoiceSession`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct VoiceSession {
+    /// The voice model's realtime socket, credential included (a URL: the
+    /// browser's socket cannot carry a header).
+    pub url: String,
+    /// The single-use credential alone, for a client that sends it its own
+    /// way.
+    pub token: String,
+    /// The model, as the session's setup names it (`models/<id>`).
+    pub model: String,
+    /// The session's first message, as the daemon fixed it in the
+    /// credential: its instructions, tools and audio settings. The model
+    /// holds the session to the credential's copy whatever is sent.
+    pub setup: serde_json::Value,
+    /// A session must start before this (ms since the epoch).
+    pub starts_before_ms: u64,
+    /// A started session ends by this (ms since the epoch).
+    pub expires_at_ms: u64,
 }
 
 /// What an e-ink reader may do (protocol 1.63), chosen by the owner. Every
@@ -4995,13 +5034,18 @@ pub enum Scope {
 /// Every scope: what a phone or computer gets by default.
 pub const ALL_SCOPES: [Scope; 4] = [Scope::Observe, Scope::Chat, Scope::Approve, Scope::Control];
 
+/// The most a VR headset may do (protocol 1.91): watch, talk and approve.
+pub const HEADSET_SCOPES: [Scope; 3] = [Scope::Observe, Scope::Chat, Scope::Approve];
+
 /// Whether a device of `kind` paired with `scopes` may open a shell on the
 /// owner's computer: it may control and approve, and its kind gets no risk
 /// ceiling at pairing (a watch's does; an e-ink reader's always does). What
 /// a pairing prompt must say before the owner allows it.
 pub fn pairing_grants_shell(kind: Option<ClientKind>, scopes: &[Scope]) -> bool {
-    !matches!(kind, Some(ClientKind::Watch | ClientKind::Eink))
-        && scopes.contains(&Scope::Control)
+    !matches!(
+        kind,
+        Some(ClientKind::Watch | ClientKind::Eink | ClientKind::Headset)
+    ) && scopes.contains(&Scope::Control)
         && scopes.contains(&Scope::Approve)
 }
 
@@ -5040,6 +5084,12 @@ pub struct PairingOffer {
     /// (protocol 1.45).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_app: Option<String>,
+    /// The VR room on a site of its own (`https://vr.aidaemon.ai` unless the
+    /// owner names another), when the daemon is reachable by key over iroh:
+    /// a headset pairs there ([`PairingOffer::headset_link`]) (protocol
+    /// 1.91).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vr_app: Option<String>,
 }
 
 /// The gateway's page that opens the phone app on a pairing: tapped in a
@@ -5077,6 +5127,18 @@ impl PairingOffer {
     /// offers to hand the offer to the AIDaemon app instead (no site link
     /// opens the app on its own). Else, with no iroh
     /// address or no web app, [`PairingOffer::page_link`].
+    /// The link a headset opens to pair: the VR room's site with this offer
+    /// in its fragment ([`PairingOffer::web_link`]); `None` with no VR site
+    /// or no iroh address (a headset's browser reaches the daemon only by
+    /// key, from a secure site).
+    pub fn headset_link(&self) -> Option<String> {
+        self.vr_app
+            .as_deref()
+            .map(str::trim)
+            .filter(|site| !site.is_empty() && self.link.contains("&remote="))
+            .map(|site| self.web_link(site, "/"))
+    }
+
     pub fn phone_link(&self) -> String {
         match self.web_app.as_deref().map(str::trim) {
             Some(web_app) if !web_app.is_empty() && self.link.contains("&remote=") => {
@@ -5503,6 +5565,7 @@ mod tests {
             fingerprint: "3b1f".into(),
             public_url: Some("http://127.0.0.1:8788".into()),
             web_app: Some("https://app.example.invalid".into()),
+            vr_app: None,
         };
         // No iroh address: the web app could not reach the daemon.
         assert_eq!(offer.phone_link(), offer.page_link());
@@ -5519,6 +5582,42 @@ mod tests {
     }
 
     #[test]
+    fn a_headset_pairs_at_the_vr_site_only_when_it_can_reach_the_daemon_by_key() {
+        let mut offer = PairingOffer {
+            offer_id: "of-1".into(),
+            code: "K7Q2-9FZD".into(),
+            expires_at_ms: 0,
+            link: "aidaemon-pair:?gateway=http%3A%2F%2F127.0.0.1%3A8788&offer=of-1&code=K7Q2-9FZD&fp=3b1f".into(),
+            fingerprint: "3b1f".into(),
+            public_url: Some("http://127.0.0.1:8788".into()),
+            web_app: None,
+            vr_app: Some("https://vr.example.invalid/".into()),
+        };
+        // A headset's browser reaches the daemon only by key.
+        assert_eq!(offer.headset_link(), None);
+        offer
+            .link
+            .push_str("&remote=iroh%3A%2F%2Fk%40relay.example.invalid");
+        assert_eq!(
+            offer.headset_link().as_deref(),
+            Some(
+                "https://vr.example.invalid/#offer=of-1&code=K7Q2-9FZD&fp=3b1f&remote=iroh%3A%2F%2Fk%40relay.example.invalid"
+            )
+        );
+        offer.vr_app = Some(" ".into());
+        assert_eq!(offer.headset_link(), None);
+    }
+
+    #[test]
+    fn a_headset_never_reaches_a_shell() {
+        assert!(!pairing_grants_shell(
+            Some(ClientKind::Headset),
+            &ALL_SCOPES
+        ));
+        assert!(!HEADSET_SCOPES.contains(&Scope::Control));
+    }
+
+    #[test]
     fn a_pairing_page_link_is_on_the_gateway_with_the_offer_in_its_fragment() {
         let mut offer = PairingOffer {
             offer_id: "of-1".into(),
@@ -5528,6 +5627,7 @@ mod tests {
             fingerprint: "3b1f".into(),
             public_url: Some("https://d.example.invalid/".into()),
             web_app: None,
+            vr_app: None,
         };
         assert_eq!(
             offer.page_link(),

@@ -979,6 +979,11 @@
           "const": "terminals",
           "description": "The owner's own terminals (protocol 1.64): shells tied to no\nconversation (`session_id` empty) in `snapshot.shells` and the\nshell events, and `open_terminal`, `attach_shell` and\n`get_terminal_options`. Needs [`Capability::Shells`] too.",
           "type": "string"
+        },
+        {
+          "const": "voice",
+          "description": "A voice session for the owner (protocol 1.91): `start_voice` gives a\nshort-lived credential for a speech model whose setup the daemon\nfixed. Offered only while the daemon has a voice model configured.",
+          "type": "string"
         }
       ]
     },
@@ -1426,6 +1431,11 @@
         {
           "const": "eink",
           "description": "An e-ink reader paired over the bridge: a fixed small authority the\ndaemon sets (protocol 1.62). Only the daemon records this kind; a\nclient cannot pair as one.",
+          "type": "string"
+        },
+        {
+          "const": "headset",
+          "description": "A VR headset's room (protocol 1.91): it watches, talks and approves,\nnever more. Whatever its pairing asks for, the daemon grants it\n[`HEADSET_SCOPES`] at most, so it never reaches a shell or a live\nsurface.",
           "type": "string"
         }
       ]
@@ -3215,6 +3225,19 @@
           "type": "object"
         },
         {
+          "description": "A voice session for the device asking (protocol 1.91, capability\n`voice`, scope `chat`): a single-use credential for the voice model,\nvalid for one session started within a minute. The daemon fixes the\nmodel, its instructions and its tools in the credential, so a page\ncannot widen what the voice may do. Answers with `voice_session`.",
+          "properties": {
+            "type": {
+              "const": "start_voice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Set what e-ink reader `device_id` may do (protocol 1.63): the owner's\nlocal token, or a device that may answer every approval, never an\ne-ink reader. Applies at once, raising too: the device asking is\ntrusted and changes another device, not itself. Answers with\n`eink_access_changed`.",
           "properties": {
             "device_id": {
@@ -4256,6 +4279,20 @@
             "type",
             "device_id",
             "level"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/VoiceSession",
+          "description": "`start_voice` (protocol 1.91): connect to `url` with `token` before\n`starts_before_ms`, and send `setup` as the session's first message.",
+          "properties": {
+            "type": {
+              "const": "voice_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }
@@ -6744,6 +6781,13 @@
         },
         "public_url": {
           "description": "Where devices reach the gateway now (a live tunnel origin, the\nconfigured address, or loopback). Absent from older daemons.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vr_app": {
+          "description": "The VR room on a site of its own (`https://vr.aidaemon.ai` unless the\nowner names another), when the daemon is reachable by key over iroh:\na headset pairs there ([`PairingOffer::headset_link`]) (protocol\n1.91).",
           "type": [
             "string",
             "null"
@@ -11889,6 +11933,47 @@
           "type": "object"
         }
       ]
+    },
+    "VoiceSession": {
+      "description": "A voice session the daemon arranged ([`CommandResult::VoiceSession`]).",
+      "properties": {
+        "expires_at_ms": {
+          "description": "A started session ends by this (ms since the epoch).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "description": "The model, as the session's setup names it (`models/<id>`).",
+          "type": "string"
+        },
+        "setup": {
+          "description": "The session's first message, as the daemon fixed it in the\ncredential: its instructions, tools and audio settings. The model\nholds the session to the credential's copy whatever is sent."
+        },
+        "starts_before_ms": {
+          "description": "A session must start before this (ms since the epoch).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "token": {
+          "description": "The single-use credential alone, for a client that sends it its own\nway.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The voice model's realtime socket, credential included (a URL: the\nbrowser's socket cannot carry a header).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "token",
+        "model",
+        "setup",
+        "starts_before_ms",
+        "expires_at_ms"
+      ],
+      "type": "object"
     },
     "Withheld": {
       "description": "Why a [`ProjectFile`]'s text is not sent.",

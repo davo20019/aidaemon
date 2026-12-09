@@ -18,7 +18,7 @@ use std::time::Duration;
 use aidaemon_channels::hub::ApprovalRequest;
 use aidaemon_client_protocol::{
     ALL_SCOPES, AccessGrant, Challenge, ClientKind, DeviceInfo, EinkAccess, Enrollment,
-    EnrollmentState, ErrorCode, PairingOffer, ProtocolError, RedeemRequest, Risk,
+    EnrollmentState, ErrorCode, HEADSET_SCOPES, PairingOffer, ProtocolError, RedeemRequest, Risk,
     SOCKET_SIGN_IN_MAX_AGE_MS, SOCKET_SIGN_IN_MAX_AHEAD_MS, Scope, SocketSignIn, challenge_message,
     challenge_message_v2, is_loopback_url, pairing_grants_shell, sign_in_audience,
     socket_sign_in_message,
@@ -242,6 +242,9 @@ pub struct Pairing {
     /// The web app on a site of its own, named in offers while there is a
     /// remote address.
     web_app: Mutex<Option<String>>,
+    /// The VR room on a site of its own, named in offers while there is a
+    /// remote address.
+    vr_app: Mutex<Option<String>>,
     /// This daemon's bridge identity (`daemon_id`, 64 hex) while e-ink
     /// access is on: devices on the bridge sign in to `bridge:<id>`.
     bridge_id: Mutex<Option<String>>,
@@ -326,6 +329,9 @@ pub(crate) fn default_scopes(kind: Option<ClientKind>) -> Vec<Scope> {
     if kind == Some(ClientKind::Eink) {
         return EINK_SCOPES.to_vec();
     }
+    if kind == Some(ClientKind::Headset) {
+        return HEADSET_SCOPES.to_vec();
+    }
     let gets_control = kind.is_some_and(|kind| {
         matches!(
             kind,
@@ -409,7 +415,7 @@ fn normalize_code(code: &str) -> String {
         .collect()
 }
 
-fn percent(text: &str) -> String {
+pub(crate) fn percent(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -454,6 +460,7 @@ impl Pairing {
             public_url,
             remote_url: Mutex::default(),
             web_app: Mutex::default(),
+            vr_app: Mutex::default(),
             bridge_id: Mutex::default(),
             bridge_pairer: Mutex::default(),
             revoked_epoch: tokio::sync::watch::Sender::new(0),
@@ -748,6 +755,13 @@ impl Pairing {
             url.filter(|u| !u.trim().is_empty());
     }
 
+    /// Offers name `url` as the VR room a headset pairs at
+    /// ([`PairingOffer::headset_link`]) while there is a remote address.
+    pub fn set_vr_app(&self, url: Option<String>) {
+        *self.vr_app.lock().unwrap_or_else(|p| p.into_inner()) =
+            url.filter(|u| !u.trim().is_empty());
+    }
+
     /// This daemon's peer-to-peer key (64 lowercase hex digits), once
     /// remote access is up.
     pub(crate) fn own_remote_key(&self) -> Option<String> {
@@ -803,9 +817,15 @@ impl Pairing {
         if let Some(remote) = &remote {
             link.push_str(&format!("&remote={}", percent(remote)));
         }
-        // The web app can only reach the daemon by key.
-        let web_app = remote.and(
+        // The web app and the VR room can only reach the daemon by key.
+        let web_app = remote.as_ref().and(
             self.web_app
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+        );
+        let vr_app = remote.and(
+            self.vr_app
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
@@ -818,6 +838,7 @@ impl Pairing {
             fingerprint: self.fingerprint.clone(),
             public_url: Some(public_url),
             web_app,
+            vr_app,
         })
     }
 
@@ -864,6 +885,15 @@ impl Pairing {
                 .copied()
                 .filter(|scope| *scope != Scope::Terminal)
                 .collect()
+        };
+        // A headset gets at most its kind's scopes, whatever it asked for.
+        let scopes: Vec<Scope> = if request.device_kind == ClientKind::Headset {
+            scopes
+                .into_iter()
+                .filter(|scope| HEADSET_SCOPES.contains(scope))
+                .collect()
+        } else {
+            scopes
         };
         let redeemed = self
             .log
@@ -1545,11 +1575,19 @@ impl Pairing {
                 "Change an e-ink device's access with its level",
             ));
         }
+        // A headset never gets more than its kind's scopes.
+        let headset = self
+            .log
+            .device(device_id)
+            .await
+            .map_err(internal)?
+            .is_some_and(|d| kind_of(&d.kind) == ClientKind::Headset);
         let scopes: Vec<Scope> = scopes
             .iter()
             .copied()
             // `terminal` is an e-ink reader's grant alone.
             .filter(|scope| !matches!(scope, Scope::Unknown | Scope::Terminal))
+            .filter(|scope| !headset || HEADSET_SCOPES.contains(scope))
             .collect();
         let before = self.standing(device_id).await?;
         let changed = self
@@ -2419,6 +2457,44 @@ mod tests {
     /// An offer redeemed over the peer-to-peer transport: the door to any
     /// key closes, the key that redeemed it alone waits, and approving
     /// makes it the device's; denying shuts it out.
+    #[tokio::test]
+    async fn a_headset_gets_at_most_watch_talk_and_approve() {
+        use p256::ecdsa::SigningKey;
+        use p256::elliptic_curve::Generate as _;
+        let pairing = Arc::new(pairing().await);
+        pairing.load_admission().await.unwrap();
+        let key = SigningKey::generate_from_rng(&mut rand::rng());
+        let offer = pairing.offer(None).await.unwrap();
+        // It asks for everything, a live view included.
+        pairing
+            .redeem(RedeemRequest {
+                offer_id: offer.offer_id.clone(),
+                code: offer.code.clone(),
+                device_name: "Synthetic Headset".into(),
+                device_kind: ClientKind::Headset,
+                public_key: URL_SAFE_NO_PAD
+                    .encode(key.verifying_key().to_sec1_point(false).as_bytes()),
+                scopes: ALL_SCOPES.to_vec(),
+            })
+            .await
+            .unwrap();
+        let device_id = pairing
+            .decide(&offer.offer_id, true)
+            .await
+            .unwrap()
+            .device_id
+            .unwrap();
+        let device = pairing.log.device(&device_id).await.unwrap().unwrap();
+        assert_eq!(scopes_of(&device.scopes), HEADSET_SCOPES.to_vec());
+        assert_eq!(device.risk_ceiling, None, "it approves with a pinch");
+        // The owner cannot widen it past its kind either.
+        pairing.set_scopes(&device_id, &ALL_SCOPES).await.unwrap();
+        let device = pairing.log.device(&device_id).await.unwrap().unwrap();
+        assert!(!scopes_of(&device.scopes).contains(&Scope::Control));
+        // With nothing asked, it gets its kind's scopes.
+        assert_eq!(default_scopes(Some(ClientKind::Headset)), HEADSET_SCOPES);
+    }
+
     #[tokio::test]
     async fn redeeming_lets_in_only_the_redeemer_from_then_on() {
         use p256::ecdsa::SigningKey;

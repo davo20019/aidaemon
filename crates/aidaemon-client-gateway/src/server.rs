@@ -434,6 +434,9 @@ fn server_capabilities(gateway: &ClientGateway) -> Vec<Capability> {
         offered.push(Capability::Shells);
         offered.push(Capability::Terminals);
     }
+    if gateway.voice_on() {
+        offered.push(Capability::Voice);
+    }
     offered
 }
 

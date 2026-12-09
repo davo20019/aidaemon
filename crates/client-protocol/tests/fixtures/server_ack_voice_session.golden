@@ -1,0 +1,17 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "expires_at_ms": 1767228000000,
+    "model": "models/synthetic-live",
+    "setup": {
+      "setup": {
+        "model": "models/synthetic-live"
+      }
+    },
+    "starts_before_ms": 1767226260000,
+    "token": "auth_tokens/synthetic",
+    "type": "voice_session",
+    "url": "wss://voice.example.invalid/live?access_token=auth_tokens%2Fsynthetic"
+  },
+  "type": "ack"
+}

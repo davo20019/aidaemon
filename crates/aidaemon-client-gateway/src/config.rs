@@ -81,6 +81,12 @@ pub struct RemoteAccessConfig {
     /// Empty: pairing links open the app only.
     #[serde(default = "default_web_app")]
     pub web_app: String,
+    /// The VR room on a site of its own, where a headset pairs from a link
+    /// and reaches this daemon by key: the project's
+    /// (`https://vr.aidaemon.ai`) unless you host the VR build yourself.
+    /// Empty: no headset pairing link.
+    #[serde(default = "default_vr_app")]
+    pub vr_app: String,
     /// SSH over remote access (`[client_gateway.remote.ssh]`): off unless
     /// turned on.
     #[serde(default)]
@@ -145,6 +151,13 @@ fn default_web_app() -> String {
     AIDAEMON_WEB_APP.to_string()
 }
 
+/// The project's hosted VR room.
+pub const AIDAEMON_VR_APP: &str = "https://vr.aidaemon.ai";
+
+fn default_vr_app() -> String {
+    AIDAEMON_VR_APP.to_string()
+}
+
 fn default_remote_enabled() -> bool {
     true
 }
@@ -155,6 +168,7 @@ impl Default for RemoteAccessConfig {
             enabled: default_remote_enabled(),
             relays: Vec::new(),
             web_app: default_web_app(),
+            vr_app: default_vr_app(),
             ssh: SshAccessConfig::default(),
         }
     }
@@ -241,6 +255,7 @@ mod tests {
         assert!(on.remote.enabled);
         assert!(on.remote.relays.is_empty());
         assert_eq!(on.remote.web_app, AIDAEMON_WEB_APP);
+        assert_eq!(on.remote.vr_app, AIDAEMON_VR_APP);
         assert!(ClientGatewayConfig::default().remote.enabled);
         let off: ClientGatewayConfig =
             serde_json::from_str(r#"{"enabled": true, "remote": {"enabled": false}}"#).unwrap();

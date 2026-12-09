@@ -102,6 +102,8 @@ pub(crate) struct DaemonClientHost {
     pub model_setup: Arc<crate::setup::model::LiveModelSetup>,
     /// Keeps each run's record, one write after another.
     pub run_keeper: super::client_runs::RunKeeper,
+    /// The voice model the VR room talks with (`[voice]`), when set up.
+    pub voice: Option<aidaemon_client_gateway::voice::VoiceConfig>,
 }
 
 impl DaemonClientHost {
@@ -623,6 +625,10 @@ fn is_hidden_history_message(m: &crate::traits::Message) -> bool {
 
 #[async_trait]
 impl ClientHost for DaemonClientHost {
+    fn voice(&self) -> Option<aidaemon_client_gateway::voice::VoiceConfig> {
+        self.voice.clone()
+    }
+
     fn model_connected(&self) -> bool {
         self.llm.has_model()
     }
@@ -1752,6 +1758,7 @@ pub async fn start(
         hub,
         host: Arc::new(DaemonClientHost {
             run_keeper: Default::default(),
+            voice: config.voice_setup(),
             model_setup,
             agent: deps.agent.clone(),
             llm: system.llm.clone(),
@@ -1940,6 +1947,9 @@ async fn start_remote(config: &ClientGatewayConfig, gateway: Arc<ClientGateway>)
         gateway
             .pairing()
             .set_web_app(Some(config.remote.web_app.clone()));
+        gateway
+            .pairing()
+            .set_vr_app(Some(config.remote.vr_app.clone()));
         let pairing = gateway.pairing().clone();
         let access = aidaemon_remote::Access::Only(Arc::new(move |peer| {
             pairing.admits(&aidaemon_remote::endpoint_hex(peer))

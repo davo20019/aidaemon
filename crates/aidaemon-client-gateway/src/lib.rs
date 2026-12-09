@@ -70,6 +70,7 @@ pub mod surfaces;
 pub mod token;
 mod util;
 pub mod views;
+pub mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -557,6 +558,13 @@ pub trait ClientHost: Send + Sync {
         Err("This daemon is already set up".to_string())
     }
 
+    /// The voice model the owner's devices may talk with (protocol 1.91,
+    /// `start_voice`); `None`: none configured, and `voice` is not offered.
+    /// Called on each welcome and each start: answer from config only.
+    fn voice(&self) -> Option<voice::VoiceConfig> {
+        None
+    }
+
     /// Whether a model of AIDaemon's own is connected. Default: true (a
     /// host that cannot run without one).
     fn model_connected(&self) -> bool {
@@ -704,6 +712,8 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         Command::PairEinkDevice { .. }
         | Command::SetEinkAccess { .. }
         | Command::RevokeDevice { .. } => Some(Scope::Approve),
+        // Talking with the voice ends in messages the device could send.
+        Command::StartVoice => Some(Scope::Chat),
         Command::OpenSurface { .. }
         | Command::CloseSurface { .. }
         | Command::TakeControl { .. }
@@ -1155,6 +1165,11 @@ impl ClientGateway {
 
     /// The path of the web client pairing links open
     /// ([`ClientGatewayConfig::web_app_path`]).
+    /// Whether a voice model is set up ([`ClientHost::voice`]).
+    pub(crate) fn voice_on(&self) -> bool {
+        self.host.voice().is_some()
+    }
+
     pub fn web_app_path(&self) -> &'static str {
         self.config.web_app_path()
     }
@@ -2251,6 +2266,22 @@ impl ClientGateway {
                 let changed = self.set_eink_access(device_id, level).await;
                 self.close_lost_terminals().await;
                 changed
+            }
+            Command::StartVoice => {
+                let Some(config) = self.host.voice() else {
+                    return Err(ProtocolError::new(
+                        ErrorCode::NotFound,
+                        "No voice model is set up: add [voice] to the daemon's config",
+                    ));
+                };
+                let http = reqwest::Client::new();
+                let session = voice::start(&http, &config, bus::now_ms()).await?;
+                info!(
+                    device = caller.principal.device_id.as_deref().unwrap_or("owner"),
+                    model = %session.model,
+                    "Voice session arranged"
+                );
+                Ok(CommandResult::VoiceSession(session))
             }
             Command::RevokeDevice { device_id } => {
                 eink::may_revoke(&caller.principal, &device_id)?;
