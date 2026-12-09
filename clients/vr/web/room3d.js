@@ -12,10 +12,11 @@
 import * as THREE from "three";
 import { Peek } from "./peek.js";
 import { surfaces } from "./world.js";
+import { C, Spring, canvasTexture, chip, roundRect, setType, sound, wrapText } from "./ui.js";
 
 // Amber is for "needs you" alone.
 const AMBER = 0xffb547;
-const TEAL = 0x46d3c0;
+const TEAL = 0x45d2bf;
 
 // Overview: plinths on stands around the owner; focus: one room life size.
 const TABLE_Y = 0.92;
@@ -30,62 +31,17 @@ const WORDS = {
   queued: "queued", needs_you: "needs you", done: "done", failed: "failed", stopped: "stopped",
 };
 
-const FONT = `-apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif`;
-const HAND = `"Marker Felt", "Bradley Hand", "Segoe Print", "Comic Sans MS", cursive`;
+/** A chip of text (the design system's), in this file's older terms. */
+function card(text, { height = 0.05, color = C.ink, bg = C.surface, bold = false, role = null, radius = 0.5, tail = null, maxWidth = 0.8 } = {}) {
+  return chip([{ text, role: role ?? (bold ? "heading" : "label"), color }], { height, bg, radius, tail: tail ? "bottom" : null, maxWidth, shadow: !!bg });
+}
 
-/** Rounded-rectangle canvas text, as a plane `height` metres per line. */
-function card(text, {
-  height = 0.05, color = "#1b1d22", bg = "rgba(250,250,247,0.96)", bold = false, font = FONT, maxWidth = 0, pad = 0.6, radius = 0.42,
-  border = null, tail = null,
-} = {}) {
-  const px = 64;
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
-  const f = `${bold ? "600 " : ""}${px}px ${font}`;
-  ctx.font = f;
-  const lines = String(text).split("\n");
-  const textWidth = Math.max(1, ...lines.map((l) => ctx.measureText(l).width));
-  const w = Math.ceil((maxWidth ? Math.max(textWidth, maxWidth * px) : textWidth) + px * pad * 2);
-  const lineH = px * 1.28;
-  const tailH = tail ? px * 0.55 : 0;
-  const h = Math.ceil(lineH * lines.length + px * pad * 1.2);
-  canvas.width = w;
-  canvas.height = h + tailH;
-  ctx.font = f;
-  if (bg) {
-    ctx.fillStyle = bg;
-    ctx.beginPath();
-    ctx.roundRect(2, 2, w - 4, h - 4, px * radius);
-    if (tail) {
-      const x = tail === "left" ? w * 0.22 : w * 0.5;
-      ctx.moveTo(x - px * 0.35, h - 4);
-      ctx.lineTo(x, h + tailH - 4);
-      ctx.lineTo(x + px * 0.35, h - 4);
-    }
-    ctx.fill();
-    if (border) {
-      ctx.strokeStyle = border;
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.roundRect(4, 4, w - 8, h - 8, px * radius);
-      ctx.stroke();
-    }
-  }
-  ctx.fillStyle = color;
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "center";
-  lines.forEach((line, i) => ctx.fillText(line, w / 2, px * pad * 0.6 + lineH * (i + 0.5)));
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  const worldH = (height / lineH) * canvas.height;
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry((worldH * canvas.width) / canvas.height, worldH),
-    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, toneMapped: false }),
-  );
-  if (tail) mesh.geometry.translate(0, worldH / 2, 0);
-  mesh.userData.text = text;
-  return mesh;
+/** A tone of an agent's state, as the room's colours say it. */
+function postureColor(posture) {
+  if (posture === "needs_you") return C.amber;
+  if (posture === "failed") return C.red;
+  if (["idle", "waiting", "queued", "stopped"].includes(posture)) return C.ink2;
+  return C.teal;
 }
 
 function dispose(object) {
@@ -102,20 +58,6 @@ function clip(text, n) {
   return text.length > n ? text.slice(0, n - 1) + "…" : text;
 }
 
-function wrap(text, n, maxLines) {
-  const words = String(text ?? "").split(/\s+/);
-  const lines = [];
-  let line = "";
-  for (const w of words) {
-    if ((line + " " + w).trim().length > n && line) { lines.push(line); line = w; } else line = (line + " " + w).trim();
-  }
-  if (line) lines.push(line);
-  if (lines.length > maxLines) {
-    lines.length = maxLines;
-    lines[maxLines - 1] = clip(lines[maxLines - 1], n - 1) + "…";
-  }
-  return lines.join("\n");
-}
 
 /** Face `object` toward the camera, around its own parent's frame. */
 function billboard(object, camera) {
@@ -158,6 +100,8 @@ class AgentView {
     this.group.add(this.tagline);
     this.bubble = null;
     this.bubbleUntil = 0;
+    this.tagShown = new Spring(0, { speed: 10 });
+    this.pop = new Spring(0, { speed: 15, bounce: 0.45 });
     this.set(agent);
   }
 
@@ -168,16 +112,13 @@ class AgentView {
     if (key !== this.key) {
       this.key = key;
       this.tagline.children.slice().forEach((c) => { this.tagline.remove(c); dispose(c); });
-      const name = card(agent.name, { height: 0.06, bold: true, bg: "rgba(22,23,26,0.82)", color: "#f3f1ea" });
-      name.position.y = 0.06;
-      const words = agent.doing ? `${WORDS[agent.posture]} · ${clip(agent.doing, 40)}` : WORDS[agent.posture];
-      const doing = card(words, {
-        height: 0.038,
-        bg: agent.posture === "needs_you" ? "rgba(255,181,71,0.95)" : "rgba(22,23,26,0.62)",
-        color: agent.posture === "needs_you" ? "#1a1206" : "#d9dce3",
-      });
-      doing.position.y = -0.015;
-      this.tagline.add(name, doing);
+      const words = agent.doing ? `${WORDS[agent.posture]} · ${clip(agent.doing, 44)}` : WORDS[agent.posture];
+      const tag = chip([
+        { text: agent.name, role: "title", color: C.ink },
+        { text: words, role: "caption", color: postureColor(agent.posture), lines: 2 },
+      ], { height: 0.05, bg: C.surface + "e8", radius: 0.32, maxWidth: 0.62 });
+      tag.material.opacity = this.tagShown?.value ?? 0;
+      this.tagline.add(tag);
     }
   }
 
@@ -186,25 +127,39 @@ class AgentView {
     if (this.bubble) { this.group.remove(this.bubble); dispose(this.bubble); this.bubble = null; }
     if (!text) return;
     const you = who === "you";
-    this.bubble = card(wrap(text, 34, 5), {
-      height: 0.058,
-      bg: you ? "rgba(70,211,192,0.96)" : "rgba(252,252,250,0.97)",
-      color: you ? "#08211d" : "#16171a",
-      tail: "center",
-      radius: 0.5,
+    // The agent's words on warm ivory; the owner's own in teal.
+    this.bubble = chip([{ text, role: "body", color: you ? "#062b26" : C.ivoryInk, lines: 5 }], {
+      height: 0.046,
+      bg: you ? C.teal : C.ivory,
+      tail: "bottom",
+      radius: 0.42,
+      maxWidth: 0.72,
     });
-    this.bubble.position.y = 1.2;
+    this.bubble.position.y = 1.22;
     this.group.add(this.bubble);
     this.bubbleUntil = performance.now() + seconds * 1000;
+    // It pops in, a little past its size and back.
+    this.pop.set(0.4).to(1);
   }
 
   update(ctx, camera, showTag) {
     this.peek.update(ctx);
-    this.tagline.visible = showTag && !this.bubble;
-    if (this.tagline.visible) billboard(this.tagline, camera);
+    const shown = this.tagShown.to(showTag && !this.bubble ? 1 : 0).step(ctx.dt);
+    this.tagline.visible = shown > 0.01;
+    if (this.tagline.visible) {
+      billboard(this.tagline, camera);
+      for (const c of this.tagline.children) c.material.opacity = shown;
+      this.tagline.position.y = 1.28 + (1 - shown) * 0.03;
+    }
     if (this.bubble) {
-      if (performance.now() > this.bubbleUntil) this.say(null);
-      else billboard(this.bubble, camera);
+      // It fades in its last moments, then goes.
+      const left = this.bubbleUntil - performance.now();
+      if (left < -60) this.say(null);
+      else {
+        billboard(this.bubble, camera);
+        this.bubble.scale.setScalar(Math.max(0.01, this.pop.step(ctx.dt)));
+        this.bubble.material.opacity = Math.min(1, Math.max(0, left / 400));
+      }
     }
   }
 
@@ -216,6 +171,26 @@ class AgentView {
     this.peek.dispose();
     dispose(this.group);
   }
+}
+
+const RISK = { low: "Low risk", medium: "Medium risk", high: "High risk", critical: "Critical" };
+
+/** An approval card's printed face: who asks, and what, in the room's type. */
+function askFace(ask, who) {
+  const c = document.createElement("canvas");
+  c.width = 1040;
+  c.height = 360;
+  const g = c.getContext("2d");
+  g.textBaseline = "alphabetic";
+  setType(g, "overline", "#a86c00", 1.7);
+  g.fillText("NEEDS YOUR OK", 24, 52);
+  setType(g, "title", C.ivoryInk, 1.25);
+  const lines = wrapText(g, ask.summary, 990, 3);
+  lines.forEach((line, i) => g.fillText(line, 24, 116 + i * 54));
+  setType(g, "label", "#5a5f69", 1.3);
+  const risk = RISK[ask.risk] ?? "";
+  g.fillText([who, risk].filter(Boolean).join("  ·  "), 24, 116 + lines.length * 54 + 26);
+  return canvasTexture(c);
 }
 
 /** Sticky-note colours for the board. */
@@ -233,15 +208,11 @@ function stickyNote(text, color, author) {
   fold.addColorStop(1, "rgba(0,0,0,0)");
   g.fillStyle = fold;
   g.fillRect(0, 0, 384, 60);
-  g.fillStyle = "#23262c";
-  g.font = `600 30px ${FONT}`;
-  g.fillText(clip(author, 22), 26, 52);
-  g.font = `34px ${HAND}`;
-  wrap(text, 20, 7).split("\n").forEach((line, i) => g.fillText(line, 26, 110 + i * 40));
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
+  setType(g, "overline", "#3a3d44", 1.5);
+  g.fillText(clip(author, 26).toUpperCase(), 26, 50);
+  setType(g, "heading", "#1d1f24", 1.15);
+  wrapText(g, text, 384 - 52, 7).forEach((line, i) => g.fillText(line, 26, 104 + i * 38));
+  return canvasTexture(c);
 }
 
 /** A conversation's plinth: its floor, agents, board, props and asks. */
@@ -293,6 +264,8 @@ class RoomView {
     this.away = 0;
     this.awayTarget = 0;
     this.greet = false;
+    // Looked at from afar: it lifts a little and its inlay lights.
+    this.hoverLift = new Spring(0, { speed: 12, bounce: 0.3 });
 
     // Its stand and its name live on the stage (they do not grow with it).
     this.stand = new THREE.Group();
@@ -335,10 +308,10 @@ class RoomView {
       this.nameText = room.name;
       this.nameNeeds = room.needs_you;
       this.title.children.slice().forEach((c) => { this.title.remove(c); dispose(c); });
-      const sign = card(clip(room.name, 38), {
-        height: 0.028, bold: true,
-        bg: room.needs_you ? "rgba(255,181,71,0.96)" : "rgba(22,23,26,0.8)",
-        color: room.needs_you ? "#1a1206" : "#f3f1ea",
+      const sign = chip([{ text: clip(room.name, 40), role: "heading", color: room.needs_you ? C.amberInk : C.ink }], {
+        height: 0.03,
+        bg: room.needs_you ? C.amber : C.surface + "e8",
+        radius: 0.5,
       });
       sign.userData.target = { kind: "room", room: room.id };
       this.title.add(sign);
@@ -417,7 +390,7 @@ class RoomView {
       asks.forEach((ask, i) => this.asks.add(this.askCard(ask, i)));
     }
     if (asks.length && !this.beacon) {
-      this.beacon = card("!", { height: 0.05, bold: true, bg: "rgba(255,181,71,0.98)", color: "#1a1206", radius: 0.9, pad: 0.45 });
+      this.beacon = chip([{ text: "!", role: "title", color: C.amberInk }], { height: 0.05, bg: C.amber, radius: 0.5, pad: 0.4 });
       this.title.add(this.beacon);
     } else if (!asks.length && this.beacon) {
       this.title.remove(this.beacon);
@@ -446,15 +419,18 @@ class RoomView {
     slab.userData.shared = true;
     slab.castShadow = true;
     const band = new THREE.Mesh(
-      geo("askBand", () => new THREE.BoxGeometry(0.56, 0.05, 0.013).translate(0, 0.155, 0.001)),
+      geo("askBand", () => new THREE.BoxGeometry(0.56, 0.016, 0.013).translate(0, 0.172, 0.001)),
       new THREE.MeshStandardMaterial({ color: AMBER, roughness: 0.5, emissive: AMBER, emissiveIntensity: 0.25 }),
     );
     band.userData.shared = true;
-    const title = card("Needs your OK", { height: 0.026, bold: true, bg: null, color: "#1a1206" });
-    title.position.set(0, 0.155, 0.009);
-    const words = card(wrap(ask.summary, 34, 3), { height: 0.03, bg: null, color: "#1b1d22" });
-    words.position.set(0, 0.05, 0.008);
-    cardGroup.add(slab, band, title, words);
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.52, 0.18),
+      new THREE.MeshBasicMaterial({ map: askFace(ask, holder?.agent.name ?? "An agent"), transparent: true, toneMapped: false }),
+    );
+    face.position.set(0, 0.062, 0.0068);
+    cardGroup.add(slab, band, face);
+    // It comes in with a small spring.
+    cardGroup.userData.pop = new Spring(0.6, { speed: 12, bounce: 0.35 }).to(1);
     if (!ask.choices) {
       const answers = ask.options.filter((o) => o === "approve_once" || o === "deny");
       answers.forEach((decision, k) => {
@@ -462,11 +438,11 @@ class RoomView {
         const button = new THREE.Group();
         const cap = new THREE.Mesh(
           geo("button", () => new THREE.BoxGeometry(0.2, 0.075, 0.028).translate(0, 0, 0.014)),
-          new THREE.MeshPhysicalMaterial({ color: approve ? AMBER : 0x2a2d33, roughness: 0.4, clearcoat: 0.6 }),
+          new THREE.MeshPhysicalMaterial({ color: approve ? C.teal : 0x2a2d33, roughness: 0.38, clearcoat: 0.7 }),
         );
         cap.userData.shared = true;
         cap.castShadow = true;
-        const text = card(approve ? "Approve" : "Deny", { height: 0.03, bold: true, bg: null, color: approve ? "#1a1206" : "#f3f1ea" });
+        const text = card(approve ? "Approve" : "Deny", { height: 0.03, bold: true, bg: null, color: approve ? "#062b26" : C.ink });
         text.position.z = 0.029;
         button.add(cap, text);
         button.position.set((k - (answers.length - 1) / 2) * 0.24, -0.1, 0.006);
@@ -475,7 +451,7 @@ class RoomView {
         cardGroup.add(button);
       });
     } else {
-      const note = card("Answer it in the app", { height: 0.026, bg: null, color: "#4a4f59" });
+      const note = card("Answer it in the app", { height: 0.026, bg: null, color: "#5a5f69" });
       note.position.set(0, -0.1, 0.008);
       cardGroup.add(note);
     }
@@ -529,6 +505,9 @@ class RoomView {
     const near = new THREE.Vector3(0, 0, -FOCUS_DISTANCE);
     this.group.position.lerpVectors(table, near, e);
     this.group.position.y += Math.sin(e * Math.PI) * 0.25;
+    const pointed = attend.hovered && (attend.hovered.kind === "room" || attend.hovered.kind === "agent") && attend.hovered.room === this.id;
+    const lift = this.hoverLift.to(pointed && e < 0.5 ? 1 : 0).step(dt);
+    this.group.position.y += lift * 0.035 * (1 - e);
     this.group.scale.setScalar(POD_SCALE + (1 - POD_SCALE) * e);
     this.group.rotation.y = this.yaw * (1 - e);
     this.stand.position.copy(table).setY(0);
@@ -546,7 +525,7 @@ class RoomView {
     this.board.visible = e > 0.3;
     this.top.receiveShadow = near1;
     this.inlayMaterial.color.setHex(this.needs ? AMBER : TEAL);
-    this.inlayMaterial.opacity = this.needs ? 0.7 + 0.25 * Math.sin(t * 4) : this.live ? 0.35 + 0.15 * Math.sin(t * 2) : 0;
+    this.inlayMaterial.opacity = Math.max(lift * 0.8, this.needs ? 0.7 + 0.25 * Math.sin(t * 4) : this.live ? 0.35 + 0.15 * Math.sin(t * 2) : 0);
 
     const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
     const greet = this.greet;
@@ -578,6 +557,7 @@ class RoomView {
       // Handed over: in front of the owner, a little below their eyes.
       const reach = eye.clone().addScaledVector(flat, 0.55).add(new THREE.Vector3(0, -0.36 + c.userData.order * 0.3, 0));
       const want = c.userData.held.clone().lerp(this.group.worldToLocal(reach.clone()), e);
+      c.scale.setScalar(c.userData.pop ? c.userData.pop.step(dt) : 1);
       if (c.userData.placed) c.position.lerp(want, 1 - Math.exp(-6 * dt));
       else { c.position.copy(want); c.userData.placed = true; }
       const held = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.5, 0, 0));
@@ -635,7 +615,7 @@ class Flyer {
     thing.castShadow = true;
     this.mesh.add(thing);
     if (text) {
-      const words = card(clip(text, 40), { height: 0.026, bg: "rgba(22,23,26,0.78)", color: "#f3f1ea" });
+      const words = card(clip(text, 44), { height: 0.026, bg: C.surface + "dd", role: "caption" });
       words.position.y = 0.09;
       this.words = words;
       this.mesh.add(words);
@@ -698,12 +678,16 @@ export class Room3D {
       seen.add(room.id);
       let view = this.rooms.get(room.id);
       const asks = data.asks.filter((a) => a.room === room.id);
+      const before = view ? view.askCount ?? 0 : asks.length;
       if (!view) {
         view = new RoomView(room, this.world);
         this.rooms.set(room.id, view);
         this.stage.add(view.group, view.stand, view.title);
       }
       view.set(room, asks);
+      // A new question for the owner: a warm chime from where it is.
+      if (asks.length > before) sound.attention(view.title.getWorldPosition(new THREE.Vector3()));
+      view.askCount = asks.length;
       view.place.set(room.place.x, 0, room.place.z);
       view.yaw = room.place.yaw;
     }
@@ -721,6 +705,7 @@ export class Room3D {
     if (room && room !== this.focused) {
       const view = this.rooms.get(room);
       if (view) view.greet = true;
+      sound.focus();
     }
     this.focused = room;
     for (const [id, view] of this.rooms) {
@@ -746,7 +731,8 @@ export class Room3D {
   toast(text, seconds = 4) {
     if (this.toastMesh) { this.toastGroup.remove(this.toastMesh); dispose(this.toastMesh); this.toastMesh = null; }
     if (!text) return;
-    this.toastMesh = card(wrap(text, 46, 3), { height: 0.032, bg: "rgba(22,23,26,0.86)", color: "#f3f1ea" });
+    this.toastMesh = chip([{ text, role: "label", color: C.ink, lines: 3 }], { height: 0.03, bg: C.surface + "ee", radius: 0.5, maxWidth: 0.7 });
+    this.toastShown = new Spring(0, { speed: 12 }).to(1);
     this.toastGroup.add(this.toastMesh);
     this.toastUntil = performance.now() + seconds * 1000;
     this.toastPlaced = false;
@@ -789,6 +775,7 @@ export class Room3D {
 
   fly(from, to, options) {
     if (!from || !to) return;
+    sound.paper(from);
     this.flyers.push(new Flyer(this.stage.parent, from, to, options));
   }
 
@@ -802,7 +789,7 @@ export class Room3D {
       if (!shown) continue;
       let o = hit.object;
       while (o) {
-        if (o.userData.target) return { ...o.userData.target, point: hit.point };
+        if (o.userData.target) return { ...o.userData.target, point: hit.point, uv: hit.uv };
         o = o.parent;
       }
     }
@@ -842,6 +829,11 @@ export class Room3D {
         const want = new THREE.Vector3(0, -0.28, -1.2).applyMatrix4(camera.matrixWorld);
         if (!this.toastPlaced) { this.toastGroup.position.copy(want); this.toastPlaced = true; }
         this.toastGroup.position.lerp(want, Math.min(1, dt * 2.5));
+        // It rises a little as it appears and fades as it goes.
+        const shown = this.toastShown.step(dt);
+        const left = this.toastUntil - performance.now();
+        this.toastMesh.material.opacity = Math.min(shown, left / 400);
+        this.toastMesh.position.y = (1 - shown) * -0.02;
         this.toastGroup.quaternion.slerp(camera.quaternion, Math.min(1, dt * 3));
       }
     }

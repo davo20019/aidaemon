@@ -6,7 +6,9 @@
 import * as THREE from "three";
 import init, * as room from "./pkg/aidaemon_vr.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
+import { Panel } from "./panel3d.js";
 import { Room3D } from "./room3d.js";
+import { Spring, sound } from "./ui.js";
 import { Voice } from "./voice.js";
 import { World, setupRenderer } from "./world.js";
 
@@ -34,6 +36,26 @@ camera.position.set(0, 1.6, 0.4);
 let yaw = 0;
 let pitch = -0.38;
 const room3d = new Room3D(scene, world);
+const panel = new Panel(room3d.stage, room, { say: (text) => say(text, "room", 3) });
+// On a computer the view turns to what it is asked to look at (the panel
+// when it opens), as a head would.
+const look = { yaw: new Spring(0, { speed: 6 }), pitch: new Spring(0, { speed: 6 }), active: false };
+function lookAt(point) {
+  if (renderer.xr.isPresenting) return;
+  const d = point.clone().sub(camera.position);
+  look.yaw.set(yaw).to(Math.atan2(-d.x, -d.z));
+  look.pitch.set(pitch).to(Math.atan2(d.y, Math.hypot(d.x, d.z)));
+  look.active = true;
+}
+function togglePanel() {
+  if (panel.isOpen) {
+    panel.close();
+    if (!renderer.xr.isPresenting) lookAt(new THREE.Vector3(0, 1.0, -2.2));
+  } else {
+    panel.open();
+    lookAt(room3d.stage.localToWorld(new THREE.Vector3(0.62, 1.22, -0.42)));
+  }
+}
 
 addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;
@@ -94,6 +116,12 @@ function act(intent) {
 function select(target) {
   if (!target) {
     if (focused) setFocus(null);
+    return;
+  }
+  if (target.kind === "panel") {
+    const opening = target.part === "toggle" && !panel.isOpen;
+    panel.press(target);
+    if (opening) lookAt(room3d.stage.localToWorld(new THREE.Vector3(0.62, 1.22, -0.42)));
     return;
   }
   if (target.kind === "answer") {
@@ -179,7 +207,7 @@ $("pair").addEventListener("click", async () => {
 const pointer = new THREE.Vector2();
 const ray = new THREE.Raycaster();
 let drag = null;
-renderer.domElement.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, yaw, pitch, moved: false }; });
+renderer.domElement.addEventListener("pointerdown", (e) => { look.active = false; drag = { x: e.clientX, y: e.clientY, yaw, pitch, moved: false }; });
 addEventListener("pointermove", (e) => {
   pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   if (drag) {
@@ -202,8 +230,13 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     voice.talkStart(facing());
   }
-  if (e.code === "Escape") setFocus(null);
+  if (e.code === "Escape") {
+    if (panel.isOpen) togglePanel();
+    else setFocus(null);
+  }
+  if (e.code === "KeyC" && !e.repeat && !e.metaKey && !e.ctrlKey) togglePanel();
 });
+$("panel-button").addEventListener("click", () => togglePanel());
 addEventListener("keyup", (e) => {
   if (e.code === "Space") voice.talkEnd();
 });
@@ -235,7 +268,7 @@ const hands = [0, 1].map((i) => {
   const model = handModels.createHandModel(handSpace, "mesh");
   handSpace.add(model);
   scene.add(handSpace);
-  const hand = { controller, line, cursor, handSpace, model, target: null, pinch: null, pressed: null };
+  const hand = { controller, line, cursor, handSpace, model, target: null, pinch: null, pressed: null, panelTouch: {}, touching: null };
   controller.addEventListener("selectstart", () => {
     const target = hand.target;
     hand.pinch = { at: performance.now(), target, talking: false };
@@ -266,6 +299,8 @@ function poke(hand) {
   const joint = hand.handSpace.joints?.["index-finger-tip"];
   if (!joint || !joint.visible) { hand.pressed = null; return; }
   joint.getWorldPosition(tip);
+  // The panel's glass and keys first: a fingertip near them hovers.
+  hand.touching = panel.poke(tip, hand.panelTouch);
   let touching = null;
   for (const b of room3d.buttons()) {
     const local = b.object.worldToLocal(tip.clone());
@@ -273,25 +308,11 @@ function poke(hand) {
   }
   if (touching && !hand.pressed) {
     hand.pressed = touching.target;
-    click();
+    sound.press(tip);
     select(touching.target);
   } else if (!touching) hand.pressed = null;
 }
 
-let clickCtx = null;
-function click() {
-  try {
-    clickCtx ??= new AudioContext();
-    const o = clickCtx.createOscillator();
-    const g = clickCtx.createGain();
-    o.frequency.value = 1800;
-    g.gain.setValueAtTime(0.25, clickCtx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, clickCtx.currentTime + 0.05);
-    o.connect(g).connect(clickCtx.destination);
-    o.start();
-    o.stop(clickCtx.currentTime + 0.06);
-  } catch {}
-}
 
 // The stage, anchored once where the owner first stood, facing where they
 // faced; rooms are placed relative to it (a site may keep few anchors).
@@ -356,15 +377,21 @@ xrMode().then((mode) => {
 });
 
 // For the page's browser tests (tests/): what it holds, read only.
-window.aidaemonRoom = { room, room3d, voice, happened, select, facing, hands, renderer, get data() { return data; }, get focused() { return focused; } };
+window.aidaemonRoom = { room, room3d, panel, togglePanel, voice, happened, select, facing, hands, renderer, get data() { return data; }, get focused() { return focused; } };
 
 let last = null;
+let lastHover = null;
 renderer.setAnimationLoop((time, frame) => {
   const dt = last === null ? 0 : Math.min(0.1, (time - last) / 1000);
   last = time;
   const t = time / 1000;
   const xr = renderer.xr.isPresenting;
   if (!xr) {
+    if (look.active) {
+      yaw = look.yaw.step(dt);
+      pitch = look.pitch.step(dt);
+      if (look.yaw.settled && look.pitch.settled) look.active = false;
+    }
     camera.rotation.set(pitch, yaw, 0, "YXZ");
     ray.setFromCamera(pointer, camera);
     hovered = drag ? hovered : room3d.pick(ray);
@@ -387,8 +414,8 @@ renderer.setAnimationLoop((time, frame) => {
       hand.line.scale.z = hit ? Math.max(0.05, hit.point.distanceTo(ray.ray.origin)) : 3;
       hand.cursor.visible = !!hit;
       if (hit) hand.cursor.position.copy(hit.point);
-      hovered ??= hit;
       poke(hand);
+      hovered ??= hand.touching ?? hit;
     }
     if (!hovered) {
       const head = renderer.xr.getCamera();
@@ -397,6 +424,11 @@ renderer.setAnimationLoop((time, frame) => {
     }
   }
   renderer.domElement.style.cursor = hovered ? "pointer" : "default";
+  panel.hover(hovered);
+  // A soft tick as the pointer comes onto something new in the room.
+  const hoverKey = hovered && hovered.kind !== "panel" ? `${hovered.kind}:${hovered.room}:${hovered.agent ?? hovered.decision ?? ""}` : null;
+  if (hoverKey && hoverKey !== lastHover) sound.hover(hovered.point);
+  lastHover = hoverKey;
   // The agents follow the conversation: whom the owner looks at, talks
   // to and waits on, who speaks, how loud.
   const gazed = hovered?.kind === "agent" ? { room: hovered.room, agent: hovered.agent }
@@ -417,7 +449,10 @@ renderer.setAnimationLoop((time, frame) => {
     captionEl.textContent = "";
   }
   voice.place();
-  room3d.update(t, dt, xr ? renderer.xr.getCamera() : camera);
+  const eyes = xr ? renderer.xr.getCamera() : camera;
+  room3d.update(t, dt, eyes);
+  panel.update(t, dt);
+  sound.listen(eyes);
   renderer.render(scene, camera);
 });
 

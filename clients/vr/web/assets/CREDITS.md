@@ -10,3 +10,9 @@ required, credited here anyway.
   (1k), the plinths and floors.
 - `models/potted_plant_04/`: "Potted Plant 04" (1k glTF).
 - `models/modern_coffee_table_01/`: "Modern Coffee Table 01" (1k glTF).
+
+## Fonts (`fonts/`)
+
+SIL Open Font License 1.1 (licences beside them): Inter (interface text),
+Figtree (headings), JetBrains Mono (code and numbers), the brand's type
+system, subset to Latin.

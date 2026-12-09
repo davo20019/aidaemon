@@ -17,6 +17,10 @@
 //!   commands on the client. The voice names a target only by an exact
 //!   name ([`find`]); approving takes an [`Intent::Approve`], which only the
 //!   owner's hands make.
+//! - [`panel`]: the control panel's pages (memory, automations, settings,
+//!   system) and the little a hand may do there.
+
+pub mod panel;
 
 use std::collections::{BTreeMap, BTreeSet};
 

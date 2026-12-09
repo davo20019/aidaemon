@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use aidaemon_client_core::machine::Update;
+use aidaemon_client_core::room::panel::{self, PanelIntent, Tab};
 use aidaemon_client_core::room::{self, Acted, Intent, Layout, Scene, Watch};
 use aidaemon_client_core::{Client, Connection, Context};
 use aidaemon_client_protocol::{Capability, Command, CommandResult, ServerFrame};
@@ -29,6 +30,8 @@ struct Inner {
     watch: Watch,
     scene: Scene,
     focused: Option<String>,
+    /// The control panel's page while it is open.
+    panel: Option<Tab>,
     send: Option<Box<dyn Fn(String, Command)>>,
     voice_offered: bool,
     voice_waiting: HashMap<String, oneshot::Sender<Result<String, String>>>,
@@ -121,7 +124,7 @@ impl Inner {
             selected: self.focused.clone(),
             looking: false,
             changes_visible: false,
-            settings_open: false,
+            settings_open: self.panel == Some(Tab::Settings),
         }
     }
 }
@@ -217,6 +220,7 @@ pub fn start(
                 asks: Vec::new(),
             },
             focused: None,
+            panel: None,
             send: None,
             voice_offered: false,
             voice_waiting: HashMap::new(),
@@ -353,4 +357,46 @@ pub fn pin(room: &str, pinned: bool) {
         }
         inner.refresh(tell);
     });
+}
+
+fn tab(name: &str) -> Result<Tab, JsValue> {
+    serde_json::from_value(json!(name)).map_err(|_| error(format!("No panel page {name}")))
+}
+
+/// Open the control panel at `tab` (`memory`, `automations`, `settings`,
+/// `system`), or read it again; `None`: close it.
+#[wasm_bindgen]
+pub fn panel_open(tab_name: Option<String>) -> Result<(), JsValue> {
+    let opened = tab_name.as_deref().map(tab).transpose()?;
+    with(|inner, _| {
+        inner.panel = opened;
+        if let Some(tab) = opened {
+            panel::open(&mut inner.client, tab);
+        }
+        inner.flush();
+    })
+    .ok_or_else(|| error("The room has not started"))
+}
+
+/// A page of the control panel as it is now, as JSON (`room::panel::Page`).
+#[wasm_bindgen]
+pub fn panel_page(tab_name: &str) -> Result<String, JsValue> {
+    let tab = tab(tab_name)?;
+    with(|inner, _| serde_json::to_string(&panel::page(&inner.client, tab, link::now())))
+        .ok_or_else(|| error("The room has not started"))?
+        .map_err(|e| error(e.to_string()))
+}
+
+/// Do what the owner's hand asked on the panel (`room::panel::PanelIntent`
+/// as JSON); a few words of what was done.
+#[wasm_bindgen]
+pub fn panel_act(intent: &str) -> Result<String, JsValue> {
+    let intent: PanelIntent = serde_json::from_str(intent).map_err(|e| error(e.to_string()))?;
+    with(|inner, _| {
+        let done = panel::act(&mut inner.client, intent);
+        inner.flush();
+        done
+    })
+    .ok_or_else(|| error("The room has not started"))?
+    .map_err(error)
 }

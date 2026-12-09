@@ -16,7 +16,7 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 const IVORY = 0xf3f1ea;
 const INK = 0x16171a;
-export const TEAL = 0x46d3c0;
+export const TEAL = 0x45d2bf;
 const AMBER = 0xffb547;
 
 // Collar colours for the team (never amber: amber is "needs you").
@@ -196,9 +196,11 @@ function wrapLines(text, n) {
 const damp = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+// One meaning per colour: teal works, amber needs the owner, red failed,
+// grey waits.
 const POSTURE_HALO = {
-  thinking: 0x7aa7ff, reading: 0x5ec8e5, searching: 0x5ec8e5, writing: 0x8fe3a8, running: 0xc39bff,
-  delegating: 0xa6b8ff, waiting: 0x8c93a3, needs_you: AMBER, failed: 0xff6b6b,
+  thinking: TEAL, reading: TEAL, searching: TEAL, writing: TEAL, running: TEAL, delegating: TEAL,
+  waiting: 0x8c93a3, needs_you: AMBER, failed: 0xff6b6b,
 };
 
 export class Peek {

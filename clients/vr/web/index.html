@@ -8,35 +8,52 @@
 <title>AIDaemon Room</title>
 <link rel="icon" href="icon.svg">
 <style>
-  :root { color-scheme: dark; --bg: #0b0d12; --fg: #e8eaf0; --dim: #9aa1b2; --accent: #7aa7ff; --amber: #ffb547; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
-    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  @font-face { font-family: "Inter"; font-weight: 400 700; font-display: swap; src: url("assets/fonts/inter-latin.woff2") format("woff2"); }
+  @font-face { font-family: "Figtree"; font-weight: 400 800; font-display: swap; src: url("assets/fonts/figtree-latin.woff2") format("woff2"); }
+  :root { color-scheme: dark; --bg: #0f1012; --surface: #1a1b1fe6; --raised: #23252b; --line: #2c2e34;
+    --ink: #eceef1; --ink2: #a7acb6; --ink3: #6c717b; --teal: #45d2bf; --amber: #ffb547; --red: #ff6b6b;
+    --ease: cubic-bezier(.2,.8,.2,1); }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 450 15px/1.45 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden;
+    -webkit-font-smoothing: antialiased; font-feature-settings: "cv05", "cv08"; }
   canvas { display: block; }
-  #hud { position: fixed; inset: 16px 16px auto 16px; display: flex; gap: 12px; align-items: center;
-    pointer-events: none; }
+  #hud { position: fixed; inset: 16px 16px auto 16px; display: flex; gap: 10px; align-items: center; pointer-events: none; }
   #hud > * { pointer-events: auto; }
-  #status { padding: 6px 12px; border-radius: 999px; background: #1a1e28; color: var(--dim); }
-  #status[data-state="online"] { color: #8fe3a8; }
+  #status { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px 7px 12px; border-radius: 999px;
+    background: var(--surface); backdrop-filter: blur(12px); color: var(--ink2); font-weight: 550; font-size: 13px;
+    border: 1px solid var(--line); transition: color .3s var(--ease); }
+  #status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  #status[data-state="online"] { color: var(--teal); }
   #status[data-state="needs_pairing"], #status[data-state="offline"] { color: var(--amber); }
-  button { font: inherit; color: var(--fg); background: #232838; border: 1px solid #343b50;
-    border-radius: 10px; padding: 8px 14px; cursor: pointer; }
-  button:hover { background: #2c3347; }
+  button { font: inherit; font-weight: 550; color: var(--ink); background: var(--surface); backdrop-filter: blur(12px);
+    border: 1px solid var(--line); border-radius: 999px; padding: 7px 16px; cursor: pointer;
+    transition: background .2s var(--ease), transform .15s var(--ease), border-color .2s var(--ease); }
+  button:hover { background: var(--raised); border-color: #3a3d45; }
+  button:active { transform: scale(.97); }
+  button.primary { background: var(--teal); color: #062b26; border-color: transparent; }
+  button.primary:hover { background: #5fe0ce; }
   button[hidden] { display: none; }
+  kbd { font: 600 11px "Inter", sans-serif; color: var(--ink3); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; margin-left: 6px; }
+  #help { color: var(--ink3); font-size: 13px; }
   #caption { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: min(720px, 90vw);
-    padding: 10px 16px; border-radius: 12px; background: #141822ee; text-align: center; }
+    padding: 11px 18px; border-radius: 14px; background: var(--surface); backdrop-filter: blur(14px);
+    border: 1px solid var(--line); text-align: center; animation: rise .35s var(--ease); }
   #caption:empty { display: none; }
-  #pairing { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); }
+  @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  #pairing { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(ellipse at 50% 30%, #17191d, var(--bg)); }
   #pairing[hidden] { display: none; }
-  #pairing .card { width: min(420px, 90vw); padding: 24px; border-radius: 16px; background: #141822; }
-  #pairing h1 { margin: 0 0 8px; font-size: 22px; }
-  #pairing p { color: var(--dim); }
-  #help { color: var(--dim); font-size: 13px; }
+  #pairing .card { width: min(420px, 90vw); padding: 28px; border-radius: 20px; background: #16171b; border: 1px solid var(--line);
+    animation: rise-card .5s var(--ease); }
+  @keyframes rise-card { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+  #pairing h1 { margin: 0 0 8px; font: 700 26px/1.2 "Figtree", "Inter", sans-serif; letter-spacing: -0.01em; }
+  #pairing p { color: var(--ink2); }
 </style>
 </head>
 <body>
 <div id="hud">
   <span id="status" data-state="connecting">Connecting…</span>
-  <button id="enter" hidden>Enter the room</button>
+  <button id="enter" class="primary" hidden>Enter the room</button>
+  <button id="panel-button">Control panel<kbd>C</kbd></button>
   <span id="help">Click a room to bring it close. Hold Space (or pinch and hold an agent) to talk.</span>
 </div>
 <div id="caption" aria-live="polite"></div>
@@ -44,7 +61,7 @@
   <div class="card">
     <h1>Pair this headset</h1>
     <p id="pair-words">Open AIDaemon on your computer: Settings → Paired devices → Pair a headset, and open its link here.</p>
-    <button id="pair" hidden>Pair</button>
+    <button id="pair" class="primary" hidden>Pair</button>
   </div>
 </div>
 <script type="module" src="main.js"></script>

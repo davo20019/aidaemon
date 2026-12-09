@@ -11,7 +11,9 @@ with them. `CLAUDE.md` is a symlink to this file. Its own Cargo workspace
   forked: device key, pairing link, iroh carriage). `lib.rs` holds one
   `Client` and the room model (`aidaemon_client_core::room`: scene, layout,
   happenings, intents) and exports them to the page as JSON.
-- `web/`: the page. `room3d.js` draws the rooms (three.js), `peek.js` is
+- `web/`: the page. `ui.js` is its design system (the brand's fonts and
+  colours, text chips, springs, sounds): draw text and motion through it.
+  `panel3d.js` is the control panel console. `room3d.js` draws the rooms (three.js), `peek.js` is
   each agent (the mascot, the Peek: its look and how it attends to the
   owner), `world.js` the light, materials and props, `voice.js` talks with
   the realtime voice model, `main.js` wires hands, mouse and keys to them.
@@ -41,8 +43,12 @@ daemon (its header says how). Deploy: `deploy/vr/build.sh`, then
   who is in it and their posture come from typed state in
   `aidaemon_client_core::room`; the page only draws. A new fact goes there
   first, with a unit test.
-- The headset pairs as `ClientKind::Headset`: watch, chat and approve,
-  never a terminal, a screen or settings (the gateway clamps it).
+- The headset pairs as `ClientKind::Headset`: watch, chat and approve
+  (the gateway clamps it), never a terminal or a screen. Its control panel
+  changes only what `room::panel` offers (yes/no settings, a reload,
+  pausing, resuming or running an automation, archiving, restoring or
+  forgetting a memory), each checked against what the panel shows; nothing
+  that needs typing (keys, models, instructions) is changed from VR.
 - The voice model's key stays in the daemon: the page gets a single-use
   credential locked to the daemon's setup (`Command::StartVoice`).
 - The voice only talks. A hand-off passes the owner's own transcribed
