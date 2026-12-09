@@ -89,14 +89,14 @@ class AgentView {
     this.group.name = `agent:${room}:${agent.id}`;
     // What a hand or the eyes land on: the whole figure.
     const hit = new THREE.Mesh(
-      geo("agentHit", () => new THREE.CylinderGeometry(0.34, 0.34, 1.35, 12).translate(0, 0.66, 0)),
+      geo("agentHit", () => new THREE.CylinderGeometry(0.32, 0.32, 0.8, 12).translate(0, 0.4, 0)),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
     hit.userData.target = { kind: "agent", room, agent: agent.id };
     hit.userData.shared = true;
     this.group.add(hit);
     this.tagline = new THREE.Group();
-    this.tagline.position.y = 1.3;
+    this.tagline.position.y = 0.78;
     this.group.add(this.tagline);
     this.bubble = null;
     this.bubbleUntil = 0;
@@ -149,7 +149,7 @@ class AgentView {
     if (this.tagline.visible) {
       billboard(this.tagline, camera);
       for (const c of this.tagline.children) c.material.opacity = shown;
-      this.tagline.position.y = 1.28 + (1 - shown) * 0.03;
+      this.tagline.position.y = 0.76 + (1 - shown) * 0.03;
     }
     if (this.bubble) {
       // It fades in its last moments, then goes.
@@ -335,8 +335,9 @@ class RoomView {
       else {
         const i = members.indexOf(agent);
         const side = i % 2 === 0 ? -1 : 1;
-        const a = side * (40 + 32 * Math.floor(i / 2)) * (Math.PI / 180);
-        view.group.position.set(Math.sin(a) * 1.05, 0, -0.45 + Math.cos(a) * 1.05 * 0.55);
+        // Around the lead, far enough apart for their bowls.
+        const a = side * (44 + 36 * Math.floor(i / 2)) * (Math.PI / 180);
+        view.group.position.set(Math.sin(a) * 1.12, 0, -0.45 + Math.cos(a) * 1.12 * 0.75);
       }
       // Each faces the owner's side of the room.
       view.group.rotation.set(0, Math.atan2(-view.group.position.x, 3 - view.group.position.z), 0);

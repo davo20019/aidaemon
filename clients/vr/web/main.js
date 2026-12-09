@@ -378,7 +378,7 @@ xrMode().then((mode) => {
 });
 
 // For the page's browser tests (tests/): what it holds, read only.
-window.aidaemonRoom = { room, room3d, panel, togglePanel, voice, happened, select, facing, hands, renderer, get data() { return data; }, get focused() { return focused; } };
+window.aidaemonRoom = { room, room3d, panel, togglePanel, voice, happened, select, facing, hands, renderer, camera, lookAt, get data() { return data; }, get focused() { return focused; } };
 
 let last = null;
 let lastHover = null;

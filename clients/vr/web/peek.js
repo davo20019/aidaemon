@@ -1,29 +1,77 @@
-// The Peek, AIDaemon's mascot, as each agent in the room: a rounded kitten
-// head with short soft ears, black eyes and a small smile, a pear body and
-// separate mittens, in warm ivory with a soft-touch finish (the brand's
-// colours: ivory #f3f1ea, ink #16171a, teal #46d3c0). Every agent is a Peek;
-// its collar's colour and the letter on its tag tell them apart.
+// The Peek, AIDaemon's mascot, as each agent in the room, built from the
+// brand art: a wide, soft kitten head with rounded pointed ears, two oval
+// eyes and a small smile, and two mittens, peeking over a teal arc. In the
+// room the arc is its workstation: a curved teal desk it peeks over, with a
+// small computer it works on and a keyboard it types on. Warm ivory
+// shading to a warm grey below, as the art does (ivory #f3f1ea, ink
+// #16171a, teal #46d3c0). Every agent is a Peek; the badge on its desk (a
+// colour and a letter) tells them apart.
 //
-// It behaves as someone you talk with: it looks at you when you look at it
-// or talk to it, leans in and nods while you speak, thinks while it waits
-// for its answer, moves its mouth with the voice, and shows its work with
-// its hands (a tablet it reads or types on, a mitten to its chin, a wave
-// when it needs you). Two levels of detail: the full figure in the room the
-// owner faces, a light one on the table.
+// It behaves as someone you talk with: it turns from its screen and rises
+// over its desk to look at you when you look at it or talk to it, leans in
+// and nods while you speak, sinks to its eyes while it waits its turn,
+// thinks with a mitten to its chin, moves its mouth with the voice, reads
+// its screen or types while it works, and pops up to wave when it needs you. Two levels of
+// detail: the full figure in the room the owner faces, a light one on the
+// table.
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 const IVORY = 0xf3f1ea;
+const SHADE = 0xd9d4c7; // the art's lower-face shade
 const INK = 0x16171a;
 export const TEAL = 0x45d2bf;
+const TEAL_DEEP = 0x2fae9f; // the art's lower arc
 const AMBER = 0xffb547;
 
-// Collar colours for the team (never amber: amber is "needs you").
+// Badge colours for the team (never amber: amber is "needs you").
 const COLLARS = [0x7aa7ff, 0xf08c6a, 0xb18cff, 0x6fcf97, 0xff8fb1, 0x8fd3ff, 0xd7a86e, 0x9be3d4];
 
-const HEAD_Y = 0.58; // the neck
-const HEAD_C = 0.21; // the head's centre above the neck
+// The head's half extents (wider than tall, as the art), and where it rests.
+const HX = 0.212;
+const HY = 0.18;
+const HZ = 0.17;
+const RIM = 0.2; // the desk's top, above the table
+const DESK_IN = 0.17; // the desk's curve, around the Peek
+const DESK_OUT = 0.32;
+const DESK_SPAN = (78 * Math.PI) / 180; // each side of straight ahead
+const HEAD_REST = RIM + 0.11; // the head's centre when at ease
+const HEAD_C = 0; // kept for the speech bubble's anchor (headTop)
+
+/** The head's shape at a unit-sphere point: narrower above, fuller cheeks below, a softly flat face. */
+function headPoint(v) {
+  const x = v.x * HX * (1 - 0.05 * v.y);
+  const y = v.y * HY;
+  const z = v.z * HZ * (v.z > 0 ? 0.93 : 1);
+  return new THREE.Vector3(x, y, z);
+}
+
+/** Where the face's surface is at (x, y), in front: for eyes and the smile. */
+function faceZ(x, y) {
+  const ny = y / HY;
+  const nx = x / (HX * (1 - 0.05 * ny));
+  return HZ * 0.93 * Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+}
+
+/**
+ * Shade a geometry from `light` above `top` to `dark` below `bottom` (its
+ * own y), the band slanting a little across, as the art's shade does.
+ */
+function shade(geometry, top, bottom, light = IVORY, dark = SHADE, slant = 0) {
+  const a = new THREE.Color(light);
+  const b = new THREE.Color(dark);
+  const pos = geometry.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const t = THREE.MathUtils.smoothstep(pos.getY(i) - slant * pos.getX(i), bottom, top);
+    c.copy(a).lerp(b, 1 - t);
+    colors.set([c.r, c.g, c.b], i * 3);
+  }
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return geometry;
+}
 
 let shared = null;
 function materials() {
@@ -31,18 +79,19 @@ function materials() {
   shared = {
     // Soft-touch vinyl: a fine sheen and a faint coat, as a designer toy.
     ivory: new THREE.MeshPhysicalMaterial({
-      color: IVORY, roughness: 0.46, sheen: 0.55, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xffffff),
-      clearcoat: 0.25, clearcoatRoughness: 0.4,
+      color: 0xffffff, vertexColors: true, roughness: 0.5, sheen: 0.45, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xffffff),
+      clearcoat: 0.18, clearcoatRoughness: 0.45,
     }),
+    desk: new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.36, clearcoat: 0.4, clearcoatRoughness: 0.3 }),
+    seat: new THREE.MeshStandardMaterial({ color: TEAL_DEEP, roughness: 0.6 }),
+    keys: new THREE.MeshStandardMaterial({ roughness: 0.55, map: keyboardTexture() }),
     // Glossy eyes: the room's light makes their catchlights.
     eye: new THREE.MeshPhysicalMaterial({ color: INK, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 }),
     ink: new THREE.MeshStandardMaterial({ color: INK, roughness: 0.5 }),
     mouth: new THREE.MeshStandardMaterial({ color: 0x3b1f25, roughness: 0.65 }),
     spark: new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    brass: new THREE.MeshPhysicalMaterial({ color: 0xc9a352, metalness: 1, roughness: 0.32, clearcoat: 0.3 }),
     glass: new THREE.MeshPhysicalMaterial({ color: 0x0c0e12, roughness: 0.08, metalness: 0.2, clearcoat: 1 }),
-    aluminium: new THREE.MeshStandardMaterial({ color: 0xb9bcc2, metalness: 1, roughness: 0.35 }),
-    shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.42, depthWrite: false, alphaMap: blob() }),
+    shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, depthWrite: false, alphaMap: blob() }),
     halo: new Map(),
     collar: new Map(),
   };
@@ -52,51 +101,73 @@ function materials() {
 let geometry = null;
 function geometries() {
   if (geometry) return geometry;
-  const head = new THREE.SphereGeometry(0.23, 48, 32);
-  head.scale(1.06, 0.95, 0.98);
-  const ear = new THREE.SphereGeometry(1, 24, 16);
-  ear.scale(0.085, 0.1, 0.048);
-  ear.translate(0, 0.07, 0);
+  // The head, shaped from a sphere.
+  const head = new THREE.SphereGeometry(1, 64, 48);
+  const pos = head.attributes.position;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    pos.setXYZ(i, ...headPoint(v).toArray());
+  }
+  head.computeVertexNormals();
+  shade(head, -0.03, -0.2, IVORY, SHADE, -0.35);
+  // An ear: a soft rounded point, wide at its root, its pivot at the root.
+  const ear = new THREE.SphereGeometry(1, 32, 20);
+  const ep = ear.attributes.position;
+  for (let i = 0; i < ep.count; i++) {
+    v.fromBufferAttribute(ep, i);
+    const up = (v.y + 1) / 2; // 0 at the root, 1 at the tip
+    const taper = 1 - 0.62 * up * up;
+    ep.setXYZ(i, v.x * 0.074 * taper, v.y * 0.085, v.z * 0.042 * (1 - 0.3 * up));
+  }
+  ear.translate(0, 0.06, 0);
+  ear.computeVertexNormals();
+  shade(ear, 0, -1);
   const eye = new THREE.SphereGeometry(1, 24, 16);
-  eye.scale(0.03, 0.042, 0.018);
-  const smile = new THREE.TubeGeometry(
-    new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(-0.045, 0.145 - HEAD_C, 0.213),
-      new THREE.Vector3(0, 0.085 - HEAD_C, 0.199),
-      new THREE.Vector3(0.045, 0.145 - HEAD_C, 0.213),
-    ),
-    24, 0.0058, 8, false,
-  );
+  eye.scale(0.024, 0.032, 0.009);
+  const ends = [-0.052, 0, 0.052].map((x, i) => {
+    const y = i === 1 ? -0.122 : -0.092;
+    return new THREE.Vector3(x, y, faceZ(x, y) + 0.002);
+  });
+  const smile = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(...ends), 24, 0.0048, 8, false);
   const mouth = new THREE.SphereGeometry(1, 20, 12);
-  mouth.scale(0.034, 0.03, 0.012);
-  const body = new THREE.LatheGeometry(
-    [[0, 0], [0.15, 0.012], [0.2, 0.08], [0.215, 0.18], [0.2, 0.3], [0.16, 0.4], [0.11, 0.47], [0.06, 0.5], [0, 0.505]]
-      .map(([r, y]) => new THREE.Vector2(r, y)),
-    40,
-  );
-  body.translate(0, 0.07, 0);
+  mouth.scale(0.026, 0.022, 0.008);
+  // A mitten: a soft block with two curled fingers over its top, shaded below.
   const palm = new THREE.SphereGeometry(1, 24, 16);
-  palm.scale(0.062, 0.072, 0.052);
-  const thumb = new THREE.SphereGeometry(1, 16, 10);
-  thumb.scale(0.028, 0.034, 0.026);
-  thumb.translate(0.045, 0.012, 0.018);
-  const mittenR = mergeGeometries([palm, thumb]);
+  palm.scale(0.046, 0.058, 0.036);
+  const fingers = [-1, 1].map((side) => new THREE.SphereGeometry(0.017, 14, 10).translate(side * 0.02, 0.048, 0.01));
+  const mittenR = shade(mergeGeometries([palm, ...fingers]), 0.0, -0.055);
   const mittenL = mittenR.clone();
-  mittenL.scale(-1, 1, 1);
-  const foot = new THREE.SphereGeometry(1, 20, 12);
-  foot.scale(0.075, 0.045, 0.1);
-  const feet = mergeGeometries([foot.clone().translate(-0.085, 0.045, 0.035), foot.clone().translate(0.085, 0.045, 0.035)]);
-  const collar = new THREE.TorusGeometry(0.105, 0.024, 14, 48);
-  collar.rotateX(Math.PI / 2);
-  const tag = new THREE.CylinderGeometry(0.03, 0.03, 0.006, 32);
-  tag.rotateX(Math.PI / 2);
-  const tablet = new THREE.BoxGeometry(0.21, 0.145, 0.009);
-  const screen = new THREE.PlaneGeometry(0.196, 0.131);
-  const shadow = new THREE.PlaneGeometry(0.62, 0.62);
+  // The desk: the art's arc, from above: a curved teal counter around the
+  // front of the Peek, soft-edged, lighter on top, deeper below.
+  const arc = new THREE.Shape();
+  const a0 = -Math.PI / 2 - DESK_SPAN;
+  const a1 = -Math.PI / 2 + DESK_SPAN;
+  arc.absarc(0, 0, DESK_OUT, a0, a1, false);
+  arc.absarc(0, 0, DESK_IN, a1, a0, true);
+  const bevel = 0.016;
+  const desk = new THREE.ExtrudeGeometry(arc, {
+    depth: RIM - bevel * 2, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 5, curveSegments: 48,
+  });
+  desk.rotateX(-Math.PI / 2);
+  desk.translate(0, bevel, 0);
+  shade(desk, RIM - 0.02, 0.03, TEAL, TEAL_DEEP);
+  // A low seat behind the desk, so it sits somewhere from every side.
+  const seat = new THREE.CylinderGeometry(0.12, 0.13, 0.11, 32).translate(0, 0.055, -0.02);
+  // Its computer: a slim screen on a stand, and a keyboard.
+  const monitor = mergeGeometries([
+    new THREE.BoxGeometry(0.215, 0.14, 0.012).translate(0, 0.115, 0),
+    new THREE.CylinderGeometry(0.008, 0.008, 0.05, 12).translate(0, 0.03, -0.01),
+    new THREE.BoxGeometry(0.07, 0.006, 0.05).translate(0, 0.003, -0.01),
+  ]);
+  const keyboard = new THREE.BoxGeometry(0.17, 0.008, 0.06);
+  const tag = new THREE.CircleGeometry(0.036, 40);
+  const screen = new THREE.PlaneGeometry(0.2, 0.126);
+  const shadow = new THREE.PlaneGeometry(0.9, 0.9);
   shadow.rotateX(-Math.PI / 2);
-  const halo = new THREE.RingGeometry(0.27, 0.33, 64);
+  const halo = new THREE.RingGeometry(DESK_OUT + 0.04, DESK_OUT + 0.085, 64);
   halo.rotateX(-Math.PI / 2);
-  geometry = { head, ear, eye, smile, mouth, body, mittenR, mittenL, feet, collar, tag, tablet, screen, shadow, halo };
+  geometry = { head, ear, eye, smile, mouth, mittenR, mittenL, desk, seat, monitor, keyboard, tag, screen, shadow, halo };
   return geometry;
 }
 
@@ -115,16 +186,6 @@ export function blob() {
   return t;
 }
 
-function collarMaterial(hex) {
-  const m = materials();
-  if (!m.collar.has(hex)) {
-    m.collar.set(hex, new THREE.MeshPhysicalMaterial({
-      color: hex, roughness: 0.62, sheen: 1, sheenRoughness: 0.5, sheenColor: new THREE.Color(hex).lerp(new THREE.Color(0xffffff), 0.4),
-    }));
-  }
-  return m.collar.get(hex);
-}
-
 function haloMaterial(hex) {
   const m = materials();
   if (!m.halo.has(hex)) {
@@ -141,23 +202,47 @@ export function collarOf(agent) {
   return COLLARS[h % COLLARS.length];
 }
 
-function tagTexture(letter) {
+function tagTexture(letter, hex) {
+  // The lead's teal would vanish on its teal desk: its badge is ivory.
+  if (hex === TEAL) hex = IVORY;
   const c = document.createElement("canvas");
   c.width = c.height = 128;
   const g = c.getContext("2d");
-  g.fillStyle = "#c9a352";
+  g.fillStyle = `#${hex.toString(16).padStart(6, "0")}`;
   g.fillRect(0, 0, 128, 128);
-  g.fillStyle = "#6b5220";
-  g.font = "700 78px -apple-system, Segoe UI, Roboto, sans-serif";
+  g.fillStyle = "#16171a";
+  g.font = '800 76px "Figtree", "Inter", -apple-system, sans-serif';
   g.textAlign = "center";
   g.textBaseline = "middle";
   g.fillText(letter, 64, 70);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
   return t;
 }
 
-/** What the tablet shows: the step the agent is on. */
+/** A small keyboard's keys, seen from above. */
+function keyboardTexture() {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 180;
+  const g = c.getContext("2d");
+  g.fillStyle = "#1b1d22";
+  g.fillRect(0, 0, 512, 180);
+  g.fillStyle = "#30333b";
+  const rows = [14, 14, 13, 12];
+  rows.forEach((n, r) => {
+    const w = (512 - 24 - (n - 1) * 6) / n;
+    for (let i = 0; i < n; i++) g.fillRect(12 + i * (w + 6), 12 + r * 34, w, 28);
+  });
+  g.fillRect(140, 148, 232, 24); // the space bar
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** What its screen shows: the step the agent is on. */
 function screenTexture(title, lines, accent) {
   const c = document.createElement("canvas");
   c.width = 512;
@@ -208,72 +293,76 @@ export class Peek {
     const m = materials();
     const g = geometries();
     this.root = new THREE.Group();
+    // Its station stays put: the desk, its seat, its computer and keyboard.
+    this.station = new THREE.Group();
+    this.root.add(this.station);
+    const desk = new THREE.Mesh(g.desk, m.desk);
+    const seat = new THREE.Mesh(g.seat, m.seat);
+    this.tag = new THREE.Mesh(g.tag, new THREE.MeshPhysicalMaterial({ roughness: 0.4, clearcoat: 0.6, map: tagTexture(this.letter(agent), collarOf(agent)) }));
+    // On the desk's front.
+    this.tag.position.set(0, RIM * 0.5, DESK_OUT + 0.0165);
+    this.monitor = new THREE.Group();
+    const monitorBody = new THREE.Mesh(g.monitor, m.glass);
+    this.screenMaterial = new THREE.MeshBasicMaterial({ toneMapped: false });
+    this.screen = new THREE.Mesh(g.screen, this.screenMaterial);
+    this.screen.position.set(0, 0.115, 0.0062);
+    this.monitor.add(monitorBody, this.screen);
+    // At the desk's left, turned to share its screen between the Peek and you.
+    this.monitor.position.set(-0.215, RIM + 0.002, 0.125);
+    this.monitor.rotation.set(-0.08, 1.05, 0, "YXZ");
+    this.keyboard = new THREE.Mesh(g.keyboard, m.keys);
+    this.keyboard.position.set(0.02, RIM + 0.006, 0.235);
+    this.keyboard.rotation.y = 0.12;
+    this.station.add(desk, seat, this.tag, this.monitor, this.keyboard);
+
+    // The Peek turns to face what it attends to.
     this.body = new THREE.Group();
     this.root.add(this.body);
-    const body = new THREE.Mesh(g.body, m.ivory);
-    const feet = new THREE.Mesh(g.feet, m.ivory);
-    this.collar = new THREE.Mesh(g.collar, collarMaterial(collarOf(agent)));
-    this.collar.position.y = HEAD_Y - 0.025;
-    this.tag = new THREE.Mesh(g.tag, new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 1, roughness: 0.3, map: tagTexture(this.letter(agent)) }));
-    this.tag.position.set(0, HEAD_Y - 0.07, 0.122);
-    this.tag.rotation.x = -0.18;
-    this.body.add(body, feet, this.collar, this.tag);
 
-    // The head turns at the neck.
+    // The head rises and sinks behind the desk and turns where it looks.
     this.head = new THREE.Group();
-    this.head.position.y = HEAD_Y;
+    this.head.position.y = HEAD_REST;
     this.body.add(this.head);
     const skull = new THREE.Mesh(g.head, m.ivory);
-    skull.position.y = HEAD_C;
     this.head.add(skull);
     this.ears = [-1, 1].map((side) => {
       const pivot = new THREE.Group();
-      pivot.position.set(side * 0.128, HEAD_C + 0.13, -0.015);
-      pivot.rotation.z = -side * 0.42;
+      pivot.position.set(side * 0.118, 0.118, -0.012);
+      const base = -side * 0.34;
+      pivot.rotation.z = base;
       pivot.add(new THREE.Mesh(g.ear, m.ivory));
       this.head.add(pivot);
-      return { pivot, side, base: -side * 0.42 };
+      return { pivot, side, base };
     });
     this.eyes = [-1, 1].map((side) => {
       const pivot = new THREE.Group();
-      pivot.position.set(side * 0.078, HEAD_C + 0.006, 0.205);
-      pivot.rotation.y = side * 0.35;
+      const x = side * 0.08;
+      const y = -0.012;
+      pivot.position.set(x, y, faceZ(x, y) - 0.003);
+      pivot.rotation.y = side * 0.42;
       const eye = new THREE.Mesh(g.eye, m.eye);
-      const spark = new THREE.Mesh(new THREE.SphereGeometry(0.0062, 10, 8), m.spark);
-      spark.position.set(-0.009, 0.016, 0.016);
+      const spark = new THREE.Mesh(new THREE.SphereGeometry(0.005, 10, 8), m.spark);
+      spark.position.set(-0.007, 0.012, 0.008);
       pivot.add(eye, spark);
       this.head.add(pivot);
       return { pivot, eye, spark, side, home: pivot.position.clone() };
     });
     this.smile = new THREE.Mesh(g.smile, m.ink);
-    this.smile.position.y = HEAD_C;
     this.mouth = new THREE.Mesh(g.mouth, m.mouth);
     // Just under the smile's middle, on the face.
-    this.mouth.position.set(0, 0.104, 0.193);
+    this.mouth.position.set(0, -0.138, faceZ(0, -0.138) - 0.002);
     this.mouth.scale.y = 0.001;
     this.mouth.visible = false;
     this.head.add(this.smile, this.mouth);
 
-    // Mittens float beside it, as the mascot's do.
+    // Mittens on the desk, as the art's grip its arc.
     this.mittens = [
       new THREE.Mesh(g.mittenL, m.ivory),
       new THREE.Mesh(g.mittenR, m.ivory),
     ];
     this.body.add(...this.mittens);
-    this.rest = [new THREE.Vector3(-0.255, 0.3, 0.05), new THREE.Vector3(0.255, 0.3, 0.05)];
+    this.rest = [new THREE.Vector3(-0.118, RIM + 0.03, 0.226), new THREE.Vector3(0.118, RIM + 0.03, 0.226)];
     this.mittens.forEach((mitten, i) => mitten.position.copy(this.rest[i]));
-
-    // The tablet it reads and types on.
-    this.tablet = new THREE.Group();
-    const slab = new THREE.Mesh(g.tablet, m.glass);
-    this.screenMaterial = new THREE.MeshBasicMaterial({ toneMapped: false });
-    const screen = new THREE.Mesh(g.screen, this.screenMaterial);
-    screen.position.z = 0.0047;
-    this.tablet.add(slab, screen);
-    this.tablet.position.set(0, 0.43, 0.23);
-    this.tablet.rotation.x = -0.95;
-    this.tablet.visible = false;
-    this.body.add(this.tablet);
 
     // Grounding: a soft shadow under it, and its state as a faint halo.
     this.shadow = new THREE.Mesh(g.shadow, m.shadow);
@@ -282,13 +371,14 @@ export class Peek {
     this.halo = new THREE.Mesh(g.halo, haloMaterial(0x7aa7ff));
     this.halo.position.y = 0.006;
     this.root.add(this.shadow, this.halo);
-    this.casters = [body, feet, skull, this.collar, ...this.mittens, ...this.ears.map((e) => e.pivot.children[0])];
+    this.casters = [desk, seat, monitorBody, skull, ...this.mittens, ...this.ears.map((e) => e.pivot.children[0])];
 
     this.phase = Math.random() * 100;
     this.blinkAt = 1 + Math.random() * 4;
     this.blink = 0;
     this.look = { yaw: 0, pitch: 0, bodyYaw: 0 };
     this.saccade = { x: 0, y: 0, at: 0 };
+    this.rise = 0;
     this.mouthOpen = 0;
     this.nod = 0;
     this.wave = 0;
@@ -306,9 +396,8 @@ export class Peek {
     const before = this.agent;
     this.agent = agent;
     if (!before || before.name !== agent.name || before.lead !== agent.lead) {
-      this.collar.material = collarMaterial(collarOf(agent));
       this.tag.material.map?.dispose();
-      this.tag.material.map = tagTexture(this.letter(agent));
+      this.tag.material.map = tagTexture(this.letter(agent), collarOf(agent));
       this.tag.material.needsUpdate = true;
     }
     if (before && before.posture !== agent.posture && agent.posture === "done") this.joy = 2.2;
@@ -332,11 +421,9 @@ export class Peek {
     this.detail = full;
     for (const e of this.eyes) e.spark.visible = full;
     this.tag.visible = full;
-    this.mittens.forEach((mitten) => { mitten.visible = full; });
-    if (!full) {
-      this.tablet.visible = false;
-      this.mouth.visible = false;
-    }
+    this.keyboard.visible = full;
+    this.screen.visible = full;
+    if (!full) this.mouth.visible = false;
   }
 
   setShadows(on) {
@@ -358,12 +445,6 @@ export class Peek {
     this.wave = Math.max(0, this.wave - dt);
     this.joy = Math.max(0, this.joy - dt);
 
-    // Breathing and a little life.
-    const breath = Math.sin(p * 1.7);
-    this.body.scale.set(1 + breath * 0.006, 1 + breath * 0.01, 1 + breath * 0.006);
-    const bounce = this.joy > 0 ? Math.abs(Math.sin(this.joy * 7)) * 0.05 * (this.joy / 2.2) : 0;
-    this.body.position.y = bounce;
-
     // Where it looks: at the owner when engaged, else at what it does.
     let target = null;
     const engaged = attention === "listening" || attention === "speaking" || attention === "gazed" || posture === "needs_you" || this.wave > 0;
@@ -371,32 +452,53 @@ export class Peek {
     else if (attention === "awaiting") target = null;
     else if ((posture === "delegating" || posture === "waiting") && ctx.lookAt) target = ctx.lookAt;
     else if (ctx.eye && ctx.focused && Math.sin(p * 0.23) > 0.75) target = ctx.eye; // a glance now and then
+    const working = ["reading", "writing", "running", "searching"].includes(posture);
+    if (!target && working && attention !== "awaiting") {
+      // At its screen, as it works.
+      target = this.screen.getWorldPosition(this._at ??= new THREE.Vector3());
+    }
+
+    // How far it rises over its desk says how present it is: up to look
+    // at you or wave, at ease while it works, down to its eyes while it
+    // waits its turn, and a hop when it is done.
+    let rise = 0;
+    if (posture === "needs_you" || this.wave > 0) rise = 0.09;
+    else if (engaged) rise = 0.04;
+    else if (posture === "queued" || posture === "stopped") rise = -0.105;
+    else if (posture === "failed") rise = -0.07;
+    else if (posture === "waiting") rise = -0.04;
+    else if (["reading", "writing", "running", "searching"].includes(posture)) rise = -0.025;
+    const hop = this.joy > 0 ? Math.abs(Math.sin(this.joy * 6)) * 0.09 * (this.joy / 2.2) : 0;
+    this.rise = damp(this.rise, rise, 5, dt);
+    const breath = Math.sin(p * 1.7);
+    this.head.position.y = HEAD_REST + this.rise + hop + breath * 0.003;
+    this.head.scale.set(1 + breath * 0.006, 1 - breath * 0.004, 1 + breath * 0.006);
 
     let yaw = 0;
     let pitch = 0;
     if (target) {
       const local = this.root.worldToLocal(target.clone());
-      local.y -= HEAD_Y + HEAD_C;
+      local.y -= this.head.position.y;
       yaw = Math.atan2(local.x, local.z);
       pitch = -Math.atan2(local.y, Math.hypot(local.x, local.z));
     } else {
       switch (posture) {
-        case "reading": case "writing": case "running": pitch = 0.42; yaw = 0.06 * Math.sin(p * 0.9); break;
+        case "reading": case "writing": case "running": pitch = 0.3; yaw = -0.6; break;
         case "searching": pitch = 0.3; yaw = 0.5 * Math.sin(p * 1.1); break;
         case "thinking": pitch = -0.22; yaw = 0.25; break;
-        case "failed": pitch = 0.45; break;
-        case "queued": case "stopped": pitch = 0.2; break;
+        case "failed": pitch = 0.4; break;
+        case "queued": case "stopped": pitch = 0.08; break;
         default: yaw = 0.25 * Math.sin(p * 0.31); pitch = 0.05 * Math.sin(p * 0.43); break;
       }
       if (attention === "awaiting") { pitch = -0.28; yaw = 0.3; }
     }
     yaw = clamp(yaw, -2.2, 2.2);
-    // The body turns some of the way when it engages; the head does the rest.
-    const bodyShare = engaged ? 0.45 : 0.15;
+    // The Peek turns some of the way when it engages; the head does the rest.
+    const bodyShare = engaged ? 0.5 : working ? 0.1 : 0.15;
     this.look.bodyYaw = damp(this.look.bodyYaw, clamp(yaw * bodyShare, -1.2, 1.2), 3, dt);
-    const headYaw = clamp(yaw - this.look.bodyYaw, -1.1, 1.1);
+    const headYaw = clamp(yaw - this.look.bodyYaw, -1.0, 1.0);
     this.look.yaw = damp(this.look.yaw, headYaw, 7, dt);
-    this.look.pitch = damp(this.look.pitch, clamp(pitch, -0.5, 0.6), 7, dt);
+    this.look.pitch = damp(this.look.pitch, clamp(pitch, -0.45, 0.6), 7, dt);
     this.body.rotation.y = this.look.bodyYaw;
 
     // Listening: it leans in, ears up, and nods as the owner pauses.
@@ -406,18 +508,18 @@ export class Peek {
       this.lastMic = damp(this.lastMic, ctx.mic ?? 0, 10, dt);
     }
     this.nod = Math.max(0, this.nod - dt * 1.8);
-    const nod = Math.sin((1 - this.nod) * Math.PI * 2) * 0.12 * this.nod;
-    this.body.rotation.x = damp(this.body.rotation.x, listening ? 0.07 : 0, 4, dt);
-    this.head.rotation.set(this.look.pitch + nod, this.look.yaw, 0, "YXZ");
+    const nod = Math.sin((1 - this.nod) * Math.PI * 2) * 0.14 * this.nod;
+    const lean = listening ? 0.08 : 0;
+    this.head.rotation.set(this.look.pitch + nod + lean, this.look.yaw, 0, "YXZ");
     const tilt = posture === "thinking" || attention === "awaiting" ? 0.16 : listening ? -0.1 : 0;
     this.head.rotation.z = damp(this.head.rotation.z, tilt, 4, dt);
 
     // Ears: up when listening, down when it failed, a twitch now and then.
-    const earLift = listening ? 0.18 : posture === "failed" || posture === "stopped" ? -0.45 : 0;
+    const earLift = listening ? 0.2 : posture === "failed" || posture === "stopped" ? -0.5 : 0;
     const twitch = Math.sin(p * 13) > 0.995 ? 0.25 : 0;
     for (const ear of this.ears) {
-      ear.pivot.rotation.z = damp(ear.pivot.rotation.z, ear.base - ear.side * earLift * 0.6, 8, dt);
-      ear.pivot.rotation.x = damp(ear.pivot.rotation.x, -earLift * 0.5 + (ear.side > 0 ? twitch : 0), 10, dt);
+      ear.pivot.rotation.z = damp(ear.pivot.rotation.z, ear.base - ear.side * earLift * 0.7, 8, dt);
+      ear.pivot.rotation.x = damp(ear.pivot.rotation.x, -earLift * 0.4 + (ear.side > 0 ? twitch : 0), 10, dt);
     }
 
     // Eyes: blink, quick looks, happy squint when it is done.
@@ -426,15 +528,15 @@ export class Peek {
     this.blink = Math.max(0, this.blink - dt);
     const lid = this.blink > 0 ? Math.abs(Math.sin((this.blink / 0.16) * Math.PI)) : 0;
     const happy = this.joy > 0 || posture === "done";
-    const sleepy = posture === "queued" || posture === "stopped" ? 0.55 : 1;
+    const sleepy = posture === "queued" || posture === "stopped" ? 0.6 : 1;
     if (t > this.saccade.at) {
-      this.saccade = { x: (Math.random() - 0.5) * 0.012, y: (Math.random() - 0.5) * 0.008, at: t + 0.6 + Math.random() * 1.8 };
+      this.saccade = { x: (Math.random() - 0.5) * 0.01, y: (Math.random() - 0.5) * 0.007, at: t + 0.6 + Math.random() * 1.8 };
     }
     for (const e of this.eyes) {
       const open = (1 - lid * 0.92) * sleepy * (happy ? 0.38 : 1);
       e.pivot.scale.y = damp(e.pivot.scale.y, open, 25, dt);
       e.pivot.position.x = damp(e.pivot.position.x, e.home.x + this.saccade.x, 20, dt);
-      e.pivot.position.y = damp(e.pivot.position.y, e.home.y + this.saccade.y + (happy ? 0.006 : 0), 20, dt);
+      e.pivot.position.y = damp(e.pivot.position.y, e.home.y + this.saccade.y + (happy ? 0.005 : 0), 20, dt);
     }
 
     // Mouth: open with the voice.
@@ -443,56 +545,57 @@ export class Peek {
     this.mouth.visible = this.detail && this.mouthOpen > 0.04;
     this.mouth.scale.y = Math.max(0.001, this.mouthOpen);
 
-    // Hands: what it does, or a wave, a mitten to its chin, a beat as it talks.
-    const busy = this.detail && ["reading", "writing", "running", "searching"].includes(posture) && !engaged;
-    this.tablet.visible = busy;
+    // Mittens: on the rim at rest; a wave, a mitten to its chin, typing,
+    // a beat as it talks, both up for joy.
+    const busy = working && !engaged;
     const [L, R] = this.mittens;
     const want = [this.rest[0].clone(), this.rest[1].clone()];
-    const sway = Math.sin(p * 1.3) * 0.012;
+    const headY = this.head.position.y;
+    const sway = Math.sin(p * 1.3) * 0.006;
     want[0].y += sway;
     want[1].y -= sway;
     if (busy) {
-      want[0].set(-0.115, 0.41, 0.215);
-      want[1].set(0.115, 0.41, 0.215);
-      if (posture === "writing" || posture === "running") {
-        want[0].set(-0.05, 0.445 + Math.max(0, Math.sin(p * 14)) * 0.02, 0.25);
-        want[1].set(0.05, 0.445 + Math.max(0, Math.sin(p * 14 + Math.PI)) * 0.02, 0.25);
-      }
+      // At the keyboard: typing while it writes or runs, a hand resting while it reads.
+      const k = this.keyboard.position;
+      const tap = (o) => (posture === "writing" || posture === "running" ? Math.max(0, Math.sin(p * 15 + o)) * 0.016 : 0);
+      want[0].set(k.x - 0.045, RIM + 0.04 + tap(0), k.z - 0.005);
+      want[1].set(k.x + 0.045, RIM + 0.04 + tap(Math.PI), k.z + 0.005);
+      if (posture === "reading" || posture === "searching") want[0].set(-0.13, RIM + 0.035, 0.2);
     } else if (posture === "needs_you" || this.wave > 0) {
-      want[1].set(0.3, 0.86 + Math.sin(p * 9) * 0.035, 0.06 + Math.sin(p * 9) * 0.03);
+      want[1].set(0.27, headY + 0.13 + Math.sin(p * 9) * 0.03, 0.08 + Math.sin(p * 9) * 0.025);
     } else if (posture === "thinking" || attention === "awaiting") {
-      want[1].set(0.055, HEAD_Y + 0.07, 0.19);
+      want[1].set(0.05, headY - 0.17, 0.2);
     } else if (posture === "delegating") {
-      want[1].set(0.3, 0.46, 0.18);
-    } else if (posture === "waiting") {
-      want[0].set(-0.07, 0.28, 0.15);
-      want[1].set(0.07, 0.28, 0.15);
+      want[1].set(0.3, RIM + 0.09, 0.2);
     } else if (attention === "speaking") {
-      want[1].set(0.25, 0.36 + level * 0.08, 0.12 + level * 0.06);
+      want[1].set(0.2, RIM + 0.07 + level * 0.06, 0.27 + level * 0.03);
     } else if (attention === "listening") {
-      want[0].set(-0.12, 0.3, 0.15);
-      want[1].set(0.12, 0.3, 0.15);
+      want[0].set(-0.1, RIM + 0.035, 0.235);
+      want[1].set(0.1, RIM + 0.035, 0.235);
     }
     if (this.joy > 0) {
-      want[0].set(-0.28, 0.72, 0.05);
-      want[1].set(0.28, 0.72, 0.05);
+      want[0].set(-0.25, headY + 0.1, 0.06);
+      want[1].set(0.25, headY + 0.1, 0.06);
     }
     L.position.lerp(want[0], 1 - Math.exp(-10 * dt));
     R.position.lerp(want[1], 1 - Math.exp(-10 * dt));
-    if (busy) {
-      this.tablet.position.y = 0.43 + sway * 0.4;
+    // Mittens raised over the head turn their fingers up; on the rim, over it.
+    for (const [i, mitten] of this.mittens.entries()) {
+      const up = clamp((mitten.position.y - RIM - 0.05) / 0.2, 0, 1);
+      mitten.rotation.x = damp(mitten.rotation.x, (1 - up) * 0.25, 8, dt);
+      mitten.rotation.z = damp(mitten.rotation.z, (i === 0 ? 1 : -1) * up * 0.25, 8, dt);
     }
-    this.halo.scale.setScalar(1 + 0.05 * Math.sin(p * 3));
+    this.halo.scale.setScalar(1 + 0.04 * Math.sin(p * 3));
   }
 
-  /** Where something handed to it lands (its mittens), world space. */
+  /** Where something handed to it lands (over its desk), world space. */
   hands() {
-    return this.body.localToWorld(new THREE.Vector3(0, 0.42, 0.2));
+    return this.body.localToWorld(new THREE.Vector3(0, RIM + 0.08, 0.24));
   }
 
-  /** Its head (for speech bubbles and the voice), world space. */
+  /** Over its head (for speech bubbles and the voice), world space. */
   headTop() {
-    return this.head.localToWorld(new THREE.Vector3(0, HEAD_C + 0.34, 0));
+    return this.head.localToWorld(new THREE.Vector3(0, HEAD_C + 0.3, 0));
   }
 
   dispose() {
