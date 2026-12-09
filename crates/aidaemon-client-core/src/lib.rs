@@ -35,6 +35,7 @@ pub mod machine;
 pub use aidaemon_client_protocol::participants;
 #[cfg(feature = "dial")]
 pub mod remote;
+pub mod room;
 #[cfg(feature = "native")]
 pub mod screen_share;
 pub mod shells;
