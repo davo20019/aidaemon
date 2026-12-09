@@ -37,6 +37,9 @@ const HY = 0.18;
 const HZ = 0.17;
 const RIM = 0.2; // the cowling's top, above the pod's floor
 const HOVER = 0.1; // how high the pod floats
+const SCREEN_W = 0.34;
+const SCREEN_H = 0.18;
+const SCREEN_Z = 0.268; // in the cowling's slot, in front of the face
 const TAPER = 0.8; // the cowling's width at its foot, of its top's
 const DESK_IN = 0.17; // the desk's curve, around the Peek
 const DESK_OUT = 0.32;
@@ -92,7 +95,6 @@ function materials() {
     light: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x7fe9da), toneMapped: false }),
     glow: new THREE.MeshBasicMaterial({ color: TEAL, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, alphaMap: blob() }),
     holo: new THREE.MeshBasicMaterial({ color: TEAL, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
-    shield: new THREE.MeshPhysicalMaterial({ color: 0x9ff3e6, transparent: true, opacity: 0.18, roughness: 0.05, metalness: 0, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false }),
     keys: new THREE.MeshBasicMaterial({ map: keyboardTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
     // Glossy eyes: the room's light makes their catchlights.
     eye: new THREE.MeshPhysicalMaterial({ color: INK, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 }),
@@ -141,12 +143,32 @@ function geometries() {
   const smile = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(...ends), 24, 0.0048, 8, false);
   const mouth = new THREE.SphereGeometry(1, 20, 12);
   mouth.scale(0.026, 0.022, 0.008);
-  // A mitten: a soft block with two curled fingers over its top, shaded below.
-  const palm = new THREE.SphereGeometry(1, 24, 16);
-  palm.scale(0.046, 0.058, 0.036);
-  const fingers = [-1, 1].map((side) => new THREE.SphereGeometry(0.017, 14, 10).translate(side * 0.02, 0.048, 0.01));
-  const mittenR = shade(mergeGeometries([palm, ...fingers]), 0.0, -0.055);
-  const mittenL = mittenR.clone();
+  // A paw: one soft rounded mitten, flat-ish, its fingers forward (+z),
+  // their tips a gentle scallop of three, a little thumb on the inside.
+  const paw = (thumbSide) => {
+    const g = new THREE.SphereGeometry(1, 40, 28);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      // Fuller at the fingers, slimmer at the wrist; flat beneath.
+      const front = clamp(v.z, 0, 1);
+      const w = 0.04 * (0.86 + 0.14 * front + 0.06 * (1 - Math.abs(v.z)));
+      let z = v.z * 0.05;
+      // Three soft finger tips along the front edge.
+      const lobes = Math.pow(Math.abs(Math.cos(v.x * Math.PI * 1.5)), 2);
+      if (v.z > 0.2) z += 0.008 * lobes * front;
+      // Two soft grooves between the fingers, over the front of the top.
+      let y = v.y * (v.y < 0 ? 0.018 : 0.03);
+      if (v.y > 0 && v.z > 0) y *= 1 - 0.18 * (1 - lobes) * smooth01((v.z - 0.1) / 0.6);
+      p.setXYZ(i, v.x * w, y, z);
+    }
+    g.computeVertexNormals();
+    const thumb = new THREE.SphereGeometry(1, 20, 14).scale(0.014, 0.013, 0.02).rotateY(thumbSide * 0.5).translate(thumbSide * 0.036, -0.002, 0.006);
+    return shade(mergeGeometries([g, thumb]), 0.022, -0.016, IVORY, SHADE);
+  };
+  // Thumbs face in: the left paw's on its right, the right paw's on its left.
+  const mittenL = paw(1);
+  const mittenR = paw(-1);
   // The desk: the art's arc, from above: a curved teal counter around the
   // front of the Peek, soft-edged, lighter on top, deeper below.
   const arc = new THREE.Shape();
@@ -202,23 +224,22 @@ function geometries() {
     ]),
   ].map((g) => g.toNonIndexed()));
   const tip = new THREE.SphereGeometry(0.011, 12, 8).translate(0.15, backTop + 0.14, -0.24);
-  // A low windscreen over the cowling's front, swept back.
-  const shield = new THREE.CylinderGeometry(0.29, 0.318, 0.055, 40, 1, true, -0.95, 1.9).translate(0, RIM + 0.03, 0);
   const glow = new THREE.PlaneGeometry(0.62, 0.62).rotateX(-Math.PI / 2);
   // The comms ring: two thin rings of light, side by side in the air.
   const comms = mergeGeometries([new THREE.RingGeometry(0.036, 0.042, 40), new THREE.RingGeometry(0.018, 0.022, 32), new THREE.CircleGeometry(0.008, 16)]);
-  // Its screen floats in a frame of light; the keyboard is light on air.
-  const frame = new THREE.PlaneGeometry(0.218, 0.142);
+  // The keyboard is light on air.
   const keyboard = new THREE.PlaneGeometry(0.17, 0.06).rotateX(-Math.PI / 2);
   // An arm: a soft tapered limb, from the shoulder (0) to the wrist (1).
-  const arm = shade(new THREE.CylinderGeometry(0.019, 0.024, 1, 12, 1).translate(0, 0.5, 0), 1, 0, IVORY, SHADE);
+  const arm = shade(new THREE.CylinderGeometry(0.017, 0.022, 1, 14, 1).translate(0, 0.5, 0), 1, 0, IVORY, SHADE);
   const tag = new THREE.CircleGeometry(0.036, 40);
-  const screen = new THREE.PlaneGeometry(0.2, 0.126);
+  // Its screen: a pane of glass, bottom edge at the origin, that rises out
+  // of the cowling in front of it.
+  const screen = new THREE.PlaneGeometry(SCREEN_W, SCREEN_H).translate(0, SCREEN_H / 2, 0);
   const shadow = new THREE.PlaneGeometry(0.9, 0.9);
   shadow.rotateX(-Math.PI / 2);
   const halo = new THREE.RingGeometry(DESK_OUT + 0.04, DESK_OUT + 0.085, 64);
   halo.rotateX(-Math.PI / 2);
-  geometry = { head, ear, eye, smile, mouth, mittenR, mittenL, desk, hull, trim, tip, shield, glow, comms, frame, keyboard, arm, tag, screen, shadow, halo };
+  geometry = { head, ear, eye, smile, mouth, mittenR, mittenL, desk, hull, trim, tip, glow, comms, keyboard, arm, tag, screen, shadow, halo };
   return geometry;
 }
 
@@ -297,25 +318,40 @@ function keyboardTexture() {
   return t;
 }
 
-/** What its screen shows: the step the agent is on. */
+/**
+ * What its screen shows, the step the agent is on, as light on glass: a
+ * faint tint, a bright edge and corner ticks, a title and mono lines, a
+ * moving bar while it works. Transparent where nothing is drawn.
+ */
 function screenTexture(title, lines, accent) {
+  const W = 768;
+  const H = Math.round((W * SCREEN_H) / SCREEN_W);
   const c = document.createElement("canvas");
-  c.width = 512;
-  c.height = 342;
+  c.width = W;
+  c.height = H;
   const g = c.getContext("2d");
-  const bg = g.createLinearGradient(0, 0, 0, 342);
-  bg.addColorStop(0, "#151a24");
-  bg.addColorStop(1, "#0d1017");
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 512, 342);
+  const tint = g.createLinearGradient(0, 0, 0, H);
+  tint.addColorStop(0, "rgba(69,210,191,0.16)");
+  tint.addColorStop(1, "rgba(69,210,191,0.06)");
+  g.fillStyle = tint;
+  g.fillRect(0, 0, W, H);
+  g.strokeStyle = "rgba(127,233,218,0.55)";
+  g.lineWidth = 2;
+  g.strokeRect(1, 1, W - 2, H - 2);
+  // Corner ticks, brighter.
+  g.strokeStyle = "rgba(180,250,240,0.95)";
+  g.lineWidth = 5;
+  for (const [x, y, dx, dy] of [[3, 3, 1, 1], [W - 3, 3, -1, 1], [3, H - 3, 1, -1], [W - 3, H - 3, -1, -1]]) {
+    g.beginPath(); g.moveTo(x + dx * 34, y); g.lineTo(x, y); g.lineTo(x, y + dy * 34); g.stroke();
+  }
   g.fillStyle = accent;
-  g.fillRect(28, 30, 10, 36);
-  g.fillStyle = "#e8eaf0";
-  g.font = "600 30px -apple-system, Segoe UI, Roboto, sans-serif";
-  g.fillText(title, 52, 58);
-  g.font = "24px ui-monospace, Menlo, monospace";
-  g.fillStyle = "#aab3c5";
-  lines.slice(0, 6).forEach((line, i) => g.fillText(line, 28, 112 + i * 36));
+  g.fillRect(34, 34, 8, 40);
+  g.fillStyle = "rgba(235,255,251,0.98)";
+  g.font = '700 38px "Figtree", "Inter", sans-serif';
+  g.fillText(title, 56, 66);
+  g.font = '28px "JetBrains Mono", ui-monospace, monospace';
+  g.fillStyle = "rgba(170,240,230,0.95)";
+  lines.slice(0, 5).forEach((line, i) => g.fillText(line, 34, 122 + i * 40));
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
@@ -334,6 +370,7 @@ function wrapLines(text, n) {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+const smooth01 = (x) => THREE.MathUtils.smoothstep(x, 0, 1);
 const damp = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -368,15 +405,18 @@ export class Peek {
     // On the cowling's front.
     this.tag.position.set(0, RIM * 0.5, DESK_OUT * (1 + TAPER) / 2 + 0.012);
     this.tag.rotation.x = Math.atan((DESK_OUT * (1 - TAPER)) / RIM);
+    // The glass screen, in a slot at the cowling's front: up in front of
+    // its face while it works, down inside the cowling while it does not.
+    // Two faces back to back, so it reads right from both sides.
     this.monitor = new THREE.Group();
-    this.frame = new THREE.Mesh(g.frame, m.holo);
-    this.screenMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.94, side: THREE.DoubleSide });
+    this.monitor.position.set(0, RIM, SCREEN_Z);
+    this.monitor.rotation.x = -0.12;
+    this.screenMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthWrite: false });
     this.screen = new THREE.Mesh(g.screen, this.screenMaterial);
-    this.screen.position.z = 0.002;
-    this.monitor.add(this.frame, this.screen);
-    // Floating at the cowling's left, turned to share it between the Peek and you.
-    this.monitor.position.set(-0.235, RIM + 0.13, 0.11);
-    this.monitor.rotation.set(-0.12, 1.0, 0, "YXZ");
+    this.screenBack = new THREE.Mesh(g.screen, this.screenMaterial);
+    this.screenBack.rotation.y = Math.PI;
+    this.monitor.add(this.screen, this.screenBack);
+    this.screenUp = 0;
     this.keyboard = new THREE.Mesh(g.keyboard, m.keys);
     this.keyboard.position.set(0.02, RIM + 0.018, 0.232);
     this.keyboard.rotation.set(0.18, 0.12, 0, "YXZ");
@@ -384,8 +424,7 @@ export class Peek {
     this.comms = new THREE.Mesh(g.comms, m.holo.clone());
     this.comms.position.set(0.27, RIM + 0.1, 0.1);
     this.comms.rotation.y = -0.9;
-    this.shield = new THREE.Mesh(g.shield, m.shield);
-    this.station.add(desk, hull, trim, this.tip, this.shield, this.tag, this.monitor, this.keyboard, this.comms);
+    this.station.add(desk, hull, trim, this.tip, this.tag, this.monitor, this.keyboard, this.comms);
 
     // The Peek turns to face what it attends to.
     this.body = new THREE.Group();
@@ -441,7 +480,7 @@ export class Peek {
       this.body.add(arm);
       return arm;
     });
-    this.rest = [new THREE.Vector3(-0.118, RIM + 0.03, 0.226), new THREE.Vector3(0.118, RIM + 0.03, 0.226)];
+    this.rest = [new THREE.Vector3(-0.118, RIM + 0.02, 0.226), new THREE.Vector3(0.118, RIM + 0.02, 0.226)];
     this.mittens.forEach((mitten, i) => mitten.position.copy(this.rest[i]));
 
     // Grounding: a soft shadow under it, and its state as a faint halo.
@@ -502,8 +541,7 @@ export class Peek {
     for (const e of this.eyes) e.spark.visible = full;
     this.tag.visible = full;
     this.keyboard.visible = full;
-    this.screen.visible = full;
-    this.frame.visible = full;
+    this.monitor.visible = full && this.screenUp > 0.02;
     this.comms.visible = full;
     this.tip.visible = full;
     if (!full) this.mouth.visible = false;
@@ -566,7 +604,7 @@ export class Peek {
       pitch = -Math.atan2(local.y, Math.hypot(local.x, local.z));
     } else {
       switch (posture) {
-        case "reading": case "writing": case "running": pitch = 0.3; yaw = -0.6; break;
+        case "reading": case "writing": case "running": pitch = 0.2; yaw = 0; break;
         case "searching": pitch = 0.3; yaw = 0.5 * Math.sin(p * 1.1); break;
         case "thinking": pitch = -0.22; yaw = 0.25; break;
         case "failed": pitch = 0.4; break;
@@ -641,13 +679,14 @@ export class Peek {
       // At the keyboard: typing while it writes or runs, a hand resting while it reads.
       const k = this.keyboard.position;
       const tap = (o) => (posture === "writing" || posture === "running" ? Math.max(0, Math.sin(p * 15 + o)) * 0.016 : 0);
-      want[0].set(k.x - 0.045, RIM + 0.04 + tap(0), k.z - 0.005);
-      want[1].set(k.x + 0.045, RIM + 0.04 + tap(Math.PI), k.z + 0.005);
+      want[0].set(k.x - 0.05, RIM + 0.036 + tap(0), k.z - 0.005);
+      want[1].set(k.x + 0.05, RIM + 0.036 + tap(Math.PI), k.z + 0.005);
       if (posture === "reading" || posture === "searching") want[0].set(-0.13, RIM + 0.035, 0.2);
     } else if (posture === "needs_you" || this.wave > 0) {
       want[1].set(0.27, headY + 0.13 + Math.sin(p * 9) * 0.03, 0.08 + Math.sin(p * 9) * 0.025);
     } else if (posture === "thinking" || attention === "awaiting") {
-      want[1].set(0.05, headY - 0.17, 0.2);
+      // A paw up at its cheek, as it thinks (its chin is below the rim).
+      want[1].set(0.19, headY - 0.06, 0.13);
     } else if (posture === "delegating") {
       want[1].set(0.3, RIM + 0.09, 0.2);
     } else if (attention === "speaking") {
@@ -662,16 +701,27 @@ export class Peek {
     }
     L.position.lerp(want[0], 1 - Math.exp(-10 * dt));
     R.position.lerp(want[1], 1 - Math.exp(-10 * dt));
-    // Mittens raised over the head turn their fingers up; on the rim, over it.
+    // Paws lie flat on the rim and the keys; raised, their fingers turn up.
     for (const [i, mitten] of this.mittens.entries()) {
-      const up = clamp((mitten.position.y - RIM - 0.05) / 0.2, 0, 1);
-      mitten.rotation.x = damp(mitten.rotation.x, (1 - up) * 0.25, 8, dt);
-      mitten.rotation.z = damp(mitten.rotation.z, (i === 0 ? 1 : -1) * up * 0.25, 8, dt);
+      const up = clamp((mitten.position.y - RIM - 0.05) / 0.15, 0, 1);
+      mitten.rotation.x = damp(mitten.rotation.x, 0.12 - up * 1.4, 8, dt);
+      mitten.rotation.z = damp(mitten.rotation.z, (i === 0 ? 1 : -1) * up * 0.2, 8, dt);
+      mitten.rotation.y = damp(mitten.rotation.y, (i === 0 ? 1 : -1) * 0.18 * (1 - up), 8, dt);
     }
+    // The screen rises while it works and folds into its slot otherwise.
+    const active = working || posture === "thinking" || posture === "delegating";
+    // A look leaves it up; a conversation dips it below its eyes.
+    const talking = attention === "listening" || attention === "speaking" || posture === "needs_you" || this.wave > 0;
+    const screenTo = active ? (talking ? 0.4 : 1) : 0;
+    this.screenUp = damp(this.screenUp, screenTo, 4, dt);
+    // It unrolls up out of its slot (scaled from its bottom edge), so it
+    // never passes through the cowling's tapered wall.
+    this.monitor.scale.y = Math.max(0.001, this.screenUp);
+    this.monitor.visible = this.detail && this.screenUp > 0.02;
     // Arms follow the mittens, from the shoulder to the wrist.
     for (const [i, arm] of this.arms.entries()) {
       const wrist = this._wrist ??= new THREE.Vector3();
-      wrist.copy(this.mittens[i].position).add(this._down ??= new THREE.Vector3(0, -0.035, -0.01));
+      wrist.set(0, 0.002, -0.036).applyQuaternion(this.mittens[i].quaternion).add(this.mittens[i].position);
       const dir = wrist.sub(this.shoulders[i]);
       const length = dir.length();
       arm.quaternion.setFromUnitVectors(UP, dir.divideScalar(length));
