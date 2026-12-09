@@ -35,7 +35,8 @@ VR_IROH=1 npx playwright test tests/iroh.spec.mjs   # over the real relays
 ```
 
 `tests/live.spec.mjs` talks with the real voice model through a real
-daemon (its header says how). Deploy: `deploy/vr/build.sh`, then
+daemon (its header says how); `tests/live-code.spec.mjs` pairs the hosted
+room with a real daemon by its code. Deploy: `deploy/vr/build.sh`, then
 `npx wrangler deploy` in `deploy/vr`.
 
 ## Invariants
