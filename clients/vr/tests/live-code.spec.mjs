@@ -38,7 +38,8 @@ test("the hosted room pairs with a real daemon by the code it shows", async ({ p
     const typed = await shown.textContent();
     const answer = await owner("POST", "/client/v1/commands", {
       type: "command",
-      request_id: "live-code-1",
+      // Fresh each run: the gateway answers a repeated id with its first answer.
+      request_id: `live-code-${Date.now()}`,
       command: { type: "pair_headset", code: typed },
     });
     console.log("answer:", JSON.stringify(answer.result ?? answer.error));
@@ -46,6 +47,8 @@ test("the hosted room pairs with a real daemon by the code it shows", async ({ p
     await expect(page.locator("#status")).toHaveAttribute("data-state", "online", { timeout: 90_000 });
     await page.waitForFunction(() => window.aidaemonRoom.data.rooms.length > 0, null, { timeout: 30_000 });
     const rooms = await page.evaluate(() => window.aidaemonRoom.data.rooms.length);
+    // The baked deck came with the site.
+    await page.waitForFunction(() => window.aidaemonRoom.world.baked, null, { timeout: 30_000 });
     added = (await owner("GET", "/client/v1/devices")).filter((d) => !before.has(d.device_id));
     expect(added.map((d) => d.kind ?? "headset")).toHaveLength(1);
     expect([...added[0].scopes].sort()).toEqual(["approve", "chat", "observe"]);
