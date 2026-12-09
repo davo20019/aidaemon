@@ -176,6 +176,63 @@ pub struct Room {
     pub needs_you: bool,
     /// Some agent in it still works.
     pub live: bool,
+    /// The room at a glance, for its sign: what matters most in it now.
+    pub glance: Glance,
+}
+
+/// A room's state in one line: the posture and words of the agent that
+/// matters most now (one waiting on the owner, then one at work, the lead
+/// first, then one waiting on others, then how the lead's work ended).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Glance {
+    pub posture: Posture,
+    /// That agent's words: what it does, or how its work ended.
+    pub doing: String,
+    /// Who: the agent's name.
+    pub who: String,
+    /// How many of its agents still work.
+    pub working: usize,
+}
+
+impl Glance {
+    fn of(agents: &[Agent], needs_you: bool) -> Self {
+        let at_work = |a: &&Agent| {
+            a.posture.is_live() && !matches!(a.posture, Posture::Waiting | Posture::Queued)
+        };
+        let pick = agents
+            .iter()
+            .find(|a| a.posture == Posture::NeedsYou)
+            .or_else(|| agents.iter().find(at_work))
+            .or_else(|| agents.iter().find(|a| a.posture.is_live()))
+            .or_else(|| agents.first());
+        let working = agents.iter().filter(|a| a.posture.is_live()).count();
+        match pick {
+            // The conversation itself waits on the owner (an approval or a
+            // question) even when no agent's posture says so.
+            Some(a) if needs_you && a.posture != Posture::NeedsYou => Self {
+                posture: Posture::NeedsYou,
+                doing: String::new(),
+                who: a.name.clone(),
+                working,
+            },
+            Some(a) => Self {
+                posture: a.posture,
+                doing: a.doing.clone(),
+                who: a.name.clone(),
+                working,
+            },
+            None => Self {
+                posture: if needs_you {
+                    Posture::NeedsYou
+                } else {
+                    Posture::Idle
+                },
+                doing: String::new(),
+                who: String::new(),
+                working,
+            },
+        }
+    }
 }
 
 impl Room {
@@ -489,13 +546,15 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
 
     let mut agents = vec![lead];
     agents.extend(members);
+    let needs_you = client.needs_you(session);
     Room {
         id: session.to_string(),
         name: client.title(session),
         slot,
         place: Layout::position(slot),
         live: agents.iter().any(|a| a.posture.is_live()),
-        needs_you: client.needs_you(session),
+        glance: Glance::of(&agents, needs_you),
+        needs_you,
         agents,
         board,
     }
@@ -1017,6 +1076,14 @@ mod tests {
         assert_eq!(room.agents[0].posture, Posture::Waiting);
         assert_eq!(room.agents[1].name, "Helper");
         assert_eq!(room.agents[1].posture, Posture::Reading);
+        // At a glance: the one at work, not the lead waiting on it.
+        assert_eq!(room.glance.posture, Posture::Reading);
+        assert_eq!(room.glance.who, "Helper");
+        assert_eq!(room.glance.working, 2);
+        // A room with nothing going says how its lead's work stands.
+        let idle = scene.room("app:s19").unwrap();
+        assert_eq!(idle.glance.posture, idle.agents[0].posture);
+        assert_eq!(idle.glance.working, 0);
         // The newest show too; the oldest idle do not.
         assert!(scene.room("app:s19").is_some());
         assert!(scene.room("app:s1").is_none());

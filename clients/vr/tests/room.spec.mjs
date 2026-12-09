@@ -60,8 +60,15 @@ test("pairs as a headset and shows each conversation as a room with its team", a
   const team = (await scene(page)).rooms.find((r) => r.id === "app:team");
   const postures = team.agents.map((a) => a.posture);
   expect(postures.some((p) => !["idle", "done", "stopped"].includes(p))).toBe(true);
+  // At a glance, its sign says who works on what.
+  expect(team.glance.working).toBeGreaterThan(0);
+  expect(team.glance.posture).not.toBe("idle");
   await page.waitForTimeout(1500);
   await shot(page, "team");
+  // The way back to all rooms shows in a room brought close, and works.
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.room3d.back.visible), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "back" }));
+  expect(await page.evaluate(() => window.aidaemonRoom.focused)).toBe(null);
 
   // The layout is kept on the device: a room keeps its spot after a reload.
   const spot = first.rooms.find((r) => r.id === "app:team").slot;
@@ -180,7 +187,9 @@ test("in an emulated Quest, a pinch on the card answers an approval", async ({ p
   await expect(page.locator("#enter")).toBeVisible();
   await page.locator("#enter").click();
   await page.waitForFunction(() => window.aidaemonRoom.renderer.xr.isPresenting, null, { timeout: 20_000 });
-  await page.waitForTimeout(1500);
+  // Until the card is handed over and still: it shrinks as it comes.
+  await expect.poll(() => page.evaluate((room) => window.aidaemonRoom.room3d.rooms.get(room).focus, ask.room), { timeout: 20_000 }).toBeGreaterThan(0.995);
+  await page.waitForTimeout(500);
 
   // Point the right hand at the card's Approve button.
   const aimed = await page.evaluate(async (approval) => {

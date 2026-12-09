@@ -76,6 +76,18 @@ function say(text, who, seconds = 6, about = null) {
   if (!room3d.say(target, text, who, seconds)) room3d.toast(prefix + text, seconds);
 }
 
+/** Who hears the owner: the agent they face or named, else the voice. */
+function hearer(who) {
+  if (!who) return "the room's voice";
+  const r = data.rooms.find((x) => x.id === who.room);
+  const a = r?.agents.find((x) => x.id === (who.agent ?? "lead"));
+  return a ? `${a.name}, ${clipWords(r.name, 28)}` : "the room's voice";
+}
+
+function clipWords(text, n) {
+  return text.length > n ? text.slice(0, n - 1) + "…" : text;
+}
+
 function leadOf(id) {
   return id ? { room: id, agent: "lead" } : null;
 }
@@ -123,6 +135,10 @@ function select(target) {
     const opening = target.part === "toggle" && !panel.isOpen;
     panel.press(target);
     if (opening) lookAt(room3d.stage.localToWorld(new THREE.Vector3(0.62, 1.22, -0.42)));
+    return;
+  }
+  if (target.kind === "back") {
+    setFocus(null);
     return;
   }
   if (target.kind === "answer") {
@@ -473,6 +489,14 @@ renderer.setAnimationLoop((time, frame) => {
     hovered,
     pressed: hands.find((h) => h.pressed)?.pressed ?? null,
   });
+  // The owner talking: who hears them and their words, low in their view.
+  const voiceState = document.body.dataset.voice;
+  room3d.listening(voice.talking || voiceState === "thinking" ? {
+    phase: voice.talking ? "listening" : "thinking",
+    to: hearer(addressed),
+    words: voice.utterance?.transcript?.trim() ?? "",
+    level: voice.micLevel,
+  } : null);
   if (caption.text && performance.now() > caption.until) {
     caption.text = "";
     captionEl.textContent = "";

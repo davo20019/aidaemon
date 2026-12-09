@@ -268,7 +268,11 @@ export class World {
       if (m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.01) {
         // Lamps, strips, screens: their own colour, unlit.
         const strength = m.emissiveIntensity ?? 1;
-        o.material = new THREE.MeshBasicMaterial({ color: m.emissive.clone().multiplyScalar(Math.min(strength, 1.25)), toneMapped: false });
+        // The roof's ring lamp sits in the top of every view: seen, it is
+        // a soft line (its light is in the bake at full strength).
+        o.geometry.computeBoundingBox();
+        const overhead = o.geometry.boundingBox.min.y > 3.5 ? 0.38 : 1;
+        o.material = new THREE.MeshBasicMaterial({ color: m.emissive.clone().multiplyScalar(Math.min(strength, 1.25) * overhead), toneMapped: false });
         m.dispose();
         return;
       }

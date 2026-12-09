@@ -53,6 +53,17 @@ function dispose(object) {
   });
 }
 
+// Text in the room keeps at least the size it has this far away (in
+// metres): farther, it grows, so a line stays about 1.4° tall.
+const READ_AT = 1.5;
+const _at = new THREE.Vector3();
+function readable(object, eye, base = 1) {
+  object.getWorldPosition(_at);
+  const parent = object.parent ? object.parent.getWorldScale(_scale).x : 1;
+  object.scale.setScalar(base * Math.max(1, _at.distanceTo(eye) / READ_AT) / Math.max(parent, 1e-3));
+}
+const _scale = new THREE.Vector3();
+
 function clip(text, n) {
   text = String(text ?? "");
   return text.length > n ? text.slice(0, n - 1) + "…" : text;
@@ -148,6 +159,7 @@ class AgentView {
     this.tagline.visible = shown > 0.01;
     if (this.tagline.visible) {
       billboard(this.tagline, camera);
+      readable(this.tagline, ctx.eye);
       for (const c of this.tagline.children) c.material.opacity = shown;
       this.tagline.position.y = 0.76 + (1 - shown) * 0.03;
     }
@@ -157,7 +169,7 @@ class AgentView {
       if (left < -60) this.say(null);
       else {
         billboard(this.bubble, camera);
-        this.bubble.scale.setScalar(Math.max(0.01, this.pop.step(ctx.dt)));
+        readable(this.bubble, ctx.eye, Math.max(0.01, this.pop.step(ctx.dt)));
         this.bubble.material.opacity = Math.min(1, Math.max(0, left / 400));
       }
     }
@@ -176,7 +188,7 @@ class AgentView {
 const RISK = { low: "Low risk", medium: "Medium risk", high: "High risk", critical: "Critical" };
 
 /** An approval card's printed face: who asks, and what, in the room's type. */
-function askFace(ask, who) {
+function askFace(ask, who, where) {
   const c = document.createElement("canvas");
   c.width = 1040;
   c.height = 360;
@@ -189,7 +201,7 @@ function askFace(ask, who) {
   lines.forEach((line, i) => g.fillText(line, 24, 116 + i * 54));
   setType(g, "label", "#5a5f69", 1.3);
   const risk = RISK[ask.risk] ?? "";
-  g.fillText([who, risk].filter(Boolean).join("  ·  "), 24, 116 + lines.length * 54 + 26);
+  g.fillText([who && where ? `${who} in ${clip(where, 34)}` : who, risk].filter(Boolean).join("  ·  "), 24, 116 + lines.length * 54 + 26);
   return canvasTexture(c);
 }
 
@@ -305,17 +317,29 @@ class RoomView {
 
   set(room, asks) {
     this.room = room;
-    if (room.name !== this.nameText || room.needs_you !== this.nameNeeds) {
-      this.nameText = room.name;
-      this.nameNeeds = room.needs_you;
-      this.title.children.slice().forEach((c) => { this.title.remove(c); dispose(c); });
-      const sign = chip([{ text: clip(room.name, 40), role: "heading", color: room.needs_you ? C.amberInk : C.ink }], {
-        height: 0.03,
+    // Its sign: the name, and the room at a glance under it.
+    const g = room.glance;
+    const glance = g.posture === "idle" ? "" : [
+      WORDS[g.posture],
+      g.doing ? clip(g.doing, 38) : "",
+      g.working > 1 ? `${g.working} at work` : "",
+    ].filter(Boolean).join(" · ");
+    const signKey = `${room.name}|${room.needs_you}|${glance}|${g.posture}`;
+    if (signKey !== this.signKey) {
+      this.signKey = signKey;
+      this.title.children.filter((c) => c !== this.beacon).forEach((c) => { this.title.remove(c); dispose(c); });
+      const lines = [{ text: clip(room.name, 40), role: "heading", color: room.needs_you ? C.amberInk : C.ink }];
+      if (glance) lines.push({ text: glance, role: "caption", color: room.needs_you ? C.amberInk : postureColor(g.posture) });
+      const sign = chip(lines, {
+        height: 0.034,
         bg: room.needs_you ? C.amber : C.surface + "e8",
-        radius: 0.5,
+        radius: glance ? 0.32 : 0.5,
       });
       sign.userData.target = { kind: "room", room: room.id };
       this.title.add(sign);
+      // The beacon floats over the sign, however tall it is.
+      sign.geometry.computeBoundingBox();
+      this.signTop = sign.geometry.boundingBox.max.y;
     }
     this.needs = room.needs_you;
     this.live = room.live;
@@ -427,7 +451,7 @@ class RoomView {
     band.userData.shared = true;
     const face = new THREE.Mesh(
       new THREE.PlaneGeometry(0.52, 0.18),
-      new THREE.MeshBasicMaterial({ map: askFace(ask, holder?.agent.name ?? "An agent"), transparent: true, toneMapped: false }),
+      new THREE.MeshBasicMaterial({ map: askFace(ask, holder?.agent.name ?? "An agent", this.room?.name), transparent: true, toneMapped: false }),
     );
     face.position.set(0, 0.062, 0.0068);
     cardGroup.add(slab, band, face);
@@ -503,8 +527,9 @@ class RoomView {
     this.title.position.copy(table).add(new THREE.Vector3(0, 0.38, 0)).lerp(this.group.position.clone().add(new THREE.Vector3(0, 2.6, -1.3)), e);
     this.title.visible = e < 0.95 || this.needs;
     billboard(this.title, camera);
+    readable(this.title, new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld));
     if (this.beacon) {
-      this.beacon.position.set(0.0, 0.07 + 0.01 * Math.sin(t * 4), 0);
+      this.beacon.position.set(0.0, (this.signTop ?? 0.02) + 0.05 + 0.01 * Math.sin(t * 4), 0);
     }
     const near1 = e > 0.5;
     this.board.visible = e > 0.3;
@@ -539,10 +564,11 @@ class RoomView {
     if (flat.lengthSq() < 1e-6) flat.set(0, 0, -1);
     flat.normalize();
     for (const c of this.asks.children) {
-      // Handed over: in front of the owner, a little below their eyes.
-      const reach = eye.clone().addScaledVector(flat, 0.55).add(new THREE.Vector3(0, -0.36 + c.userData.order * 0.3, 0));
+      // Handed over: within reach, below the owner's eyes, smaller than
+      // it is held, so the agent who asks stays in view over it.
+      const reach = eye.clone().addScaledVector(flat, 0.6).add(new THREE.Vector3(0, -0.44 + c.userData.order * 0.24, 0));
       const want = c.userData.held.clone().lerp(this.group.worldToLocal(reach.clone()), e);
-      c.scale.setScalar(c.userData.pop ? c.userData.pop.step(dt) : 1);
+      c.scale.setScalar((c.userData.pop ? c.userData.pop.step(dt) : 1) * (1 - 0.3 * e));
       if (c.userData.placed) c.position.lerp(want, 1 - Math.exp(-6 * dt));
       else { c.position.copy(want); c.userData.placed = true; }
       const held = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.5, 0, 0));
@@ -645,6 +671,13 @@ export class Room3D {
     this.stage.name = "stage";
     scene.add(this.stage);
     this.rooms = new Map();
+    // In a room brought close, the way back to all of them, within reach.
+    this.back = chip([{ text: "‹  All rooms", role: "label", color: C.ink }], { height: 0.034, bg: C.surface + "f0", radius: 0.5, border: C.teal });
+    this.back.userData.target = { kind: "back" };
+    this.back.position.set(-0.62, 1.12, -0.9);
+    this.back.visible = false;
+    this.backShown = new Spring(0, { speed: 10 });
+    this.stage.add(this.back);
     this.flyers = [];
     this.focused = null;
     this.data = { rooms: [], asks: [] };
@@ -654,6 +687,15 @@ export class Room3D {
     scene.add(this.toastGroup);
     this.toastMesh = null;
     this.toastUntil = 0;
+    // While the owner talks: who hears them, how loud, their words.
+    this.listenGroup = new THREE.Group();
+    this.listenGroup.visible = false;
+    this.listenLevel = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.006), new THREE.MeshBasicMaterial({ color: C.teal, transparent: true, depthWrite: false, toneMapped: false }));
+    this.listenLevel.renderOrder = 11;
+    this.listenGroup.add(this.listenLevel);
+    scene.add(this.listenGroup);
+    this.listenMesh = null;
+    this.listenKey = "";
   }
 
   set(data) {
@@ -713,6 +755,27 @@ export class Room3D {
   }
 
   /** A note floating where the owner looks, for a few seconds. */
+  /**
+   * The owner talking: `null` when not, else { phase: "listening" |
+   * "thinking", to: who hears them, words: their words so far, level }.
+   */
+  listening(state) {
+    this.listenState = state;
+    const key = state ? `${state.phase}|${state.to}|${state.words}` : "";
+    if (key === this.listenKey) return;
+    this.listenKey = key;
+    if (this.listenMesh) { this.listenGroup.remove(this.listenMesh); dispose(this.listenMesh); this.listenMesh = null; }
+    if (!state) { this.listenGroup.visible = false; this.listenPlaced = false; return; }
+    const head = state.phase === "thinking" ? `Passing it on · ${state.to}` : `Listening · ${state.to}`;
+    const lines = [{ text: head, role: "label", color: C.teal }];
+    if (state.words) lines.push({ text: `“${clip(state.words, 140)}”`, role: "body", color: C.ink, lines: 3 });
+    this.listenMesh = chip(lines, { height: 0.03, bg: C.surface + "f2", radius: 0.3, maxWidth: 0.62, border: C.teal + "88" });
+    this.listenGroup.add(this.listenMesh);
+    this.listenMesh.geometry.computeBoundingBox();
+    this.listenLevel.position.y = this.listenMesh.geometry.boundingBox.min.y - 0.012;
+    this.listenGroup.visible = true;
+  }
+
   toast(text, seconds = 4) {
     if (this.toastMesh) { this.toastGroup.remove(this.toastMesh); dispose(this.toastMesh); this.toastMesh = null; }
     if (!text) return;
@@ -802,11 +865,29 @@ export class Room3D {
 
   update(t, dt, camera) {
     for (const view of this.rooms.values()) view.update(t, dt, camera, this.attend, this.world);
+    const close = this.focused && (this.rooms.get(this.focused)?.focus ?? 0) > 0.6;
+    const backShown = this.backShown.to(close ? 1 : 0).step(dt);
+    this.back.visible = backShown > 0.02;
+    if (this.back.visible) {
+      billboard(this.back, camera);
+      const pointed = this.attend.hovered?.kind === "back";
+      this.back.material.opacity = backShown;
+      this.back.scale.setScalar(pointed ? 1.08 : 1);
+    }
     this.flyers = this.flyers.filter((f) => {
       const going = f.update(dt, camera);
       if (!going) f.dispose();
       return going;
     });
+    // What the owner says follows their gaze lazily, a little below it.
+    if (this.listenGroup.visible) {
+      const want = new THREE.Vector3(0, -0.16, -1.0).applyMatrix4(camera.matrixWorld);
+      if (!this.listenPlaced) { this.listenGroup.position.copy(want); this.listenGroup.quaternion.copy(camera.quaternion); this.listenPlaced = true; }
+      this.listenGroup.position.lerp(want, Math.min(1, dt * 3));
+      this.listenGroup.quaternion.slerp(camera.quaternion, Math.min(1, dt * 3));
+      const level = this.listenState?.phase === "listening" ? Math.min(1, (this.listenState.level ?? 0) * 3) : 0.15 + 0.1 * Math.sin(t * 6);
+      this.listenLevel.scale.x = THREE.MathUtils.lerp(this.listenLevel.scale.x, 0.04 + 0.3 * level, Math.min(1, dt * 12));
+    }
     // The toast follows the owner's gaze lazily, low in their view.
     if (this.toastMesh) {
       if (performance.now() > this.toastUntil) this.toast(null);
