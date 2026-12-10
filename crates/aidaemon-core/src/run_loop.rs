@@ -2095,11 +2095,9 @@ impl<'a> Driver<'a> {
 
     /// Count a continuation. Returns whether the run has room for it.
     fn record_continuation(&mut self) -> bool {
-        let successes = self
-            .state
-            .run_receipts()
-            .filter(|receipt| receipt.status == ReceiptStatus::Succeeded)
-            .count();
+        // Distinct successes, as the stuck detector counts new work: a
+        // re-read or status check repeated before each stop is no progress.
+        let successes = self.state.stuck.distinct_successes();
         if successes > self.state.continued_at_successes {
             self.state.continued_at_successes = successes;
             self.state.idle_continuations = 0;

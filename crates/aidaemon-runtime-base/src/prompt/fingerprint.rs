@@ -75,44 +75,9 @@ pub fn stage_pre_boundary_hash(messages: &[Value], user_text: &str) -> String {
 /// `value`. Exposed for the call site to fingerprint tool definitions and the
 /// session summary as separate region hashes.
 pub fn hash_canonical(value: &Value) -> String {
-    let mut canonical = String::new();
-    write_canonical(value, &mut canonical);
     let mut hasher = Sha256::new();
-    hasher.update(canonical.as_bytes());
+    hasher.update(aidaemon_core::canonical_json(value).as_bytes());
     hex::encode(hasher.finalize())
-}
-
-/// Serialize `value` into a deterministic string form with all object keys
-/// recursively sorted. Independent of serde_json's `preserve_order` feature so
-/// the hash is stable regardless of build configuration.
-fn write_canonical(value: &Value, out: &mut String) {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::String((*key).clone()).to_string());
-                out.push(':');
-                write_canonical(&map[*key], out);
-            }
-            out.push('}');
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical(item, out);
-            }
-            out.push(']');
-        }
-        scalar => out.push_str(&scalar.to_string()),
-    }
 }
 
 #[cfg(test)]

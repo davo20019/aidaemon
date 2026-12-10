@@ -1450,6 +1450,7 @@ pub fn aidaemon_core::FnTool<F, Fut>::spec(&self) -> aidaemon_core::ToolSpec
 pub fn aidaemon_core::FnTool<F, Fut>::suspends(&self) -> bool
 pub fn aidaemon_core::FnTool<F, Fut>::timeout(&self) -> core::option::Option<core::time::Duration>
 pub fn aidaemon_core::FnTool<F, Fut>::validate(&self, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>
+pub fn aidaemon_core::canonical_json(&serde_json::value::Value) -> alloc::string::String
 pub fn aidaemon_core::check_argument_types(&serde_json::value::Value, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>
 pub fn aidaemon_core::check_arguments(&serde_json::value::Value, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>
 pub async fn aidaemon_core::collect_stream(futures_core::stream::BoxStream<'_, core::result::Result<aidaemon_core::StreamEvent, aidaemon_core::ProviderError>>) -> core::result::Result<aidaemon_core::ModelResponse, aidaemon_core::ProviderError>

@@ -23,6 +23,7 @@ mod approval;
 mod audience;
 mod authority;
 mod binding;
+mod canonical;
 pub mod card;
 mod endpoint;
 mod error;
@@ -62,6 +63,7 @@ pub use approval::{
 };
 pub use audience::{ChannelVisibility, UserRole};
 pub use authority::{AccessLevel, Authority, AuthorityCeiling, AuthorityHook};
+pub use canonical::canonical_json;
 pub use endpoint::{EndpointPublisher, EndpointSource};
 pub use error::{BuildError, CoreError};
 pub use event::{Event, EventSink};

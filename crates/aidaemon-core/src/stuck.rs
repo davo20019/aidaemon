@@ -105,7 +105,8 @@ impl StuckState {
         receipt: &Receipt,
         output: &str,
     ) -> Observed {
-        let args = receipt.arguments.to_string();
+        // Canonical, so reordered keys are the same call.
+        let args = crate::canonical_json(&receipt.arguments);
         let call_fp = fnv1a(&[receipt.tool.as_bytes(), b"\0", args.as_bytes()]);
         let pair_fp = fnv1a(&[&call_fp.to_le_bytes(), output.as_bytes()]);
         let failed = !matches!(receipt.status, ReceiptStatus::Succeeded);
@@ -123,6 +124,11 @@ impl StuckState {
             signal: self.detect(config),
             new_work,
         }
+    }
+
+    /// How many distinct calls succeeded in this run.
+    pub(crate) fn distinct_successes(&self) -> usize {
+        self.succeeded.len()
     }
 
     /// Clear the detection window (after a nudge, so one signal is not
