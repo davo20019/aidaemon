@@ -141,6 +141,10 @@ function select(target) {
     setFocus(null);
     return;
   }
+  if (target.kind === "view") {
+    showView(target.to);
+    return;
+  }
   if (target.kind === "answer") {
     // Approving takes the owner's hands, never the voice.
     if (act({ kind: "approve", approval: target.approval, decision: target.decision })) {
@@ -420,11 +424,21 @@ async function begin(mode) {
     requiredFeatures: ["local-floor"],
     optionalFeatures: ["hand-tracking", "anchors"],
   });
-  world.setPassthrough(mode === "immersive-ar");
-  for (const hand of hands) hand.model.visible = mode !== "immersive-ar";
+  showView(mode === "immersive-ar" ? "room" : null);
   anchor = null;
-  session.addEventListener("end", () => { world.setPassthrough(false); anchor = null; room3d.stage.matrixAutoUpdate = true; });
+  session.addEventListener("end", () => { showView(null); anchor = null; room3d.stage.matrixAutoUpdate = true; });
   await renderer.xr.setSession(session);
+}
+/**
+ * What surrounds the owner: "room" (their own, seen through the headset),
+ * "deck" (the deck, in a session that could show their room) or null (the
+ * deck, with no switch: a session that cannot see the room, or none).
+ */
+function showView(view) {
+  world.setPassthrough(view === "room");
+  // Their own hands show in their room; on the deck they are drawn.
+  for (const hand of hands) hand.model.visible = view !== "room";
+  room3d.setViewSwitch(view);
 }
 Promise.all([supports("immersive-vr"), supports("immersive-ar")]).then(([vr, ar]) => {
   if (!vr && !ar) return;

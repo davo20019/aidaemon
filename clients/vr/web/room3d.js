@@ -682,6 +682,18 @@ export class Room3D {
     this.back.visible = false;
     this.backShown = new Spring(0, { speed: 10 });
     this.stage.add(this.back);
+    // Entered in the owner's own room (passthrough), a switch to the deck
+    // and back: always within reach, low at their left.
+    this.views = {};
+    for (const [to, text] of [["deck", "Enter the deck"], ["room", "See your room"]]) {
+      const c = chip([{ text, role: "label", color: C.ink }], { height: 0.03, bg: C.surface + "f0", radius: 0.5, border: C.line });
+      c.userData.target = { kind: "view", to };
+      c.position.set(-0.62, 0.98, -0.9);
+      c.visible = false;
+      this.views[to] = c;
+      this.stage.add(c);
+    }
+    this.viewMode = null;
     this.flyers = [];
     this.focused = null;
     this.data = { rooms: [], asks: [] };
@@ -867,8 +879,24 @@ export class Room3D {
     return this.rooms.get(room)?.agentHead(agent) ?? null;
   }
 
+  /**
+   * What the view switch offers: null (none: the deck entered alone, or no
+   * headset), "room" (in the owner's room: offer the deck) or "deck" (on the
+   * deck of a session that can see the room: offer the room).
+   */
+  setViewSwitch(mode) {
+    this.viewMode = mode;
+  }
+
   update(t, dt, camera) {
     for (const view of this.rooms.values()) view.update(t, dt, camera, this.attend, this.world);
+    for (const [to, c] of Object.entries(this.views)) {
+      c.visible = this.viewMode !== null && this.viewMode !== to;
+      if (c.visible) {
+        billboard(c, camera);
+        c.scale.setScalar(this.attend.hovered?.kind === "view" ? 1.08 : 1);
+      }
+    }
     const close = this.focused && (this.rooms.get(this.focused)?.focus ?? 0) > 0.6;
     const backShown = this.backShown.to(close ? 1 : 0).step(dt);
     this.back.visible = backShown > 0.02;

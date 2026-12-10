@@ -62,6 +62,43 @@ function faceZ(x, y) {
   return HZ * 0.93 * Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
 }
 
+// The smile: a curve from (±SMILE_W, SMILE_END) dipping to SMILE_MID.
+const SMILE_W = 0.052, SMILE_END = -0.092, SMILE_MID = -0.122;
+const smileY = (t) => SMILE_END + 2 * (SMILE_MID - SMILE_END) * t * (1 - t);
+const MOUTH_COLS = 14;
+
+/**
+ * The open mouth: a lens hung from the smile's line, its corners closed
+ * and its middle dropped by `open` (0..1). Made once per agent, then moved
+ * in place as it talks.
+ */
+function openMouth(geometry = null, open = 0) {
+  if (!geometry) {
+    geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array((MOUTH_COLS + 1) * 2 * 3), 3));
+    const index = [];
+    for (let i = 0; i < MOUTH_COLS; i++) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      index.push(a, b, c, c, b, d);
+    }
+    geometry.setIndex(index);
+  }
+  const pos = geometry.attributes.position;
+  for (let i = 0; i <= MOUTH_COLS; i++) {
+    const t = 0.1 + 0.8 * (i / MOUTH_COLS);
+    const x = -SMILE_W + 2 * SMILE_W * t;
+    const top = smileY(t) - 0.0015;
+    // Rounder in the middle, closed at the corners.
+    const drop = open * 0.03 * Math.sin(Math.PI * (i / MOUTH_COLS)) ** 0.8;
+    const bottom = top - Math.max(0.0005, drop);
+    pos.setXYZ(i * 2, x, top, faceZ(x, top) + 0.0025);
+    pos.setXYZ(i * 2 + 1, x, bottom, faceZ(x, bottom) + 0.0025);
+  }
+  pos.needsUpdate = true;
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
 /**
  * Shade a geometry from `light` above `top` to `dark` below `bottom` (its
  * own y), the band slanting a little across, as the art's shade does.
@@ -99,7 +136,7 @@ function materials() {
     // Glossy eyes: the room's light makes their catchlights.
     eye: new THREE.MeshPhysicalMaterial({ color: INK, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 }),
     ink: new THREE.MeshStandardMaterial({ color: INK, roughness: 0.5 }),
-    mouth: new THREE.MeshStandardMaterial({ color: 0x3b1f25, roughness: 0.65 }),
+    mouth: new THREE.MeshStandardMaterial({ color: 0x3b1f25, roughness: 0.65, side: THREE.DoubleSide }),
     spark: new THREE.MeshBasicMaterial({ color: 0xffffff }),
     glass: new THREE.MeshPhysicalMaterial({ color: 0x0c0e12, roughness: 0.08, metalness: 0.2, clearcoat: 1 }),
     shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, depthWrite: false, alphaMap: blob() }),
@@ -136,13 +173,11 @@ function geometries() {
   shade(ear, 0, -1);
   const eye = new THREE.SphereGeometry(1, 24, 16);
   eye.scale(0.024, 0.032, 0.009);
-  const ends = [-0.052, 0, 0.052].map((x, i) => {
-    const y = i === 1 ? -0.122 : -0.092;
+  const ends = [-SMILE_W, 0, SMILE_W].map((x, i) => {
+    const y = i === 1 ? SMILE_MID : SMILE_END;
     return new THREE.Vector3(x, y, faceZ(x, y) + 0.002);
   });
   const smile = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(...ends), 24, 0.0048, 8, false);
-  const mouth = new THREE.SphereGeometry(1, 20, 12);
-  mouth.scale(0.026, 0.022, 0.008);
   // A paw: one soft rounded mitten, flat-ish, its fingers forward (+z),
   // their tips a gentle scallop of three, a little thumb on the inside.
   const paw = (thumbSide) => {
@@ -239,7 +274,7 @@ function geometries() {
   shadow.rotateX(-Math.PI / 2);
   const halo = new THREE.RingGeometry(DESK_OUT + 0.04, DESK_OUT + 0.085, 64);
   halo.rotateX(-Math.PI / 2);
-  geometry = { head, ear, eye, smile, mouth, mittenR, mittenL, desk, hull, trim, tip, glow, comms, keyboard, arm, tag, screen, shadow, halo };
+  geometry = { head, ear, eye, smile, mittenR, mittenL, desk, hull, trim, tip, glow, comms, keyboard, arm, tag, screen, shadow, halo };
   return geometry;
 }
 
@@ -459,10 +494,9 @@ export class Peek {
       return { pivot, eye, spark, side, home: pivot.position.clone() };
     });
     this.smile = new THREE.Mesh(g.smile, m.ink);
-    this.mouth = new THREE.Mesh(g.mouth, m.mouth);
-    // Just under the smile's middle, on the face.
-    this.mouth.position.set(0, -0.138, faceZ(0, -0.138) - 0.002);
-    this.mouth.scale.y = 0.001;
+    // Talking, the smile itself opens: its line is the upper lip and the
+    // mouth drops open beneath it (its own geometry, as it moves).
+    this.mouth = new THREE.Mesh(openMouth(), m.mouth);
     this.mouth.visible = false;
     this.head.add(this.smile, this.mouth);
 
@@ -662,9 +696,10 @@ export class Peek {
 
     // Mouth: open with the voice.
     const level = attention === "speaking" ? clamp((ctx.voice ?? 0) * 3.2, 0, 1) : 0;
-    this.mouthOpen = damp(this.mouthOpen, level, 18, dt);
-    this.mouth.visible = this.detail && this.mouthOpen > 0.04;
-    this.mouth.scale.y = Math.max(0.001, this.mouthOpen);
+    this.mouthOpen = damp(this.mouthOpen, level, 22, dt);
+    // A speaker's mouth shows even from afar: who talks must be seen to.
+    this.mouth.visible = (this.detail || attention === "speaking") && this.mouthOpen > 0.03;
+    if (this.mouth.visible) openMouth(this.mouth.geometry, this.mouthOpen);
 
     // Mittens: on the rim at rest; a wave, a mitten to its chin, typing,
     // a beat as it talks, both up for joy.

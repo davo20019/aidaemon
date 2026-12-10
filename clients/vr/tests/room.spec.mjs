@@ -229,6 +229,60 @@ test("in an emulated Quest, a pinch on the card answers an approval", async ({ p
   await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.text.includes("Published")), { timeout: 20_000 }).toBe(true);
 });
 
+test("in an emulated Quest, entered in the owner's own room, a pinch switches to the deck and back", async ({ page }) => {
+  const iwer = buildSync({
+    entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],
+    bundle: true,
+    format: "iife",
+    globalName: "IWER",
+    write: false,
+  }).outputFiles[0].text;
+  await page.addInitScript({ content: `${iwer}
+    window.__xr = new IWER.XRDevice(IWER.metaQuest3);
+    window.__xr.installRuntime({ forceInstall: true });
+    window.__xr.primaryInputMode = "hand";` });
+  await paired(page);
+  await expect(page.locator("#enter-here")).toBeVisible();
+  await page.locator("#enter-here").click();
+  await page.waitForFunction(() => window.aidaemonRoom.renderer.xr.isPresenting, null, { timeout: 20_000 });
+  const view = () => page.evaluate(() => {
+    const r = window.aidaemonRoom;
+    return { passthrough: r.world.passthrough, offers: Object.entries(r.room3d.views).filter(([, c]) => c.visible).map(([to]) => to), drawnHands: r.hands.every((h) => h.model.visible) };
+  });
+  await expect.poll(view, { timeout: 10_000 }).toEqual({ passthrough: true, offers: ["deck"], drawnHands: false });
+
+  // Point the right hand at the switch and pinch: the deck, then the room again.
+  const pinchOn = async (to) => {
+    const aimed = await page.evaluate(async (to) => {
+      const chip = window.aidaemonRoom.room3d.views[to];
+      const at = chip.getWorldPosition(chip.position.clone());
+      const hand = window.__xr.hands.right;
+      const from = { x: at.x + 0.05, y: at.y - 0.2, z: at.z + 0.45 };
+      hand.position.set(from.x, from.y, from.z);
+      const dx = at.x - from.x, dy = at.y - from.y, dz = at.z - from.z;
+      const yaw = Math.atan2(-dx, -dz);
+      const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+      const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+      hand.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
+      for (const until = performance.now() + 8000; performance.now() < until;) {
+        await new Promise((r) => setTimeout(r, 50));
+        const t = window.aidaemonRoom.hands[1].target ?? window.aidaemonRoom.hands[0].target;
+        if (t?.kind === "view") return t;
+      }
+      return window.aidaemonRoom.hands.map((h) => h.target);
+    }, to);
+    expect(aimed).toMatchObject({ kind: "view", to });
+    await page.evaluate(() => window.__xr.hands.right.updatePinchValue(1));
+    await page.waitForTimeout(150);
+    await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
+  };
+  await pinchOn("deck");
+  await expect.poll(view, { timeout: 10_000 }).toEqual({ passthrough: false, offers: ["room"], drawnHands: true });
+  await shot(page, "xr-deck-from-room");
+  await pinchOn("room");
+  await expect.poll(view, { timeout: 10_000 }).toEqual({ passthrough: true, offers: ["deck"], drawnHands: false });
+});
+
 test("in an emulated Quest, a fingertip works the control panel, hands come from the page, and frames stay in budget", async ({ page }) => {
   const iwer = buildSync({
     entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],
