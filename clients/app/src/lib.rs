@@ -97,6 +97,9 @@ const LOGGED: &[&str] = &[
     "model_setup",
     "close_shell",
     "open_shell",
+    "list_automations",
+    "change_automation",
+    "edit_automation",
 ];
 
 /// Hand `updates` to the [`Offline`] root, as the link would.
