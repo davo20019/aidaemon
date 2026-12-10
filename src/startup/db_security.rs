@@ -24,13 +24,15 @@ enum DbMode {
     EncryptedOrUnknown,
 }
 
-/// How deep a database check goes. `Quick` (`PRAGMA quick_check`) reads
-/// every page but does not match indexes against their tables: seconds
-/// where `Full` (`PRAGMA integrity_check`) took minutes on a 2 GB file.
+/// How deep a database check goes. `Opens` reads the schema with the key:
+/// a wrong key fails there, and it reads a few pages. `Full`
+/// (`PRAGMA integrity_check`) reads and decrypts every page: 4 s on an idle
+/// machine, but 757 s for a 2.1 GB file on a loaded one (even
+/// `PRAGMA quick_check` took 248 s there), so boot never does it.
 #[cfg(feature = "encryption")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Depth {
-    Quick,
+    Opens,
     Full,
 }
 
@@ -61,7 +63,8 @@ fn full_check_due(stamp: &Path, now: std::time::SystemTime) -> bool {
 }
 
 /// Run the full integrity check in the background, at most once a day:
-/// boot only quick-checks, so a restart is not held for minutes. Search
+/// boot only checks that the key opens the file, so a restart is not held
+/// for minutes. Search
 /// indexes it finds broken are rebuilt, as boot used to; other corruption
 /// is logged as an error (the daemon is already running on the file).
 /// Call it after scheduled upkeep, which may move or rekey the file.
@@ -173,10 +176,10 @@ async fn enforce_database_encryption_impl(
             migrate_plaintext_db_to_encrypted(&db_path, &encryption_key).await?;
         }
         DbMode::EncryptedOrUnknown => {
-            // Boot checks only that the key opens a sound file; the full
-            // check (minutes on a large database) runs in the background
+            // Boot checks only that the key opens the file; the full check
+            // (minutes on a large database) runs in the background
             // (`spawn_full_integrity_check`).
-            verify_encrypted_database(&db_path, &encryption_key, None, Depth::Quick).await?;
+            verify_encrypted_database(&db_path, &encryption_key, None, Depth::Opens).await?;
             info!(db_path = %db_path.display(), "Encrypted database verified");
             remove_plaintext_migration_backups(&db_path);
             move_env_key_to_keychain(config_path, &encryption_key).await;
@@ -478,11 +481,14 @@ async fn verify_encrypted_database(
 
 #[cfg(feature = "encryption")]
 async fn database_integrity_issues(pool: &SqlitePool, depth: Depth) -> anyhow::Result<Vec<String>> {
-    let pragma = match depth {
-        Depth::Quick => "PRAGMA quick_check",
-        Depth::Full => "PRAGMA integrity_check",
-    };
-    let checks = sqlx::query_scalar::<_, String>(pragma)
+    if depth == Depth::Opens {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sqlite_master")
+            .fetch_one(pool)
+            .await
+            .map_err(|e| anyhow::anyhow!("Encrypted database did not open: {}", e))?;
+        return Ok(Vec::new());
+    }
+    let checks = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
         .fetch_all(pool)
         .await
         .map_err(|e| anyhow::anyhow!("Encrypted database integrity check failed: {}", e))?;
@@ -870,9 +876,15 @@ mod tests {
         let mode = detect_db_mode(&db_path).unwrap();
         assert_eq!(mode, DbMode::EncryptedOrUnknown);
 
-        verify_encrypted_database(&db_path, key, None, Depth::Quick)
+        verify_encrypted_database(&db_path, key, None, Depth::Opens)
             .await
             .unwrap();
+        // A wrong key does not open it.
+        assert!(
+            verify_encrypted_database(&db_path, "a-wrong-key", None, Depth::Opens)
+                .await
+                .is_err()
+        );
         verify_encrypted_database(&db_path, key, None, Depth::Full)
             .await
             .unwrap();
