@@ -774,6 +774,14 @@ pub enum Happening {
     },
     /// The lead answered the owner.
     Replied { room: String, text: String },
+    /// An agent at work took a new step (`doing`: its own words for it).
+    /// Not spoken as news: the owner hears it only from an agent they wait
+    /// on, thinking aloud.
+    Stepped {
+        room: String,
+        agent: String,
+        doing: String,
+    },
 }
 
 impl Happening {
@@ -796,6 +804,7 @@ pub struct Watch {
     messages: BTreeSet<String>,
     asks: BTreeSet<String>,
     replied: BTreeMap<String, u64>,
+    steps: BTreeMap<(String, String), String>,
 }
 
 impl Watch {
@@ -809,6 +818,22 @@ impl Watch {
             out.push(Happening::Arrived { room: new.clone() });
         }
         for room in &scene.rooms {
+            for agent in &room.agents {
+                let at_work = agent.posture.is_live()
+                    && !matches!(agent.posture, Posture::Waiting | Posture::Queued);
+                if !at_work || agent.doing.trim().is_empty() {
+                    continue;
+                }
+                let key = (room.id.clone(), agent.id.clone());
+                let before = self.steps.insert(key, agent.doing.clone());
+                if self.primed && before.as_deref() != Some(agent.doing.as_str()) {
+                    out.push(Happening::Stepped {
+                        room: room.id.clone(),
+                        agent: agent.id.clone(),
+                        doing: agent.doing.clone(),
+                    });
+                }
+            }
             for agent in room.agents.iter().filter(|a| !a.lead) {
                 let key = (room.id.clone(), agent.id.clone());
                 match self.agents.insert(key, agent.posture) {
@@ -1447,6 +1472,34 @@ mod tests {
             "agents' talk is not spoken"
         );
         // Told once.
+        let again = scene(&client, &mut layout, 1_000);
+        assert!(watch.happenings(&client, &again).is_empty());
+    }
+
+    #[test]
+    fn an_agent_at_work_tells_each_new_step_once() {
+        let mut client = team_client();
+        let mut layout = Layout::default();
+        let mut watch = Watch::default();
+        let first = scene(&client, &mut layout, 1_000);
+        assert!(watch.happenings(&client, &first).is_empty());
+
+        let mut next = client.state.runs["r1"].clone();
+        next.step = "Running the tests".into();
+        next.step_kind = RunStepKind::Run;
+        client.state.runs.insert("r1".into(), next);
+        let later = scene(&client, &mut layout, 1_000);
+        let news = watch.happenings(&client, &later);
+        assert_eq!(
+            news,
+            vec![Happening::Stepped {
+                room: "app:s0".into(),
+                agent: "peer-1".into(),
+                doing: "Running the tests".into(),
+            }]
+        );
+        assert!(!news[0].spoken(), "a step is no news to speak");
+        // The same step is told once.
         let again = scene(&client, &mut layout, 1_000);
         assert!(watch.happenings(&client, &again).is_empty());
     }

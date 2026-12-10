@@ -689,7 +689,9 @@ export class Panel {
       const key = this.keys.find((k) => k.id === hit.tab);
       key.travel.velocity = -0.35;
       sound.press(hit.point);
+      // The key of the page shown closes the panel, as the puck does.
       if (!this.isOpen) this.open(hit.tab);
+      else if (hit.tab === this.tab) this.close();
       else this.show(hit.tab);
       return;
     }
@@ -731,7 +733,8 @@ export class Panel {
    */
   poke(tip, state) {
     if (!this.isOpen || this.lift.value < 0.9) {
-      // Closed: only the puck can be pressed.
+      // Closed: only the puck can be pressed (open, it is folded away
+      // under the glass: the key of the page shown closes it).
       const local = this.puck.worldToLocal(tip.clone());
       const near = Math.hypot(local.x, local.z) < 0.07 && local.y < 0.04 && local.y > -0.03;
       if (near && !state.down) {

@@ -550,7 +550,12 @@ export class Voice {
     const what =
       happening.kind === "needs_you"
         ? `An approval waits in "${roomName}": ${happening.summary}. Tell the owner briefly and that they answer it with a pinch on the card.`
-        : `The agent of "${roomName}" answered the owner. Speak as that agent, in the first person: its own answer, said in one or two sentences, never about "your agents":\n${happening.text}`;
+        : happening.kind === "stepped"
+          ? `The agent of "${roomName}" is still at work on what the owner asked. Think aloud as that agent, in the first person and at most ten words, present tense: what it does now. Nothing more, no question:\n${happening.doing}`
+          : `The agent of "${roomName}" answered the owner. Speak as that agent, in the first person: its own answer, said in one or two sentences, never about "your agents":\n${happening.text}`;
+    // Thinking aloud is for a quiet moment only: never over the owner, and
+    // never late (a step waits on no one).
+    if (happening.kind === "stepped" && (this.talking || this.ownerTurn || this.speaking())) return;
     this.from = { room: happening.room, agent: happening.agent ?? "lead" };
     if (this.available() && (this.ws || this.ctx)) {
       try {
@@ -572,7 +577,9 @@ export class Voice {
     if ("speechSynthesis" in window) {
       const words = happening.kind === "needs_you"
         ? `${roomName} needs you: ${happening.summary}`
-        : `${roomName}: ${String(happening.text).slice(0, 280)}`;
+        : happening.kind === "stepped"
+          ? String(happening.doing).slice(0, 140)
+          : `${roomName}: ${String(happening.text).slice(0, 280)}`;
       const said = new SpeechSynthesisUtterance(words);
       const from = this.from;
       said.onstart = () => { this.synth = from; };

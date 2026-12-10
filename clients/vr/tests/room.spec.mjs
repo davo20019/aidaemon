@@ -167,6 +167,19 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   await expect.poll(() => page.evaluate(() => ({ turn: window.aidaemonRoom.voice.ownerTurn, state: document.body.dataset.voice })), { timeout: 10_000 })
     .toEqual({ turn: false, state: "ready" });
 
+  // 1f. A step of the agent the owner waits on is thought aloud, as that
+  //     agent, in a few words; never over the owner's own turn.
+  const notices1f = voice.seen.notices.length;
+  await page.evaluate(() => window.aidaemonRoom.voice.tell({ kind: "stepped", room: "app:busy-1", agent: "lead", doing: "Searching mail for the sender" }, "Synthetic task 1 for Acme Corp"));
+  await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBe(notices1f + 1);
+  expect(voice.seen.notices.at(-1)).toContain("Think aloud as that agent");
+  expect(voice.seen.notices.at(-1)).toContain("Searching mail for the sender");
+  await page.evaluate(() => { window.aidaemonRoom.voice.ownerTurn = true; });
+  await page.evaluate(() => window.aidaemonRoom.voice.tell({ kind: "stepped", room: "app:busy-1", agent: "lead", doing: "Reading the inbox" }, "Synthetic task 1 for Acme Corp"));
+  await page.evaluate(() => { window.aidaemonRoom.voice.ownerTurn = false; });
+  await page.waitForTimeout(500);
+  expect(voice.seen.notices.length).toBe(notices1f + 1);
+
   // 2. A room notice is not the owner: a hand-off the model tries on one
   //    is refused.
   voice.script.onNotice = { name: "send_to", args: { name: "Synthetic task 2 for Acme Corp" } };
@@ -705,6 +718,24 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
   const firstRow = await page.evaluate(() => window.aidaemonRoom.panel.regions.find((r) => r.kind === "switch").id);
   await poke({ id: "page:1" });
   await expect.poll(() => page.evaluate(() => window.aidaemonRoom.panel.regions.find((r) => r.kind === "switch")?.id), { timeout: 5_000 }).not.toBe(firstRow);
+
+  // Open, the puck is folded away under the glass: the key of the page
+  // shown closes the panel, and the puck opens it again (live 2026-12-10:
+  // once open, it could not be closed in VR).
+  await page.evaluate(async () => {
+    const p = window.aidaemonRoom.panel;
+    const key = p.keys.find((k) => k.id === p.tab).key;
+    const face = key.localToWorld(key.position.clone().set(0, 0, 0.024));
+    await window.__poke(face, window.__normal(key, key.position.clone().set(0, 0, 1)));
+  });
+  await page.waitForFunction(() => !window.aidaemonRoom.panel.isOpen && window.aidaemonRoom.panel.lift.value < 0.05, null, { timeout: 10_000 });
+  await page.evaluate(async () => {
+    const p = window.aidaemonRoom.panel;
+    const point = p.puck.getWorldPosition(p.puck.position.clone());
+    const up = window.__normal(p.puck, p.puck.up.clone());
+    await window.__poke({ x: point.x, y: point.y + 0.02 * up.y, z: point.z + 0.02 * up.z }, up);
+  });
+  await page.waitForFunction(() => window.aidaemonRoom.panel.isOpen && window.aidaemonRoom.panel.lift.value > 0.95, null, { timeout: 10_000 });
 
   // With the panel open and a room close, a frame (both eyes) stays within
   // a Quest's budget.

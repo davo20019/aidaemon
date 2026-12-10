@@ -239,9 +239,24 @@ const voice = new Voice({
     const head = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
     const chest = new THREE.Vector3(0, -0.35, -0.25).applyMatrix4(head.matrixWorld);
     if (from) { room3d.handTo(from, chest); talkingWith(from); }
+    // Its first step may be said 3 s on.
+    if (from) waitingOn = { room: from.room, aloudAt: performance.now() - THINK_ALOUD_MS + 3_000 };
     say(`Passed on: “${acted.text}”`, "room", 4);
   },
 });
+
+// The room the owner waits on: their words went to it and it has not
+// answered yet. While it works, its steps are said aloud, a few words at
+// most every THINK_ALOUD_MS, so the wait is not silent.
+let waitingOn = null;
+const THINK_ALOUD_MS = 8_000;
+function thinkAloud(h) {
+  if (!waitingOn || waitingOn.room !== h.room) return;
+  const now = performance.now();
+  if (now - waitingOn.aloudAt < THINK_ALOUD_MS) return;
+  waitingOn.aloudAt = now;
+  tell(h);
+}
 
 // Spoken news, one at a time.
 let telling = Promise.resolve();
@@ -655,7 +670,9 @@ room.start(
     room3d.happen(list);
     for (const h of list) {
       if (h.spoken) tell(h);
+      if (h.kind === "stepped") thinkAloud(h);
       if (h.kind === "replied") {
+        if (waitingOn?.room === h.room) waitingOn = null;
         const from = { room: h.room, agent: h.agent ?? "lead" };
         say(h.text, "voice", 12, from);
         // From a room far off, its words come to the owner too, signed.
