@@ -140,13 +140,17 @@ const PARTNER_MS = 120_000;
 function talkingWith(who) {
   partner = who ? { room: who.room, agent: who.agent === "lead" ? null : who.agent ?? null, until: performance.now() + PARTNER_MS } : null;
 }
+// `direct`: an agent the owner talks with itself (pointed at or called
+// over), whom their words go to as soon as they are written down, not after
+// the room's voice has heard them out. Going on with the one they talk with
+// is not: they may name another, which only the voice can hear.
 function facing() {
   const t = hovered;
-  if (t?.kind === "agent") return { room: t.room, agent: t.agent === "lead" ? null : t.agent };
+  if (t?.kind === "agent") return { room: t.room, agent: t.agent === "lead" ? null : t.agent, direct: true };
   if (t?.kind === "room") return { room: t.room, agent: null };
   // An agent called over is whom the owner talks with.
   const visitor = room3d.visiting();
-  if (visitor) return { room: visitor.room, agent: visitor.agent === "lead" ? null : visitor.agent };
+  if (visitor) return { room: visitor.room, agent: visitor.agent === "lead" ? null : visitor.agent, direct: true };
   if (partner && performance.now() < partner.until && data.rooms.some((r) => r.id === partner.room)) {
     return { room: partner.room, agent: partner.agent };
   }
@@ -426,7 +430,7 @@ const hands = [0, 1].map((i) => {
         hand.pinch.talking = true;
         voice.talkStart(!target ? facing()
           : target.kind === "agent"
-            ? { room: target.room, agent: target.agent === "lead" ? null : target.agent }
+            ? { room: target.room, agent: target.agent === "lead" ? null : target.agent, direct: true }
             : { room: target.room, agent: null });
       }
     }, HOLD_MS);

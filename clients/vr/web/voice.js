@@ -17,6 +17,9 @@ const TRANSCRIPT_SETTLE_MS = 2_500;
 // still follow its first word or two, so the owner's words go on this long
 // after it starts, not when its whole (unheard) answer is done.
 const ACT_GRACE_MS = 700;
+// Talking with an agent directly: the owner's words go once this long has
+// passed with no more of them written down.
+const WORDS_QUIET_MS = 450;
 
 
 function b64(buffer) {
@@ -243,7 +246,9 @@ export class Voice {
     // turn it ends with no tool call, with someone to give the words to,
     // passes them on as said instead (the agents do the work, never the
     // voice, so it has nothing to answer a request with itself).
-    this.utterance = { target, startedAt: performance.now(), endedAt: null, transcript: "", sent: false, acted: false, held: [] };
+    const direct = !!target?.direct;
+    if (target) target = { room: target.room, agent: target.agent ?? null };
+    this.utterance = { target, direct, startedAt: performance.now(), endedAt: null, heardAt: 0, transcript: "", sent: false, acted: false, held: [] };
     // The answer comes from whom they talk to.
     this.from = target ? { room: target.room, agent: target.agent ?? "lead" } : null;
     this.state("listening");
@@ -269,6 +274,9 @@ export class Voice {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
       this.state("thinking");
+      // With an agent itself: the words go to it now, the room's voice
+      // only seeing to the room (calling one over, bringing a room close).
+      if (this.utterance?.direct) this.passOn();
     } else this.state("idle");
   }
 
@@ -277,6 +285,7 @@ export class Voice {
     if (content) {
       if (content.inputTranscription?.text && this.utterance) {
         this.utterance.transcript += content.inputTranscription.text;
+        this.utterance.heardAt = performance.now();
         this.onCaption(this.utterance.transcript.trim(), "you");
       }
       const holding = this.holding();
@@ -390,6 +399,7 @@ export class Voice {
     if (!u || u.sent || u.sending) return;
     this.sendTo("").then((r) => this.log.push({
       passed_on_unasked: r,
+      direct: u.direct,
       after_ms: Math.round(performance.now() - (u.endedAt ?? performance.now())),
     }));
   }
@@ -410,7 +420,11 @@ export class Voice {
     // Only acting lets the voice's own words out: reading the room first
     // does not (what it would say is then the room's voice answering for
     // an agent; the agent itself answers).
-    if (this.ownerTurn && calls.some((c) => c.name !== "room_state")) this.release();
+    // A hand-off the room already made (the owner talked with the agent
+    // itself) is no act of the voice's either.
+    const u = this.utterance;
+    const passed = u && (u.sent || u.sending);
+    if (this.ownerTurn && calls.some((c) => c.name !== "room_state" && !(c.name === "send_to" && passed))) this.release();
     const responses = [];
     for (const call of calls) {
       let response;
@@ -474,7 +488,8 @@ export class Voice {
     u.sending = true;
     // The transcript may still be coming in.
     const settle = performance.now() + TRANSCRIPT_SETTLE_MS;
-    while ((this.talking || !u.transcript.trim()) && performance.now() < settle) {
+    const quiet = () => !u.direct || performance.now() - u.heardAt >= WORDS_QUIET_MS;
+    while ((this.talking || !u.transcript.trim() || !quiet()) && performance.now() < settle) {
       await new Promise((r) => setTimeout(r, 100));
     }
     u.sending = false;

@@ -141,6 +141,21 @@ test("the voice passes on the owner's own words to whom they face or name, and n
     .toMatchObject({ ok: true, passed_on: "What did you change in the report" });
   expect(await page.locator("body").innerText()).not.toContain("your agents can");
 
+  // 1d. Talking with an agent itself (pointed at, called over, the one
+  //     they talk with): the words go to it once written down, without
+  //     waiting on the room's voice, whose own answer is never said.
+  voice.script.ownerTurns.push({ said: "Check the build status", reply: "I'm only the room's voice.", talkMs: 8_000 });
+  const heardDirect = voice.seen.audioChunks;
+  const completeDirect = voice.seen.turnsComplete;
+  await page.evaluate(() => window.aidaemonRoom.voice.talkStart({ room: "app:busy-1", agent: null, direct: true }));
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heardDirect + 5);
+  await page.evaluate(() => window.aidaemonRoom.voice.talkEnd());
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.log.filter((l) => l.passed_on_unasked).at(-1)), { timeout: 20_000 })
+    .toMatchObject({ direct: true, passed_on_unasked: { ok: true, passed_on: "Check the build status" } });
+  expect(voice.seen.turnsComplete).toBe(completeDirect);
+  await expect.poll(() => voice.seen.turnsComplete, { timeout: 20_000 }).toBeGreaterThan(completeDirect);
+  expect(await page.locator("body").innerText()).not.toContain("only the room's voice");
+
   // 2. A room notice is not the owner: a hand-off the model tries on one
   //    is refused.
   voice.script.onNotice = { name: "send_to", args: { name: "Synthetic task 2 for Acme Corp" } };
@@ -235,7 +250,7 @@ test("an agent called over by its conversation and name flies to the owner, spea
   expect(here.d).toBeLessThan(before.d - 0.5);
   expect(here.visiting).toEqual({ room: "app:team", agent: member.id });
   // What the owner says next goes to it, though they face nothing.
-  expect(await page.evaluate(() => window.aidaemonRoom.facing())).toEqual({ room: "app:team", agent: member.id });
+  expect(await page.evaluate(() => window.aidaemonRoom.facing())).toEqual({ room: "app:team", agent: member.id, direct: true });
   await shot(page, "called-over");
 
   // 2. Back to work: its chip, in view beside it, sends it home, to its
