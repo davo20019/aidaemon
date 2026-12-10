@@ -779,7 +779,9 @@ pub fn act(client: &mut Client, intent: PanelIntent) -> Result<String, String> {
             if !shown {
                 return Err("That automation is not on the panel".into());
             }
-            if client.automation_busy.as_deref() == Some(id.as_str()) {
+            // One change at a time: a press while another is out would
+            // otherwise be dropped and still read as done.
+            if client.automation_busy.is_some() {
                 return Err("Still changing it".into());
             }
             let (change, done) = match run {

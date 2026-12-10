@@ -853,6 +853,12 @@ impl Client {
                 });
                 self.send(Command::ListCommands);
                 self.send(Command::ListProjects);
+                // A read or change sent before a daemon restart may never be
+                // answered: free its slot, or its page reads "Reading…" for
+                // good (a page read when it opens is read afresh then).
+                self.system_request = None;
+                self.automations_request = None;
+                self.automation_busy = None;
                 // Today's token use, for the sidebar; what automations did,
                 // for their news.
                 if !self.pages_read_on_open {
@@ -1431,14 +1437,15 @@ impl Client {
                 self.load_session_model(&session);
                 return true;
             }
-            // Only this client's own list or change is answered with it.
+            // Only this client's own list or change is answered with it,
+            // and only its latest: a read a change superseded is dropped.
             ServerFrame::Ack {
+                request_id,
                 result:
                     CommandResult::Automations {
                         automations, note, ..
                     },
-                ..
-            } => {
+            } if mine(&self.automations_request, request_id) => {
                 self.automations_request = None;
                 self.automation_busy = None;
                 self.automations = Read::Ready(automations.clone());
@@ -2313,8 +2320,10 @@ impl Client {
 
     /// Pause, resume, cancel or run one automation now; the answer brings
     /// the list as it is after, and a note of what happened.
+    /// A list read still out is superseded (the change's answer brings the
+    /// list); only another change in flight holds it back.
     pub fn change_automation(&mut self, id: &str, change: AutomationChange) {
-        if self.automations_request.is_some() {
+        if self.automation_busy.is_some() {
             return;
         }
         self.automation_busy = Some(id.to_owned());
@@ -2334,7 +2343,7 @@ impl Client {
         instructions: Option<String>,
         notify: Option<AutomationNotify>,
     ) -> bool {
-        if self.automations_request.is_some() {
+        if self.automation_busy.is_some() {
             return false;
         }
         self.automation_busy = Some(id.to_owned());
@@ -7423,6 +7432,49 @@ mod tests {
         assert_eq!(all[0].recent_runs[0].outcome, RunOutcome::Missed);
         assert_eq!(all[0].recent_runs[1].outcome, RunOutcome::Done);
         assert_eq!(client.automation_news(200), 1);
+    }
+
+    /// A press is never dropped behind a list read: the change goes out,
+    /// supersedes the read (whose late answer is dropped), and a second
+    /// change waits for the first. A reconnect frees a slot a restart left.
+    #[test]
+    fn an_automation_change_supersedes_a_read_and_a_reconnect_frees_the_slot() {
+        let list = |id: &str, status: &str| {
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{id}","result":{{"type":"automations","automations":[{{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every day at 9:00 AM ET","status":"{status}","recent_runs":[]}}]}}}}"#
+            ))
+        };
+        let mut client = Client::new();
+        client.refresh_automations();
+        let (first, _) = client.take_outgoing().pop().unwrap();
+        client.update(list(&first, "active"), &cx(None));
+        // A read again (the page reopened), and a press while it is out.
+        client.refresh_automations();
+        let (read, _) = client.take_outgoing().pop().unwrap();
+        client.change_automation("goal-1", AutomationChange::Pause);
+        let (change, sent) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(sent, Command::ChangeAutomation { .. }));
+        // Another press waits for the first change.
+        client.change_automation("goal-1", AutomationChange::Resume);
+        assert!(client.take_outgoing().is_empty());
+        // The superseded read's answer is dropped; the change's is kept.
+        client.update(list(&read, "active"), &cx(None));
+        assert_eq!(client.automation_busy.as_deref(), Some("goal-1"));
+        client.update(list(&change, "paused"), &cx(None));
+        assert!(client.automation_busy.is_none());
+        assert_eq!(client.automations.ready().unwrap()[0].status, "paused");
+        // A read a daemon restart never answers does not hold the page.
+        client.refresh_automations();
+        client.refresh_system();
+        client.take_outgoing();
+        client.pages_read_on_open = true;
+        client.update(Update::Connected, &cx(None));
+        client.take_outgoing();
+        client.refresh_automations();
+        client.refresh_system();
+        let sent: Vec<Command> = client.take_outgoing().into_iter().map(|(_, c)| c).collect();
+        assert!(sent.iter().any(|c| matches!(c, Command::ListAutomations)));
+        assert!(sent.iter().any(|c| matches!(c, Command::GetSystem)));
     }
 
     #[test]
