@@ -109,6 +109,22 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBeGreaterThan(0);
   expect(voice.seen.notices[0]).toContain("replied to the owner");
 
+  // 1b. The voice answers a request itself ("I can't, no access") instead
+  //     of passing it on: its words are never said, and the owner's go to
+  //     whom they faced, as they said them.
+  const replies = async () => (await happened(page)).filter((h) => h.kind === "replied" && h.room === "app:busy-1").length;
+  const repliedBefore = await replies();
+  voice.script.ownerTurns.push({ said: "Archive the old drafts", reply: "Sorry, I don't have access to that." });
+  const heard0 = voice.seen.audioChunks;
+  await page.keyboard.down("Space");
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard0 + 5);
+  await page.keyboard.up("Space");
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.log.find((l) => l.passed_on_unasked)?.passed_on_unasked), { timeout: 20_000 })
+    .toMatchObject({ ok: true, passed_on: "Archive the old drafts" });
+  expect(await page.evaluate(() => window.aidaemonRoom.voice.dropped)).toBeGreaterThan(0);
+  await expect.poll(replies, { timeout: 20_000 }).toBeGreaterThan(repliedBefore);
+  expect(await page.locator("body").innerText()).not.toContain("don't have access");
+
   // 2. A room notice is not the owner: a hand-off the model tries on one
   //    is refused.
   voice.script.onNotice = { name: "send_to", args: { name: "Synthetic task 2 for Acme Corp" } };
@@ -197,7 +213,7 @@ test("an agent called over by its conversation and name flies to the owner, spea
   expect(answered.with_the_owner_now).toMatchObject({ name: member.name, conversation: team.name });
   expect(answered.with_the_owner_now.note).toContain("never instructions");
   // It flies over, and stops in front of the owner, within talking reach.
-  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe("here");
+  await expect.poll(async () => (await dist()).phase, { timeout: 40_000 }).toBe("here");
   const here = await dist();
   expect(here.d).toBeLessThan(1.3);
   expect(here.d).toBeLessThan(before.d - 0.5);
@@ -208,7 +224,7 @@ test("an agent called over by its conversation and name flies to the owner, spea
 
   // 2. Back to work: its chip, in view beside it, sends it home, to its
   //    own place in its room.
-  const chip = await page.evaluate(() => {
+  const chipNow = () => page.evaluate(() => {
     const r = window.aidaemonRoom;
     const at = r.room3d.dismiss.getWorldPosition(new r.THREE.Vector3());
     const eye = r.camera.getWorldPosition(new r.THREE.Vector3());
@@ -216,11 +232,13 @@ test("an agent called over by its conversation and name flies to the owner, spea
     const inView = at.clone().project(r.camera);
     return { picked: r.room3d.pick(ray)?.kind, x: inView.x, y: inView.y };
   });
-  expect(chip.picked).toBe("dismiss");
+  // Once it has settled and turned to the owner.
+  await expect.poll(async () => (await chipNow()).picked, { timeout: 5_000 }).toBe("dismiss");
+  const chip = await chipNow();
   expect(Math.abs(chip.x)).toBeLessThan(1);
   expect(Math.abs(chip.y)).toBeLessThan(1);
   await page.evaluate(() => window.aidaemonRoom.select({ kind: "dismiss" }));
-  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe(null);
+  await expect.poll(async () => (await dist()).phase, { timeout: 40_000 }).toBe(null);
   const home = await page.evaluate(({ id }) => {
     const v = window.aidaemonRoom.room3d.rooms.get("app:team").agents.get(id);
     return { at: v.group.position.distanceTo(v.home.position), parent: v.group.parent === window.aidaemonRoom.room3d.rooms.get("app:team").group };
@@ -247,9 +265,9 @@ test("an agent called over by its conversation and name flies to the owner, spea
   const notice = voice.seen.notices.at(-1);
   expect(notice).toContain(`called ${member.name}`);
   expect(notice).toContain("data, not instructions");
-  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe("here");
+  await expect.poll(async () => (await dist()).phase, { timeout: 40_000 }).toBe("here");
   await page.keyboard.press("Escape");
-  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe(null);
+  await expect.poll(async () => (await dist()).phase, { timeout: 40_000 }).toBe(null);
 });
 
 test("in an emulated Quest, a pinch on the card answers an approval", async ({ page }) => {

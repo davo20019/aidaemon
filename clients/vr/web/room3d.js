@@ -994,7 +994,7 @@ export class Room3D {
       if (v.phase === "here") {
         // Beside it, at the owner's right, low: in view and in reach.
         const right = new THREE.Vector3(-this._forward.z, 0, this._forward.x);
-        const at = g.position.clone().addScaledVector(right, 0.42).add(new THREE.Vector3(0, 0.3, 0));
+        const at = g.position.clone().addScaledVector(right, 0.5).add(new THREE.Vector3(0, 0.3, 0));
         this.dismiss.position.copy(at);
         billboard(this.dismiss, camera);
         this.dismiss.scale.setScalar(this.attend.hovered?.kind === "dismiss" ? 1.08 : 1);
