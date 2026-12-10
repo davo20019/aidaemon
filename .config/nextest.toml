@@ -32,3 +32,9 @@ status-level = "slow"
 [[profile.windows-ci.overrides]]
 filter = 'test(/integration_tests::test_full_stack_/)'
 slow-timeout = { period = "20s", terminate-after = 12 }
+
+# The recorder test runs every harness_eval suite scenario, then replays
+# two, in one test: 30-40 s on macOS runners, 80-120 s and more on Windows.
+[[profile.windows-ci.overrides]]
+filter = 'test(=harness_eval::subject::tests::recorder_writes_scenarios_that_load_and_replay)'
+slow-timeout = { period = "20s", terminate-after = 12 }
