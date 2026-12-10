@@ -214,6 +214,16 @@ pub fn running_work_status(work: &RunningWork) -> String {
 
 /// The reply to a question about the running work: what its typed state
 /// says, in plain words.
+/// Whether `work` has anything running to report: a turn's request or
+/// step, or a helper or background command. A message about running work
+/// with none of these (the turn ended as it came in) is answered by a turn
+/// of its own, never with an empty status.
+pub fn has_running_work(work: &RunningWork) -> bool {
+    !work.request.trim().is_empty()
+        || work.last_step.is_some()
+        || work.running.iter().any(|item| item.work.is_some())
+}
+
 pub fn running_work_reply(work: &RunningWork) -> String {
     let mut lines = vec![running_work_status(work)];
     if let Some(plan) = &work.plan {
@@ -276,6 +286,23 @@ mod tests {
             phase,
             ..HelperView::running(label, false, None)
         }
+    }
+
+    #[test]
+    fn a_status_with_nothing_running_is_no_answer() {
+        // The turn ended as the message came in: nothing to report, so it
+        // runs as a turn of its own instead of an empty status.
+        assert!(!has_running_work(&RunningWork::default()));
+        let turn = RunningWork {
+            request: "List the emails to delete".into(),
+            ..RunningWork::default()
+        };
+        assert!(has_running_work(&turn));
+        let step = RunningWork {
+            last_step: Some(("Searching mail".into(), Duration::from_secs(2))),
+            ..RunningWork::default()
+        };
+        assert!(has_running_work(&step));
     }
 
     #[test]

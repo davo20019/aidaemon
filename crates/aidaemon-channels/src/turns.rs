@@ -1013,15 +1013,21 @@ impl TurnRunner {
                 }) => {
                     // Answered now from the typed state, read afresh with
                     // the clock `/tasks` uses; the run goes on undisturbed.
-                    if registry.mark_seen(&session_id, &turn.text, dedup_key).await {
-                        let answer = crate::mid_run::running_work_reply(
-                            &self.running_work(&session_id).await,
-                        );
-                        let reply = crate::presentation::prepare_chat_message(&answer);
-                        let _ = surface.say(&reply).await;
-                        self.record_exchange(&turn, &reply).await;
+                    // With nothing running left to report (the turn ended
+                    // as it came in) it is a turn of its own, queued below:
+                    // an empty status would drop the owner's request (live
+                    // 2026-12-10, "I want to see a list" answered "Working
+                    // in the background" and never done).
+                    let work = self.running_work(&session_id).await;
+                    if crate::mid_run::has_running_work(&work) {
+                        if registry.mark_seen(&session_id, &turn.text, dedup_key).await {
+                            let answer = crate::mid_run::running_work_reply(&work);
+                            let reply = crate::presentation::prepare_chat_message(&answer);
+                            let _ = surface.say(&reply).await;
+                            self.record_exchange(&turn, &reply).await;
+                        }
+                        return;
                     }
-                    return;
                 }
                 Some(MidRunReading {
                     intent: MidRunIntent::Unrelated,
