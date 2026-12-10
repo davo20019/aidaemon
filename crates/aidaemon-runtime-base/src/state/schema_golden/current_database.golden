@@ -30,8 +30,9 @@ index idx_events_session_id on events
 CREATE INDEX idx_events_session_id
          ON events(session_id, id)
 
-index idx_events_type on events
-CREATE INDEX idx_events_type ON events(event_type)
+index idx_events_type_time on events
+CREATE INDEX idx_events_type_time
+         ON events(event_type, created_at)
 
 index idx_events_type_session on events
 CREATE INDEX idx_events_type_session
