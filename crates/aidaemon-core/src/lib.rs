@@ -46,6 +46,7 @@ mod service;
 mod state;
 mod store;
 mod stuck;
+pub mod text;
 mod tool;
 mod tool_loading;
 mod untrusted;

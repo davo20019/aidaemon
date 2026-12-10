@@ -260,6 +260,15 @@ pub fn aidaemon_core::testing::spec(&str, &str, &[&str]) -> aidaemon_core::ToolS
 pub fn aidaemon_core::testing::text(impl core::convert::Into<alloc::string::String>) -> aidaemon_core::ModelResponse
 pub fn aidaemon_core::testing::tool_calls(impl core::iter::traits::collect::IntoIterator<Item = aidaemon_core::ToolCall>) -> aidaemon_core::ModelResponse
 pub fn aidaemon_core::testing::tool_context() -> aidaemon_core::ToolContext
+pub mod aidaemon_core::text
+pub struct aidaemon_core::text::Ends<'a>
+pub aidaemon_core::text::Ends::head: &'a str
+pub aidaemon_core::text::Ends::kept: usize
+pub aidaemon_core::text::Ends::tail: &'a str
+pub aidaemon_core::text::Ends::total: usize
+impl aidaemon_core::text::Ends<'_>
+pub fn aidaemon_core::text::Ends<'_>::omitted(&self) -> usize
+pub fn aidaemon_core::text::split_ends(&str, usize, usize) -> core::option::Option<aidaemon_core::text::Ends<'_>>
 pub enum aidaemon_core::AccessLevel
 pub aidaemon_core::AccessLevel::ReadOnly
 pub aidaemon_core::AccessLevel::Write

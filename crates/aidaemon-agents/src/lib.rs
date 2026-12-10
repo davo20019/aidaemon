@@ -127,16 +127,18 @@ pub fn session_depth(session_id: &str) -> usize {
 /// one-line notice). The conclusion of a report is usually at the end and
 /// the framing at the start, so both survive.
 pub fn condense(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if max_chars == 0 || total <= max_chars {
+    if max_chars == 0 {
         return text.to_string();
     }
-    let head = max_chars * 2 / 3;
-    let tail = max_chars - head;
-    let omitted = total - head - tail;
-    let head_text: String = text.chars().take(head).collect();
-    let tail_text: String = text.chars().skip(total - tail).collect();
-    format!("{head_text}\n[... {omitted} characters of sub-agent output omitted ...]\n{tail_text}")
+    match aidaemon_core::text::split_ends(text, max_chars, max_chars - max_chars * 2 / 3) {
+        None => text.to_string(),
+        Some(ends) => format!(
+            "{}\n[... {} characters of sub-agent output omitted ...]\n{}",
+            ends.head,
+            ends.omitted(),
+            ends.tail
+        ),
+    }
 }
 
 /// Produces a summary of the parent's transcript for [`ContextMode::Fork`].

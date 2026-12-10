@@ -2491,18 +2491,18 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 /// Keep the head and tail of long output; the middle is usually the least
 /// useful part of logs and listings.
 fn truncate_middle(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars || max_chars == 0 {
+    if max_chars == 0 {
         return text.to_string();
     }
-    let head = max_chars * 2 / 3;
-    let tail = max_chars - head;
-    let omitted = total - head - tail;
-    let head_text: String = text.chars().take(head).collect();
-    let tail_text: String = text.chars().skip(total - tail).collect();
-    format!(
-        "{head_text}\n\n[... {omitted} characters omitted by the harness; narrow the request to see them ...]\n\n{tail_text}"
-    )
+    match crate::text::split_ends(text, max_chars, max_chars - max_chars * 2 / 3) {
+        None => text.to_string(),
+        Some(ends) => format!(
+            "{}\n\n[... {} characters omitted by the harness; narrow the request to see them ...]\n\n{}",
+            ends.head,
+            ends.omitted(),
+            ends.tail
+        ),
+    }
 }
 
 /// The refusal for a call with an effect the owner declined earlier in the

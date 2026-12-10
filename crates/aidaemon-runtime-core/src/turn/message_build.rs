@@ -271,17 +271,13 @@ pub fn compact_parent_text(content: &str, max_chars: usize, strip_file_stubs: bo
 pub fn compact_parent_answer(content: &str, max_chars: usize) -> String {
     let redacted = aidaemon_tools::sanitize::redact_secrets(content);
     let redacted = redacted.trim();
-    let count = redacted.chars().count();
-    if count <= max_chars {
-        return redacted.to_string();
+    match aidaemon_core::text::split_ends(redacted, max_chars, max_chars - max_chars * 2 / 3) {
+        None => redacted.to_string(),
+        Some(ends) => format!(
+            "{}\n[Middle of prior answer omitted: retained {}/{} characters]\n{}",
+            ends.head, ends.kept, ends.total, ends.tail
+        ),
     }
-    let head_chars = (max_chars * 2) / 3;
-    let tail_chars = max_chars.saturating_sub(head_chars);
-    let head: String = redacted.chars().take(head_chars).collect();
-    let tail: String = redacted.chars().skip(count - tail_chars).collect();
-    format!(
-        "{head}\n[Middle of prior answer omitted: retained {max_chars}/{count} characters]\n{tail}"
-    )
 }
 
 /// Provider-valid shell for the immediately preceding turn when its complete
