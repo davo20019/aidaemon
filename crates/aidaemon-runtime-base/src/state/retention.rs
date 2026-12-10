@@ -7,6 +7,8 @@
 //! - Episodes: only deletes unreferenced (recall_count=0)
 //! - Behavior patterns: only deletes decayed (confidence <= 0.1)
 //! - Goals: only deletes completed/abandoned
+//! - Run journal and checkpoints: only ended runs nothing reads, kept as
+//!   long as messages (they hold the conversation's text)
 //! - Procedures: only deletes zero-success
 //! - Error solutions: only deletes net-negative
 
@@ -64,6 +66,8 @@ pub struct RetentionStats {
     pub episodes_deleted: u64,
     pub behavior_patterns_deleted: u64,
     pub goals_deleted: u64,
+    /// Ended runs' journals and checkpoints.
+    pub runs_deleted: u64,
     pub procedures_deleted: u64,
     pub error_solutions_deleted: u64,
     pub derived_memory_deleted: u64,
@@ -78,6 +82,7 @@ impl RetentionStats {
             + self.episodes_deleted
             + self.behavior_patterns_deleted
             + self.goals_deleted
+            + self.runs_deleted
             + self.procedures_deleted
             + self.error_solutions_deleted
             + self.derived_memory_deleted
@@ -130,6 +135,13 @@ impl RetentionManager {
         match self.cleanup_goals().await {
             Ok(n) => stats.goals_deleted = n,
             Err(e) => warn!("Retention: goals cleanup failed: {}", e),
+        }
+
+        // A run's checkpoint is a copy of the conversation's text, so it
+        // follows `messages_days` (0 keeps it forever, like history).
+        match aidaemon_store_sqlite::prune_ended_runs(&self.pool, self.config.messages_days).await {
+            Ok(n) => stats.runs_deleted = n,
+            Err(e) => warn!("Retention: run journal cleanup failed: {}", e),
         }
 
         if self.own_memory {

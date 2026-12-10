@@ -1099,7 +1099,8 @@ pub struct StateConfig {
 /// All fields are in days. Set to 0 to disable cleanup for that table.
 #[derive(Debug, Deserialize, Clone)]
 pub struct RetentionConfig {
-    /// Delete consolidated messages older than N days (default: 90)
+    /// Delete consolidated messages, and the journals and checkpoints of
+    /// ended runs, older than N days (default: 90; 0 keeps them forever)
     #[serde(default = "default_retention_90")]
     pub messages_days: u32,
     /// Delete consolidated diagnostic/tool events older than N days (default: 7).

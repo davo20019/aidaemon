@@ -394,6 +394,7 @@ pub(crate) async fn init_heartbeat_coordinator(
                                     episodes = stats.episodes_deleted,
                                     patterns = stats.behavior_patterns_deleted,
                                     goals = stats.goals_deleted,
+                                    runs = stats.runs_deleted,
                                     procedures = stats.procedures_deleted,
                                     error_solutions = stats.error_solutions_deleted,
                                     "Retention cleanup complete"

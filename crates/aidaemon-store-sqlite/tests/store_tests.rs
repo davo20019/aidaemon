@@ -436,6 +436,98 @@ async fn erase_session_without_a_journal_is_a_no_op() {
     tx.commit().await.unwrap();
 }
 
+async fn journal_run(store: &SqliteStore, state: &RunState, ended: bool) {
+    store.upsert_state(state).await.unwrap();
+    store
+        .append(state.run_id, &Event::TurnStarted { turn: 1 })
+        .await
+        .unwrap();
+    if ended {
+        let finished = Event::Finished {
+            status: RunStatus::Cancelled,
+            usage: Default::default(),
+            turns: 1,
+            elapsed_ms: 0,
+        };
+        store.append(state.run_id, &finished).await.unwrap();
+    }
+}
+
+async fn age_run(store: &SqliteStore, state: &RunState) {
+    sqlx::query("UPDATE run_states SET updated_at = '2020-01-01T00:00:00.000Z' WHERE run_id = ?")
+        .bind(state.run_id.to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+/// Retention deletes old ended runs and keeps every run recovery or resume
+/// can still read: unended ones, each session's latest, and the parent of an
+/// unended child.
+#[tokio::test]
+async fn prune_deletes_only_old_ended_runs_that_nothing_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(db_path(&dir)).await.unwrap();
+    let session = "telegram:synthetic-user-1";
+    let old_ended = RunState::new("aidaemon", session, "old request");
+    let old_unended = RunState::new("aidaemon", session, "cut off request");
+    let held_parent = RunState::new("aidaemon", session, "delegating request");
+    let child = RunState::new("child", "telegram:synthetic-user-1/sub/c1", "task")
+        .with_parent(held_parent.run_id);
+    let lone = RunState::new("aidaemon", "telegram:synthetic-user-2", "only request");
+    for (state, ended) in [
+        (&old_ended, true),
+        (&old_unended, false),
+        (&held_parent, true),
+        (&child, false),
+        (&lone, true),
+    ] {
+        journal_run(&store, state, ended).await;
+        age_run(&store, state).await;
+    }
+    let latest = RunState::new("aidaemon", session, "newest request");
+    journal_run(&store, &latest, true).await;
+
+    assert_eq!(
+        aidaemon_store_sqlite::prune_ended_runs(store.pool(), 0)
+            .await
+            .unwrap(),
+        0,
+        "0 keeps every run"
+    );
+    let deleted = aidaemon_store_sqlite::prune_ended_runs(store.pool(), 30)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(store.state(old_ended.run_id).await.unwrap().is_none());
+    assert!(store.events(old_ended.run_id).await.unwrap().is_empty());
+    for kept in [&old_unended, &held_parent, &child, &lone, &latest] {
+        assert!(store.state(kept.run_id).await.unwrap().is_some());
+        assert!(!store.events(kept.run_id).await.unwrap().is_empty());
+    }
+
+    // Once the child ends its parent can go too.
+    let finished = Event::Finished {
+        status: RunStatus::Cancelled,
+        usage: Default::default(),
+        turns: 1,
+        elapsed_ms: 0,
+    };
+    store.append(child.run_id, &finished).await.unwrap();
+    let deleted = aidaemon_store_sqlite::prune_ended_runs(store.pool(), 30)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(store.state(held_parent.run_id).await.unwrap().is_none());
+
+    // The append-only guard is back in force.
+    let blocked = sqlx::query("DELETE FROM run_events WHERE run_id = ?")
+        .bind(latest.run_id.to_string())
+        .execute(store.pool())
+        .await;
+    assert!(blocked.is_err(), "run_events must stay append-only");
+}
+
 #[tokio::test]
 async fn a_paused_parent_keeps_its_child_and_only_the_parent_is_listed() {
     let dir = tempfile::tempdir().unwrap();
