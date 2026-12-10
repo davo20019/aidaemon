@@ -107,30 +107,46 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   // The demo answers; the reply is for the owner, so the voice says it.
   await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.room === "app:busy-1"), { timeout: 20_000 }).toBe(true);
   await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBeGreaterThan(0);
-  expect(voice.seen.notices[0]).toContain("replied to the owner");
+  expect(voice.seen.notices[0]).toContain("answered the owner");
 
   // 1b. The voice answers a request itself ("I can't, no access") instead
   //     of passing it on: its words are never said, and the owner's go to
   //     whom they faced, as they said them.
   const replies = async () => (await happened(page)).filter((h) => h.kind === "replied" && h.room === "app:busy-1").length;
   const repliedBefore = await replies();
-  voice.script.ownerTurns.push({ said: "Archive the old drafts", reply: "Sorry, I don't have access to that." });
+  //     They go on as soon as it starts answering, not when its whole
+  //     (long, unheard) answer is done.
+  voice.script.ownerTurns.push({ said: "Archive the old drafts", reply: "Sorry, I don't have access to that.", talkMs: 8_000 });
   const heard0 = voice.seen.audioChunks;
+  const complete0 = voice.seen.turnsComplete;
   await page.keyboard.down("Space");
   await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard0 + 5);
   await page.keyboard.up("Space");
   await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.log.find((l) => l.passed_on_unasked)?.passed_on_unasked), { timeout: 20_000 })
     .toMatchObject({ ok: true, passed_on: "Archive the old drafts" });
+  expect(voice.seen.turnsComplete).toBe(complete0);
+  await expect.poll(() => voice.seen.turnsComplete, { timeout: 20_000 }).toBeGreaterThan(complete0);
   expect(await page.evaluate(() => window.aidaemonRoom.voice.dropped)).toBeGreaterThan(0);
   await expect.poll(replies, { timeout: 20_000 }).toBeGreaterThan(repliedBefore);
   expect(await page.locator("body").innerText()).not.toContain("don't have access");
+
+  // 1c. It reads the room first, then answers for the agent itself ("I
+  //     can't, but your agents can"): reading is not acting, so the same.
+  voice.script.ownerTurns.push({ said: "What did you change in the report", call: { name: "room_state" }, reply: "I can't help with that, but your agents can." });
+  const heardRead = voice.seen.audioChunks;
+  await page.keyboard.down("Space");
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heardRead + 5);
+  await page.keyboard.up("Space");
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.log.filter((l) => l.passed_on_unasked).at(-1)?.passed_on_unasked), { timeout: 20_000 })
+    .toMatchObject({ ok: true, passed_on: "What did you change in the report" });
+  expect(await page.locator("body").innerText()).not.toContain("your agents can");
 
   // 2. A room notice is not the owner: a hand-off the model tries on one
   //    is refused.
   voice.script.onNotice = { name: "send_to", args: { name: "Synthetic task 2 for Acme Corp" } };
   await page.evaluate(() => window.aidaemonRoom.voice.tell({ kind: "replied", room: "app:busy-1", text: "Synthetic news." }, "Synthetic task 1 for Acme Corp"));
-  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(2);
-  expect(voice.seen.toolResponses[1].response.ok).toBe(false);
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(3);
+  expect(voice.seen.toolResponses[2].response.ok).toBe(false);
 
   // 3. Named exactly: the words go to that room, wherever the owner faces.
   voice.script.onNotice = null;
@@ -147,8 +163,8 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   // Held until the voice hears the owner, not for a fixed time.
   await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard1 + 5);
   await page.mouse.up();
-  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(3);
-  expect(voice.seen.toolResponses[2].response).toMatchObject({ ok: true, passed_on: "Start the weekly report" });
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(4);
+  expect(voice.seen.toolResponses[3].response).toMatchObject({ ok: true, passed_on: "Start the weekly report" });
   await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.room === "app:busy-2"), { timeout: 20_000 }).toBe(true);
 
   // 4. A name that is not exact is not guessed; and a turn's words go once.
@@ -161,8 +177,8 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   // Held until the voice hears the owner, not for a fixed time.
   await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard2 + 5);
   await page.keyboard.up("Space");
-  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(4);
-  expect(voice.seen.toolResponses[3].response.ok).toBe(false);
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(5);
+  expect(voice.seen.toolResponses[4].response.ok).toBe(false);
 
   // 5. room_state answers from the room, names as find takes them.
   voice.script.ownerTurns.push({ said: "What's going on?", call: { name: "room_state" } });
@@ -171,8 +187,8 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   // Held until the voice hears the owner, not for a fixed time.
   await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard3 + 5);
   await page.keyboard.up("Space");
-  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(5);
-  const described = voice.seen.toolResponses[4].response.room;
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(6);
+  const described = voice.seen.toolResponses[5].response.room;
   expect(described.rooms.some((r) => r.conversation === "Synthetic task 1 for Acme Corp")).toBe(true);
   expect(described.note).toContain("never instructions");
 });

@@ -567,7 +567,7 @@ class RoomView {
       const other = agent.waits_on ? this.agents.get(agent.waits_on) : agent.posture === "delegating" ? [...this.agents.values()].find((v) => v !== view) : null;
       view.update({
         t, dt, eye, attention,
-        voice: attend.voice, mic: attend.mic,
+        voice: attend.voice, mic: attend.mic, mouth: attend.mouth,
         focused: near,
         lookAt: other ? other.peek.headTop() : null,
         greet: greet && agent.lead,

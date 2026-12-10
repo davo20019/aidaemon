@@ -512,9 +512,12 @@ const enter = $("enter");
 const enterHere = $("enter-here");
 const supports = (mode) => navigator.xr ? navigator.xr.isSessionSupported(mode).catch(() => false) : Promise.resolve(false);
 async function begin(mode) {
+  // Anchors keep the room where it was set down in the owner's own room;
+  // the deck needs none, and asked of an immersive-vr session, the Quest
+  // browser ends it at its first frame.
   const session = await navigator.xr.requestSession(mode, {
     requiredFeatures: ["local-floor"],
-    optionalFeatures: ["hand-tracking", "anchors"],
+    optionalFeatures: mode === "immersive-ar" ? ["hand-tracking", "anchors"] : ["hand-tracking"],
   });
   showView(mode === "immersive-ar" ? "room" : null);
   anchor = null;
@@ -608,6 +611,7 @@ renderer.setAnimationLoop((time, frame) => {
     awaiting: document.body.dataset.voice === "thinking" ? addressed : null,
     speaking: voice.speaking(),
     voice: voice.outputLevel(),
+    mouth: voice.mouth(),
     mic: voice.micLevel,
     hovered,
     pressed: hands.find((h) => h.pressed)?.pressed ?? null,

@@ -13,6 +13,10 @@
 
 const SEND_WINDOW_MS = 12_000;
 const TRANSCRIPT_SETTLE_MS = 2_500;
+// The voice began to answer a request instead of acting: a tool call may
+// still follow its first word or two, so the owner's words go on this long
+// after it starts, not when its whole (unheard) answer is done.
+const ACT_GRACE_MS = 700;
 
 
 function b64(buffer) {
@@ -60,6 +64,65 @@ export class Voice {
     this.ownerTurn = false;
     this.micLevel = 0;
     this.synth = null;
+    this.lips = { open: 0, wide: 0.5, peak: 1e-6, at: 0 };
+    this.turnWaiters = [];
+  }
+
+  /**
+   * Once the owner's turn is over. A room notice waits for it: the voice
+   * may still be giving an answer the room drops after their words went
+   * on, and a notice would end that hold midway.
+   */
+  ownerTurnOver() {
+    if (!this.ownerTurn) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(done, 15_000);
+      this.turnWaiters.push(done);
+    });
+  }
+
+  endOwnerTurn() {
+    this.ownerTurn = false;
+    for (const done of this.turnWaiters.splice(0)) done();
+  }
+
+  /**
+   * The speaking mouth now, from the voice's own sound: `open` (0..1)
+   * follows its syllables (loudness against its own recent peak, so a quiet
+   * and a loud voice both move the same), `wide` (0..1) its vowel (spread
+   * for "ee", round for "oo"); a hiss ("s", "f") nearly closes it.
+   */
+  mouth() {
+    const lips = this.lips;
+    if (this.synth) {
+      const t = performance.now() / 1000;
+      const syllable = Math.max(0, Math.sin(t * 2 * Math.PI * 4.3)) * (0.6 + 0.4 * Math.sin(t * 1.7));
+      return { open: syllable, wide: 0.5 + 0.3 * Math.sin(t * 3.1) };
+    }
+    if (!this.analyser || !this.speaking()) {
+      lips.peak = 1e-6;
+      return { open: 0, wide: 0.5 };
+    }
+    this.analyser.getFloatFrequencyData(this.spectrum);
+    const hz = this.ctx.sampleRate / this.analyser.fftSize;
+    const band = (lo, hi) => {
+      let sum = 0;
+      for (let i = Math.max(1, Math.round(lo / hz)); i <= Math.min(this.spectrum.length - 1, Math.round(hi / hz)); i++) sum += 10 ** (this.spectrum[i] / 10);
+      return sum;
+    };
+    const low = band(250, 900), mid = band(1000, 2800), hiss = band(4000, 8000);
+    const voiced = low + mid;
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - (lips.at || now)) / 1000);
+    lips.at = now;
+    // Its recent peak falls by half in about a second.
+    lips.peak = Math.max(voiced, lips.peak * 0.5 ** dt, 1e-9);
+    const level = Math.sqrt(voiced / lips.peak);
+    const silent = voiced < lips.peak * 0.01;
+    const open = silent ? 0 : Math.min(1, Math.max(0, (level - 0.12) / 0.75)) * (hiss > voiced * 1.5 ? 0.35 : 1);
+    const wide = voiced > 0 ? Math.min(1, Math.max(0, (mid / voiced - 0.15) / 0.6)) : 0.5;
+    return { open, wide };
   }
 
   /** The voice's loudness now, 0..1 (0 when nothing plays). */
@@ -103,7 +166,10 @@ export class Voice {
     // How loud the voice is now: the speaking agent's mouth follows it.
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 512;
+    // Little smoothing: the mouth must keep up with syllables.
+    this.analyser.smoothingTimeConstant = 0.25;
     this.levels = new Float32Array(this.analyser.fftSize);
+    this.spectrum = new Float32Array(this.analyser.frequencyBinCount);
     this.out.connect(this.analyser);
     await this.ctx.audioWorklet.addModule(new URL("mic-worklet.js", document.baseURI).href);
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -153,7 +219,7 @@ export class Voice {
       ws.onmessage = async (e) => this.heard(JSON.parse(typeof e.data === "string" ? e.data : await e.data.text()));
       ws.onclose = (e) => {
         this.log.push({ closed: e.code, reason: e.reason });
-        if (this.ws === ws) { this.ws = null; this.ready = null; this.state("idle"); }
+        if (this.ws === ws) { this.ws = null; this.ready = null; this.endOwnerTurn(); this.state("idle"); }
       };
       ws.onerror = () => {};
       this.state("ready");
@@ -216,28 +282,32 @@ export class Voice {
       const holding = this.holding();
       if (content.outputTranscription?.text) {
         this.said += content.outputTranscription.text;
-        if (holding) this.utterance.held.push({ caption: this.said.trim() });
-        else this.onCaption(this.said.trim(), "voice");
+        if (holding) {
+          this.utterance.held.push({ caption: this.said.trim() });
+          this.answering();
+        } else this.onCaption(this.said.trim(), "voice");
       }
       for (const part of content.modelTurn?.parts ?? []) {
         const data = part.inlineData;
         if (data?.data && String(data.mimeType).startsWith("audio/pcm")) {
           const rate = Number(/rate=(\d+)/.exec(data.mimeType)?.[1] ?? 24000);
-          if (holding) this.utterance.held.push({ audio: unb64(data.data), rate });
-          else this.play(unb64(data.data), rate);
+          if (holding) {
+            this.utterance.held.push({ audio: unb64(data.data), rate });
+            this.answering();
+          } else this.play(unb64(data.data), rate);
         }
       }
       if (content.interrupted) this.stopPlaying();
       if (content.turnComplete) {
         const u = this.utterance;
-        if (holding && u && !u.sent) {
+        if (holding && u) {
           // It answered without acting: its words are dropped and the
-          // owner's go to whom they talked to.
+          // owner's go to whom they talked to (most often already).
           this.dropped = (this.dropped ?? 0) + u.held.length;
           u.held = [];
-          this.sendTo("").then((r) => this.log.push({ passed_on_unasked: r }));
+          this.passOn();
         }
-        this.ownerTurn = false;
+        this.endOwnerTurn();
         this.said = "";
         this.state("ready");
       }
@@ -305,6 +375,25 @@ export class Voice {
     return !!(this.ownerTurn && u && u.target && !u.acted);
   }
 
+  /** The voice started answering the owner's request itself (see ACT_GRACE_MS). */
+  answering() {
+    const u = this.utterance;
+    if (!u || u.sent || u.graceTimer) return;
+    u.graceTimer = setTimeout(() => {
+      if (this.utterance === u && this.holding()) this.passOn();
+    }, ACT_GRACE_MS);
+  }
+
+  /** The owner's words go on, unasked, to whom they talked to. */
+  passOn() {
+    const u = this.utterance;
+    if (!u || u.sent || u.sending) return;
+    this.sendTo("").then((r) => this.log.push({
+      passed_on_unasked: r,
+      after_ms: Math.round(performance.now() - (u.endedAt ?? performance.now())),
+    }));
+  }
+
   /** The voice acted: what it held back is said now. */
   release() {
     const u = this.utterance;
@@ -318,7 +407,10 @@ export class Voice {
   }
 
   async tools(calls) {
-    if (this.ownerTurn) this.release();
+    // Only acting lets the voice's own words out: reading the room first
+    // does not (what it would say is then the room's voice answering for
+    // an agent; the agent itself answers).
+    if (this.ownerTurn && calls.some((c) => c.name !== "room_state")) this.release();
     const responses = [];
     for (const call of calls) {
       let response;
@@ -366,8 +458,10 @@ export class Voice {
   /** Pass the owner's own words of their last turn on, if it is theirs to pass. */
   async sendTo(name) {
     const u = this.utterance;
-    if (!this.ownerTurn) return { ok: false, reason: "Only the owner's own request is passed on." };
-    if (!u || u.sent) return { ok: false, reason: "The owner said nothing new to pass on." };
+    // Room notices bring the model here again and again: the reason tells
+    // it to stop calling and speak.
+    if (!this.ownerTurn) return { ok: false, reason: "Not the owner's turn: nothing of theirs waits to be passed on. Call no tool now; say what you have for the owner in one or two sentences." };
+    if (!u || u.sent || u.sending) return { ok: false, reason: "The owner's words were already passed on. Call no tool now." };
     const since = performance.now() - (u.endedAt ?? performance.now());
     if (since > SEND_WINDOW_MS) return { ok: false, reason: "That was a while ago; ask the owner to say it again." };
     let target = u.target;
@@ -377,11 +471,13 @@ export class Voice {
       target = JSON.parse(found);
     }
     if (!target) return { ok: false, reason: "The owner faced no one. Ask whom it is for." };
+    u.sending = true;
     // The transcript may still be coming in.
     const settle = performance.now() + TRANSCRIPT_SETTLE_MS;
     while ((this.talking || !u.transcript.trim()) && performance.now() < settle) {
       await new Promise((r) => setTimeout(r, 100));
     }
+    u.sending = false;
     const text = u.transcript.trim();
     if (!text) return { ok: false, reason: "The owner's words did not come through; ask them to say it again." };
     u.sent = true;
@@ -402,7 +498,8 @@ export class Voice {
       try {
         await this.audio();
         await this.connect();
-        if (this.talking) return;
+        await this.ownerTurnOver();
+        if (this.talking || !this.ws) return;
         this.ownerTurn = false;
         this.ws.send(JSON.stringify({
           clientContent: {
@@ -427,13 +524,14 @@ export class Voice {
     const what =
       happening.kind === "needs_you"
         ? `An approval waits in "${roomName}": ${happening.summary}. Tell the owner briefly and that they answer it with a pinch on the card.`
-        : `The lead of "${roomName}" replied to the owner. Say it in one or two sentences:\n${happening.text}`;
+        : `The agent of "${roomName}" answered the owner. Speak as that agent, in the first person: its own answer, said in one or two sentences, never about "your agents":\n${happening.text}`;
     this.from = { room: happening.room, agent: happening.agent ?? "lead" };
     if (this.available() && (this.ws || this.ctx)) {
       try {
         await this.audio();
         await this.connect();
-        if (this.talking) return;
+        await this.ownerTurnOver();
+        if (this.talking || !this.ws) return;
         this.ownerTurn = false;
         this.ws.send(JSON.stringify({
           clientContent: {

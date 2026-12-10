@@ -68,15 +68,25 @@ const SMILE_W = 0.052, SMILE_END = -0.092, SMILE_MID = -0.122;
 const smileY = (t) => SMILE_END + 2 * (SMILE_MID - SMILE_END) * t * (1 - t);
 const MOUTH_COLS = 14;
 
+const MOUTH_TOP = new THREE.Color(0x2a1218), MOUTH_TONGUE = new THREE.Color(0x8a3a48);
+
 /**
  * The open mouth: a lens hung from the smile's line, its corners closed
- * and its middle dropped by `open` (0..1). Made once per agent, then moved
- * in place as it talks.
+ * and its middle dropped by `open` (0..1); `wide` (0..1) is its vowel: a
+ * spread "ee" is wider and flatter, a round "oo" narrower and taller. Dark
+ * inside, the tongue showing low as it opens. Made once per agent, then
+ * moved in place as it talks.
  */
-function openMouth(geometry = null, open = 0) {
+function openMouth(geometry = null, open = 0, wide = 0.5) {
   if (!geometry) {
     geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array((MOUTH_COLS + 1) * 2 * 3), 3));
+    const colors = new Float32Array((MOUTH_COLS + 1) * 2 * 3);
+    for (let i = 0; i <= MOUTH_COLS; i++) {
+      MOUTH_TOP.toArray(colors, i * 6);
+      MOUTH_TONGUE.toArray(colors, i * 6 + 3);
+    }
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     const index = [];
     for (let i = 0; i < MOUTH_COLS; i++) {
       const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
@@ -85,12 +95,14 @@ function openMouth(geometry = null, open = 0) {
     geometry.setIndex(index);
   }
   const pos = geometry.attributes.position;
+  const span = 0.8 * (0.8 + 0.4 * wide) * Math.min(1, 0.85 + open);
+  const tall = 1.25 - 0.5 * wide;
   for (let i = 0; i <= MOUTH_COLS; i++) {
-    const t = 0.1 + 0.8 * (i / MOUTH_COLS);
+    const t = 0.5 + span * (i / MOUTH_COLS - 0.5);
     const x = -SMILE_W + 2 * SMILE_W * t;
     const top = smileY(t) - 0.0015;
     // Rounder in the middle, closed at the corners.
-    const drop = open * 0.03 * Math.sin(Math.PI * (i / MOUTH_COLS)) ** 0.8;
+    const drop = open * 0.03 * tall * Math.sin(Math.PI * (i / MOUTH_COLS)) ** (0.5 + 0.6 * wide);
     const bottom = top - Math.max(0.0005, drop);
     pos.setXYZ(i * 2, x, top, faceZ(x, top) + 0.0025);
     pos.setXYZ(i * 2 + 1, x, bottom, faceZ(x, bottom) + 0.0025);
@@ -137,7 +149,7 @@ function materials() {
     // Glossy eyes: the room's light makes their catchlights.
     eye: new THREE.MeshPhysicalMaterial({ color: INK, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 }),
     ink: new THREE.MeshStandardMaterial({ color: INK, roughness: 0.5 }),
-    mouth: new THREE.MeshStandardMaterial({ color: 0x3b1f25, roughness: 0.65, side: THREE.DoubleSide }),
+    mouth: new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.65, side: THREE.DoubleSide }),
     spark: new THREE.MeshBasicMaterial({ color: 0xffffff }),
     glass: new THREE.MeshPhysicalMaterial({ color: 0x0c0e12, roughness: 0.08, metalness: 0.2, clearcoat: 1 }),
     shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, depthWrite: false, alphaMap: blob() }),
@@ -657,12 +669,17 @@ export class Peek {
       e.pivot.position.y = damp(e.pivot.position.y, e.home.y + this.saccade.y + (happy ? 0.005 : 0), 20, dt);
     }
 
-    // Mouth: open with the voice.
-    const level = attention === "speaking" ? clamp((ctx.voice ?? 0) * 3.2, 0, 1) : 0;
-    this.mouthOpen = damp(this.mouthOpen, level, 22, dt);
+    // Mouth: its syllables and vowels, from the voice's sound. It opens
+    // fast on each syllable and closes a little slower between them, as
+    // a jaw does.
+    const speaking = attention === "speaking";
+    const lips = speaking ? ctx.mouth ?? { open: clamp((ctx.voice ?? 0) * 3.2, 0, 1), wide: 0.5 } : { open: 0, wide: 0.5 };
+    const level = speaking ? clamp((ctx.voice ?? 0) * 3.2, 0, 1) : 0;
+    this.mouthOpen = damp(this.mouthOpen, lips.open, lips.open > this.mouthOpen ? 38 : 16, dt);
+    this.mouthWide = damp(this.mouthWide ?? 0.5, lips.wide, 14, dt);
     // A speaker's mouth shows even from afar: who talks must be seen to.
-    this.mouth.visible = (this.detail || attention === "speaking") && this.mouthOpen > 0.03;
-    if (this.mouth.visible) openMouth(this.mouth.geometry, this.mouthOpen);
+    this.mouth.visible = (this.detail || speaking) && this.mouthOpen > 0.03;
+    if (this.mouth.visible) openMouth(this.mouth.geometry, this.mouthOpen, this.mouthWide);
 
     // Mittens: on the rim at rest; a wave, a mitten to its chin, typing,
     // a beat as it talks, both up for joy.

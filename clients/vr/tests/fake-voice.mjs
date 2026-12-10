@@ -15,7 +15,7 @@ function tone() {
 }
 
 export async function fakeVoice() {
-  const seen = { minted: 0, setups: [], audioChunks: 0, turns: 0, toolResponses: [], notices: [], urls: [] };
+  const seen = { minted: 0, setups: [], audioChunks: 0, turns: 0, turnsComplete: 0, toolResponses: [], notices: [], urls: [] };
   // Per owner turn: what the owner "said" and the call the model makes.
   const script = { ownerTurns: [], onNotice: null };
   const server = http.createServer((req, res) => {
@@ -44,9 +44,12 @@ export async function fakeVoice() {
     seen.urls.push(req.url);
     let waitingTool = null;
     const send = (m) => ws.send(JSON.stringify(m));
-    const speak = (text) => {
+    // talkMs: a long answer, its turn complete only after it.
+    const speak = async (text, talkMs = 0) => {
       send({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: tone() } }] } } });
       send({ serverContent: { outputTranscription: { text } } });
+      if (talkMs) await new Promise((r) => setTimeout(r, talkMs));
+      seen.turnsComplete += 1;
       send({ serverContent: { turnComplete: true } });
     };
     const call = (name, args) =>
@@ -75,7 +78,7 @@ export async function fakeVoice() {
         const turn = script.ownerTurns.shift() ?? { said: "" };
         if (turn.said) send({ serverContent: { inputTranscription: { text: turn.said } } });
         if (turn.call) await call(turn.call.name, turn.call.args ?? {});
-        speak(turn.reply ?? "On it.");
+        speak(turn.reply ?? "On it.", turn.talkMs ?? 0);
         return;
       }
       if (msg.clientContent) {
