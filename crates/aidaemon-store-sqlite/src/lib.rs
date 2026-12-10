@@ -119,6 +119,13 @@ pub enum Error {
          upgrade aidaemon-store-sqlite or use a different database file"
     )]
     SchemaTooNew { found: i64, supported: i64 },
+    /// A checkpoint names more transcript rows than the store holds.
+    #[error("run {run_id}: checkpoint names {expected} messages, {found} stored")]
+    MissingMessages {
+        run_id: String,
+        expected: i64,
+        found: usize,
+    },
     #[error("migration {version} ({name}) failed: {source}")]
     Migration {
         version: i64,
@@ -282,34 +289,115 @@ impl SqliteStore {
 
     /// Insert or replace the snapshot for `state.run_id`.
     pub async fn upsert_state(&self, state: &RunState) -> Result<(), Error> {
-        let json = serde_json::to_string(state)?;
+        let mut header = state.clone();
+        let messages = std::mem::take(&mut header.messages);
+        self.save_parts(&header, &messages, 0).await
+    }
+
+    /// [`RunStore::save_checkpoint`]: the header (`state`, its transcript
+    /// empty) and the messages after the first `unchanged`, in one
+    /// transaction, so a crash leaves the previous checkpoint whole.
+    pub async fn save_parts(
+        &self,
+        state: &RunState,
+        messages: &[aidaemon_core::Message],
+        unchanged: usize,
+    ) -> Result<(), Error> {
+        debug_assert!(state.messages.is_empty(), "the transcript comes apart");
+        let unchanged = unchanged.min(messages.len());
+        let header = serde_json::to_string(state)?;
+        let rows = messages[unchanged..]
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()?;
+        let run_id = state.run_id.to_string();
+        let count = i64::try_from(messages.len()).unwrap_or(i64::MAX);
+        let first = i64::try_from(unchanged).unwrap_or(i64::MAX);
+        let mut tx = self.pool.begin().await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO run_states (run_id, agent_id, session_id, state, updated_at)
-             VALUES (?, ?, ?, ?, {NOW})
+            "INSERT INTO run_states (run_id, agent_id, session_id, state, updated_at, message_count)
+             VALUES (?, ?, ?, ?, {NOW}, ?)
              ON CONFLICT (run_id) DO UPDATE SET
                 agent_id = excluded.agent_id,
                 session_id = excluded.session_id,
                 state = excluded.state,
-                updated_at = excluded.updated_at"
+                updated_at = excluded.updated_at,
+                message_count = excluded.message_count"
         )))
-        .bind(state.run_id.to_string())
+        .bind(&run_id)
         .bind(&state.agent_id)
         .bind(&state.session_id)
-        .bind(json)
-        .execute(&self.pool)
+        .bind(header)
+        .bind(count)
+        .execute(&mut *tx)
         .await?;
+        // Rows from `unchanged` on are replaced: none, unless the transcript
+        // was edited or this is the segment's first save.
+        sqlx::query("DELETE FROM run_messages WHERE run_id = ? AND idx >= ?")
+            .bind(&run_id)
+            .bind(first)
+            .execute(&mut *tx)
+            .await?;
+        for (offset, row) in rows.into_iter().enumerate() {
+            sqlx::query("INSERT INTO run_messages (run_id, idx, message) VALUES (?, ?, ?)")
+                .bind(&run_id)
+                .bind(first + offset as i64)
+                .bind(row)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// A stored checkpoint with its transcript put back. `message_count`
+    /// NULL: a checkpoint from before the transcript was kept apart.
+    async fn hydrate(&self, state: &str, message_count: Option<i64>) -> Result<RunState, Error> {
+        let mut state: RunState = serde_json::from_str(state)?;
+        let Some(expected) = message_count else {
+            return Ok(state);
+        };
+        let run_id = state.run_id.to_string();
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT message FROM run_messages WHERE run_id = ? AND idx < ? ORDER BY idx",
+        )
+        .bind(&run_id)
+        .bind(expected)
+        .fetch_all(&self.pool)
+        .await?;
+        if rows.len() as i64 != expected {
+            return Err(Error::MissingMessages {
+                run_id,
+                expected,
+                found: rows.len(),
+            });
+        }
+        state.messages = rows
+            .iter()
+            .map(|row| serde_json::from_str(row))
+            .collect::<Result<_, _>>()?;
+        Ok(state)
+    }
+
+    async fn hydrate_all(&self, rows: Vec<(String, Option<i64>)>) -> Result<Vec<RunState>, Error> {
+        let mut states = Vec::with_capacity(rows.len());
+        for (state, count) in rows {
+            states.push(self.hydrate(&state, count).await?);
+        }
+        Ok(states)
     }
 
     /// The latest snapshot of one run.
     pub async fn state(&self, run_id: RunId) -> Result<Option<RunState>, Error> {
-        let row: Option<String> =
-            sqlx::query_scalar("SELECT state FROM run_states WHERE run_id = ?")
+        let row: Option<(String, Option<i64>)> =
+            sqlx::query_as("SELECT state, message_count FROM run_states WHERE run_id = ?")
                 .bind(run_id.to_string())
                 .fetch_optional(&self.pool)
                 .await?;
-        row.map(|s| serde_json::from_str(&s).map_err(Error::from))
-            .transpose()
+        match row {
+            Some((state, count)) => Ok(Some(self.hydrate(&state, count).await?)),
+            None => Ok(None),
+        }
     }
 
     /// Every run of a session, least recently updated first.
@@ -446,15 +534,15 @@ impl SqliteStore {
         since: &str,
     ) -> Result<Vec<RunState>, Error> {
         // `predicate` is a crate-internal constant, never caller input.
-        let sql =
-            format!("SELECT state FROM run_states WHERE {predicate} ORDER BY updated_at, rowid");
-        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*sql))
+        let sql = format!(
+            "SELECT state, message_count FROM run_states WHERE {predicate} \
+             ORDER BY updated_at, rowid"
+        );
+        let rows = sqlx::query_as::<_, (String, Option<i64>)>(sqlx::AssertSqlSafe(&*sql))
             .bind(since)
             .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(|s| serde_json::from_str(s).map_err(Error::from))
-            .collect()
+            .await?;
+        self.hydrate_all(rows).await
     }
 
     async fn states_where(
@@ -468,19 +556,15 @@ impl SqliteStore {
         let dir = if newest_first { "DESC" } else { "ASC" };
         let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
         let sql = format!(
-            "SELECT state FROM run_states WHERE {predicate}
+            "SELECT state, message_count FROM run_states WHERE {predicate}
              ORDER BY updated_at {dir}, rowid {dir}{limit}"
         );
-        let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*sql));
+        let mut query = sqlx::query_as::<_, (String, Option<i64>)>(sqlx::AssertSqlSafe(&*sql));
         if let Some(value) = bind {
             query = query.bind(value);
         }
-        query
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(|s| serde_json::from_str(s).map_err(Error::from))
-            .collect()
+        let rows = query.fetch_all(&self.pool).await?;
+        self.hydrate_all(rows).await
     }
 
     /// Close the pool, checkpointing the WAL.
@@ -502,6 +586,15 @@ impl RunStore for SqliteStore {
 
     async fn load_state(&self, run_id: RunId) -> Result<Option<RunState>, StoreError> {
         Ok(self.state(run_id).await?)
+    }
+
+    async fn save_checkpoint(
+        &self,
+        state: &RunState,
+        messages: &[aidaemon_core::Message],
+        unchanged: usize,
+    ) -> Result<(), StoreError> {
+        Ok(self.save_parts(state, messages, unchanged).await?)
     }
 }
 
@@ -558,6 +651,21 @@ pub async fn erase_session_in_tx(
     .execute(&mut **tx)
     .await?;
     sqlx::query(RUN_EVENTS_NO_DELETE).execute(&mut **tx).await?;
+    // Absent only where this build's run store never opened the database.
+    let split: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'run_messages'",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    if split.is_some() {
+        sqlx::query(
+            "DELETE FROM run_messages
+             WHERE run_id IN (SELECT run_id FROM run_states WHERE session_id = ?)",
+        )
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await?;
+    }
     sqlx::query("DELETE FROM run_states WHERE session_id = ?")
         .bind(session_id)
         .execute(&mut **tx)
@@ -642,6 +750,12 @@ pub async fn prune_ended_runs(pool: &SqlitePool, older_than_days: u32) -> Result
         }
         events.execute(&mut *tx).await?;
         sqlx::query(RUN_EVENTS_NO_DELETE).execute(&mut *tx).await?;
+        let sql = format!("DELETE FROM run_messages WHERE run_id IN ({placeholders})");
+        let mut messages = sqlx::query(sqlx::AssertSqlSafe(&*sql));
+        for run_id in batch {
+            messages = messages.bind(run_id);
+        }
+        messages.execute(&mut *tx).await?;
         let sql = format!("DELETE FROM run_states WHERE run_id IN ({placeholders})");
         let mut states = sqlx::query(sqlx::AssertSqlSafe(&*sql));
         for run_id in batch {

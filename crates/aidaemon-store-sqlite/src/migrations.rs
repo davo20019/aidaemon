@@ -79,6 +79,25 @@ CREATE INDEX idx_channel_approvals_session ON channel_approvals (session_id);
 CREATE INDEX idx_run_states_updated ON run_states (updated_at);
 "#,
     },
+    Migration {
+        version: 4,
+        name: "run_messages",
+        sql: r#"
+-- A run's transcript apart from its checkpoint, one row per message, so a
+-- checkpoint writes only the messages added since the last one instead of
+-- the whole history (the kernel checkpoints several times a step).
+-- `message_count` is how many rows make the transcript; NULL marks a
+-- checkpoint from before this migration, whose `state` holds it inline.
+ALTER TABLE run_states ADD COLUMN message_count INTEGER;
+
+CREATE TABLE run_messages (
+    run_id  TEXT    NOT NULL,
+    idx     INTEGER NOT NULL,
+    message TEXT    NOT NULL,
+    PRIMARY KEY (run_id, idx)
+);
+"#,
+    },
 ];
 
 /// The newest schema version this build understands.

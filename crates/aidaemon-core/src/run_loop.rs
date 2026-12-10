@@ -59,6 +59,11 @@ pub(crate) struct Driver<'a> {
     /// tool waits; `None` when the run has no resolver (the call then goes
     /// unanswered).
     resolver: Option<&'a dyn crate::agent::InterruptResolver>,
+    /// Leading messages of the transcript the store holds exactly as they
+    /// are now: the transcript only grows between checkpoints, except a
+    /// transcript edit, which lowers this to the prefix it kept. 0 until
+    /// this segment's first checkpoint, which saves everything.
+    saved_messages: usize,
 }
 
 const STUCK_SKIP_REASON: &str =
@@ -157,6 +162,7 @@ impl<'a> Driver<'a> {
             own_declines,
             report_run_end: true,
             resolver: None,
+            saved_messages: 0,
         }
     }
 
@@ -2172,6 +2178,14 @@ impl<'a> Driver<'a> {
             }
             let before = self.state.messages.len();
             let after = replacement.len();
+            let kept = self
+                .state
+                .messages
+                .iter()
+                .zip(&replacement)
+                .take_while(|(old, new)| old == new)
+                .count();
+            self.saved_messages = self.saved_messages.min(kept);
             self.state.messages = replacement;
             self.emit(Event::TranscriptEdited {
                 turn,
@@ -2216,8 +2230,19 @@ impl<'a> Driver<'a> {
 
     async fn checkpoint(&mut self) -> Result<(), CoreError> {
         self.state.elapsed_ms = self.elapsed().as_millis() as u64;
-        if let Some(store) = &self.agent.store {
-            store.save_state(&self.state).await?;
+        let agent = self.agent;
+        if let Some(store) = &agent.store {
+            // The store gets the transcript apart, with how much of it it
+            // already holds. Taken out and put back around the save: nothing
+            // else can run on this driver meanwhile (it is `&mut`).
+            let unchanged = self.saved_messages.min(self.state.messages.len());
+            let messages = std::mem::take(&mut self.state.messages);
+            let saved = store
+                .save_checkpoint(&self.state, &messages, unchanged)
+                .await;
+            self.state.messages = messages;
+            saved?;
+            self.saved_messages = self.state.messages.len();
         }
         Ok(())
     }
