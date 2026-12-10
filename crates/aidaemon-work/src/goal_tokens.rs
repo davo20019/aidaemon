@@ -439,9 +439,6 @@ impl GoalTokenRegistry {
             .health
             .total_successful_tool_calls
             .max(health.total_successful_tool_calls);
-        state.health.stall_count = health.stall_count;
-        state.health.consecutive_same_tool_count = health.consecutive_same_tool_count;
-        state.health.consecutive_same_tool_unique_args = health.consecutive_same_tool_unique_args;
         state.health.unrecovered_error_count = health.unrecovered_error_count;
         Some(Self::run_budget_status_from_state(state))
     }
@@ -639,9 +636,6 @@ mod tests {
                 ScheduledRunHealth {
                     evidence_gain_count: 1,
                     total_successful_tool_calls: 3,
-                    stall_count: 0,
-                    consecutive_same_tool_count: 1,
-                    consecutive_same_tool_unique_args: 1,
                     unrecovered_error_count: 0,
                     ..Default::default()
                 },
@@ -682,9 +676,6 @@ mod tests {
                 ScheduledRunHealth {
                     evidence_gain_count: 2,
                     total_successful_tool_calls: 4,
-                    stall_count: 0,
-                    consecutive_same_tool_count: 1,
-                    consecutive_same_tool_unique_args: 1,
                     unrecovered_error_count: 0,
                     ..Default::default()
                 },

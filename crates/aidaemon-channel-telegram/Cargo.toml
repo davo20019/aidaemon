@@ -27,7 +27,6 @@ bot = [
     "dep:aidaemon-events",
     "dep:aidaemon-tools",
     "dep:anyhow",
-    "dep:uuid",
 ]
 ## The terminal surface (`terminal::TelegramTerminal`): `/agent` and
 ## `/terminal` with the terminal Mini App, share and resume codes, and
@@ -47,7 +46,6 @@ aidaemon-core = { version = "0.30.1", path = "../aidaemon-core", optional = true
 aidaemon-events = { version = "0.30.1", path = "../aidaemon-events", optional = true }
 aidaemon-tools = { version = "0.30.1", path = "../aidaemon-tools", optional = true }
 anyhow = { version = "1", optional = true }
-uuid = { version = "1", features = ["v4"], optional = true }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
 rand = { version = "0.10", optional = true }
 base64 = { version = "0.23", optional = true }

@@ -320,7 +320,6 @@ async fn test_production_policy_skips_pre_execution_plan_gate_by_default() {
     )
     .await
     .unwrap();
-    assert!(!crate::config::PolicyConfig::default().pre_execution_supervision);
     let response = harness
         .agent
         .handle_message(

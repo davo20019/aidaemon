@@ -1,7 +1,6 @@
-//! Pillar B: whole-turn eviction against the archived-region budget. Spec §Eviction.
-//!
-//! The new field/module is unused until Task 7 (the message-build integration
-//! consumes it); keep the lib clippy gate clean in the meantime.
+//! Whole-turn eviction against the archived-region budget: the oldest turns
+//! leave until the kept estimate is under the low-water mark, and the anchor
+//! (the oldest kept turn) moves past them for good.
 
 pub fn archived_budget(
     context_budget: usize,
@@ -67,7 +66,20 @@ pub fn plan_eviction(turns: &[RenderedTurn], archived_budget: usize) -> Eviction
         evicted += 1;
     }
     // Anchor = the oldest KEPT turn's turn_seq (the first turn not evicted).
-    let anchor = turns.get(evicted).map(|t| t.turn_seq).unwrap_or(0);
+    // When even the newest turn had to go, the anchor moves past it: an
+    // anchor of 0 would keep nothing evicted, so every later turn would
+    // fetch, render and evict the same turns again.
+    let anchor = turns
+        .get(evicted)
+        .or_else(|| turns.last())
+        .map(|t| {
+            if evicted < turns.len() {
+                t.turn_seq
+            } else {
+                t.turn_seq + 1
+            }
+        })
+        .unwrap_or(0);
     EvictionPlan {
         new_anchor_turn_seq: anchor,
         kept_est_tokens: kept,
@@ -90,6 +102,25 @@ mod tests {
         // evictable = 32000 - (4000+3000+2000+4000+1536) = 17464; * 0.90 = 15717.6 -> 15717
         assert_eq!(b, 15717);
         assert_eq!(low_water(b), (b as f64 * 0.60) as usize); // 9430
+    }
+
+    #[test]
+    fn evicting_every_turn_moves_the_anchor_past_the_newest() {
+        let turns = vec![
+            RenderedTurn {
+                turn_seq: 7,
+                est_tokens: 300,
+            },
+            RenderedTurn {
+                turn_seq: 8,
+                est_tokens: 900,
+            },
+        ];
+        // Over budget, and the newest turn alone is above the low-water mark.
+        let plan = plan_eviction(&turns, 1000);
+        assert_eq!(plan.evicted_count, 2);
+        assert_eq!(plan.kept_est_tokens, 0);
+        assert_eq!(plan.new_anchor_turn_seq, 9);
     }
 
     #[test]

@@ -257,14 +257,15 @@ pub fn card_as_warnings(ask: &ApprovalAsk<'_>) -> Vec<String> {
 
 /// `text` with its middle cut at a marker when longer than `cap` chars.
 fn shorten_middle(text: &str, cap: usize) -> String {
-    let length = text.chars().count();
-    if length <= cap {
-        return text.to_string();
+    match aidaemon_core::text::split_ends(text, cap, cap / 4) {
+        None => text.to_string(),
+        Some(ends) => format!(
+            "{} … ({} characters left out) … {}",
+            ends.head,
+            ends.omitted(),
+            ends.tail
+        ),
     }
-    let tail_chars = cap / 4;
-    let head: String = text.chars().take(cap - tail_chars).collect();
-    let tail: String = text.chars().skip(length - tail_chars).collect();
-    format!("{head} … ({} characters left out) … {tail}", length - cap)
 }
 
 /// The warning line, only for an effect worth one: deleting, sending,

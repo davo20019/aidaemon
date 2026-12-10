@@ -100,22 +100,56 @@ impl HeadTail {
     }
 
     /// Render as text with an omission notice in the middle when truncated.
+    /// Seams fall on character boundaries: a multi-byte character cut by a
+    /// seam would show as U+FFFD.
     pub(crate) fn render(&self) -> String {
-        let head = String::from_utf8_lossy(&self.head);
         let tail: Vec<u8> = self.tail.iter().copied().collect();
-        let tail = String::from_utf8_lossy(&tail);
-        if self.truncated() {
-            let omitted = self.total - self.head.len() - self.tail.len();
-            format!("{head}\n[... {omitted} bytes of output omitted ...]\n{tail}")
-        } else {
-            format!("{head}{tail}")
+        if !self.truncated() {
+            // Head and tail are contiguous: decode them as one text, so a
+            // character spanning the two buffers stays whole.
+            let mut all = self.head.clone();
+            all.extend_from_slice(&tail);
+            return String::from_utf8_lossy(&all).into_owned();
         }
+        // Drop a character the head cap cut short, and the continuation
+        // bytes of one the tail window started inside.
+        let head_end = match std::str::from_utf8(&self.head) {
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            _ => self.head.len(),
+        };
+        let tail_start = tail
+            .iter()
+            .take(3)
+            .take_while(|byte| *byte & 0xC0 == 0x80)
+            .count();
+        let omitted = self.total - head_end - (tail.len() - tail_start);
+        format!(
+            "{}\n[... {omitted} bytes of output omitted ...]\n{}",
+            String::from_utf8_lossy(&self.head[..head_end]),
+            String::from_utf8_lossy(&tail[tail_start..])
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_tail_seams_never_split_a_character() {
+        // "é" is two bytes; caps of 3 + 3 cut inside one at each seam.
+        let mut buffer = HeadTail::new(6);
+        buffer.push("éééééé".as_bytes());
+        let out = buffer.render();
+        assert!(!out.contains('\u{FFFD}'), "{out}");
+        assert!(out.starts_with("é\n[... 8 bytes"), "{out}");
+        assert!(out.ends_with("\né"), "{out}");
+
+        // Untruncated, a character spanning the two buffers stays whole.
+        let mut buffer = HeadTail::new(6);
+        buffer.push("aéaé".as_bytes());
+        assert_eq!(buffer.render(), "aéaé");
+    }
 
     #[test]
     fn head_tail_keeps_both_ends() {

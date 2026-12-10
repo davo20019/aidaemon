@@ -830,7 +830,7 @@ impl Hook for UntilThreeReceipts {
 
 #[tokio::test]
 async fn new_successful_work_resets_the_continuation_count() {
-    let write = |id: &str| tool_calls([call(id, "write", json!({}))]);
+    let write = |id: &str| tool_calls([call(id, "write", json!({ "path": id }))]);
     let provider = Arc::new(ScriptedProvider::new([
         text("a"),
         write("c1"),
@@ -851,6 +851,37 @@ async fn new_successful_work_resets_the_continuation_count() {
 
     assert_eq!(out.final_text.as_deref(), Some("finished"));
     assert!(out.is_succeeded());
+}
+
+/// Repeating one successful call before every stop (a re-read, a status
+/// check) is not progress: it must not reset the count, or the idle cap
+/// never ends the run.
+#[tokio::test]
+async fn repeating_the_same_successful_call_does_not_reset_the_continuation_count() {
+    let write = |id: &str| tool_calls([call(id, "write", json!({ "path": "same" }))]);
+    let provider = Arc::new(ScriptedProvider::new([
+        text("a"),
+        write("c1"),
+        text("b"),
+        write("c2"),
+        text("c"),
+        write("c3"),
+        text("finished"),
+    ]));
+    let agent = agent(provider.clone())
+        .tool(write_tool(Arc::default()))
+        .limits(idle_cap(1))
+        .hook(UntilThreeReceipts)
+        .build()
+        .unwrap();
+
+    let out = agent.run("s", "go").await.unwrap();
+
+    assert!(
+        !out.is_succeeded(),
+        "the run must end unmet at the idle cap"
+    );
+    assert!(provider.requests().len() < 7);
 }
 
 // ---------- answering in the model's place ----------

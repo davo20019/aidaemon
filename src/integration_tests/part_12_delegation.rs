@@ -268,10 +268,7 @@ async fn test_advisory_policy_filter_keeps_registered_tool_visible() {
         MockProvider::text_response("Used the currently exposed tools instead."),
     ]);
     let extra_tools = vec![Arc::new(HighImpactCliAgentMock) as Arc<dyn crate::traits::Tool>];
-    let policy_config = crate::config::PolicyConfig {
-        tool_filter_enforce: false,
-        ..Default::default()
-    };
+    let policy_config = crate::config::PolicyConfig::default();
     let harness =
         crate::testing::setup_test_agent_with_policy(provider, policy_config, extra_tools)
             .await

@@ -332,7 +332,6 @@ mod project_memory {
             .await
             .unwrap();
         harness.agent.set_test_mcp_registry(registry);
-        harness.agent.set_test_tool_filter_enforce(false);
         let tool = format!("{name}__echo");
         for session in [in_project, "app:project-mcp-plain", "app:project-mcp-other"] {
             harness

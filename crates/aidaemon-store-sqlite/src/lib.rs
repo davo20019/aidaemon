@@ -73,6 +73,40 @@ pub use migrations::{
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
+/// The guard that keeps `run_events` append-only. Its body must match
+/// migration 1; [`erase_session_in_tx`] and [`prune_ended_runs`] drop it and
+/// put it back inside one transaction.
+const RUN_EVENTS_NO_DELETE: &str = "CREATE TRIGGER run_events_no_delete BEFORE DELETE ON run_events
+         BEGIN SELECT RAISE(ABORT, 'run_events is append-only'); END";
+
+/// [`SqliteStore::run_ended`] on a pool and a stored run id: the one
+/// definition of an ended run, which pruning shares.
+async fn run_ended_on(pool: &SqlitePool, run_id: &str) -> Result<bool, Error> {
+    let last: Option<(String, String)> = sqlx::query_as(
+        "SELECT event_type, payload FROM run_events WHERE run_id = ? \
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((event_type, payload)) = last else {
+        return Ok(false);
+    };
+    if event_type != "finished" {
+        return Ok(false);
+    }
+    let paused = serde_json::from_str::<Event>(&payload).is_ok_and(|event| {
+        matches!(
+            event,
+            Event::Finished {
+                status: RunStatus::Interrupted { .. },
+                ..
+            }
+        )
+    });
+    Ok(!paused)
+}
+
 /// Errors from this crate. Converted to [`StoreError`] at the trait boundary.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -211,29 +245,7 @@ impl SqliteStore {
     /// paused for an answer journals `finished` with an `Interrupted` status:
     /// that is a pause, not an end, so it is still waiting.
     pub async fn run_ended(&self, run_id: RunId) -> Result<bool, Error> {
-        let last: Option<(String, String)> = sqlx::query_as(
-            "SELECT event_type, payload FROM run_events WHERE run_id = ? \
-             ORDER BY seq DESC LIMIT 1",
-        )
-        .bind(run_id.to_string())
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((event_type, payload)) = last else {
-            return Ok(false);
-        };
-        if event_type != "finished" {
-            return Ok(false);
-        }
-        let paused = serde_json::from_str::<Event>(&payload).is_ok_and(|event| {
-            matches!(
-                event,
-                Event::Finished {
-                    status: RunStatus::Interrupted { .. },
-                    ..
-                }
-            )
-        });
-        Ok(!paused)
+        run_ended_on(&self.pool, &run_id.to_string()).await
     }
 
     /// The run's journal in order, decoded.
@@ -545,15 +557,98 @@ pub async fn erase_session_in_tx(
     .bind(session_id)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
-        "CREATE TRIGGER run_events_no_delete BEFORE DELETE ON run_events
-         BEGIN SELECT RAISE(ABORT, 'run_events is append-only'); END",
-    )
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query(RUN_EVENTS_NO_DELETE).execute(&mut **tx).await?;
     sqlx::query("DELETE FROM run_states WHERE session_id = ?")
         .bind(session_id)
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+/// Runs deleted per transaction by [`prune_ended_runs`]: short write locks on
+/// a database other writers share.
+const PRUNE_BATCH: usize = 200;
+
+/// Delete the journal and checkpoint of runs last checkpointed more than
+/// `older_than_days` days ago that have ended ([`SqliteStore::run_ended`]).
+/// Whatever their age, these are kept: a run that has not ended (paused for
+/// an answer, or cut off mid tool batch), the latest run of each session
+/// (recovery and resume read it), and the parent of a child run that has
+/// not ended (resuming a background child checks its parent ended).
+/// `older_than_days = 0` keeps every run. Returns how many runs went.
+///
+/// The space is reused by later writes; the file does not shrink.
+pub async fn prune_ended_runs(pool: &SqlitePool, older_than_days: u32) -> Result<u64, Error> {
+    if older_than_days == 0 {
+        return Ok(0);
+    }
+    // A pool the run store was never opened on has no journal.
+    let journaled: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'run_states'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if journaled.is_none() {
+        return Ok(0);
+    }
+    // Same order as `latest_state_for_session`: newest `updated_at`, then
+    // rowid.
+    let candidates: Vec<String> = sqlx::query_scalar(
+        "SELECT r.run_id FROM run_states r
+         WHERE r.updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)
+           AND r.rowid <> (SELECT s.rowid FROM run_states s
+                           WHERE s.session_id = r.session_id
+                           ORDER BY s.updated_at DESC, s.rowid DESC LIMIT 1)
+         ORDER BY r.updated_at, r.rowid",
+    )
+    .bind(format!("-{older_than_days} days"))
+    .fetch_all(pool)
+    .await?;
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let candidate_set: std::collections::HashSet<&str> =
+        candidates.iter().map(String::as_str).collect();
+    let children: Vec<(String, String)> = sqlx::query_as(
+        "SELECT run_id, json_extract(state, '$.parent_run') FROM run_states
+         WHERE json_extract(state, '$.parent_run') IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut held_parents = std::collections::HashSet::new();
+    for (child, parent) in &children {
+        if candidate_set.contains(parent.as_str()) && !run_ended_on(pool, child).await? {
+            held_parents.insert(parent.clone());
+        }
+    }
+    let mut doomed = Vec::new();
+    for run_id in candidates {
+        if !held_parents.contains(&run_id) && run_ended_on(pool, &run_id).await? {
+            doomed.push(run_id);
+        }
+    }
+    let mut deleted = 0;
+    for batch in doomed.chunks(PRUNE_BATCH) {
+        let placeholders = vec!["?"; batch.len()].join(", ");
+        let mut tx = pool.begin().await?;
+        sqlx::query("DROP TRIGGER IF EXISTS run_events_no_delete")
+            .execute(&mut *tx)
+            .await?;
+        // `placeholders` is only `?`s; the ids are bound.
+        let sql = format!("DELETE FROM run_events WHERE run_id IN ({placeholders})");
+        let mut events = sqlx::query(sqlx::AssertSqlSafe(&*sql));
+        for run_id in batch {
+            events = events.bind(run_id);
+        }
+        events.execute(&mut *tx).await?;
+        sqlx::query(RUN_EVENTS_NO_DELETE).execute(&mut *tx).await?;
+        let sql = format!("DELETE FROM run_states WHERE run_id IN ({placeholders})");
+        let mut states = sqlx::query(sqlx::AssertSqlSafe(&*sql));
+        for run_id in batch {
+            states = states.bind(run_id);
+        }
+        deleted += states.execute(&mut *tx).await?.rows_affected();
+        tx.commit().await?;
+    }
+    Ok(deleted)
 }

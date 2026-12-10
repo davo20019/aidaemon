@@ -124,17 +124,14 @@ fn adjacent_verbatim_results(turn_messages: &[Message]) -> std::collections::Has
 }
 
 fn retain_adjacent_tool_result(content: &str) -> String {
-    let total = content.chars().count();
-    if total <= MAX_ADJACENT_TOOL_RESULT_CHARS {
-        return content.to_string();
+    const MAX: usize = MAX_ADJACENT_TOOL_RESULT_CHARS;
+    match aidaemon_core::text::split_ends(content, MAX, MAX - MAX * 2 / 3) {
+        None => content.to_string(),
+        Some(ends) => format!(
+            "{}\n[Adjacent tool evidence truncated: retained {}/{} characters]\n{}",
+            ends.head, ends.kept, ends.total, ends.tail
+        ),
     }
-    let head_chars = (MAX_ADJACENT_TOOL_RESULT_CHARS * 2) / 3;
-    let tail_chars = MAX_ADJACENT_TOOL_RESULT_CHARS.saturating_sub(head_chars);
-    let head: String = content.chars().take(head_chars).collect();
-    let tail: String = content.chars().skip(total - tail_chars).collect();
-    format!(
-        "{head}\n[Adjacent tool evidence truncated: retained {MAX_ADJACENT_TOOL_RESULT_CHARS}/{total} characters]\n{tail}"
-    )
 }
 
 /// Truncation for the winning assistant message of an archived turn.
@@ -143,33 +140,26 @@ fn retain_adjacent_tool_result(content: &str) -> String {
 /// is presentation compaction, not dialogue classification: response wording
 /// never decides whether a request remains open.
 fn truncate_winning_assistant(content: &str) -> String {
-    let count = content.chars().count();
-    if count <= MAX_CLARIFYING_ASSISTANT_CONTENT_CHARS {
-        return content.to_string();
-    }
     const HEAD_CHARS: usize = 400;
-    let tail_chars = MAX_CLARIFYING_ASSISTANT_CONTENT_CHARS - HEAD_CHARS;
-    let head: String = content.chars().take(HEAD_CHARS).collect();
-    let tail: String = content.chars().skip(count - tail_chars).collect();
-    format!("{head}\n…\n{tail}")
+    const MAX: usize = MAX_CLARIFYING_ASSISTANT_CONTENT_CHARS;
+    match aidaemon_core::text::split_ends(content, MAX, MAX - HEAD_CHARS) {
+        None => content.to_string(),
+        Some(ends) => format!("{}\n…\n{}", ends.head, ends.tail),
+    }
 }
 
 /// Preserve the parent answer the current user can refer to. The cap protects
 /// small-context providers from pathological outputs while retaining both the
 /// answer's premise and source-bearing conclusion.
 fn truncate_adjacent_assistant(content: &str) -> String {
-    let count = content.chars().count();
-    if count <= MAX_ADJACENT_ASSISTANT_CONTENT_CHARS {
-        return content.to_string();
+    const MAX: usize = MAX_ADJACENT_ASSISTANT_CONTENT_CHARS;
+    match aidaemon_core::text::split_ends(content, MAX, MAX - MAX * 2 / 3) {
+        None => content.to_string(),
+        Some(ends) => format!(
+            "{}\n\n[Middle of immediately preceding answer omitted: retained {}/{} characters]\n\n{}",
+            ends.head, ends.kept, ends.total, ends.tail
+        ),
     }
-    let head_chars = (MAX_ADJACENT_ASSISTANT_CONTENT_CHARS * 2) / 3;
-    let tail_chars = MAX_ADJACENT_ASSISTANT_CONTENT_CHARS - head_chars;
-    let head: String = content.chars().take(head_chars).collect();
-    let tail: String = content.chars().skip(count - tail_chars).collect();
-    format!(
-        "{head}\n\n[Middle of immediately preceding answer omitted: retained {}/{} characters]\n\n{tail}",
-        MAX_ADJACENT_ASSISTANT_CONTENT_CHARS, count
-    )
 }
 
 /// Set of `tool_call_id`s that have a matching `tool` result in this turn.

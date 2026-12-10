@@ -102,67 +102,111 @@ fn estimate_audio_tokens_from_base64_len(base64_len: usize) -> usize {
 /// the explicit image/audio token surrogate as a number (rather than embedding
 /// that number in a short string, which previously undercounted it again).
 pub fn estimate_multimodal_message_tokens(messages: &[Value]) -> usize {
-    let mut surrogate_messages = messages.to_vec();
-    let mut used_surrogate = false;
+    // The array is counted as its compact JSON (`[m1,m2,...]`) without
+    // copying it or building the string: a message is copied only when it
+    // carries a sidecar or inline media to swap out.
+    let mut chars = CharCounter::default();
     let mut multimodal_tokens = 0usize;
-
-    for msg in surrogate_messages.iter_mut() {
+    let mut used_surrogate = false;
+    chars.0 += 2 + messages.len().saturating_sub(1);
+    for msg in messages {
+        if !needs_estimate_rewrite(msg) {
+            if serde_json::to_writer(&mut chars, msg).is_err() {
+                return estimate_tokens(&serde_json::to_string(messages).unwrap_or_default());
+            }
+            continue;
+        }
+        let mut msg = msg.clone();
         // Renderer provenance is an out-of-band telemetry sidecar carried on
         // the value only until final projection. It must not consume provider
         // budget or change compaction/eviction decisions.
         if let Some(object) = msg.as_object_mut() {
             object.retain(|key, _| !key.starts_with("_aidaemon_"));
         }
-        if msg.get("role").and_then(|r| r.as_str()) != Some("user") {
-            continue;
-        }
-        let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) else {
-            continue;
-        };
-
-        for block in blocks {
-            match block.get("type").and_then(Value::as_str) {
-                Some("image_url") => {
-                    multimodal_tokens =
-                        multimodal_tokens.saturating_add(MULTIMODAL_IMAGE_TOKEN_SURROGATE);
-                    *block = json!({
-                        "type": "image_url",
-                        "image_url": {"url": "[image-bytes-omitted-for-token-estimate]"}
-                    });
-                    used_surrogate = true;
+        if msg.get("role").and_then(|r| r.as_str()) == Some("user")
+            && let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut)
+        {
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("image_url") => {
+                        multimodal_tokens =
+                            multimodal_tokens.saturating_add(MULTIMODAL_IMAGE_TOKEN_SURROGATE);
+                        *block = json!({
+                            "type": "image_url",
+                            "image_url": {"url": "[image-bytes-omitted-for-token-estimate]"}
+                        });
+                        used_surrogate = true;
+                    }
+                    Some("input_audio") => {
+                        let b64_len = block
+                            .get("input_audio")
+                            .and_then(|a| a.get("data"))
+                            .and_then(Value::as_str)
+                            .map(str::len)
+                            .unwrap_or(0);
+                        multimodal_tokens = multimodal_tokens
+                            .saturating_add(estimate_audio_tokens_from_base64_len(b64_len));
+                        *block = json!({
+                            "type": "input_audio",
+                            "input_audio": {
+                                "data": "[audio-bytes-omitted-for-token-estimate]",
+                                "format": "unknown"
+                            }
+                        });
+                        used_surrogate = true;
+                    }
+                    _ => {}
                 }
-                Some("input_audio") => {
-                    let b64_len = block
-                        .get("input_audio")
-                        .and_then(|a| a.get("data"))
-                        .and_then(Value::as_str)
-                        .map(str::len)
-                        .unwrap_or(0);
-                    multimodal_tokens = multimodal_tokens
-                        .saturating_add(estimate_audio_tokens_from_base64_len(b64_len));
-                    *block = json!({
-                        "type": "input_audio",
-                        "input_audio": {
-                            "data": "[audio-bytes-omitted-for-token-estimate]",
-                            "format": "unknown"
-                        }
-                    });
-                    used_surrogate = true;
-                }
-                _ => {}
             }
         }
+        if serde_json::to_writer(&mut chars, &msg).is_err() {
+            return estimate_tokens(&serde_json::to_string(messages).unwrap_or_default());
+        }
     }
-
-    let json = match serde_json::to_string(&surrogate_messages) {
-        Ok(s) => s,
-        Err(_) => return estimate_tokens(&serde_json::to_string(messages).unwrap_or_default()),
-    };
 
     if used_surrogate {
         tracing::debug!("Using multimodal surrogate token estimate for context budget");
     }
-    estimate_tokens(&json).saturating_add(multimodal_tokens)
+    chars.0.div_ceil(4).saturating_add(multimodal_tokens)
+}
+
+/// Whether a message must be copied before it is counted: it carries a
+/// renderer sidecar, or it is a user message with inline media.
+fn needs_estimate_rewrite(msg: &Value) -> bool {
+    let Some(object) = msg.as_object() else {
+        return false;
+    };
+    if object.keys().any(|key| key.starts_with("_aidaemon_")) {
+        return true;
+    }
+    object.get("role").and_then(Value::as_str) == Some("user")
+        && object
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    matches!(
+                        block.get("type").and_then(Value::as_str),
+                        Some("image_url" | "input_audio")
+                    )
+                })
+            })
+}
+
+/// Counts the characters written to it (UTF-8 bytes that start a character),
+/// as [`estimate_tokens`] counts a string's.
+#[derive(Default)]
+struct CharCounter(usize);
+
+impl std::io::Write for CharCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.iter().filter(|byte| (**byte & 0xC0) != 0x80).count();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Estimate the serialized token cost of OpenAI-format tool definitions.
@@ -604,6 +648,36 @@ pub fn compact_embedded_json(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn multimodal_estimate_counts_like_the_serialized_array() {
+        let messages = vec![
+            json!({"role": "system", "content": "core prompt é ü 😀"}),
+            json!({"role": "user", "content": "plain question"}),
+            json!({"role": "assistant", "content": "answer", "_aidaemon_render": {"v": 1}}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "look"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+            ]}),
+        ];
+        // The string path the counter replaces: strip sidecars, swap media.
+        let mut expected = messages.clone();
+        expected[2]
+            .as_object_mut()
+            .unwrap()
+            .remove("_aidaemon_render");
+        expected[3]["content"][1] = json!({
+            "type": "image_url",
+            "image_url": {"url": "[image-bytes-omitted-for-token-estimate]"}
+        });
+        let want = estimate_tokens(&serde_json::to_string(&expected).unwrap())
+            + MULTIMODAL_IMAGE_TOKEN_SURROGATE;
+        assert_eq!(estimate_multimodal_message_tokens(&messages), want);
+        assert_eq!(
+            estimate_multimodal_message_tokens(&[]),
+            estimate_tokens("[]")
+        );
+    }
+
     use super::*;
 
     /// The request window is the model's window less the response

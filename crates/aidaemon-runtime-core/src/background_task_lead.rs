@@ -25,10 +25,9 @@ use aidaemon_work::traits::{
 
 use crate::goal_dispatch::{
     SCHEDULED_AUTONOMOUS_BUDGET_EXTENSIONS, SCHEDULED_AUTONOMOUS_HARD_TOKEN_CAP,
-    auto_dispatch_scheduled_run_extension_budget, build_goal_failure_summary,
-    build_goal_task_results_summary, clear_scheduled_run_state, effective_goal_daily_budget,
-    goal_has_scheduled_provenance, is_group_session, persist_scheduled_run_state,
-    truncate_goal_result_text, user_facing_task_description,
+    build_goal_failure_summary, build_goal_task_results_summary, clear_scheduled_run_state,
+    effective_goal_daily_budget, goal_has_scheduled_provenance, is_group_session,
+    persist_scheduled_run_state, truncate_goal_result_text, user_facing_task_description,
 };
 use crate::turn::notes as parent_delivery;
 
@@ -131,7 +130,7 @@ pub fn resolve_dispatch_project_scope(
     alias_roots: &[String],
 ) -> Option<String> {
     let mut scopes = Vec::new();
-    crate::turn::project_scope::extract_explicit_path_scopes_from_text(
+    crate::turn::project_scope::extract_project_scopes_from_text(
         backend,
         mission,
         &mut scopes,
@@ -2095,7 +2094,7 @@ pub fn spawn_background_task_lead(
                                 {
                                     let old_budget = run_budget.effective_budget_per_check;
                                     if let Some(new_budget) =
-                                        auto_dispatch_scheduled_run_extension_budget(
+                                        crate::turn::budget::scheduled_run_auto_extension_candidate(
                                             &run_budget,
                                             SCHEDULED_AUTONOMOUS_BUDGET_EXTENSIONS,
                                             SCHEDULED_AUTONOMOUS_HARD_TOKEN_CAP,

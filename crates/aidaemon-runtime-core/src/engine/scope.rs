@@ -177,8 +177,6 @@ pub struct TurnScope<'a> {
     pub untrusted_reference_skills: Vec<String>,
     /// Distinct successful operations (tool and canonical arguments).
     pub succeeded_operations: std::sync::Mutex<HashSet<String>>,
-    /// The latest successful call repeated an earlier operation.
-    pub repeating: AtomicBool,
     /// Distinct successful operations so far (the request's whole tree
     /// counts its own in its task budget, [`crate::authority::SpawnFamily::budget`]).
     pub succeeded_calls: std::sync::atomic::AtomicUsize,

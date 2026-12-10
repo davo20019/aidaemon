@@ -699,35 +699,13 @@ pub struct PolicyConfig {
     /// only respects the model provider budget.
     #[serde(default = "default_policy_enforce")]
     pub policy_enforce: bool,
-    #[serde(default = "default_tool_filter_enforce")]
-    pub tool_filter_enforce: bool,
-    #[serde(default = "default_uncertainty_clarify_enforce")]
-    pub uncertainty_clarify_enforce: bool,
-    #[serde(default = "default_context_refresh_enforce")]
-    pub context_refresh_enforce: bool,
     #[serde(default = "default_learning_evidence_gate_enforce")]
     pub learning_evidence_gate_enforce: bool,
-    #[serde(default = "default_autotune_shadow")]
-    pub autotune_shadow: bool,
-    #[serde(default = "default_autotune_enforce")]
-    pub autotune_enforce: bool,
-    #[serde(default = "default_uncertainty_threshold")]
-    pub uncertainty_clarify_threshold: f32,
     /// Model trust tier override: "auto" (classify by model id), "guided"
     /// (always enforce full supervision scaffolding), or "autonomous"
     /// (supervision gates become telemetry-only). Default: "auto".
     #[serde(default = "default_trust_tier")]
     pub trust_tier: String,
-    /// Opt-in auxiliary supervision calls inside the tool loop for Guided-tier
-    /// models: the pre-execution plan, the pre-execution critique, and the
-    /// per-step re-planner. Each is an extra model call that can bounce the
-    /// proposed tool call into another full loop iteration. Live autonomy
-    /// traces showed these calls cost more failed finalizations (checklist
-    /// tools displacing the required operation, validation budgets consumed by
-    /// re-plans) than they prevented, so they are off by default. Anti-
-    /// fabrication guards, approval gates, and hard caps are unaffected.
-    #[serde(default = "default_pre_execution_supervision")]
-    pub pre_execution_supervision: bool,
     #[serde(default)]
     pub write_consistency: WriteConsistencyConfig,
 }
@@ -737,15 +715,8 @@ impl Default for PolicyConfig {
         Self {
             policy_shadow_mode: default_policy_shadow_mode(),
             policy_enforce: default_policy_enforce(),
-            tool_filter_enforce: default_tool_filter_enforce(),
-            uncertainty_clarify_enforce: default_uncertainty_clarify_enforce(),
-            context_refresh_enforce: default_context_refresh_enforce(),
             learning_evidence_gate_enforce: default_learning_evidence_gate_enforce(),
-            autotune_shadow: default_autotune_shadow(),
-            autotune_enforce: default_autotune_enforce(),
-            uncertainty_clarify_threshold: default_uncertainty_threshold(),
             trust_tier: default_trust_tier(),
-            pre_execution_supervision: default_pre_execution_supervision(),
             write_consistency: WriteConsistencyConfig::default(),
         }
     }
@@ -757,32 +728,11 @@ fn default_policy_shadow_mode() -> bool {
 fn default_policy_enforce() -> bool {
     true
 }
-fn default_tool_filter_enforce() -> bool {
-    true
-}
-fn default_uncertainty_clarify_enforce() -> bool {
-    false
-}
-fn default_context_refresh_enforce() -> bool {
-    true
-}
 fn default_learning_evidence_gate_enforce() -> bool {
     true
 }
-fn default_autotune_shadow() -> bool {
-    true
-}
-fn default_autotune_enforce() -> bool {
-    true
-}
-fn default_uncertainty_threshold() -> f32 {
-    0.55
-}
 fn default_trust_tier() -> String {
     "auto".to_string()
-}
-fn default_pre_execution_supervision() -> bool {
-    false
 }
 fn default_write_consistency_max_abs_global_delta() -> u64 {
     3

@@ -267,14 +267,10 @@ impl Streamed {
     }
 }
 
-/// The request's transcript as the daemon providers expect it.
+/// A transcript as the daemon providers expect it.
 ///
 /// Images a tool observed cannot ride on a `tool` message for every backend,
 /// so they follow the contiguous block of tool results as a user message.
-pub fn to_daemon_messages(request: &sdk::ModelRequest) -> Vec<Value> {
-    to_daemon_messages_from(&request.messages)
-}
-
 pub fn to_daemon_messages_from(messages: &[sdk::Message]) -> Vec<Value> {
     crate::chat_bridge::sdk_backed::to_chat_messages(messages)
 }
@@ -384,20 +380,21 @@ pub fn fit_request(
     tools: &[sdk::ToolSpec],
     window: &aidaemon_policies::ContextWindow,
 ) -> FittedRequest {
-    fit_request_knowing(prefix, run, tools, window, &Default::default())
+    fit_request_knowing(prefix.to_vec(), run, tools, window, &Default::default())
 }
 
 /// [`fit_request`], knowing what each call did (`kinds`, from its
 /// receipt): a stubbed result offers a repeat only of a call that read.
+/// Takes the prefix by value: the sent transcript starts with it.
 pub fn fit_request_knowing(
-    prefix: &[Value],
+    prefix: Vec<Value>,
     run: Vec<RunMessage>,
     tools: &[sdk::ToolSpec],
     window: &aidaemon_policies::ContextWindow,
     kinds: &aidaemon_policies::CallKinds,
 ) -> FittedRequest {
     let overhead =
-        estimate_multimodal_message_tokens(prefix) * 4 + aidaemon_policies::tool_spec_chars(tools);
+        estimate_multimodal_message_tokens(&prefix) * 4 + aidaemon_policies::tool_spec_chars(tools);
     let mut view: Vec<sdk::Message> = run
         .iter()
         .map(|message| match message {
@@ -407,7 +404,7 @@ pub fn fit_request_knowing(
         .collect();
     let kept = window.compact_knowing(&mut view, overhead, kinds);
     let estimated_tokens = aidaemon_policies::estimate_tokens(&view) + overhead.div_ceil(4);
-    let mut messages = prefix.to_vec();
+    let mut messages = prefix;
     // Kernel messages convert together (a tool's images follow its block of
     // results); pinned ones sit between rounds, never inside one.
     let mut segment = Vec::new();
@@ -816,7 +813,7 @@ mod tests {
             max_output_tokens: None,
             ..Default::default()
         };
-        let messages = to_daemon_messages(&request);
+        let messages = to_daemon_messages_from(&request.messages);
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[0]["role"], "system");
         assert_eq!(messages[0]["content"], "be brief");
@@ -860,7 +857,7 @@ mod tests {
             max_output_tokens: None,
             ..Default::default()
         };
-        let messages = to_daemon_messages(&request);
+        let messages = to_daemon_messages_from(&request.messages);
         let roles: Vec<_> = messages.iter().map(|m| m["role"].clone()).collect();
         assert_eq!(roles, ["user", "assistant", "tool", "tool", "user"]);
         let blocks = messages[4]["content"].as_array().unwrap();
@@ -881,7 +878,7 @@ mod tests {
             max_output_tokens: None,
             ..Default::default()
         };
-        let messages = to_daemon_messages(&request);
+        let messages = to_daemon_messages_from(&request.messages);
         let blocks = messages[0]["content"].as_array().unwrap();
         assert_eq!(blocks[0], json!({"type": "text", "text": "what is this"}));
         assert_eq!(blocks[1]["image_url"]["url"], "https://example.com/a.png");

@@ -1295,7 +1295,6 @@ impl TurnEngine<'_> {
                     scope.succeeded_calls.fetch_add(1, Ordering::Relaxed);
                     scope.spawn_family.budget().note_success();
                 }
-                scope.repeating.store(!new_operation, Ordering::Relaxed);
             }
         }
         if let (Some(key), false) = (send_file_key, failed)

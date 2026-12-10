@@ -370,30 +370,6 @@ mod tests {
             .insert(session.to_string(), turn_id.to_string());
     }
 
-    #[test]
-    fn empty_retry_preserves_parent_pair_and_current_user() {
-        let messages = vec![
-            json!({"role": "user", "content": "can you clear cache using drush?"}),
-            json!({"role": "assistant", "content": "I can see updates available. Should I proceed with updating these?"}),
-            json!({"role": "user", "content": "yes, update them"}),
-        ];
-        let recovered = build_empty_response_retry_messages(&messages, "yes, update them");
-        assert_eq!(recovered.len(), 3);
-        assert_eq!(recovered[0]["role"], "user");
-        assert_eq!(recovered[1]["role"], "assistant");
-        assert_eq!(recovered[2]["role"], "user");
-        assert_eq!(recovered[2]["content"].as_str(), Some("yes, update them"));
-    }
-
-    #[test]
-    fn empty_retry_falls_back_to_current_user_when_no_history() {
-        let messages = vec![json!({"role": "user", "content": "help"})];
-        let recovered = build_empty_response_retry_messages(&messages, "help");
-        assert_eq!(recovered.len(), 1);
-        assert_eq!(recovered[0]["role"], "user");
-        assert_eq!(recovered[0]["content"].as_str(), Some("help"));
-    }
-
     #[tokio::test]
     async fn later_iterations_preserve_system_prompt_prefix_without_duplicate_guidance() {
         use crate::execution_policy::PolicyBundle;
@@ -420,7 +396,6 @@ mod tests {
             iteration: 1,
             user_text: "Inspect the repository.",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: system_prompt,
             task_context_tail: "",
@@ -431,7 +406,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut first_pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -449,7 +423,6 @@ mod tests {
             iteration: 2,
             user_text: "Inspect the repository.",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: system_prompt,
             task_context_tail: "",
@@ -460,7 +433,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut second_pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -551,7 +523,6 @@ mod tests {
             iteration: 1,
             user_text: "Fresh question now",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: "You are a helpful test assistant.",
             task_context_tail: "",
@@ -562,7 +533,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -632,7 +602,6 @@ mod tests {
             iteration: 1,
             user_text: "Current question",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: "You are a helpful test assistant.",
             task_context_tail: &tail,
@@ -643,7 +612,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -800,7 +768,6 @@ mod tests {
             iteration: 1,
             user_text: current_user,
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: "CORE",
             task_context_tail: &tail,
@@ -816,7 +783,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -932,7 +898,6 @@ mod tests {
             iteration: 1,
             user_text: "List all available tools.",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "gemma-4-26b",
             core_prompt: "You are a helpful test assistant.",
             task_context_tail: "",
@@ -943,7 +908,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -1058,13 +1022,6 @@ mod tests {
         let policy_bundle = PolicyBundle::from_scores(0.1, 0.1, 0.9);
         let mut pending_system_messages = vec![SystemDirective::FreshConversationContext];
         let status_tx: Option<mpsc::Sender<StatusUpdate>> = None;
-        let completed_tool_calls = vec![aidaemon_runtime::turn::post_task::LearnedCall::new(
-            "system_info",
-            "{}".to_string(),
-            Default::default(),
-            false,
-            false,
-        )];
         let system_prompt = "Root agent operating guidance and tool policy. ".repeat(650);
 
         let mut ctx = MessageBuildCtx {
@@ -1072,7 +1029,6 @@ mod tests {
             iteration: 2,
             user_text: "Can you test your tools?",
             current_attachments: &[],
-            completed_tool_calls: &completed_tool_calls,
             model: "gemma-4-26b",
             core_prompt: &system_prompt,
             task_context_tail: "",
@@ -1083,7 +1039,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -1154,7 +1109,6 @@ mod tests {
             iteration: 1,
             user_text: "Current question",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: core,
             task_context_tail: &tail,
@@ -1165,7 +1119,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -1331,7 +1284,6 @@ mod tests {
             iteration: 1,
             user_text: "Same task",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: core,
             task_context_tail: &tail,
@@ -1342,7 +1294,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut p1,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -1360,7 +1311,6 @@ mod tests {
             iteration: 2,
             user_text: "Same task",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: core,
             task_context_tail: &tail,
@@ -1371,7 +1321,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut p2,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -1432,7 +1381,6 @@ mod tests {
             iteration: 1,
             user_text: "Do work",
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: "CORE",
             task_context_tail: "",
@@ -1443,7 +1391,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -1520,7 +1467,6 @@ mod tests {
             iteration,
             user_text,
             current_attachments: &[],
-            completed_tool_calls: &[],
             model: "mock-model",
             core_prompt: "CORE-PROMPT-BYTES",
             task_context_tail: "[Task Context] tail",
@@ -1531,7 +1477,6 @@ mod tests {
             tool_defs: &tool_defs,
             policy_bundle: &policy_bundle,
             pending_system_messages: &mut pending_system_messages,
-            empty_response_retry_pending: false,
             redact_archived_shared_context: false,
             share_known_resources: false,
             status_tx: &status_tx,
@@ -2776,7 +2721,6 @@ mod tests {
                 iteration: _,
                 user_text: _,
                 current_attachments: _,
-                completed_tool_calls: _,
                 model: _,
                 core_prompt: _,
                 task_context_tail: _,
@@ -2787,7 +2731,6 @@ mod tests {
                 tool_defs: _,
                 policy_bundle: _,
                 pending_system_messages: _,
-                empty_response_retry_pending: _,
                 redact_archived_shared_context: _,
                 share_known_resources: _,
                 status_tx: _,

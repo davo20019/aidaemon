@@ -1305,9 +1305,6 @@ async fn test_scheduled_goal_restores_run_state_after_restart_like_resume() {
             health: crate::traits::ScheduledRunHealth {
                 evidence_gain_count: 0,
                 total_successful_tool_calls: 0,
-                stall_count: 0,
-                consecutive_same_tool_count: 0,
-                consecutive_same_tool_unique_args: 0,
                 unrecovered_error_count: 1,
                 ..Default::default()
             },

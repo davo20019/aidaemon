@@ -105,6 +105,17 @@ pub fn reengagement_allowed(
         "{session_id}\u{1f}{}",
         job.split_whitespace().collect::<Vec<_>>().join(" ")
     );
+    // A key whose entries all left the window is forgotten, so the map holds
+    // only the jobs of the last window, not every job ever re-engaged.
+    log.retain(|_, entries| {
+        while entries
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= REENGAGE_WINDOW)
+        {
+            entries.pop_front();
+        }
+        !entries.is_empty()
+    });
     let mut within = |key: &str, cap: usize| {
         let entries = log.entry(key.to_string()).or_default();
         while entries

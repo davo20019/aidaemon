@@ -718,14 +718,13 @@ impl ActionJudge for DaemonJudge {
         let Some(asker) = &self.asker else {
             return self.authorize(call).await;
         };
-        let id = call.id.clone();
-        crate::approvals::agent_asks::begin(&id, asker.clone());
-        if self.held_from_full_access {
-            crate::approvals::agent_asks::begin_held(&id);
-        }
-        let verdict = self.authorize(call).await;
-        crate::approvals::agent_asks::end(&id);
-        verdict
+        // Dropped when the judgment ends, cancelled or not.
+        let _judging = crate::approvals::agent_asks::judging(
+            &call.id,
+            asker.clone(),
+            self.held_from_full_access,
+        );
+        self.authorize(call).await
     }
 }
 

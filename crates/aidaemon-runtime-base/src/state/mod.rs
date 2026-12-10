@@ -144,9 +144,15 @@ fn set_db_file_permissions(db_path: &str) {
     }
 }
 
+/// How many sessions keep a working-memory window. A session that falls out
+/// is read from the stored conversation on its next use, as after a restart.
+pub const MAX_WORKING_MEMORY_SESSIONS: usize = 128;
+
 pub struct SqliteStateStore {
     pool: SqlitePool,
     working_memory: Arc<RwLock<HashMap<String, VecDeque<Message>>>>,
+    /// Which sessions `working_memory` keeps (touched under its write lock).
+    working_memory_sessions: Arc<std::sync::Mutex<crate::session_lru::SessionLru>>,
     memory: aidaemon_memory::sqlite::SqliteMemory,
     cap: usize,
     /// Where dynamic bots' tokens go instead of the database. Without one
@@ -377,6 +383,9 @@ impl SqliteStateStore {
         Ok(Self {
             pool,
             working_memory: Arc::new(RwLock::new(HashMap::new())),
+            working_memory_sessions: Arc::new(std::sync::Mutex::new(
+                crate::session_lru::SessionLru::new(MAX_WORKING_MEMORY_SESSIONS),
+            )),
             memory: sqlite_memory(pool_for_memory, embeddings.clone()),
             cap,
             secrets: None,

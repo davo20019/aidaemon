@@ -532,13 +532,7 @@ health_port = 8080
 # and approval behavior. The open-source default auto-routing floors at `balanced`.
 # policy_shadow_mode = true          # log policy shadow comparisons and rollout diagnostics
 # policy_enforce = true              # enforce policy context budget cap (vs model max only)
-# tool_filter_enforce = true         # risk-based tool filtering
-# uncertainty_clarify_enforce = true  # ask for clarification on ambiguous requests
-# context_refresh_enforce = true      # mid-loop context budget refresh
 # learning_evidence_gate_enforce = true  # stricter evidence thresholds for auto-learning
-# autotune_shadow = true             # log auto-tune adjustments
-# autotune_enforce = true            # apply auto-tune adjustments
-# uncertainty_clarify_threshold = 0.55
 # trust_tier = "auto"                # "auto" | "guided" | "autonomous"
 #   Model trust tier. "auto" classifies by model id: frontier families
 #   (claude-*, gpt-4/5, o-series, gemini-2.5+, grok-3/4) run with a thin loop —

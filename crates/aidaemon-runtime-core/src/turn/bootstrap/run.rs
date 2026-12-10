@@ -714,6 +714,7 @@ pub async fn run_bootstrap(
     // correctness (Task 1, revision-log #14) depends on TaskStart being
     // turn-stamped.
     let user_msg_id = Uuid::new_v4().to_string();
+    agent.turn_runtime().touch_session(session_id).await;
     agent
         .turn_runtime()
         .current_turn_ids
@@ -1506,6 +1507,7 @@ pub async fn run_bootstrap(
                 crate::turn::compaction::CompactionTarget {
                     side_calls: agent.side_calls().clone(),
                     fast_model: &compaction_model,
+                    window_model: &model,
                     state: agent.compaction_store(),
                     event_store: agent.event_log(),
                     session_id,

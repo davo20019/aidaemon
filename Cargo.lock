@@ -291,7 +291,6 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
- "uuid",
  "workspace-hack",
 ]
 
@@ -319,7 +318,6 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
- "uuid",
  "workspace-hack",
 ]
 
@@ -351,7 +349,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "uuid",
  "workspace-hack",
 ]
 
@@ -927,15 +924,12 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
- "dirs 7.0.0",
  "dunce",
  "futures",
  "hex",
  "proptest",
- "regex",
  "reqwest 0.13.5",
  "serde",
- "serde-saphyr",
  "serde_json",
  "sha2 0.11.1",
  "shellexpand",
@@ -956,14 +950,12 @@ version = "0.30.1"
 dependencies = [
  "aidaemon-agents",
  "aidaemon-channels",
- "aidaemon-coding-agents",
  "aidaemon-core",
  "aidaemon-decisions",
  "aidaemon-events",
  "aidaemon-exposure",
  "aidaemon-mcp",
  "aidaemon-memory",
- "aidaemon-nodes",
  "aidaemon-policies",
  "aidaemon-providers",
  "aidaemon-runtime-base",
@@ -978,7 +970,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "base64 0.23.1",
  "chrono",
  "dirs 7.0.0",
  "dunce",
@@ -996,8 +987,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "toml",
- "toml_edit",
  "tracing",
  "uuid",
  "workspace-hack",

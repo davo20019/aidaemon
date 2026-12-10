@@ -420,7 +420,6 @@ fn job_words(name: &str) -> String {
         "event_pruning" => "Event log cleanup",
         "inbox_cleanup" => "Inbox cleanup",
         "oauth_cleanup" => "Sign-in cleanup",
-        "policy_autotune" => "Policy tuning",
         "consolidation" | "memory_consolidation" => "Memory consolidation",
         "pubext_session_consolidation" => "Session consolidation",
         other => return capitalise(&other.replace('_', " ")),

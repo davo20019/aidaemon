@@ -92,6 +92,13 @@ pub fn quota_note_due(
 ) -> bool {
     let mut told = QUOTA_TOLD.lock().unwrap_or_else(|e| e.into_inner());
     told.retain(|_, (_, reset)| reset.is_none_or(|at| at > now));
+    // A limit with no known reset never expires above, so the map is capped:
+    // past the cap those are forgotten (at worst one conversation hears
+    // about the same limit again).
+    const MAX_TOLD: usize = 256;
+    if told.len() >= MAX_TOLD {
+        told.retain(|_, (_, reset)| reset.is_some());
+    }
     let quiet = told
         .get(session_id)
         .is_some_and(|(account, _)| *account == fallback.account);

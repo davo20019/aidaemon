@@ -207,7 +207,8 @@ pub struct RunState {
     /// `on_stop` continuations since the last new successful call.
     #[serde(default)]
     pub(crate) idle_continuations: u32,
-    /// Successful calls of this run when `idle_continuations` last changed.
+    /// Distinct successful calls of this run when `idle_continuations` last
+    /// changed.
     #[serde(default)]
     pub(crate) continued_at_successes: usize,
     /// The deferred tools already loaded when this run first built a

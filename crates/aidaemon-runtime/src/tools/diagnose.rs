@@ -1095,8 +1095,7 @@ impl DiagnoseTool {
         let mut out = String::from("### Context/Scope Guardrails\n");
         let total_guard_interventions = metrics.context_bleed_prevented_total
             + metrics.context_mismatch_preflight_drop_total
-            + metrics.followup_mode_overrides_total
-            + metrics.cross_scope_blocked_total;
+            + metrics.followup_mode_overrides_total;
 
         out.push_str(&format!(
             "- context_bleed_prevented_total: {}\n",
@@ -1109,10 +1108,6 @@ impl DiagnoseTool {
         out.push_str(&format!(
             "- followup_mode_overrides_total: {}\n",
             metrics.followup_mode_overrides_total
-        ));
-        out.push_str(&format!(
-            "- cross_scope_blocked_total: {}\n",
-            metrics.cross_scope_blocked_total
         ));
 
         if total_guard_interventions >= CONTEXT_SCOPE_ALERT_THRESHOLD {
@@ -2388,7 +2383,7 @@ mod tests {
 
         assert!(res.contains("### Context/Scope Guardrails"));
         assert!(res.contains("context_bleed_prevented_total"));
-        assert!(res.contains("cross_scope_blocked_total"));
+        assert!(res.contains("followup_mode_overrides_total"));
     }
 
     #[tokio::test]

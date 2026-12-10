@@ -177,16 +177,6 @@ mod tool_exec;
 #[path = "turn/tool_execution/mod.rs"]
 mod tool_execution;
 
-/// Policy runtime metrics and bounded autotuning live in `aidaemon-runtime`.
-mod policy_metrics {
-    pub use aidaemon_runtime::policy::metrics::*;
-}
-pub use policy_metrics::apply_bounded_autotune_from_failure_ratio;
-// `PolicyAutotuneSnapshot` is part of the public surface but currently has no
-// in-tree consumer (the legacy definition carried ``).
-#[allow(unused_imports)]
-pub use policy_metrics::PolicyAutotuneSnapshot;
-
 // Free-function helpers (status, resume, project-scope cues, untrusted-reference
 // filtering, intent-gate merge). Implementation lives in `agent_helpers.rs`.
 #[path = "agent_helpers.rs"]

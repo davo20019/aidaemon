@@ -12,17 +12,12 @@ mod tests {
 
     #[test]
     fn meaningful_budget_progress_accepts_evidence_gain() {
-        assert!(budget::has_meaningful_budget_progress(1, 0));
+        assert!(budget::has_meaningful_budget_progress(1));
     }
 
     #[test]
-    fn meaningful_budget_progress_rejects_transport_success_without_evidence() {
-        assert!(!budget::has_meaningful_budget_progress(0, 30));
-    }
-
-    #[test]
-    fn meaningful_budget_progress_rejects_shallow_runs_without_evidence() {
-        assert!(!budget::has_meaningful_budget_progress(0, 2));
+    fn meaningful_budget_progress_rejects_runs_without_evidence() {
+        assert!(!budget::has_meaningful_budget_progress(0));
     }
 
     #[test]
@@ -31,9 +26,6 @@ mod tests {
             &crate::traits::ScheduledRunHealth {
                 evidence_gain_count: 0,
                 total_successful_tool_calls: 0,
-                stall_count: 0,
-                consecutive_same_tool_count: 0,
-                consecutive_same_tool_unique_args: 0,
                 unrecovered_error_count: 1,
                 ..Default::default()
             }
@@ -70,9 +62,6 @@ mod tests {
                         total_successful_tool_calls: 3,
                         completion_requires_mutation: true,
                         required_mutation_progress: true,
-                        stall_count: 0,
-                        consecutive_same_tool_count: 1,
-                        consecutive_same_tool_unique_args: 1,
                         unrecovered_error_count: 0,
                         ..Default::default()
                     },
@@ -98,9 +87,6 @@ mod tests {
                 total_successful_tool_calls: 30,
                 completion_requires_mutation: true,
                 required_mutation_progress: false,
-                stall_count: 0,
-                consecutive_same_tool_count: 1,
-                consecutive_same_tool_unique_args: 1,
                 unrecovered_error_count: 0,
                 ..Default::default()
             },
@@ -158,9 +144,6 @@ mod tests {
                         total_successful_tool_calls: 4,
                         completion_requires_mutation: true,
                         required_mutation_progress: true,
-                        stall_count: 0,
-                        consecutive_same_tool_count: 1,
-                        consecutive_same_tool_unique_args: 1,
                         unrecovered_error_count: 0,
                         ..Default::default()
                     },

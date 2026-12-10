@@ -28,7 +28,6 @@ bot = [
     "dep:aidaemon-events",
     "dep:aidaemon-tools",
     "dep:anyhow",
-    "dep:uuid",
 ]
 
 [dependencies]
@@ -37,7 +36,6 @@ aidaemon-core = { version = "0.30.1", path = "../aidaemon-core", optional = true
 aidaemon-events = { version = "0.30.1", path = "../aidaemon-events", optional = true }
 aidaemon-tools = { version = "0.30.1", path = "../aidaemon-tools", optional = true }
 anyhow = { version = "1", optional = true }
-uuid = { version = "1", features = ["v4"], optional = true }
 async-trait = "0.1"
 flate2 = { version = "1", optional = true }
 futures = "0.3"

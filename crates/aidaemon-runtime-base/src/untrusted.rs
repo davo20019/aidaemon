@@ -368,19 +368,17 @@ fn string_lengths(value: &Value, lengths: &mut Vec<usize>) {
 
 pub fn cap_strings(value: &Value, cap: usize) -> Value {
     match value {
-        Value::String(text) => {
-            let length = text.chars().count();
-            if length <= cap {
-                value.clone()
-            } else {
-                // Keep the head and the tail: a long URL or recipient carries
-                // its decisive part (host, domain) at either end.
-                let tail_chars = cap * 3 / 10;
-                let head: String = text.chars().take(cap - tail_chars).collect();
-                let tail: String = text.chars().skip(length - tail_chars).collect();
-                Value::from(format!("{head}…({} chars cut)…{tail}", length - cap))
-            }
-        }
+        // Keep the head and the tail: a long URL or recipient carries its
+        // decisive part (host, domain) at either end.
+        Value::String(text) => match aidaemon_core::text::split_ends(text, cap, cap * 3 / 10) {
+            None => value.clone(),
+            Some(ends) => Value::from(format!(
+                "{}…({} chars cut)…{}",
+                ends.head,
+                ends.omitted(),
+                ends.tail
+            )),
+        },
         Value::Array(items) => {
             Value::Array(items.iter().map(|item| cap_strings(item, cap)).collect())
         }
