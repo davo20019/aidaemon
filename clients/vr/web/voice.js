@@ -20,6 +20,9 @@ const ACT_GRACE_MS = 700;
 // Talking with an agent directly: the owner's words go once this long has
 // passed with no more of them written down.
 const WORDS_QUIET_MS = 450;
+// A turn that brought no words and no answer: the model may send nothing
+// back for it (a pinch let go with nothing said), so the turn ends here.
+const NOTHING_HEARD_MS = 4_000;
 
 
 function b64(buffer) {
@@ -277,11 +280,19 @@ export class Voice {
       // With an agent itself: the words go to it now, the room's voice
       // only seeing to the room (calling one over, bringing a room close).
       if (this.utterance?.direct) this.passOn();
+      const u = this.utterance;
+      setTimeout(() => {
+        if (this.utterance !== u || this.talking || !this.ownerTurn) return;
+        if (u.transcript.trim() || u.answeredAt) return;
+        this.endOwnerTurn();
+        this.state("ready");
+      }, NOTHING_HEARD_MS);
     } else this.state("idle");
   }
 
   heard(msg) {
     const content = msg.serverContent;
+    if (this.utterance && (content?.modelTurn || content?.outputTranscription || content?.turnComplete || msg.toolCall)) this.utterance.answeredAt = performance.now();
     if (content) {
       if (content.inputTranscription?.text && this.utterance) {
         this.utterance.transcript += content.inputTranscription.text;

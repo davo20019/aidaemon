@@ -78,7 +78,9 @@ export async function fakeVoice() {
         const turn = script.ownerTurns.shift() ?? { said: "" };
         if (turn.said) send({ serverContent: { inputTranscription: { text: turn.said } } });
         if (turn.call) await call(turn.call.name, turn.call.args ?? {});
-        speak(turn.reply ?? "On it.", turn.talkMs ?? 0);
+        // `silent`: as the real model does for a turn with nothing in it,
+        // nothing at all comes back.
+        if (!turn.silent) speak(turn.reply ?? "On it.", turn.talkMs ?? 0);
         return;
       }
       if (msg.clientContent) {

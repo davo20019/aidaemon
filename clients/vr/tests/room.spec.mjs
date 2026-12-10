@@ -156,6 +156,17 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   await expect.poll(() => voice.seen.turnsComplete, { timeout: 20_000 }).toBeGreaterThan(completeDirect);
   expect(await page.locator("body").innerText()).not.toContain("only the room's voice");
 
+  // 1e. A pinch let go with nothing said brings nothing back from the
+  //     model: the voice is ready again, not thinking for good.
+  voice.script.ownerTurns.push({ silent: true });
+  const turnsSilent = voice.seen.turns;
+  await page.evaluate(() => window.aidaemonRoom.voice.talkStart({ room: "app:busy-1", agent: null, direct: true }));
+  await expect.poll(() => page.evaluate(() => !!window.aidaemonRoom.voice.ws), { timeout: 20_000 }).toBe(true);
+  await page.evaluate(() => window.aidaemonRoom.voice.talkEnd());
+  await expect.poll(() => voice.seen.turns, { timeout: 20_000 }).toBe(turnsSilent + 1);
+  await expect.poll(() => page.evaluate(() => ({ turn: window.aidaemonRoom.voice.ownerTurn, state: document.body.dataset.voice })), { timeout: 10_000 })
+    .toEqual({ turn: false, state: "ready" });
+
   // 2. A room notice is not the owner: a hand-off the model tries on one
   //    is refused.
   voice.script.onNotice = { name: "send_to", args: { name: "Synthetic task 2 for Acme Corp" } };
