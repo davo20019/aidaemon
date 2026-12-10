@@ -521,7 +521,8 @@ test("an agent types what its screen shows key by key, its paws pressing each ke
     const frames = [];
     peek.term.keys = () => { const k = keysOf(); keys.push(...k); if (k.length) frames.push([keys.length, peek.term.lines[0].shown]); return k; };
     const outputFirstShown = [];
-    for (const until = performance.now() + 15000; performance.now() < until && peek.term.lines[1].shown === 0;) {
+    // Typing advances with drawn frames: CI's software GL draws few.
+    for (const until = performance.now() + 60000; performance.now() < until && peek.term.lines[1].shown === 0;) {
       await new Promise((r) => requestAnimationFrame(r));
       outputFirstShown.push(peek.term.lines[0].shown);
     }
@@ -632,20 +633,26 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
 
   // Move the right index fingertip to a world point, as a hand reaching.
   await page.evaluate(() => {
+    // One XR frame: the hand's joints move only then. A slow runner (CI's
+    // software GL) draws far fewer XR frames than the window's own, so a
+    // hand paced by the window's frames never got there.
+    window.__xrFrame = () => new Promise((r) => window.aidaemonRoom.renderer.xr.getSession().requestAnimationFrame(() => r()));
     window.__reach = async (p) => {
       const hand = window.__xr.hands.right;
       // The emulated right hand's fingertip: of the two, the one nearer it.
       const tipOf = (h) => { const j = h.handSpace.joints["index-finger-tip"]; return j.getWorldPosition(j.position.clone()); };
       const near = (h) => tipOf(h).distanceTo(tipOf(h).set(hand.position.x, hand.position.y, hand.position.z));
       const right = [...window.aidaemonRoom.hands].sort((a, b) => near(a) - near(b))[0];
+      let miss = Infinity;
       for (let i = 0; i < 40; i++) {
-        await new Promise((r) => requestAnimationFrame(r));
+        await window.__xrFrame();
         const tip = tipOf(right);
         const d = { x: p.x - tip.x, y: p.y - tip.y, z: p.z - tip.z };
-        if (Math.hypot(d.x, d.y, d.z) < 0.002) return true;
+        miss = Math.hypot(d.x, d.y, d.z);
+        if (miss < 0.002) return true;
         hand.position.set(hand.position.x + d.x, hand.position.y + d.y, hand.position.z + d.z);
       }
-      return false;
+      throw new Error(`the fingertip stayed ${(miss * 100).toFixed(1)} cm from where it reached`);
     };
     // A press: come in from 6 cm in front of a point, push 1.5 cm past its
     // surface (a key gives way), and back.
@@ -653,7 +660,7 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
       const at = (k) => ({ x: point.x + normal.x * k, y: point.y + normal.y * k, z: point.z + normal.z * k });
       await window.__reach(at(0.06));
       await window.__reach(at(-0.015));
-      for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+      for (let i = 0; i < 4; i++) await window.__xrFrame();
       await window.__reach(at(0.06));
     };
     window.__normal = (object, axis) => {
@@ -691,7 +698,7 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
     const point = p.regionPoint("Pause");
     if (!point) return "no Pause on the glass";
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
-    for (let i = 0; i < 30 && !p.toast; i++) await new Promise((r) => requestAnimationFrame(r));
+    for (const until = performance.now() + 5000; performance.now() < until && !p.toast;) await window.__xrFrame();
     return p.toast?.text ?? "nothing happened";
   });
   expect(pressed).toBe("Paused");
@@ -706,7 +713,7 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
     const point = p.regionPoint(region.id);
     const before = p.toast?.at;
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
-    for (let i = 0; i < 30 && p.toast?.at === before; i++) await new Promise((r) => requestAnimationFrame(r));
+    for (const until = performance.now() + 5000; performance.now() < until && p.toast?.at === before;) await window.__xrFrame();
     return { id: region.id, on: region.on, toast: p.toast?.at === before ? null : p.toast?.text };
   }, which);
   await page.evaluate(() => window.aidaemonRoom.panel.show("settings"));
