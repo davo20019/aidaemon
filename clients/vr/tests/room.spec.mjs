@@ -644,6 +644,11 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
     // One XR frame: the hand's joints move only then. A slow runner (CI's
     // software GL) draws far fewer XR frames than the window's own, so a
     // hand paced by the window's frames never got there.
+    // Every note the console shows, kept: a toast lasts 2.7 s, which a
+    // slow runner's press and pull-back can outlast.
+    window.__notes = [];
+    const note = window.aidaemonRoom.panel.note.bind(window.aidaemonRoom.panel);
+    window.aidaemonRoom.panel.note = (text, tone) => { window.__notes.push(text); return note(text, tone); };
     window.__xrFrame = () => new Promise((r) => window.aidaemonRoom.renderer.xr.getSession().requestAnimationFrame(() => r()));
     window.__reach = async (p) => {
       const hand = window.__xr.hands.right;
@@ -706,11 +711,12 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
     const p = window.aidaemonRoom.panel;
     const point = p.regionPoint("Pause");
     if (!point) return "no Pause on the glass";
+    const seen = window.__notes.length;
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
-    for (const until = performance.now() + 5000; performance.now() < until && !p.toast;) await window.__xrFrame();
+    for (const until = performance.now() + 5000; performance.now() < until && window.__notes.length === seen;) await window.__xrFrame();
     // Failing, say what the console was doing (CI cannot be watched).
     const at = p.screen.worldToLocal(point.clone());
-    return p.toast?.text ?? `nothing happened: lift ${p.lift.value.toFixed(3)}, tilt ${p.tilt.value.toFixed(3)}, Pause now ${at.toArray().map((v) => v.toFixed(3))} on the screen`;
+    return window.__notes[seen] ?? `nothing happened: lift ${p.lift.value.toFixed(3)}, tilt ${p.tilt.value.toFixed(3)}, Pause now ${at.toArray().map((v) => v.toFixed(3))} on the screen`;
   });
   expect(pressed).toBe("Paused");
   await shot(page, "xr-panel");
@@ -722,10 +728,10 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
     const region = p.regions.find(which.kind ? (r) => r.kind === which.kind : (r) => r.id === which.id);
     if (!region) return null;
     const point = p.regionPoint(region.id);
-    const before = p.toast?.at;
+    const seen = window.__notes.length;
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
-    for (const until = performance.now() + 5000; performance.now() < until && p.toast?.at === before;) await window.__xrFrame();
-    return { id: region.id, on: region.on, toast: p.toast?.at === before ? null : p.toast?.text };
+    for (const until = performance.now() + 5000; performance.now() < until && window.__notes.length === seen;) await window.__xrFrame();
+    return { id: region.id, on: region.on, toast: window.__notes[seen] ?? null };
   }, which); };
   await page.evaluate(() => window.aidaemonRoom.panel.show("settings"));
   await page.waitForFunction(() => window.aidaemonRoom.panel.regions.some((r) => r.kind === "switch"), null, { timeout: 10_000 });
