@@ -313,7 +313,7 @@ impl SqliteStore {
         let run_id = state.run_id.to_string();
         let count = i64::try_from(messages.len()).unwrap_or(i64::MAX);
         let first = i64::try_from(unchanged).unwrap_or(i64::MAX);
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO run_states (run_id, agent_id, session_id, state, updated_at, message_count)
              VALUES (?, ?, ?, ?, {NOW}, ?)
@@ -738,7 +738,7 @@ pub async fn prune_ended_runs(pool: &SqlitePool, older_than_days: u32) -> Result
     let mut deleted = 0;
     for batch in doomed.chunks(PRUNE_BATCH) {
         let placeholders = vec!["?"; batch.len()].join(", ");
-        let mut tx = pool.begin().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("DROP TRIGGER IF EXISTS run_events_no_delete")
             .execute(&mut *tx)
             .await?;
