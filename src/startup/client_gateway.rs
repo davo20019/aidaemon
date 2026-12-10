@@ -559,18 +559,22 @@ async fn reply_models(
 
 async fn session_ends(pool: &sqlx::SqlitePool) -> SessionEnds {
     // Each reads one row per session: the per-session ends come from
-    // `idx_events_type_session`, then only those rows are opened.
-    let last: std::collections::HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
-        "SELECT e.session_id, e.created_at FROM events e JOIN \
-             (SELECT MAX(id) AS id FROM events \
-              WHERE event_type IN ('user_message', 'assistant_response') \
-              GROUP BY session_id) m ON e.id = m.id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .collect();
+    // `idx_events_type_session`, then only those rows are opened. The three
+    // run at once: each scans the index, and on a loaded machine one took
+    // 20 s, so in turn they held a client's first view a minute.
+    let last = async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT e.session_id, e.created_at FROM events e JOIN \
+                 (SELECT MAX(id) AS id FROM events \
+                  WHERE event_type IN ('user_message', 'assistant_response') \
+                  GROUP BY session_id) m ON e.id = m.id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect::<std::collections::HashMap<String, String>>()
+    };
     // A name from what the owner said: an app conversation is about its
     // first message; a chat (Telegram, Slack...) runs for months, so it
     // goes by its latest one.
@@ -590,7 +594,7 @@ async fn session_ends(pool: &sqlx::SqlitePool) -> SessionEnds {
             .collect::<std::collections::HashMap<String, String>>()
         }
     };
-    let (first, latest) = (said("MIN").await, said("MAX").await);
+    let (last, first, latest) = tokio::join!(last, said("MIN"), said("MAX"));
     SessionEnds {
         last,
         first,
@@ -641,36 +645,46 @@ impl ClientHost for DaemonClientHost {
     }
 
     async fn sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+        let pool = &self.system.pool;
+        // A chat is direct only when its messages said so; one not heard
+        // from since this was recorded counts as shared.
+        let shared = async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT session_id FROM session_channels \
+                 WHERE shared IS NOT 0 AND channel_name != 'app'",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<std::collections::HashSet<String>>()
+        };
+        let projects = async {
+            self.state
+                .session_work_projects()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<std::collections::HashMap<String, String>>()
+        };
+        // Every read at once: a client's first view (the app's list, the
+        // headset's rooms) waits for the slowest, not for their sum.
+        let (ends, shared, marks, agents, run_agents, projects, channels) = tokio::join!(
+            session_ends(pool),
+            shared,
+            super::client_sessions::marks(pool),
+            super::client_sessions::agents(pool),
+            super::client_sessions::run_agents(pool),
+            projects,
+            self.state.load_session_channels(),
+        );
         let SessionEnds {
             last,
             first,
             latest,
-        } = session_ends(&self.system.pool).await;
-        // A chat is direct only when its messages said so; one not heard
-        // from since this was recorded counts as shared.
-        let shared: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
-            "SELECT session_id FROM session_channels \
-             WHERE shared IS NOT 0 AND channel_name != 'app'",
-        )
-        .fetch_all(&self.system.pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-        let marks = super::client_sessions::marks(&self.system.pool).await;
-        let agents = super::client_sessions::agents(&self.system.pool).await;
-        let mut run_agents = super::client_sessions::run_agents(&self.system.pool).await;
-        let projects: std::collections::HashMap<String, String> = self
-            .state
-            .session_work_projects()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        Ok(self
-            .state
-            .load_session_channels()
-            .await?
+        } = ends;
+        let mut run_agents = run_agents;
+        Ok(channels?
             .into_iter()
             .map(|(id, channel)| {
                 let words = if id.starts_with(aidaemon_client_gateway::APP_SESSION_PREFIX) {
