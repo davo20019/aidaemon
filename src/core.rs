@@ -40,6 +40,7 @@ pub async fn run(
     // Upkeep the owner scheduled from an app (move the file, rotate its
     // key), before anything opens the database.
     crate::startup::settings_upkeep::run_scheduled(&mut config, &config_path).await;
+    crate::startup::db_security::spawn_full_integrity_check(&config, &config_path);
     crate::otel_export::start(&config.telemetry);
 
     let queue_policy = config.daemon.queue_policy.normalized();

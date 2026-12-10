@@ -212,7 +212,12 @@ pub fn start(
             return false;
         }
         *room = Some(Inner {
-            client: Client::new(),
+            client: {
+                let mut client = Client::new();
+                // The panel reads System and Automations when it opens them.
+                client.pages_read_on_open = true;
+                client
+            },
             layout: serde_json::from_str(layout).unwrap_or_default(),
             watch: Watch::default(),
             scene: Scene {

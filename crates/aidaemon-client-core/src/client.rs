@@ -525,6 +525,11 @@ pub struct Client {
 
     pub system: SystemRead,
     system_request: Option<String>,
+    /// The System and Automations reads wait for their page instead of
+    /// going out on each connect and refresh: for a client with no sidebar
+    /// to fill (the VR room reads them when its panel opens the tab). The
+    /// System read counts a day of model calls, seconds on a large daemon.
+    pub pages_read_on_open: bool,
     pub settings: Read<Box<Settings>>,
     settings_request: Option<String>,
     /// The settings were asked for again while a read was out: read once
@@ -850,8 +855,10 @@ impl Client {
                 self.send(Command::ListProjects);
                 // Today's token use, for the sidebar; what automations did,
                 // for their news.
-                self.refresh_system();
-                self.refresh_automations();
+                if !self.pages_read_on_open {
+                    self.refresh_system();
+                    self.refresh_automations();
+                }
                 // A reconnect may have missed history: ask again on view.
                 self.fetched.clear();
                 // A read sent before a daemon restart may never be answered:
@@ -4162,8 +4169,10 @@ impl Client {
             self.refresh_changes(cx.selected.as_deref());
         }
         self.refreshing.extend(reads);
-        self.refresh_system();
-        self.refresh_automations();
+        if !self.pages_read_on_open {
+            self.refresh_system();
+            self.refresh_automations();
+        }
         if self.memories.is_ready() {
             self.refresh_memories();
         }
@@ -5766,6 +5775,27 @@ mod tests {
                 )
             })
             .expect("a surface command")
+    }
+
+    /// The app reads System and Automations on connect (its sidebar shows
+    /// them); a client that reads them when their page opens does not.
+    #[test]
+    fn pages_read_on_open_skip_the_connect_reads() {
+        let reads = |client: &mut Client| -> Vec<Command> {
+            client.update(Update::Connected, &cx(None));
+            client.take_outgoing().into_iter().map(|(_, c)| c).collect()
+        };
+        let mut app = Client::new();
+        let sent = reads(&mut app);
+        assert!(sent.iter().any(|c| matches!(c, Command::GetSystem)));
+        let mut headset = Client::new();
+        headset.pages_read_on_open = true;
+        let sent = reads(&mut headset);
+        assert!(!sent.iter().any(|c| matches!(c, Command::GetSystem)));
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, Command::ListSessions { .. }))
+        );
     }
 
     /// A question an agent asks while the app is connected is news; one

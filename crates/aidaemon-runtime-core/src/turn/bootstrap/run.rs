@@ -581,6 +581,11 @@ async fn annotate_identity(
 /// request compiler may still finish (its p50 was 1.8 s on 2026-11-14).
 const COMPILER_WAIT_WITHOUT_DIGEST: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// How long after the planner starts the turn waits for the request
+/// compiler when the digest did answer. Its p50 was 2.2 s and its p90 9.7 s
+/// on 2026-12-09 (112 calls), with 8 at its 20 s deadline.
+const COMPILER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub async fn run_bootstrap(
     agent: &dyn TurnHost,
     ctx: &BootstrapCtx<'_>,
@@ -1317,7 +1322,17 @@ pub async fn run_bootstrap(
                     Err(_) => (None, "abandoned_slow"),
                 }
             }
-            None => (compile_units.await, "compiled"),
+            // The owner waits on the turn's start, so the compiler gets a
+            // bounded wait here too: past it the turn starts without units
+            // (a planning hint; receipts decide completion). Its own
+            // deadline (20 s) held turns back that long on a slow backend.
+            None => {
+                let budget = COMPILER_WAIT.saturating_sub(planner_started.elapsed());
+                match tokio::time::timeout(budget, &mut compile_units).await {
+                    Ok(units) => (units, "compiled"),
+                    Err(_) => (None, "abandoned_slow"),
+                }
+            }
         };
         (
             relationship_fallback,

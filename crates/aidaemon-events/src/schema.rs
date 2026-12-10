@@ -76,7 +76,17 @@ pub async fn migrate_events(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type)")
+    // By type, then time: "this type since then" (the System page's
+    // 24-hour model-call count, recent-activity checks) reads only its
+    // window instead of every row of the type. It replaces the type-only
+    // index, which it covers.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_events_type_time
+         ON events(event_type, created_at)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("DROP INDEX IF EXISTS idx_events_type")
         .execute(pool)
         .await?;
 
@@ -305,5 +315,30 @@ mod tests {
             .unwrap();
         migrate_events(&pool).await.unwrap();
         assert_eq!(lifecycle_rows(&pool).await, backfilled[..1].to_vec());
+    }
+
+    #[tokio::test]
+    async fn a_type_since_a_time_reads_the_type_time_index() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        migrate_events(&pool).await.unwrap();
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM events \
+             WHERE event_type = 'llm_call' AND created_at >= ?",
+        )
+        .bind("2026-01-01T00:00:00Z")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let detail: Vec<&str> = rows.iter().map(|row| row.3.as_str()).collect();
+        assert!(
+            detail
+                .iter()
+                .any(|step| step.contains("idx_events_type_time (event_type=? AND created_at>?)")),
+            "{detail:?}"
+        );
     }
 }

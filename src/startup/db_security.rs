@@ -24,6 +24,92 @@ enum DbMode {
     EncryptedOrUnknown,
 }
 
+/// How deep a database check goes. `Quick` (`PRAGMA quick_check`) reads
+/// every page but does not match indexes against their tables: seconds
+/// where `Full` (`PRAGMA integrity_check`) took minutes on a 2 GB file.
+#[cfg(feature = "encryption")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    Quick,
+    Full,
+}
+
+/// A full check is due when the last one that passed is older than this.
+#[cfg(feature = "encryption")]
+const FULL_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// How long after boot the background full check waits, so it does not
+/// compete with startup (stores, channels, clients reconnecting).
+#[cfg(feature = "encryption")]
+const FULL_CHECK_AFTER_BOOT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// The file whose modified time says when the full check last passed.
+#[cfg(feature = "encryption")]
+fn full_check_stamp(db_path: &Path) -> PathBuf {
+    let mut name = db_path.as_os_str().to_owned();
+    name.push(".integrity-checked");
+    PathBuf::from(name)
+}
+
+#[cfg(feature = "encryption")]
+fn full_check_due(stamp: &Path, now: std::time::SystemTime) -> bool {
+    std::fs::metadata(stamp)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| now.duration_since(at).ok())
+        .is_none_or(|age| age >= FULL_CHECK_EVERY)
+}
+
+/// Run the full integrity check in the background, at most once a day:
+/// boot only quick-checks, so a restart is not held for minutes. Search
+/// indexes it finds broken are rebuilt, as boot used to; other corruption
+/// is logged as an error (the daemon is already running on the file).
+/// Call it after scheduled upkeep, which may move or rekey the file.
+pub(crate) fn spawn_full_integrity_check(config: &AppConfig, config_path: &Path) {
+    #[cfg(feature = "encryption")]
+    {
+        if truthy_env(DB_ALLOW_PLAINTEXT_ENV_KEY) {
+            return;
+        }
+        let Some(key) = config
+            .state
+            .encryption_key
+            .clone()
+            .filter(|key| !key.trim().is_empty())
+        else {
+            return;
+        };
+        let db_path = resolve_db_path(config_path, &config.state.db_path);
+        let stamp = full_check_stamp(&db_path);
+        if !full_check_due(&stamp, std::time::SystemTime::now()) {
+            return;
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(FULL_CHECK_AFTER_BOOT).await;
+            if !db_path.exists() {
+                return;
+            }
+            let started = std::time::Instant::now();
+            match verify_encrypted_database(&db_path, &key, None, Depth::Full).await {
+                Ok(()) => {
+                    info!(
+                        secs = started.elapsed().as_secs(),
+                        "Database full integrity check passed"
+                    );
+                    if let Err(e) = std::fs::write(&stamp, b"") {
+                        warn!(error = %e, "Could not record the database check");
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "Database full integrity check failed");
+                }
+            }
+        });
+    }
+    #[cfg(not(feature = "encryption"))]
+    let _ = (config, config_path);
+}
+
 #[cfg(feature = "encryption")]
 #[derive(Debug, Default, PartialEq, Eq)]
 struct RepairableFtsIssues {
@@ -87,7 +173,10 @@ async fn enforce_database_encryption_impl(
             migrate_plaintext_db_to_encrypted(&db_path, &encryption_key).await?;
         }
         DbMode::EncryptedOrUnknown => {
-            verify_encrypted_database(&db_path, &encryption_key, None).await?;
+            // Boot checks only that the key opens a sound file; the full
+            // check (minutes on a large database) runs in the background
+            // (`spawn_full_integrity_check`).
+            verify_encrypted_database(&db_path, &encryption_key, None, Depth::Quick).await?;
             info!(db_path = %db_path.display(), "Encrypted database verified");
             remove_plaintext_migration_backups(&db_path);
             move_env_key_to_keychain(config_path, &encryption_key).await;
@@ -288,7 +377,7 @@ async fn migrate_plaintext_db_to_encrypted(db_path: &Path, key: &str) -> anyhow:
         );
     }
 
-    verify_encrypted_database(&temp_path, key, Some(&source_counts)).await?;
+    verify_encrypted_database(&temp_path, key, Some(&source_counts), Depth::Full).await?;
 
     let backup_path = backup_path(db_path);
     std::fs::copy(db_path, &backup_path)?;
@@ -346,6 +435,7 @@ async fn verify_encrypted_database(
     db_path: &Path,
     key: &str,
     expected_counts: Option<&HashMap<String, i64>>,
+    depth: Depth,
 ) -> anyhow::Result<()> {
     let db_path_str = db_path
         .to_str()
@@ -353,7 +443,7 @@ async fn verify_encrypted_database(
     let pool = connect_sqlite(db_path_str).await?;
     apply_encryption_key(&pool, key).await?;
 
-    let mut issues = database_integrity_issues(&pool).await?;
+    let mut issues = database_integrity_issues(&pool, depth).await?;
     if let Some(repairable) = classify_repairable_fts_issues(&issues) {
         warn!(
             issues = %issues.join("; "),
@@ -365,7 +455,7 @@ async fn verify_encrypted_database(
         if repairable.history {
             aidaemon_runtime::history::search::reset_fts_projection(&pool).await?;
         }
-        issues = database_integrity_issues(&pool).await?;
+        issues = database_integrity_issues(&pool, depth).await?;
         if issues.is_empty() {
             info!("Database search indexes rebuilt and integrity reverified");
         }
@@ -387,8 +477,12 @@ async fn verify_encrypted_database(
 }
 
 #[cfg(feature = "encryption")]
-async fn database_integrity_issues(pool: &SqlitePool) -> anyhow::Result<Vec<String>> {
-    let checks = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+async fn database_integrity_issues(pool: &SqlitePool, depth: Depth) -> anyhow::Result<Vec<String>> {
+    let pragma = match depth {
+        Depth::Quick => "PRAGMA quick_check",
+        Depth::Full => "PRAGMA integrity_check",
+    };
+    let checks = sqlx::query_scalar::<_, String>(pragma)
         .fetch_all(pool)
         .await
         .map_err(|e| anyhow::anyhow!("Encrypted database integrity check failed: {}", e))?;
@@ -724,6 +818,24 @@ mod tests {
     }
 
     #[cfg(feature = "encryption")]
+    #[test]
+    fn the_full_check_is_due_once_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = full_check_stamp(&dir.path().join("state.db"));
+        assert!(stamp.ends_with("state.db.integrity-checked"));
+        let now = std::time::SystemTime::now();
+        // Never passed: due.
+        assert!(full_check_due(&stamp, now));
+        std::fs::write(&stamp, b"").unwrap();
+        let written = std::fs::metadata(&stamp).unwrap().modified().unwrap();
+        assert!(!full_check_due(
+            &stamp,
+            written + std::time::Duration::from_secs(60)
+        ));
+        assert!(full_check_due(&stamp, written + FULL_CHECK_EVERY));
+    }
+
+    #[cfg(feature = "encryption")]
     #[tokio::test]
     async fn migrate_plaintext_db_to_encrypted_preserves_rows() {
         let dir = tempfile::tempdir().unwrap();
@@ -758,7 +870,10 @@ mod tests {
         let mode = detect_db_mode(&db_path).unwrap();
         assert_eq!(mode, DbMode::EncryptedOrUnknown);
 
-        verify_encrypted_database(&db_path, key, None)
+        verify_encrypted_database(&db_path, key, None, Depth::Quick)
+            .await
+            .unwrap();
+        verify_encrypted_database(&db_path, key, None, Depth::Full)
             .await
             .unwrap();
 

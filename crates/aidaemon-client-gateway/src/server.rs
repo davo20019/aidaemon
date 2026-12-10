@@ -1274,7 +1274,14 @@ async fn run_socket(
     let mut last_heard = tokio::time::Instant::now();
     let opened = tokio::time::Instant::now();
     let who = format!("{:?}", client.kind).to_lowercase();
-    let device = client.device.clone().unwrap_or_default();
+    // The paired device's id (as the voice and pairing lines give it),
+    // else what the client calls itself; "owner" for the local token.
+    let device = caller
+        .principal
+        .device_id
+        .clone()
+        .or_else(|| client.device.clone())
+        .unwrap_or_else(|| "owner".to_string());
     // How long a (re)connect takes before commands can flow: a phone
     // coming back to the tab waits this long before its first reply.
     info!(
