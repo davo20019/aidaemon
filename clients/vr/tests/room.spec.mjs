@@ -283,6 +283,112 @@ test("in an emulated Quest, entered in the owner's own room, a pinch switches to
   await expect.poll(view, { timeout: 10_000 }).toEqual({ passthrough: true, offers: ["deck"], drawnHands: false });
 });
 
+test("an agent types what its screen shows key by key, its paws pressing each key, and rests its screen when idle", async ({ page }) => {
+  await paired(page);
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:team" }));
+  // Each agent's screen comes from the room (typed lines, not words).
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.data.rooms.find((r) => r.id === "app:team").agents.some((a) => a.screen.length > 0)), { timeout: 15_000 }).toBe(true);
+  const typed = await page.evaluate(async () => {
+    const view = window.aidaemonRoom.room3d.rooms.get("app:team");
+    const peek = view.agents.get("lead").peek;
+    // Held to this screen while it is checked: the room's own updates wait.
+    const set = peek.set.bind(peek);
+    peek.set = () => {};
+    window.__peek = { peek, set };
+    const command = "cargo test -q parser";
+    set({ ...peek.agent, posture: "running", screen: [{ kind: "command", text: command }, { kind: "output", text: "test result: ok" }] });
+    const keys = [];
+    const keysOf = peek.term.keys.bind(peek.term);
+    // Each frame: the keys pressed so far against the characters shown.
+    const frames = [];
+    peek.term.keys = () => { const k = keysOf(); keys.push(...k); if (k.length) frames.push([keys.length, peek.term.lines[0].shown]); return k; };
+    const outputFirstShown = [];
+    for (const until = performance.now() + 15000; performance.now() < until && peek.term.lines[1].shown === 0;) {
+      await new Promise((r) => requestAnimationFrame(r));
+      outputFirstShown.push(peek.term.lines[0].shown);
+    }
+    return { command, keys, frames, typedBeforeOutput: Math.max(...outputFirstShown), outputShown: peek.term.lines[1].shown > 0 };
+  });
+  // A key for every character, in order, its last an Enter; the output
+  // only once the command is typed.
+  expect(typed.keys.length).toBe(typed.command.length);
+  for (const [pressed, shown] of typed.frames) expect(pressed).toBe(shown);
+  expect(typed.keys.at(-1)).toBe("enter");
+  expect(typed.keys.filter((k) => k === "space").length).toBe(typed.command.split(" ").length - 1);
+  expect(typed.outputShown).toBe(true);
+  expect(typed.typedBeforeOutput).toBe(typed.command.length);
+  // Idle: its screen goes down.
+  await page.evaluate(() => window.__peek.set({ ...window.__peek.peek.agent, posture: "idle", screen: [] }));
+  await expect.poll(() => page.evaluate(() => window.__peek.peek.screenUp), { timeout: 15_000 }).toBeLessThan(0.05);
+  // Two agents at work never keep the same pace.
+  const paces = await page.evaluate(() => [...window.aidaemonRoom.room3d.rooms.get("app:team").agents.values()].map((a) => a.peek.term.cps));
+  expect(new Set(paces.map((p) => p.toFixed(3))).size).toBe(paces.length);
+});
+
+test("in an emulated Quest, a pinch held on the console's grip carries it across the floor, and it stays where it was set down", async ({ page }) => {
+  const iwer = buildSync({
+    entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],
+    bundle: true,
+    format: "iife",
+    globalName: "IWER",
+    write: false,
+  }).outputFiles[0].text;
+  await page.addInitScript({ content: `${iwer}
+    window.__xr = new IWER.XRDevice(IWER.metaQuest3);
+    window.__xr.installRuntime({ forceInstall: true });
+    window.__xr.primaryInputMode = "hand";` });
+  await paired(page);
+  await page.locator("#enter").click();
+  await page.waitForFunction(() => window.aidaemonRoom.renderer.xr.isPresenting, null, { timeout: 20_000 });
+  const start = await page.evaluate(() => window.aidaemonRoom.panel.group.position.toArray());
+  // Point the right hand at the grip, then pinch and hold.
+  const point = async (at) => page.evaluate(async (at) => {
+    const hand = window.__xr.hands.right;
+    const from = { x: at[0] + 0.1, y: 1.3, z: at[2] + 0.5 };
+    hand.position.set(from.x, from.y, from.z);
+    const dx = at[0] - from.x, dy = at[1] - from.y, dz = at[2] - from.z;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+    hand.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
+    for (const until = performance.now() + 8000; performance.now() < until;) {
+      await new Promise((r) => setTimeout(r, 50));
+      const t = window.aidaemonRoom.hands[1].target ?? window.aidaemonRoom.hands[0].target;
+      if (t?.kind === "panel") return t;
+    }
+    return null;
+  }, at);
+  const grip = await page.evaluate(() => window.aidaemonRoom.panel.grip.getWorldPosition(window.aidaemonRoom.panel.grip.position.clone()).toArray());
+  expect(await point(grip)).toMatchObject({ kind: "panel", part: "move" });
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(1));
+  await page.waitForFunction(() => window.aidaemonRoom.panel.moving, null, { timeout: 5_000, polling: 50 });
+  // Still pinching, the hand points at the floor at the owner's front left.
+  await page.evaluate(async () => {
+    const hand = window.__xr.hands.right;
+    hand.position.set(-0.3, 1.2, -0.2);
+    const to = { x: -0.9, y: 0, z: -0.9 };
+    const dx = to.x + 0.3, dy = to.y - 1.2, dz = to.z + 0.2;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+    hand.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
+  });
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.panel.group.position.x), { timeout: 10_000 }).toBeLessThan(-0.6);
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
+  await page.waitForFunction(() => !window.aidaemonRoom.panel.moving, null, { timeout: 5_000, polling: 50 });
+  const set = await page.evaluate(() => ({ at: window.aidaemonRoom.panel.group.position.toArray(), kept: JSON.parse(localStorage.getItem("aidaemon.vr.panel-spot")), facing: window.aidaemonRoom.panel.group.rotation.y }));
+  expect(set.at[0]).toBeLessThan(-0.6);
+  expect(set.at[2]).toBeLessThan(-0.6);
+  expect(set.at[0]).not.toBeCloseTo(start[0], 1);
+  expect(set.kept.x).toBeCloseTo(set.at[0], 2);
+  // It faces where the owner stands.
+  expect(set.facing).toBeCloseTo(Math.atan2(-set.at[0], -set.at[2]), 3);
+  // A new visit finds it there.
+  await page.reload();
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "online", { timeout: 30_000 });
+  expect(await page.evaluate(() => window.aidaemonRoom.panel.group.position.x)).toBeCloseTo(set.at[0], 2);
+});
+
 test("in an emulated Quest, a fingertip works the control panel, hands come from the page, and frames stay in budget", async ({ page }) => {
   const iwer = buildSync({
     entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],

@@ -25,13 +25,14 @@ pub mod panel;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aidaemon_client_protocol::{
-    ApprovalDecision, Risk, RunPhase, RunStepKind, RunSummary, TEAM_LEAD, TEAM_OWNER,
+    ApprovalDecision, Risk, RunPhase, RunStepKind, RunSummary, TEAM_LEAD, TEAM_OWNER, ToolCallInfo,
+    ToolKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Client;
-use crate::state::Line;
+use crate::state::{Line, LiveTurn};
 use crate::teams::{Lane, LaneState, TeamView};
 
 /// Rooms in the arc in front of the owner.
@@ -82,6 +83,27 @@ impl Posture {
             }
             RunStepKind::Wait => Self::Waiting,
             RunStepKind::Plan | RunStepKind::Other | RunStepKind::Unknown => Self::Thinking,
+        }
+    }
+
+    /// A tool call's posture while it runs, from its typed kind.
+    pub fn of_tool(kind: Option<ToolKind>) -> Self {
+        match kind {
+            Some(ToolKind::Read | ToolKind::Recall) => Self::Reading,
+            Some(ToolKind::Search | ToolKind::Web) => Self::Searching,
+            Some(ToolKind::Write | ToolKind::Remember) => Self::Writing,
+            Some(ToolKind::Run) => Self::Running,
+            Some(ToolKind::Delegate) => Self::Delegating,
+            _ => Self::Thinking,
+        }
+    }
+
+    /// A turn's posture: its latest call while that call runs (no output
+    /// yet), else thinking.
+    fn of_turn(turn: &LiveTurn) -> Self {
+        match turn.calls.last() {
+            Some(call) if call.output.is_empty() => Self::of_tool(call.kind),
+            _ => Self::Thinking,
         }
     }
 
@@ -139,6 +161,111 @@ pub struct Agent {
     pub run: Option<String>,
     /// The agent of this room it waits on, by id.
     pub waits_on: Option<String>,
+    /// What its screen shows while it works, oldest first: what it typed
+    /// and what came back, from its typed record (never its words).
+    pub screen: Vec<ScreenLine>,
+}
+
+/// The tool calls an agent's screen shows: its latest.
+const SCREEN_CALLS: usize = 2;
+/// The output lines a call shows: its last.
+const SCREEN_OUTPUT: usize = 4;
+/// How long a screen line may be before it ends in "…".
+const SCREEN_CHARS: usize = 72;
+
+/// One line on an agent's screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScreenLine {
+    pub kind: ScreenKind,
+    /// Shown as text, never acted on: a command's output and an agent's
+    /// words are data.
+    pub text: String,
+}
+
+/// What a screen line is, which is how it is drawn: typed out key by key
+/// (a command, a step) or shown as it comes (output, the agent's words).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenKind {
+    /// A command it runs, at a prompt.
+    Command,
+    /// Any other step: what it reads, searches, changes.
+    Step,
+    /// What a command or step gave back.
+    Output,
+    /// What its coding agent said as it works.
+    Said,
+}
+
+impl ScreenLine {
+    fn new(kind: ScreenKind, text: &str) -> Option<Self> {
+        let text = clip(text.trim(), SCREEN_CHARS);
+        (!text.is_empty()).then_some(Self { kind, text })
+    }
+}
+
+/// A turn's screen: its latest calls, each what it ran or did and the end
+/// of what came back ([`crate::tools::step`] reads the call).
+fn screen_of_calls(calls: &[ToolCallInfo]) -> Vec<ScreenLine> {
+    let mut lines = Vec::new();
+    for call in calls.iter().skip(calls.len().saturating_sub(SCREEN_CALLS)) {
+        let step = crate::tools::step(call);
+        let typed = if step.command_output {
+            step.subject
+                .as_deref()
+                .map(|command| (ScreenKind::Command, command.to_string()))
+        } else {
+            Some((
+                ScreenKind::Step,
+                match &step.subject {
+                    Some(subject) => format!("{} {subject}", step.verb),
+                    None => step.verb.clone(),
+                },
+            ))
+        };
+        lines.extend(typed.and_then(|(kind, text)| ScreenLine::new(kind, &text)));
+        let output: Vec<&str> = call
+            .output
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        lines.extend(
+            output[output.len().saturating_sub(SCREEN_OUTPUT)..]
+                .iter()
+                .filter_map(|line| ScreenLine::new(ScreenKind::Output, line)),
+        );
+    }
+    lines
+}
+
+/// A run's screen while it runs: its step and what its agent last said.
+fn screen_of_run(run: &RunSummary) -> Vec<ScreenLine> {
+    if !run.phase.is_running() {
+        return Vec::new();
+    }
+    let kind = if run.step_kind == RunStepKind::Run {
+        ScreenKind::Command
+    } else {
+        ScreenKind::Step
+    };
+    ScreenLine::new(kind, &run.step)
+        .into_iter()
+        .chain(
+            run.said
+                .as_deref()
+                .and_then(|said| ScreenLine::new(ScreenKind::Said, said)),
+        )
+        .collect()
+}
+
+/// The lead's screen: its own run's, else its turn's calls.
+fn screen_of_lead(run: Option<&RunSummary>, turn: Option<&LiveTurn>) -> Vec<ScreenLine> {
+    match (run.filter(|r| r.phase.is_running()), turn) {
+        (Some(run), _) => screen_of_run(run),
+        (None, Some(turn)) => screen_of_calls(&turn.calls),
+        (None, None) => Vec::new(),
+    }
 }
 
 /// A spot in the room, in metres from the stage's anchor: the owner stands
@@ -427,6 +554,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
                 task: clip(&lane.task, 160),
                 run: lane.run.as_ref().map(|r| r.id.clone()),
                 waits_on: lane.waiting_for.clone(),
+                screen: lane.run.as_ref().map(screen_of_run).unwrap_or_default(),
             });
         }
     }
@@ -460,6 +588,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
                 task: clip(&run.label, 160),
                 run: Some(run.id.clone()),
                 waits_on: None,
+                screen: screen_of_run(run),
             });
         }
     }
@@ -499,7 +628,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
         let posture = if members.iter().any(|m| m.posture.is_live()) {
             Posture::Waiting
         } else {
-            Posture::Thinking
+            Posture::of_turn(turn)
         };
         (posture, turn.status.clone().unwrap_or_default())
     } else if members.iter().any(|m| m.posture.is_live()) {
@@ -518,6 +647,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
         task: String::new(),
         run: lead_run.map(|r| r.id.clone()),
         waits_on: None,
+        screen: screen_of_lead(lead_run.copied(), turn),
     };
 
     let peer_id = |peer: &str| -> String {
@@ -1055,6 +1185,79 @@ mod tests {
                 assert!((p.x - q.x).hypot(p.z - q.z) > 0.5, "{a} and {b} overlap");
             }
         }
+    }
+
+    #[test]
+    fn an_agents_screen_shows_what_it_typed_and_what_came_back() {
+        let call = |name: &str, kind, input: &str, output: &str| ToolCallInfo {
+            name: name.into(),
+            input: input.into(),
+            output: output.into(),
+            kind: Some(kind),
+        };
+        let calls = [
+            call(
+                "read_file",
+                ToolKind::Read,
+                r#"{"path":"old.md"}"#,
+                "dropped: not the latest two",
+            ),
+            call("read_file", ToolKind::Read, r#"{"path":"notes.md"}"#, ""),
+            call(
+                "terminal",
+                ToolKind::Run,
+                r#"{"command":"cargo test -q"}"#,
+                "running 5 tests\n\n.....\ntest result: ok\nfinished in 0.4s\nall done",
+            ),
+        ];
+        let screen = screen_of_calls(&calls);
+        let lines: Vec<(ScreenKind, &str)> =
+            screen.iter().map(|l| (l.kind, l.text.as_str())).collect();
+        assert_eq!(
+            lines,
+            [
+                (ScreenKind::Step, "Read notes.md"),
+                (ScreenKind::Command, "cargo test -q"),
+                // The last four lines of output, blank ones left out.
+                (ScreenKind::Output, "....."),
+                (ScreenKind::Output, "test result: ok"),
+                (ScreenKind::Output, "finished in 0.4s"),
+                (ScreenKind::Output, "all done"),
+            ]
+        );
+
+        // A coding agent's run: its step (a command's at a prompt) and its words.
+        let running = run(
+            "r1",
+            "app:s1",
+            json!({"step": "Running cargo", "step_kind": "run", "said": "Checking the parser"}),
+        );
+        let lines: Vec<(ScreenKind, String)> = screen_of_run(&running)
+            .into_iter()
+            .map(|l| (l.kind, l.text))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (ScreenKind::Command, "Running cargo".to_string()),
+                (ScreenKind::Said, "Checking the parser".to_string())
+            ]
+        );
+        // Once it ended, its screen is blank (and goes down).
+        let ended = run("r2", "app:s1", json!({"phase": "succeeded", "step": ""}));
+        assert!(screen_of_run(&ended).is_empty());
+        // The lead with neither a run nor a turn: nothing.
+        assert!(screen_of_lead(None, None).is_empty());
+
+        // A turn stands as its running call: a command still going is
+        // running; once it gave back, the turn thinks again.
+        let mut turn = LiveTurn {
+            calls: vec![call("terminal", ToolKind::Run, r#"{"command":"ls"}"#, "")],
+            ..LiveTurn::default()
+        };
+        assert_eq!(Posture::of_turn(&turn), Posture::Running);
+        turn.calls[0].output = "a.txt".into();
+        assert_eq!(Posture::of_turn(&turn), Posture::Thinking);
     }
 
     #[test]

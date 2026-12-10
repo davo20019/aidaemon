@@ -253,14 +253,38 @@ async function startPairing() {
 }
 $("pair").addEventListener("click", startPairing);
 
-// A mouse: look by dragging, point by hovering, click to select.
+/**
+ * Where `r` (a world ray) meets the stage's floor, in the stage's own
+ * space; pointed above the floor, as far along it as the console goes.
+ */
+function onFloor(r) {
+  const stage = room3d.stage;
+  const o = stage.worldToLocal(r.origin.clone());
+  const d = stage.worldToLocal(r.origin.clone().add(r.direction)).sub(o).normalize();
+  if (d.y < -0.05) return o.add(d.multiplyScalar(-o.y / d.y));
+  return o.add(new THREE.Vector3(d.x, 0, d.z).normalize().multiplyScalar(2.4));
+}
+
+// A mouse: look by dragging, point by hovering, click to select; drag the
+// console's grip to move it.
 const pointer = new THREE.Vector2();
 const ray = new THREE.Raycaster();
 let drag = null;
-renderer.domElement.addEventListener("pointerdown", (e) => { look.active = false; drag = { x: e.clientX, y: e.clientY, yaw, pitch, moved: false }; });
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  look.active = false;
+  if (hovered?.kind === "panel" && hovered.part === "move") {
+    drag = { moving: true };
+    panel.setMoving(true);
+    return;
+  }
+  drag = { x: e.clientX, y: e.clientY, yaw, pitch, moved: false };
+});
 addEventListener("pointermove", (e) => {
   pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-  if (drag) {
+  if (drag?.moving) {
+    ray.setFromCamera(pointer, camera);
+    panel.moveTo(onFloor(ray.ray));
+  } else if (drag) {
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
@@ -269,7 +293,8 @@ addEventListener("pointermove", (e) => {
   }
 });
 addEventListener("pointerup", () => {
-  if (drag && !drag.moved) {
+  if (drag?.moving) panel.setMoving(false);
+  else if (drag && !drag.moved) {
     ray.setFromCamera(pointer, camera);
     select(room3d.pick(ray));
   }
@@ -333,6 +358,12 @@ const hands = [0, 1].map((i) => {
   const hand = { controller, line, cursor, handSpace, model, target: null, pinch: null, pressed: null, panelTouch: {}, touching: null };
   controller.addEventListener("selectstart", () => {
     const target = hand.target;
+    // A pinch on the console's grip carries it while held.
+    if (target?.kind === "panel" && target.part === "move") {
+      hand.pinch = { at: performance.now(), target, moving: true };
+      panel.setMoving(true);
+      return;
+    }
     hand.pinch = { at: performance.now(), target, talking: false };
     hand.pinch.timer = setTimeout(() => {
       if (hand.pinch && target && (target.kind === "agent" || target.kind === "room") && !voiceBlocked()) {
@@ -347,6 +378,10 @@ const hands = [0, 1].map((i) => {
     const pinch = hand.pinch;
     hand.pinch = null;
     if (!pinch) return;
+    if (pinch.moving) {
+      panel.setMoving(false);
+      return;
+    }
     clearTimeout(pinch.timer);
     if (pinch.talking) voice.talkEnd();
     else select(pinch.target);
@@ -482,6 +517,8 @@ renderer.setAnimationLoop((time, frame) => {
     hovered = null;
     for (const hand of hands) {
       ray.setFromXRController(hand.controller);
+      // Carrying the console: it follows where the hand points on the floor.
+      if (hand.pinch?.moving) panel.moveTo(onFloor(ray.ray));
       const hit = room3d.pick(ray);
       hand.target = hit;
       hand.line.material.opacity = hit ? 0.7 : 0.3;

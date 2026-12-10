@@ -33,6 +33,11 @@ const PAD = 44;
 
 // Where it stands, in the stage: front right of the owner, facing them.
 const SPOT = new THREE.Vector3(0.66, 0, -0.46);
+// Where the owner set it down, kept on this device.
+const SPOT_KEY = "aidaemon.vr.panel-spot";
+// How near and how far from where the owner stands it may go (m).
+const NEAREST = 0.45;
+const FARTHEST = 2.4;
 const HEAD_Y = 1.0;
 const TILT = -0.5;
 
@@ -140,9 +145,12 @@ export class Panel {
     this.say = say ?? (() => {});
     this.group = new THREE.Group();
     this.group.name = "panel";
-    this.group.position.copy(SPOT);
-    this.group.rotation.y = Math.atan2(-SPOT.x, -SPOT.z);
     stage.add(this.group);
+    // Where the owner last set it down, else at their front right.
+    let kept = null;
+    try { kept = JSON.parse(localStorage.getItem(SPOT_KEY) ?? "null"); } catch {}
+    this.moveTo(kept && Number.isFinite(kept.x) && Number.isFinite(kept.z) ? new THREE.Vector3(kept.x, 0, kept.z) : SPOT);
+    this.moving = false;
     this.isOpen = false;
     this.tab = "memory";
     this.pageIndex = 0;
@@ -166,7 +174,12 @@ export class Panel {
     foot.receiveShadow = true;
     this.column = new THREE.Mesh(new RoundedBoxGeometry(0.07, 1, 0.05, 3, 0.012).translate(0, 0.5, 0), s.steel);
     this.column.castShadow = true;
-    this.group.add(foot, this.column);
+    // A grip ring around the column: pinch and hold it (or the column) and
+    // the console follows the hand across the floor.
+    this.grip = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.009, 10, 48).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: C.teal, toneMapped: false, transparent: true, opacity: 0.35 }));
+    this.grip.position.y = 0.62;
+    for (const o of [foot, this.column, this.grip]) o.userData.target = { kind: "panel", part: "move" };
+    this.group.add(foot, this.column, this.grip);
     // Closed: a puck on the column with the one key that opens it.
     this.puck = new THREE.Group();
     const puckBody = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.08, 0.03, 48), graphite);
@@ -610,6 +623,7 @@ export class Panel {
       if (hit.part === "screen") id = this.regionAt(hit.uv)?.id ?? null;
       else if (hit.part === "key") id = "key:" + hit.tab;
       else if (hit.part === "toggle") id = "toggle";
+      else if (hit.part === "move") id = "move";
     }
     if (id !== this.hoverId) {
       this.hoverId = id;
@@ -638,8 +652,34 @@ export class Panel {
     this.hl.o.to(1);
   }
 
+  /**
+   * Set the console down at `point` (the stage's floor, its own space),
+   * no nearer or farther than it may go, facing where the owner stands.
+   */
+  moveTo(point) {
+    const flat = new THREE.Vector3(point.x, 0, point.z);
+    const d = flat.length();
+    if (d < 1e-3) flat.set(SPOT.x, 0, SPOT.z);
+    else flat.multiplyScalar(Math.min(FARTHEST, Math.max(NEAREST, d)) / d);
+    this.group.position.copy(flat);
+    this.group.rotation.y = Math.atan2(-flat.x, -flat.z);
+  }
+
+  /** Moving it starts or ends; where it ends is kept. */
+  setMoving(on) {
+    if (this.moving && !on) {
+      const p = this.group.position;
+      try { localStorage.setItem(SPOT_KEY, JSON.stringify({ x: +p.x.toFixed(3), z: +p.z.toFixed(3) })); } catch {}
+      sound.press(this.group.getWorldPosition(new THREE.Vector3()));
+    }
+    if (!this.moving && on) sound.hover(this.group.getWorldPosition(new THREE.Vector3()));
+    this.moving = on;
+  }
+
   /** A pinch or a tap landed on `hit` (a pick result of kind "panel"). */
   press(hit) {
+    // The grip moves it (a pinch held on it), it presses nothing.
+    if (hit.part === "move") return;
     if (hit.part === "toggle") {
       sound.press(hit.point);
       this.toggle();
@@ -746,6 +786,9 @@ export class Panel {
     this.hinge.visible = open > 0.02;
     this.screen.material.opacity = Math.max(0, Math.min(1, (open - 0.55) / 0.4));
     this.lightLine.material.opacity = glow * (0.75 + 0.2 * Math.sin(t * 2));
+    // The grip glows when pointed at, brighter while it moves.
+    this.grip.material.opacity = this.moving ? 0.95 : this.hoverId === "move" ? 0.75 : 0.35;
+    this.grip.scale.setScalar(this.moving ? 1.15 : this.hoverId === "move" ? 1.08 : 1);
     // The puck breathes, to be found.
     this.puckRing.material.opacity = 0.45 + 0.35 * Math.sin(t * 2.2);
     this.puckCap.material.emissiveIntensity = this.hoverId === "toggle" ? 0.25 : 0.06;

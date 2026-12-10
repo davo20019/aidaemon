@@ -19,6 +19,7 @@
 // table.
 
 import * as THREE from "three";
+import { Screen } from "./screen.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 const IVORY = 0xf3f1ea;
@@ -353,57 +354,6 @@ function keyboardTexture() {
   return t;
 }
 
-/**
- * What its screen shows, the step the agent is on, as light on glass: a
- * faint tint, a bright edge and corner ticks, a title and mono lines, a
- * moving bar while it works. Transparent where nothing is drawn.
- */
-function screenTexture(title, lines, accent) {
-  const W = 768;
-  const H = Math.round((W * SCREEN_H) / SCREEN_W);
-  const c = document.createElement("canvas");
-  c.width = W;
-  c.height = H;
-  const g = c.getContext("2d");
-  const tint = g.createLinearGradient(0, 0, 0, H);
-  tint.addColorStop(0, "rgba(69,210,191,0.16)");
-  tint.addColorStop(1, "rgba(69,210,191,0.06)");
-  g.fillStyle = tint;
-  g.fillRect(0, 0, W, H);
-  g.strokeStyle = "rgba(127,233,218,0.55)";
-  g.lineWidth = 2;
-  g.strokeRect(1, 1, W - 2, H - 2);
-  // Corner ticks, brighter.
-  g.strokeStyle = "rgba(180,250,240,0.95)";
-  g.lineWidth = 5;
-  for (const [x, y, dx, dy] of [[3, 3, 1, 1], [W - 3, 3, -1, 1], [3, H - 3, 1, -1], [W - 3, H - 3, -1, -1]]) {
-    g.beginPath(); g.moveTo(x + dx * 34, y); g.lineTo(x, y); g.lineTo(x, y + dy * 34); g.stroke();
-  }
-  g.fillStyle = accent;
-  g.fillRect(34, 34, 8, 40);
-  g.fillStyle = "rgba(235,255,251,0.98)";
-  g.font = '700 38px "Figtree", "Inter", sans-serif';
-  g.fillText(title, 56, 66);
-  g.font = '28px "JetBrains Mono", ui-monospace, monospace';
-  g.fillStyle = "rgba(170,240,230,0.95)";
-  lines.slice(0, 5).forEach((line, i) => g.fillText(line, 34, 122 + i * 40));
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
-}
-
-function wrapLines(text, n) {
-  const words = String(text ?? "").split(/\s+/);
-  const out = [];
-  let line = "";
-  for (const w of words) {
-    if ((line + " " + w).trim().length > n && line) { out.push(line); line = w; } else line = (line + " " + w).trim();
-  }
-  if (line) out.push(line);
-  return out;
-}
-
 const UP = new THREE.Vector3(0, 1, 0);
 const smooth01 = (x) => THREE.MathUtils.smoothstep(x, 0, 1);
 const damp = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt));
@@ -442,15 +392,17 @@ export class Peek {
     this.tag.rotation.x = Math.atan((DESK_OUT * (1 - TAPER)) / RIM);
     // The glass screen, in a slot at the cowling's front: up in front of
     // its face while it works, down inside the cowling while it does not.
-    // Two faces back to back, so it reads right from both sides.
     this.monitor = new THREE.Group();
     this.monitor.position.set(0, RIM, SCREEN_Z);
     this.monitor.rotation.x = -0.12;
-    this.screenMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthWrite: false });
+    // What it types and what comes back (screen.js), its own pace.
+    this.term = new Screen(SCREEN_H / SCREEN_W, `${agent.id}|${agent.name}`);
+    // It is the agent's screen: it reads right from the agent's side, and
+    // the owner, across the desk, sees it from behind, mirrored.
+    this.screenMaterial = new THREE.MeshBasicMaterial({ map: this.term.texture, toneMapped: false, transparent: true, depthWrite: false, side: THREE.DoubleSide });
     this.screen = new THREE.Mesh(g.screen, this.screenMaterial);
-    this.screenBack = new THREE.Mesh(g.screen, this.screenMaterial);
-    this.screenBack.rotation.y = Math.PI;
-    this.monitor.add(this.screen, this.screenBack);
+    this.screen.rotation.y = Math.PI;
+    this.monitor.add(this.screen);
     this.screenUp = 0;
     this.keyboard = new THREE.Mesh(g.keyboard, m.keys);
     this.keyboard.position.set(0.02, RIM + 0.018, 0.232);
@@ -537,6 +489,7 @@ export class Peek {
     this.wave = 0;
     this.joy = 0;
     this.lastMic = 0;
+    this.press = [0, 0];
     this.detail = true;
     this.set(agent);
   }
@@ -554,14 +507,11 @@ export class Peek {
       this.tag.material.needsUpdate = true;
     }
     if (before && before.posture !== agent.posture && agent.posture === "done") this.joy = 2.2;
-    const screenKey = `${agent.posture}|${agent.doing}|${agent.task}`;
+    const screenKey = `${agent.posture}|${agent.doing}|${agent.task}|${JSON.stringify(agent.screen ?? [])}`;
     if (screenKey !== this.screenKey) {
       this.screenKey = screenKey;
-      this.screenMaterial.map?.dispose();
-      const title = { reading: "Reading", searching: "Searching", writing: "Writing", running: "Running" }[agent.posture] ?? "Working";
-      const lines = wrapLines(agent.doing || agent.task || "", 34);
-      this.screenMaterial.map = screenTexture(title, lines, `#${collarOf(agent).toString(16).padStart(6, "0")}`);
-      this.screenMaterial.needsUpdate = true;
+      const title = { reading: "Reading", searching: "Searching", writing: "Writing", running: "Running", delegating: "Handing work out", thinking: "Thinking" }[agent.posture] ?? "Working";
+      this.term.set(title, agent.screen, agent.doing || agent.task || "", `#${collarOf(agent).toString(16).padStart(6, "0")}`);
     }
     const hue = POSTURE_HALO[agent.posture];
     this.halo.visible = hue !== undefined;
@@ -608,6 +558,16 @@ export class Peek {
     else if ((posture === "delegating" || posture === "waiting") && ctx.lookAt) target = ctx.lookAt;
     else if (ctx.eye && ctx.focused && Math.sin(p * 0.23) > 0.75) target = ctx.eye; // a glance now and then
     const working = ["reading", "writing", "running", "searching"].includes(posture);
+    // Nothing to do: its screen down, it settles back and rests.
+    const resting = (posture === "idle" || (posture === "done" && this.joy <= 0)) && !engaged && attention !== "awaiting";
+    // Its screen: keys typed now go to its paws.
+    this.term.step(dt, this.detail && this.screenUp > 0.02);
+    for (const key of this.term.keys()) {
+      const hand = key === "enter" ? 1 : key === "space" ? 0 : this.term.random() < 0.5 ? 0 : 1;
+      this.press[hand] = key === "enter" ? 1.4 : 1;
+    }
+    this.press = this.press.map((v) => Math.max(0, v - dt / 0.09));
+    const typing = this.term.typing() || this.press.some((v) => v > 0);
     if (!target && working && attention !== "awaiting") {
       // At its screen, as it works.
       target = this.screen.getWorldPosition(this._at ??= new THREE.Vector3());
@@ -622,10 +582,12 @@ export class Peek {
     else if (posture === "queued" || posture === "stopped") rise = -0.105;
     else if (posture === "failed") rise = -0.07;
     else if (posture === "waiting") rise = -0.04;
-    else if (["reading", "writing", "running", "searching"].includes(posture)) rise = -0.025;
+    else if (["reading", "writing", "running", "searching"].includes(posture) || typing) rise = -0.025;
+    else if (resting) rise = -0.035;
     const hop = this.joy > 0 ? Math.abs(Math.sin(this.joy * 6)) * 0.09 * (this.joy / 2.2) : 0;
     this.rise = damp(this.rise, rise, 5, dt);
-    const breath = Math.sin(p * 1.7);
+    // At rest it breathes slower and deeper.
+    const breath = resting ? Math.sin(p * 0.9) * 1.6 : Math.sin(p * 1.7);
     this.head.position.y = HEAD_REST + this.rise + hop + breath * 0.003;
     this.head.scale.set(1 + breath * 0.006, 1 - breath * 0.004, 1 + breath * 0.006);
 
@@ -643,6 +605,7 @@ export class Peek {
         case "thinking": pitch = -0.22; yaw = 0.25; break;
         case "failed": pitch = 0.4; break;
         case "queued": case "stopped": pitch = 0.08; break;
+        case "idle": case "done": pitch = -0.16; yaw = 0.18 * Math.sin(p * 0.13); break;
         default: yaw = 0.25 * Math.sin(p * 0.31); pitch = 0.05 * Math.sin(p * 0.43); break;
       }
       if (attention === "awaiting") { pitch = -0.28; yaw = 0.3; }
@@ -683,7 +646,7 @@ export class Peek {
     this.blink = Math.max(0, this.blink - dt);
     const lid = this.blink > 0 ? Math.abs(Math.sin((this.blink / 0.16) * Math.PI)) : 0;
     const happy = this.joy > 0 || posture === "done";
-    const sleepy = posture === "queued" || posture === "stopped" ? 0.6 : 1;
+    const sleepy = posture === "queued" || posture === "stopped" ? 0.6 : resting ? 0.5 : 1;
     if (t > this.saccade.at) {
       this.saccade = { x: (Math.random() - 0.5) * 0.01, y: (Math.random() - 0.5) * 0.007, at: t + 0.6 + Math.random() * 1.8 };
     }
@@ -703,7 +666,7 @@ export class Peek {
 
     // Mittens: on the rim at rest; a wave, a mitten to its chin, typing,
     // a beat as it talks, both up for joy.
-    const busy = working && !engaged;
+    const busy = (working || typing) && !engaged;
     const [L, R] = this.mittens;
     const want = [this.rest[0].clone(), this.rest[1].clone()];
     const headY = this.head.position.y;
@@ -711,12 +674,16 @@ export class Peek {
     want[0].y += sway;
     want[1].y -= sway;
     if (busy) {
-      // At the keyboard: typing while it writes or runs, a hand resting while it reads.
+      // At the keyboard: each key its screen types is a paw's press, so
+      // its hands type what appears; between keys they hover, and while
+      // output comes they rest on the keys. Reading, one paw rests aside.
       const k = this.keyboard.position;
-      const tap = (o) => (posture === "writing" || posture === "running" ? Math.max(0, Math.sin(p * 15 + o)) * 0.016 : 0);
-      want[0].set(k.x - 0.05, RIM + 0.036 + tap(0), k.z - 0.005);
-      want[1].set(k.x + 0.05, RIM + 0.036 + tap(Math.PI), k.z + 0.005);
-      if (posture === "reading" || posture === "searching") want[0].set(-0.13, RIM + 0.035, 0.2);
+      const lift = (i) => (typing ? 0.014 * (1 - Math.min(1, this.press[i])) : 0.004);
+      want[0].set(k.x - 0.05, RIM + 0.03 + lift(0), k.z - 0.005);
+      want[1].set(k.x + 0.05, RIM + 0.03 + lift(1), k.z + 0.005);
+      // The Enter key is at the right, a reach further.
+      if (this.press[1] > 1) want[1].x += 0.02;
+      if (!typing && (posture === "reading" || posture === "searching")) want[0].set(-0.13, RIM + 0.035, 0.2);
     } else if (posture === "needs_you" || this.wave > 0) {
       want[1].set(0.27, headY + 0.13 + Math.sin(p * 9) * 0.03, 0.08 + Math.sin(p * 9) * 0.025);
     } else if (posture === "thinking" || attention === "awaiting") {
@@ -729,6 +696,10 @@ export class Peek {
     } else if (attention === "listening") {
       want[0].set(-0.1, RIM + 0.035, 0.235);
       want[1].set(0.1, RIM + 0.035, 0.235);
+    } else if (resting) {
+      // Paws folded together on the rim.
+      want[0].set(-0.035, RIM + 0.03, 0.215);
+      want[1].set(0.03, RIM + 0.042, 0.225);
     }
     if (this.joy > 0) {
       want[0].set(-0.25, headY + 0.1, 0.06);
@@ -744,7 +715,7 @@ export class Peek {
       mitten.rotation.y = damp(mitten.rotation.y, (i === 0 ? 1 : -1) * 0.18 * (1 - up), 8, dt);
     }
     // The screen rises while it works and folds into its slot otherwise.
-    const active = working || posture === "thinking" || posture === "delegating";
+    const active = working || typing || posture === "thinking" || posture === "delegating";
     // A look leaves it up; a conversation dips it below its eyes.
     const talking = attention === "listening" || attention === "speaking" || posture === "needs_you" || this.wave > 0;
     const screenTo = active ? (talking ? 0.4 : 1) : 0;
@@ -786,7 +757,7 @@ export class Peek {
   dispose() {
     this.tag.material.map?.dispose();
     this.tag.material.dispose();
-    this.screenMaterial.map?.dispose();
+    this.term.dispose();
     this.screenMaterial.dispose();
     this.comms.material.dispose();
   }
