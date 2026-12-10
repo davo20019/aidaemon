@@ -808,6 +808,7 @@ export class Room3D {
   }
 
   toast(text, seconds = 4) {
+    this.toastText = text;
     if (this.toastMesh) { this.toastGroup.remove(this.toastMesh); dispose(this.toastMesh); this.toastMesh = null; }
     if (!text) return;
     this.toastMesh = chip([{ text, role: "label", color: C.ink, lines: 3 }], { height: 0.03, bg: C.surface + "ee", radius: 0.5, maxWidth: 0.7 });

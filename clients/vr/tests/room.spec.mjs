@@ -270,6 +270,60 @@ test("an agent called over by its conversation and name flies to the owner, spea
   await expect.poll(async () => (await dist()).phase, { timeout: 40_000 }).toBe(null);
 });
 
+test("a conversation goes on: a far agent's answer comes to the owner, and a pinch held on nothing talks to it again", async ({ page }) => {
+  const iwer = buildSync({
+    entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],
+    bundle: true,
+    format: "iife",
+    globalName: "IWER",
+    write: false,
+  }).outputFiles[0].text;
+  await page.addInitScript({ content: `${iwer}
+    window.__xr = new IWER.XRDevice(IWER.metaQuest3);
+    window.__xr.installRuntime({ forceInstall: true });
+    window.__xr.primaryInputMode = "hand";` });
+  await paired(page);
+  const lead = (await scene(page)).rooms.find((r) => r.id === "app:busy-1").agents[0].name;
+
+  // The owner passes words to a room's lead, then steps back to the deck.
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:busy-1" }));
+  voice.script.ownerTurns.push({ said: "Summarize what changed today", call: { name: "send_to", args: { name: "" } } });
+  await page.mouse.move(5, 5);
+  await page.keyboard.down("Space");
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(5);
+  await page.keyboard.up("Space");
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.partner?.room ?? null), { timeout: 20_000 }).toBe("app:busy-1");
+  await page.keyboard.press("Escape");
+  expect(await page.evaluate(() => window.aidaemonRoom.focused)).toBe(null);
+
+  // Its answer, from a room far off, comes to where the owner looks, signed.
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.room3d.toastText ?? ""), { timeout: 20_000 }).toContain(`${lead}, `);
+  expect(await page.evaluate(() => window.aidaemonRoom.room3d.toastText)).toContain(":");
+
+  // In the headset, a pinch held on the sky talks to it again: no aiming.
+  await page.locator("#enter").click();
+  await page.waitForFunction(() => window.aidaemonRoom.renderer.xr.isPresenting, null, { timeout: 20_000 });
+  const aimed = await page.evaluate(async () => {
+    const hand = window.__xr.hands.right;
+    hand.position.set(0.2, 1.2, -0.3);
+    // Pitched up toward the sky.
+    const pitch = 1.2;
+    hand.quaternion.set(Math.sin(pitch / 2), 0, 0, Math.cos(pitch / 2));
+    for (const until = performance.now() + 3000; performance.now() < until;) await new Promise((r) => setTimeout(r, 50));
+    return window.aidaemonRoom.hands.map((h) => h.target);
+  });
+  expect(aimed).toEqual([null, null]);
+  // The voice answers without acting: the owner's words still go on.
+  voice.script.ownerTurns.push({ said: "And what about tomorrow", reply: "I can't check that." });
+  const heard = voice.seen.audioChunks;
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(1));
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.utterance?.target ?? null), { timeout: 10_000 }).toEqual({ room: "app:busy-1", agent: null });
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard + 5);
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.log.find((l) => l.passed_on_unasked)?.passed_on_unasked), { timeout: 20_000 })
+    .toMatchObject({ ok: true, passed_on: "And what about tomorrow" });
+});
+
 test("in an emulated Quest, a pinch on the card answers an approval", async ({ page }) => {
   const iwer = buildSync({
     entryPoints: [path.join(here, "../node_modules/iwer/lib/index.js")],

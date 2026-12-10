@@ -88,6 +88,14 @@ function clipWords(text, n) {
   return text.length > n ? text.slice(0, n - 1) + "…" : text;
 }
 
+/** Whether `who` ({room, agent}) is close enough to read: its room brought close, or called over. */
+function near(who) {
+  if (!who) return false;
+  if (who.room === focused) return true;
+  const v = room3d.visiting();
+  return !!v && v.room === who.room && v.agent === (who.agent ?? "lead");
+}
+
 function leadOf(id) {
   return id ? { room: id, agent: "lead" } : null;
 }
@@ -96,7 +104,10 @@ let data = { rooms: [], asks: [] };
 const happened = [];
 let focused = null;
 
+let partner = null; // {room, agent, until}: see talkingWith
 function setFocus(id) {
+  // Another room brought close: the owner turns to it.
+  if (id && partner && partner.room !== id) partner = null;
   focused = id;
   room3d.setFocus(id);
   room.focus(id ?? undefined);
@@ -122,6 +133,13 @@ function roomName(id) {
 
 // What the owner faces or points at: the target a word goes to.
 let hovered = null;
+// Whom the owner is talking with: the agent they last passed words to, or
+// that last answered them, for a while after. Talking again with no one
+// pointed at goes on with it, as a conversation does.
+const PARTNER_MS = 120_000;
+function talkingWith(who) {
+  partner = who ? { room: who.room, agent: who.agent === "lead" ? null : who.agent ?? null, until: performance.now() + PARTNER_MS } : null;
+}
 function facing() {
   const t = hovered;
   if (t?.kind === "agent") return { room: t.room, agent: t.agent === "lead" ? null : t.agent };
@@ -129,6 +147,9 @@ function facing() {
   // An agent called over is whom the owner talks with.
   const visitor = room3d.visiting();
   if (visitor) return { room: visitor.room, agent: visitor.agent === "lead" ? null : visitor.agent };
+  if (partner && performance.now() < partner.until && data.rooms.some((r) => r.id === partner.room)) {
+    return { room: partner.room, agent: partner.agent };
+  }
   if (focused) return { room: focused, agent: null };
   return null;
 }
@@ -213,7 +234,7 @@ const voice = new Voice({
     const from = voice.from;
     const head = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
     const chest = new THREE.Vector3(0, -0.35, -0.25).applyMatrix4(head.matrixWorld);
-    if (from) room3d.handTo(from, chest);
+    if (from) { room3d.handTo(from, chest); talkingWith(from); }
     say(`Passed on: “${acted.text}”`, "room", 4);
   },
 });
@@ -397,11 +418,16 @@ const hands = [0, 1].map((i) => {
     }
     hand.pinch = { at: performance.now(), target, talking: false };
     hand.pinch.timer = setTimeout(() => {
-      if (hand.pinch && target && (target.kind === "agent" || target.kind === "room") && !voiceBlocked()) {
+      // Held on an agent or a room: to it. Held on nothing (the sky, the
+      // floor): to whom the owner is with (an agent called over, the one
+      // they talk with, the room brought close), else to the room's voice.
+      // Held on a control (a card, a key) it stays a press.
+      if (hand.pinch && (!target || target.kind === "agent" || target.kind === "room") && !voiceBlocked()) {
         hand.pinch.talking = true;
-        voice.talkStart(target.kind === "agent"
-          ? { room: target.room, agent: target.agent === "lead" ? null : target.agent }
-          : { room: target.room, agent: null });
+        voice.talkStart(!target ? facing()
+          : target.kind === "agent"
+            ? { room: target.room, agent: target.agent === "lead" ? null : target.agent }
+            : { room: target.room, agent: null });
       }
     }, HOLD_MS);
   });
@@ -517,7 +543,7 @@ Promise.all([supports("immersive-vr"), supports("immersive-ar")]).then(([vr, ar]
 });
 
 // For the page's browser tests (tests/): what it holds, read only.
-window.aidaemonRoom = { THREE, room, room3d, world, scene, panel, togglePanel, voice, happened, select, facing, hands, renderer, camera, lookAt, get data() { return data; }, get focused() { return focused; } };
+window.aidaemonRoom = { THREE, room, room3d, get partner() { return partner; }, world, scene, panel, togglePanel, voice, happened, select, facing, hands, renderer, camera, lookAt, get data() { return data; }, get focused() { return focused; } };
 
 let last = null;
 let lastHover = null;
@@ -621,7 +647,14 @@ room.start(
     room3d.happen(list);
     for (const h of list) {
       if (h.spoken) tell(h);
-      if (h.kind === "replied") say(h.text, "voice", 12, leadOf(h.room));
+      if (h.kind === "replied") {
+        const from = { room: h.room, agent: h.agent ?? "lead" };
+        say(h.text, "voice", 12, from);
+        // From a room far off, its words come to the owner too, signed.
+        if (!near(from)) room3d.toast(`${hearer({ room: h.room, agent: h.agent ?? null })}: ${clipWords(h.text, 220)}`, 12);
+        // An answer to the owner's own words: the conversation goes on.
+        if (partner && partner.room === h.room) talkingWith(from);
+      }
       if (h.kind === "needs_you") say(`I need your OK: ${h.summary}`, "voice", 12, { room: h.room, agent: h.agent ?? "lead" });
     }
   },
