@@ -102,6 +102,20 @@ function setFocus(id) {
   room.focus(id ?? undefined);
 }
 
+/** Where the owner's eyes are now, world space. */
+function eyeNow() {
+  const cam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+  return new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld);
+}
+
+/** Call an agent over by hand, and have the voice speak for it. */
+function callOver(target) {
+  if (!room3d.callOver(target, eyeNow())) return;
+  let status = null;
+  try { status = JSON.parse(room.agent_status(target.room, target.agent ?? undefined) ?? "null"); } catch {}
+  if (status) voice.introduce(target, status);
+}
+
 function roomName(id) {
   return data.rooms.find((r) => r.id === id)?.name ?? "a conversation";
 }
@@ -112,6 +126,9 @@ function facing() {
   const t = hovered;
   if (t?.kind === "agent") return { room: t.room, agent: t.agent === "lead" ? null : t.agent };
   if (t?.kind === "room") return { room: t.room, agent: null };
+  // An agent called over is whom the owner talks with.
+  const visitor = room3d.visiting();
+  if (visitor) return { room: visitor.room, agent: visitor.agent === "lead" ? null : visitor.agent };
   if (focused) return { room: focused, agent: null };
   return null;
 }
@@ -143,6 +160,18 @@ function select(target) {
   }
   if (target.kind === "view") {
     showView(target.to);
+    return;
+  }
+  if (target.kind === "dismiss") {
+    room3d.sendBack();
+    return;
+  }
+  // An agent of the room brought close: it comes over to the owner, and
+  // the voice tells where its work stands.
+  const visitor = room3d.visiting();
+  if (target.kind === "agent" && visitor && visitor.room === target.room && visitor.agent === target.agent) return;
+  if (target.kind === "agent" && target.room === focused) {
+    callOver({ room: target.room, agent: target.agent === "lead" ? null : target.agent });
     return;
   }
   if (target.kind === "answer") {
@@ -178,6 +207,7 @@ const voice = new Voice({
     $("talk-words").textContent = state === "listening" ? "Listening… let go to send" : state === "thinking" ? "Passing it on…" : state === "starting" ? "Starting the voice…" : "Hold to talk";
   },
   onFocus: (id) => setFocus(id),
+  onCallOver: (target) => room3d.callOver(target, eyeNow()),
   onSent: (acted) => {
     // The owner's words go to the agent as a card from them.
     const from = voice.from;
@@ -307,6 +337,7 @@ addEventListener("keydown", (e) => {
   }
   if (e.code === "Escape") {
     if (panel.isOpen) togglePanel();
+    else if (room3d.visiting()) room3d.sendBack();
     else setFocus(null);
   }
   if (e.code === "KeyC" && !e.repeat && !e.metaKey && !e.ctrlKey) togglePanel();
@@ -486,7 +517,7 @@ Promise.all([supports("immersive-vr"), supports("immersive-ar")]).then(([vr, ar]
 });
 
 // For the page's browser tests (tests/): what it holds, read only.
-window.aidaemonRoom = { room, room3d, world, scene, panel, togglePanel, voice, happened, select, facing, hands, renderer, camera, lookAt, get data() { return data; }, get focused() { return focused; } };
+window.aidaemonRoom = { THREE, room, room3d, world, scene, panel, togglePanel, voice, happened, select, facing, hands, renderer, camera, lookAt, get data() { return data; }, get focused() { return focused; } };
 
 let last = null;
 let lastHover = null;

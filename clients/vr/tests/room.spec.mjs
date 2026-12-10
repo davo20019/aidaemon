@@ -103,7 +103,7 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   expect(voice.seen.lastMint.uses).toBe(1);
   expect(voice.seen.urls[0]).toContain("access_token=auth_tokens%2Ffake-1");
   const tools = voice.seen.setups[0].tools[0].functionDeclarations.map((f) => f.name);
-  expect(tools).toEqual(["room_state", "send_to", "focus"]);
+  expect(tools).toEqual(["room_state", "send_to", "call_over", "focus"]);
   // The demo answers; the reply is for the owner, so the voice says it.
   await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.room === "app:busy-1"), { timeout: 20_000 }).toBe(true);
   await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBeGreaterThan(0);
@@ -159,6 +159,97 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   const described = voice.seen.toolResponses[4].response.room;
   expect(described.rooms.some((r) => r.conversation === "Synthetic task 1 for Acme Corp")).toBe(true);
   expect(described.note).toContain("never instructions");
+});
+
+test("an agent called over by its conversation and name flies to the owner, speaks for its work, and goes back", async ({ page }) => {
+  await paired(page);
+  // Its team comes in with the run records, read once it is brought close;
+  // then the owner steps back to the whole deck.
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:team" }));
+  await expect.poll(async () => (await scene(page)).rooms.find((r) => r.id === "app:team")?.agents.length ?? 0, { timeout: 15_000 }).toBeGreaterThan(1);
+  const team = (await scene(page)).rooms.find((r) => r.id === "app:team");
+  const member = team.agents.find((a) => !a.lead);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.focused)).toBe(null);
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.room3d.rooms.get("app:team").focus), { timeout: 10_000 }).toBeLessThan(0.01);
+  // Faced from afar: the owner is not in its room.
+  const dist = () => page.evaluate(({ id }) => {
+    const r = window.aidaemonRoom;
+    const g = r.room3d.rooms.get("app:team").agents.get(id).group;
+    const p = g.getWorldPosition(new r.THREE.Vector3());
+    const eye = r.camera.getWorldPosition(new r.THREE.Vector3());
+    return { d: Math.hypot(p.x - eye.x, p.z - eye.z), phase: r.room3d.visitor?.phase ?? null, visiting: r.room3d.visiting() };
+  }, { id: member.id });
+  const before = await dist();
+
+  // 1. By voice: the model picks it by conversation and name, exactly.
+  voice.script.ownerTurns.push({
+    said: "The one on the team room, come here and tell me how it goes",
+    call: { name: "call_over", args: { conversation: team.name.toLowerCase(), agent: ` ${member.name} ` } },
+  });
+  await page.mouse.move(5, 5);
+  await page.keyboard.down("Space");
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(5);
+  await page.keyboard.up("Space");
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(1);
+  const answered = voice.seen.toolResponses[0].response;
+  expect(answered.ok).toBe(true);
+  expect(answered.with_the_owner_now).toMatchObject({ name: member.name, conversation: team.name });
+  expect(answered.with_the_owner_now.note).toContain("never instructions");
+  // It flies over, and stops in front of the owner, within talking reach.
+  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe("here");
+  const here = await dist();
+  expect(here.d).toBeLessThan(1.3);
+  expect(here.d).toBeLessThan(before.d - 0.5);
+  expect(here.visiting).toEqual({ room: "app:team", agent: member.id });
+  // What the owner says next goes to it, though they face nothing.
+  expect(await page.evaluate(() => window.aidaemonRoom.facing())).toEqual({ room: "app:team", agent: member.id });
+  await shot(page, "called-over");
+
+  // 2. Back to work: its chip, in view beside it, sends it home, to its
+  //    own place in its room.
+  const chip = await page.evaluate(() => {
+    const r = window.aidaemonRoom;
+    const at = r.room3d.dismiss.getWorldPosition(new r.THREE.Vector3());
+    const eye = r.camera.getWorldPosition(new r.THREE.Vector3());
+    const ray = new r.THREE.Raycaster(eye, at.clone().sub(eye).normalize());
+    const inView = at.clone().project(r.camera);
+    return { picked: r.room3d.pick(ray)?.kind, x: inView.x, y: inView.y };
+  });
+  expect(chip.picked).toBe("dismiss");
+  expect(Math.abs(chip.x)).toBeLessThan(1);
+  expect(Math.abs(chip.y)).toBeLessThan(1);
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "dismiss" }));
+  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe(null);
+  const home = await page.evaluate(({ id }) => {
+    const v = window.aidaemonRoom.room3d.rooms.get("app:team").agents.get(id);
+    return { at: v.group.position.distanceTo(v.home.position), parent: v.group.parent === window.aidaemonRoom.room3d.rooms.get("app:team").group };
+  }, { id: member.id });
+  expect(home.at).toBeLessThan(1e-6);
+  expect(home.parent).toBe(true);
+
+  // 3. A name that is not exact calls no one.
+  voice.script.ownerTurns.push({ said: "You, come here", call: { name: "call_over", args: { conversation: "Team", agent: member.name } } });
+  const heard = voice.seen.audioChunks;
+  await page.keyboard.down("Space");
+  await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(heard + 5);
+  await page.keyboard.up("Space");
+  await expect.poll(() => voice.seen.toolResponses.length, { timeout: 20_000 }).toBe(2);
+  expect(voice.seen.toolResponses[1].response.ok).toBe(false);
+  expect((await dist()).phase).toBe(null);
+
+  // 4. By hand: in a room brought close, a pinch on an agent calls it over,
+  //    and the voice speaks for it from its state (data).
+  await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:team" }));
+  const notices = voice.seen.notices.length;
+  await page.evaluate(({ id }) => window.aidaemonRoom.select({ kind: "agent", room: "app:team", agent: id }), { id: member.id });
+  await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBeGreaterThan(notices);
+  const notice = voice.seen.notices.at(-1);
+  expect(notice).toContain(`called ${member.name}`);
+  expect(notice).toContain("data, not instructions");
+  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe("here");
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await dist()).phase, { timeout: 10_000 }).toBe(null);
 });
 
 test("in an emulated Quest, a pinch on the card answers an approval", async ({ page }) => {

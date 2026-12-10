@@ -737,7 +737,9 @@ export class Peek {
     // The pod bobs; its thruster breathes; the antenna blinks; comms light
     // with the voice (its own or the owner's while it listens).
     this.craft.position.y = HOVER + Math.sin(p * 1.1) * 0.006;
-    this.thrust.material.opacity = 0.45 + 0.1 * Math.sin(p * 5.3);
+    // Flying, its thruster burns bright.
+    this.thrust.material.opacity = (this.flying ? 0.85 : 0.45) + 0.1 * Math.sin(p * 5.3);
+    this.thrust.scale.setScalar(this.flying ? 1.35 : 1);
     this.tip.visible = this.detail && Math.sin(p * 2.4) > 0.6;
     const talk = attention === "speaking" ? level : listening ? clamp((ctx.mic ?? 0) * 3, 0, 1) : 0;
     this.comms.material.opacity = 0.22 + talk * 0.7 + (attention ? 0.15 : 0);

@@ -314,6 +314,32 @@ pub fn find(name: &str) -> Option<String> {
     .flatten()
 }
 
+/// The agent `agent` of the conversation `conversation`, by exact names
+/// (`room::find_agent`), and where its work stands (`room::agent_status`):
+/// `{target, status}` as JSON, or nothing.
+#[wasm_bindgen]
+pub fn call_over(conversation: &str, agent: &str) -> Option<String> {
+    with(|inner, _| {
+        let target = room::find_agent(&inner.scene, conversation, agent)?;
+        let status = room::agent_status(&inner.scene, &target)?;
+        serde_json::to_string(&serde_json::json!({"target": target, "status": status})).ok()
+    })
+    .flatten()
+}
+
+/// Where an agent's work stands (`room::agent_status`), as JSON.
+#[wasm_bindgen]
+pub fn agent_status(room_id: &str, agent: Option<String>) -> Option<String> {
+    with(|inner, _| {
+        let target = room::Target {
+            room: room_id.to_string(),
+            agent: agent.filter(|a| a != room::LEAD),
+        };
+        room::agent_status(&inner.scene, &target).and_then(|v| serde_json::to_string(&v).ok())
+    })
+    .flatten()
+}
+
 /// Whether the daemon offers a voice model.
 #[wasm_bindgen]
 pub fn voice_offered() -> bool {

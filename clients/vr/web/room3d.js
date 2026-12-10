@@ -358,6 +358,10 @@ class RoomView {
         this.agents.set(agent.id, view);
         this.group.add(view.group);
       } else view.set(agent);
+      // Where it works; a visiting agent comes back to it (Room3D.callOver).
+      const home = view.home ??= { position: new THREE.Vector3(), yaw: 0 };
+      const placed = view.group;
+      if (view.visit) view.group = new THREE.Object3D();
       if (agent.lead) view.group.position.set(0, 0, -0.45);
       else {
         const i = members.indexOf(agent);
@@ -370,6 +374,9 @@ class RoomView {
       }
       // Each faces the owner's side of the room.
       view.group.rotation.set(0, Math.atan2(-view.group.position.x, 3 - view.group.position.z), 0);
+      home.position.copy(view.group.position);
+      home.yaw = view.group.rotation.y;
+      view.group = placed;
     });
     for (const [id, view] of this.agents) {
       if (!seen.has(id)) { this.group.remove(view.group); view.dispose(); this.agents.delete(id); }
@@ -545,8 +552,10 @@ class RoomView {
     const greet = this.greet;
     this.greet = false;
     for (const view of this.agents.values()) {
-      view.peek.setDetail(near1);
-      view.peek.setShadows(near1);
+      // One called over is near, whatever its room.
+      const near = near1 || !!view.visit;
+      view.peek.setDetail(near);
+      view.peek.setShadows(near);
       const id = view.id;
       const of = (who) => who && who.room === this.id && (who.agent ?? "lead") === id;
       let attention = null;
@@ -559,10 +568,10 @@ class RoomView {
       view.update({
         t, dt, eye, attention,
         voice: attend.voice, mic: attend.mic,
-        focused: near1,
+        focused: near,
         lookAt: other ? other.peek.headTop() : null,
         greet: greet && agent.lead,
-      }, camera, near1 && (attention === "gazed" || attention === null || attention === "listening"));
+      }, camera, near && (attention === "gazed" || attention === null || attention === "listening"));
     }
     const flat = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion())).setY(0);
     if (flat.lengthSq() < 1e-6) flat.set(0, 0, -1);
@@ -694,6 +703,12 @@ export class Room3D {
       this.stage.add(c);
     }
     this.viewMode = null;
+    // An agent called over: it flies to the owner, talks, and goes back.
+    this.visitor = null;
+    this.dismiss = chip([{ text: "Back to work  ›", role: "label", color: C.ink }], { height: 0.03, bg: C.surface + "f0", radius: 0.5, border: C.teal });
+    this.dismiss.userData.target = { kind: "dismiss" };
+    this.dismiss.visible = false;
+    this.stage.add(this.dismiss);
     this.flyers = [];
     this.focused = null;
     this.data = { rooms: [], asks: [] };
@@ -879,6 +894,127 @@ export class Room3D {
     return this.rooms.get(room)?.agentHead(agent) ?? null;
   }
 
+  /** The agent called over, as {room, agent}, or null. */
+  visiting() {
+    const v = this.visitor;
+    return v && v.phase !== "returning" ? { room: v.room, agent: v.view.id } : null;
+  }
+
+  /**
+   * Call `target`'s agent ({room, agent}: null for the lead) over: its pod
+   * leaves its room and flies to the owner, `eye` (world) facing them.
+   */
+  callOver(target, eye) {
+    const roomView = this.rooms.get(target.room);
+    const view = roomView?.agents.get(target.agent ?? "lead");
+    if (!view) return false;
+    if (this.visitor?.view === view && this.visitor.phase !== "returning") return true;
+    if (this.visitor) this.sendBack();
+    // Out of its room into the owner's space, as it stands.
+    this.stage.attach(view.group);
+    view.visit = true;
+    view.peek.flying = true;
+    this.visitor = {
+      room: target.room, view, roomView, phase: "going", t: 0, seconds: 2.4,
+      from: view.group.position.clone(), fromScale: view.group.scale.x, fromYaw: view.group.rotation.y,
+      quiet: 0,
+    };
+    this.aimVisitor(eye);
+    sound.open(view.group.getWorldPosition(new THREE.Vector3()));
+    return true;
+  }
+
+  /** Where the visitor stops: in front of the owner, its eyes a little below theirs. */
+  aimVisitor(eye) {
+    const v = this.visitor;
+    const local = this.stage.worldToLocal(eye.clone());
+    const ahead = new THREE.Vector3(local.x, 0, local.z);
+    // Toward the owner's front: from where they stand, the way they face.
+    const forward = this._forward ?? new THREE.Vector3(0, 0, -1);
+    const to = ahead.clone().addScaledVector(forward, 1.05);
+    // Its head sits about 0.62 m over its root.
+    to.y = Math.max(0.1, local.y - 0.62 - 0.12);
+    v.to = to;
+    v.eye = local;
+  }
+
+  /** The visitor goes back to its room and its desk. */
+  sendBack() {
+    const v = this.visitor;
+    if (!v || v.phase === "returning") return;
+    v.roomView.group.attach(v.view.group);
+    v.phase = "returning";
+    v.t = 0;
+    v.seconds = 2.2;
+    v.from = v.view.group.position.clone();
+    v.fromScale = v.view.group.scale.x;
+    v.fromYaw = v.view.group.rotation.y;
+    v.view.peek.flying = true;
+  }
+
+  stepVisitor(dt, camera) {
+    // The way the owner faces, flat, in the stage's space.
+    this._forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()))
+      .transformDirection(new THREE.Matrix4().copy(this.stage.matrixWorld).invert()).setY(0);
+    if (this._forward.lengthSq() < 1e-6) this._forward.set(0, 0, -1);
+    this._forward.normalize();
+    const v = this.visitor;
+    this.dismiss.visible = !!v && v.phase === "here";
+    if (!v) return;
+    const g = v.view.group;
+    v.t += dt;
+    const k = Math.min(1, v.t / v.seconds);
+    const e = k * k * (3 - 2 * k);
+    const arc = (from, to, lift) => {
+      const mid = from.clone().lerp(to, 0.5);
+      mid.y = Math.max(from.y, to.y) + lift;
+      // A curve through the air: up out of its place, over, and down.
+      return from.clone().multiplyScalar((1 - e) * (1 - e)).addScaledVector(mid, 2 * e * (1 - e)).addScaledVector(to, e * e);
+    };
+    const turnTo = (yaw) => {
+      let d = yaw - g.rotation.y;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      g.rotation.y += d * Math.min(1, dt * 4);
+    };
+    if (v.phase === "going" || v.phase === "here") {
+      if (v.phase === "here") {
+        g.position.lerp(v.to, Math.min(1, dt * 2));
+      } else {
+        g.position.copy(arc(v.from, v.to, 0.7));
+        g.scale.setScalar(v.fromScale + (1 - v.fromScale) * e);
+      }
+      // Facing the owner; on the way, facing where it flies.
+      const look = v.phase === "here" || k > 0.6 ? v.eye : v.to;
+      turnTo(Math.atan2(look.x - g.position.x, look.z - g.position.z));
+      if (v.phase === "going" && k >= 1) {
+        v.phase = "here";
+        v.view.peek.flying = false;
+        v.view.peek.wave = Math.max(v.view.peek.wave, 1.2);
+      }
+      if (v.phase === "here") {
+        // Beside it, at the owner's right, low: in view and in reach.
+        const right = new THREE.Vector3(-this._forward.z, 0, this._forward.x);
+        const at = g.position.clone().addScaledVector(right, 0.42).add(new THREE.Vector3(0, 0.3, 0));
+        this.dismiss.position.copy(at);
+        billboard(this.dismiss, camera);
+        this.dismiss.scale.setScalar(this.attend.hovered?.kind === "dismiss" ? 1.08 : 1);
+      }
+    } else {
+      const home = v.view.home;
+      g.position.copy(arc(v.from, home.position, 0.7 / Math.max(0.05, v.roomView.group.scale.x)));
+      g.scale.setScalar(v.fromScale + (1 - v.fromScale) * e);
+      g.rotation.y = v.fromYaw + Math.atan2(Math.sin(home.yaw - v.fromYaw), Math.cos(home.yaw - v.fromYaw)) * e;
+      if (k >= 1) {
+        g.position.copy(home.position);
+        g.rotation.y = home.yaw;
+        g.scale.setScalar(1);
+        v.view.visit = false;
+        v.view.peek.flying = false;
+        this.visitor = null;
+      }
+    }
+  }
+
   /**
    * What the view switch offers: null (none: the deck entered alone, or no
    * headset), "room" (in the owner's room: offer the deck) or "deck" (on the
@@ -890,6 +1026,7 @@ export class Room3D {
 
   update(t, dt, camera) {
     for (const view of this.rooms.values()) view.update(t, dt, camera, this.attend, this.world);
+    this.stepVisitor(dt, camera);
     for (const [to, c] of Object.entries(this.views)) {
       c.visible = this.viewMode !== null && this.viewMode !== to;
       if (c.visible) {
