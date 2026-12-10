@@ -45,6 +45,16 @@ async function paired(page) {
   await page.locator("#pair").click();
   await expect(page.locator("#status")).toHaveAttribute("data-state", "online", { timeout: 30_000 });
   await page.waitForFunction(() => window.aidaemonRoom.data.rooms.length >= 8);
+  // CI draws in software GL: fewer pixels a frame (half the pixel ratio, a
+  // quarter of each eye's framebuffer) so the room runs near real time.
+  // What is drawn, and its draw calls and triangles, stay the same.
+  if (process.env.CI) {
+    await page.evaluate(() => {
+      const r = window.aidaemonRoom.renderer;
+      r.setPixelRatio(0.5);
+      r.xr.setFramebufferScaleFactor(0.25);
+    });
+  }
 }
 
 const scene = (page) => page.evaluate(() => window.aidaemonRoom.data);
