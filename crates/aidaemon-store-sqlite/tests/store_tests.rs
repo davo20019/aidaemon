@@ -650,3 +650,191 @@ async fn unfinished_runs_since_lists_only_cut_off_latest_top_level_runs() {
         .collect();
     assert_eq!(listed, vec![cut_off.run_id, later.run_id]);
 }
+
+/// A checkpoint header: the state with its transcript taken out.
+fn header(session: &str) -> RunState {
+    let mut state = RunState::new("aidaemon", session, "go");
+    state.messages.clear();
+    state
+}
+
+fn transcript(n: usize) -> Vec<aidaemon_core::Message> {
+    (0..n)
+        .map(|i| aidaemon_core::Message::user(format!("message {i}")))
+        .collect()
+}
+
+/// A checkpoint writes only the messages after the unchanged prefix: a row
+/// already stored is not written again, and the reload is the whole state.
+#[tokio::test]
+async fn a_checkpoint_writes_only_the_new_messages_and_reloads_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(db_path(&dir)).await.unwrap();
+    let mut header = header("s");
+    header.turn = 1;
+    store.save_parts(&header, &transcript(3), 0).await.unwrap();
+    // Mark row 0: a save that rewrote it would put the original back.
+    sqlx::query("UPDATE run_messages SET message = ? WHERE run_id = ? AND idx = 0")
+        .bind(serde_json::to_string(&aidaemon_core::Message::user("kept as stored")).unwrap())
+        .bind(header.run_id.to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    header.turn = 2;
+    store.save_parts(&header, &transcript(4), 3).await.unwrap();
+
+    let loaded = store.state(header.run_id).await.unwrap().unwrap();
+    assert_eq!(loaded.turn, 2);
+    let mut expected = transcript(4);
+    expected[0] = aidaemon_core::Message::user("kept as stored");
+    assert_eq!(loaded.messages, expected);
+}
+
+/// After an edit the kernel names a shorter unchanged prefix: the rest is
+/// replaced, and rows past the new end go.
+#[tokio::test]
+async fn an_edited_transcript_replaces_the_rows_after_its_kept_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(db_path(&dir)).await.unwrap();
+    let header = header("s");
+    store.save_parts(&header, &transcript(5), 0).await.unwrap();
+    let mut edited = transcript(1);
+    edited.push(aidaemon_core::Message::user("summary of 1-4"));
+    store.save_parts(&header, &edited, 1).await.unwrap();
+
+    let loaded = store.state(header.run_id).await.unwrap().unwrap();
+    assert_eq!(loaded.messages, edited);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_messages WHERE run_id = ?")
+        .bind(header.run_id.to_string())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+}
+
+/// A checkpoint saved before the transcript was kept apart (the messages
+/// inline, no count) still loads, through every query.
+#[tokio::test]
+async fn a_checkpoint_from_before_the_split_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(db_path(&dir)).await.unwrap();
+    let mut old = RunState::new("aidaemon", "s-old", "go");
+    old.messages = transcript(3);
+    sqlx::query(
+        "INSERT INTO run_states (run_id, agent_id, session_id, state, updated_at)
+         VALUES (?, 'aidaemon', 's-old', ?, '2026-01-01T00:00:00.000Z')",
+    )
+    .bind(old.run_id.to_string())
+    .bind(serde_json::to_string(&old).unwrap())
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(store.state(old.run_id).await.unwrap().unwrap(), old);
+    assert_eq!(
+        store
+            .latest_state_for_session("s-old")
+            .await
+            .unwrap()
+            .unwrap(),
+        old
+    );
+}
+
+/// A checkpoint whose rows are missing is an error, never a shorter
+/// transcript resumed as if whole.
+#[tokio::test]
+async fn missing_transcript_rows_are_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(db_path(&dir)).await.unwrap();
+    let header = header("s");
+    store.save_parts(&header, &transcript(3), 0).await.unwrap();
+    sqlx::query("DELETE FROM run_messages WHERE run_id = ? AND idx = 2")
+        .bind(header.run_id.to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.state(header.run_id).await,
+        Err(Error::MissingMessages {
+            expected: 3,
+            found: 2,
+            ..
+        })
+    ));
+}
+
+/// `/wipe` and retention take the transcript rows with the checkpoint.
+#[tokio::test]
+async fn erase_and_prune_remove_transcript_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(db_path(&dir)).await.unwrap();
+    let mut wiped = RunState::new("aidaemon", "s-wiped", "private text");
+    wiped.messages = transcript(2);
+    journal_run(&store, &wiped, true).await;
+    let mut old = RunState::new("aidaemon", "s-old", "old text");
+    old.messages = transcript(2);
+    journal_run(&store, &old, true).await;
+    age_run(&store, &old).await;
+    journal_run(&store, &RunState::new("aidaemon", "s-old", "newer"), true).await;
+
+    let mut tx = store.pool().begin().await.unwrap();
+    aidaemon_store_sqlite::erase_session_in_tx(&mut tx, "s-wiped")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    aidaemon_store_sqlite::prune_ended_runs(store.pool(), 30)
+        .await
+        .unwrap();
+
+    for gone in [&wiped, &old] {
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_messages WHERE run_id = ?")
+            .bind(gone.run_id.to_string())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+}
+
+struct EditAtTurnTwo(Vec<aidaemon_core::Message>);
+#[async_trait]
+impl Hook for EditAtTurnTwo {
+    async fn edit_transcript(&self, ctx: &HookContext<'_>) -> Option<Vec<aidaemon_core::Message>> {
+        (ctx.turn == 2).then(|| {
+            let mut replacement = ctx.messages[..1].to_vec();
+            replacement.extend(self.0.iter().cloned());
+            replacement
+        })
+    }
+}
+
+/// The kernel saves only what each step adds, and lowers what it counts as
+/// stored when a hook edits the transcript: after a run with an edit, the
+/// reloaded checkpoint is exactly the run's final state.
+#[tokio::test]
+async fn kernel_checkpoints_reload_exactly_across_a_transcript_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(db_path(&dir)).await.unwrap());
+    let agent = Agent::builder("worker")
+        .allow_unguarded()
+        .model("m")
+        .provider(ScriptedProvider::new([
+            tool_calls([call("c1", "echo", json!({"text": "one"}))]),
+            tool_calls([call("c2", "echo", json!({"text": "two"}))]),
+            text("done"),
+        ]))
+        .tool(Echo)
+        .hook(EditAtTurnTwo(vec![aidaemon_core::Message::user(
+            "summary of step one",
+        )]))
+        .store(store.clone())
+        .build()
+        .unwrap();
+
+    let out = agent.run("s", "go").await.unwrap();
+
+    assert_eq!(out.state.messages[1].content, "summary of step one");
+    let saved = store.load_state(out.state.run_id).await.unwrap().unwrap();
+    assert_eq!(saved, out.state);
+}
