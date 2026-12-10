@@ -1751,7 +1751,6 @@ impl TurnEngine<'_> {
             },
             succeeded_calls: std::sync::atomic::AtomicUsize::new(0),
             succeeded_operations: std::sync::Mutex::new(HashSet::new()),
-            repeating: AtomicBool::new(false),
             goal_daily_budget: std::sync::Mutex::new(match &budget_goal_for_daily {
                 Some(goal_id) => match &self.goal_tokens() {
                     Some(registry) => registry.get_effective_daily_budget(goal_id).await,

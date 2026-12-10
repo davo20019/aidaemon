@@ -12,7 +12,7 @@ use crate::media::vision::user_message_content_matches;
 use crate::policy::execution::PolicyBundle;
 use crate::policy::metrics::POLICY_METRICS;
 use crate::turn::helpers::{send_status, sort_tool_definitions_by_name, truncate_for_resume};
-use crate::turn::loop_utils::{fixup_message_ordering, is_trigger_session};
+use crate::turn::loop_utils::fixup_message_ordering;
 use crate::turn::system_directives::SystemDirective;
 use crate::turn::turn_render::RenderMode;
 
@@ -22,7 +22,6 @@ pub struct MessageBuildCtx<'a> {
     pub user_text: &'a str,
     /// Attachments for the current user turn (images saved to inbox).
     pub current_attachments: &'a [MessageAttachment],
-    pub completed_tool_calls: &'a [crate::turn::post_task::LearnedCall],
     pub model: &'a str,
     /// Pillar A: message-zero bytes (session-static CORE prompt). Byte-stable
     /// across the within-task loop so the prefix cache reuses it.
@@ -51,7 +50,6 @@ pub struct MessageBuildCtx<'a> {
     pub tool_defs: &'a [Value],
     pub policy_bundle: &'a PolicyBundle,
     pub pending_system_messages: &'a mut Vec<SystemDirective>,
-    pub empty_response_retry_pending: bool,
     /// Shared-channel non-owners keep visible conversation history but must not
     /// receive hidden tool calls/results or local attachment metadata from an
     /// owner's earlier turn in the same session.
@@ -152,7 +150,6 @@ pub fn take_projected_source_ids(messages: &mut [Value]) -> (Vec<String>, Vec<St
     (message_ids, turn_ids)
 }
 
-pub const EMPTY_RETRY_MAX_PARENT_CHARS: usize = 800;
 pub const RESPONSE_RESERVE_TOKENS: usize = 1_536;
 pub const MIN_MESSAGE_BUDGET_TOKENS: usize = 1_024;
 pub const TOKEN_ESTIMATE_SAFETY_MARGIN: usize = 256;
@@ -391,23 +388,6 @@ pub fn compact_immediate_parent_turn(turn_messages: &[Message]) -> Vec<Value> {
     compact
 }
 
-pub fn trimmed_message_content(message: &Value) -> Option<String> {
-    message
-        .get("content")
-        .and_then(|c| c.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-}
-
-pub fn truncate_parent_for_empty_retry(content: &str) -> String {
-    let mut out: String = content.chars().take(EMPTY_RETRY_MAX_PARENT_CHARS).collect();
-    if content.chars().count() > EMPTY_RETRY_MAX_PARENT_CHARS {
-        out.push_str("...");
-    }
-    out
-}
-
 pub fn is_current_user_message(message: &Value, user_text: &str) -> bool {
     message.get("role").and_then(|r| r.as_str()) == Some("user")
         && message
@@ -433,52 +413,6 @@ pub fn current_turn_user_attachments(
         .unwrap_or_default()
 }
 
-pub fn build_empty_response_retry_messages(existing: &[Value], user_text: &str) -> Vec<Value> {
-    let current_idx = find_current_user_position(existing, user_text);
-    let search_end = current_idx.unwrap_or(existing.len());
-
-    let prev_assistant = existing
-        .iter()
-        .take(search_end)
-        .rev()
-        .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant"))
-        .and_then(trimmed_message_content);
-
-    let prev_user = existing
-        .iter()
-        .take(search_end)
-        .rev()
-        .find(|m| {
-            if m.get("role").and_then(|r| r.as_str()) != Some("user") {
-                return false;
-            }
-            m.get("content")
-                .and_then(|c| c.as_str())
-                .is_some_and(|content| content != user_text && !content.trim().is_empty())
-        })
-        .and_then(trimmed_message_content);
-
-    let mut recovered = Vec::new();
-    if let Some(prev_user) = prev_user {
-        recovered.push(json!({
-            "role": "user",
-            "content": truncate_parent_for_empty_retry(&prev_user),
-        }));
-    }
-    if let Some(prev_assistant) = prev_assistant {
-        recovered.push(json!({
-            "role": "assistant",
-            "content": truncate_parent_for_empty_retry(&prev_assistant),
-        }));
-    }
-    recovered.push(json!({
-        "role": "user",
-        "content": user_text,
-    }));
-
-    recovered
-}
-
 pub async fn build_turn_messages(
     host: &dyn TurnHost,
     ctx: &mut MessageBuildCtx<'_>,
@@ -497,7 +431,6 @@ pub async fn build_turn_messages(
     let original_tool_defs = ctx.tool_defs;
     let policy_bundle = ctx.policy_bundle;
     let pending_system_messages = &mut *ctx.pending_system_messages;
-    let empty_response_retry_pending = ctx.empty_response_retry_pending;
     let status_tx = ctx.status_tx;
     let render_options = runtime.render_options(model);
 
@@ -1090,11 +1023,13 @@ pub async fn build_turn_messages(
     // Pillar A tail + core insertion happen further below, unchanged.
     let mut messages: Vec<Value> = Vec::new();
     if exact_older_history_omitted {
-        let summary_boundary = ctx.summary_last_message_id.unwrap_or("none");
+        // No summary cursor here: this line sits right after the core prompt,
+        // and a cursor that moves with each background summary pass would
+        // break the prompt cache for every archived turn after it.
         messages.push(json!({
             "role": "system",
             "content": format!(
-                "[Context availability: exact_older_turns=omitted; omitted_before_turn_seq={oldest_retained_turn_seq}; reason=context_window_or_summary_boundary; summary_last_message_id={summary_boundary}; visible_channel_history_may_be_larger=true] Older exact conversation turns are outside the active model window. A missing prior detail is unavailable in this context, not disproven. State that limitation explicitly unless canonical history evidence is already supplied in the retained context."
+                "[Context availability: exact_older_turns=omitted; omitted_before_turn_seq={oldest_retained_turn_seq}; reason=context_window_or_summary_boundary; visible_channel_history_may_be_larger=true] Older exact conversation turns are outside the active model window. A missing prior detail is unavailable in this context, not disproven. State that limitation explicitly unless canonical history evidence is already supplied in the retained context."
             )
         }));
     }
@@ -1407,37 +1342,7 @@ pub async fn build_turn_messages(
         "Build stage pre-boundary fingerprint"
     );
 
-    // Empty-response recovery: on retry, clear conversational history to avoid
-    // repeatedly sending a poisoned context to the provider (Gemini in particular
-    // can get "stuck" returning empty candidates for a given session history).
-    if empty_response_retry_pending && !is_trigger_session(session_id) {
-        let before = messages.len();
-        let rebuilt = build_empty_response_retry_messages(&messages, user_text);
-        // Fire the prefix-mutation attribution ONLY when the rebuild actually
-        // changes the messages (non-zero effect), so quiet turns stay silent.
-        let mutated = rebuilt != messages;
-        messages = rebuilt;
-        info!(
-            session_id,
-            iteration,
-            before,
-            after = messages.len(),
-            "Empty-response recovery: reduced history while preserving immediate parent context"
-        );
-        if mutated {
-            // Pillar B (Task 8): the retry rebuild rewrote stable-region bytes by
-            // collapsing prior history. Attribute it so the prefix-invariant gate
-            // (Task 11) does not read this as an unattributed prefix break.
-            info!(
-                session_id,
-                iteration,
-                reason = "empty_response_retry",
-                "Prefix mutation"
-            );
-        }
-    }
-
-    // History fitting and empty-response recovery select individual messages
+    // History fitting selects individual messages
     // and can therefore bisect an assistant tool-call/tool-result exchange.
     // Re-establish provider transcript invariants after those destructive
     // rewrites. In particular, the Responses API rejects a
@@ -1557,16 +1462,6 @@ pub async fn build_turn_messages(
         messages.push(json!({
             "role": "system",
             "content": directive.render(),
-        }));
-    }
-
-    // Empty-response recovery: if the prior iteration produced no text and no tool calls,
-    // inject a system nudge for the next LLM call. (Tool-role nudges are dropped by
-    // message-order fixups because they don't correspond to an assistant tool_call_id.)
-    if empty_response_retry_pending && !is_trigger_session(session_id) {
-        messages.push(json!({
-            "role": "system",
-            "content": SystemDirective::EmptyResponseRetry.render()
         }));
     }
 

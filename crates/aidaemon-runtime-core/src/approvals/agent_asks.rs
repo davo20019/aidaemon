@@ -38,6 +38,31 @@ pub fn end(call_id: &str) {
         .remove(call_id);
 }
 
+/// Records daemon call `call_id` as `asker`'s ask (and, with `held`, as one
+/// held from full access) until the returned guard drops, so a judgment
+/// cancelled while its card waits still clears its entries.
+#[must_use = "the ask is recorded only while the guard lives"]
+pub fn judging(call_id: &str, asker: Asker, held: bool) -> Judging {
+    begin(call_id, asker);
+    if held {
+        begin_held(call_id);
+    }
+    Judging {
+        call_id: call_id.to_string(),
+    }
+}
+
+/// An ask being judged ([`judging`]); dropping it ends the judgment.
+pub struct Judging {
+    call_id: String,
+}
+
+impl Drop for Judging {
+    fn drop(&mut self) {
+        end(&self.call_id);
+    }
+}
+
 /// The run whose agent's ask is daemon call `call_id`, while it is judged.
 pub fn asker_of(call_id: &str) -> Option<Asker> {
     ASKING
@@ -70,4 +95,24 @@ pub fn held_from_full_access(call_id: &str) -> bool {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .contains(call_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_the_guard_ends_the_ask() {
+        let asker = Asker {
+            run: "run-synthetic-1".to_string(),
+            agent: "Agent".to_string(),
+        };
+        {
+            let _judging = judging("call-synthetic-1", asker.clone(), true);
+            assert_eq!(asker_of("call-synthetic-1"), Some(asker));
+            assert!(held_from_full_access("call-synthetic-1"));
+        }
+        assert_eq!(asker_of("call-synthetic-1"), None);
+        assert!(!held_from_full_access("call-synthetic-1"));
+    }
 }

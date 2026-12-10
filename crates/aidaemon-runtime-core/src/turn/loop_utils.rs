@@ -678,17 +678,9 @@ mod tool_error_detection_tests {
     }
 }
 
-/// Fix message ordering to satisfy provider requirements:
-/// 1. Drop orphaned tool messages (tool_call_id without corresponding assistant tool_call)
-/// 2. Drop orphaned assistant tool_calls (without corresponding tool result)
-/// 3. Merge any consecutive same-role user/assistant messages (stability)
-/// 4. Ensure conversation starts with user/system (not tool)
-pub fn fixup_message_ordering(messages: &mut Vec<Value>) {
-    // Pass 0: initial coalescing helps reduce edge cases.
-    merge_consecutive_messages(messages);
-
-    // Pass 1: remove orphaned, out-of-order, and duplicate tool messages. A
-    // provider can only consume a tool result after the matching assistant
+/// Remove orphaned, out-of-order, and duplicate tool messages.
+fn drop_unmatched_tool_results(messages: &mut Vec<Value>) {
+    // A provider can only consume a tool result after the matching assistant
     // tool call has appeared in the transcript. A global ID-membership check is
     // insufficient here: context fitting can retain a tool result while moving
     // or dropping its call, and a later call with the same ID must not make that
@@ -724,6 +716,19 @@ pub fn fixup_message_ordering(messages: &mut Vec<Value>) {
         }
         _ => true,
     });
+}
+
+/// Fix message ordering to satisfy provider requirements:
+/// 1. Drop orphaned tool messages (tool_call_id without corresponding assistant tool_call)
+/// 2. Drop orphaned assistant tool_calls (without corresponding tool result)
+/// 3. Merge any consecutive same-role user/assistant messages (stability)
+/// 4. Ensure conversation starts with user/system (not tool)
+pub fn fixup_message_ordering(messages: &mut Vec<Value>) {
+    // Pass 0: initial coalescing helps reduce edge cases.
+    merge_consecutive_messages(messages);
+
+    // Pass 1: remove orphaned, out-of-order, and duplicate tool messages.
+    drop_unmatched_tool_results(messages);
 
     let tool_result_ids: std::collections::HashSet<String> = messages
         .iter()
@@ -865,7 +870,9 @@ pub fn fixup_message_ordering(messages: &mut Vec<Value>) {
     // Pass 6: Gemini-specific - ensure assistant messages with tool_calls only follow
     // user or tool messages. If an assistant(tc) follows another assistant(tc) or
     // a plain assistant, strip the tool_calls from the second one (keeping any content).
-    // This handles edge cases not caught by Pass 5.
+    // This handles edge cases not caught by Pass 5. The stripped calls' results
+    // would be left with no call before them (a provider 400), so they go too.
+    let mut stripped_calls = false;
     let mut i = 1;
     while i < messages.len() {
         let curr_role = messages[i]
@@ -890,6 +897,7 @@ pub fn fixup_message_ordering(messages: &mut Vec<Value>) {
                 );
                 // Remove tool_calls but keep content
                 messages[i].as_object_mut().map(|o| o.remove("tool_calls"));
+                stripped_calls = true;
                 // If this leaves an empty assistant, it will be caught by the retain logic
                 // but since we're past that, let's check now
                 let has_content = messages[i]
@@ -903,6 +911,10 @@ pub fn fixup_message_ordering(messages: &mut Vec<Value>) {
             }
         }
         i += 1;
+    }
+    if stripped_calls {
+        drop_unmatched_tool_results(messages);
+        merge_consecutive_messages(messages);
     }
 }
 

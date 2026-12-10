@@ -70,34 +70,6 @@ pub async fn clear_scheduled_run_state<S: SchedulerStore + ?Sized>(state: &Arc<S
     aidaemon_work::scheduled_runs::clear_scheduled_run_state(&**state, goal_id).await;
 }
 
-pub fn auto_dispatch_scheduled_run_extension_budget(
-    status: &GoalRunBudgetStatus,
-    max_budget_extensions: usize,
-    hard_token_cap: i64,
-) -> Option<i64> {
-    let old_budget = status.effective_budget_per_check;
-    let new_budget = old_budget
-        .saturating_mul(2)
-        .max(status.tokens_used.saturating_add(old_budget / 2))
-        .min(hard_token_cap);
-
-    let has_meaningful_progress =
-        crate::turn::budget::scheduled_run_has_structural_progress(&status.health);
-    let clearly_unproductive =
-        crate::turn::budget::scheduled_run_metrics_are_clearly_unproductive(&status.health);
-
-    if status.budget_extensions_count < max_budget_extensions
-        && old_budget < hard_token_cap
-        && new_budget > status.tokens_used
-        && has_meaningful_progress
-        && !clearly_unproductive
-    {
-        Some(new_budget)
-    } else {
-        None
-    }
-}
-
 pub async fn effective_goal_daily_budget(
     goal: &Goal,
     registry: Option<&GoalTokenRegistry>,

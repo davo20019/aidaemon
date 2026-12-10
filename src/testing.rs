@@ -1906,10 +1906,7 @@ pub async fn setup_live_agent(
 }
 
 pub fn test_policy_config() -> crate::config::PolicyConfig {
-    crate::config::PolicyConfig {
-        pre_execution_supervision: true,
-        ..crate::config::PolicyConfig::default()
-    }
+    crate::config::PolicyConfig::default()
 }
 
 /// Redirects secret storage away from the OS keychain for one test.

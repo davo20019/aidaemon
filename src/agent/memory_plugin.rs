@@ -305,14 +305,15 @@ impl MemoryWrites for DaemonMemoryInner {
 
     fn summarize(&self, turn: &MemoryTurn) {
         let snapshot = self.llm_runtime.snapshot();
-        // The side-call gateway picks the summary model; this value only sets
-        // the token-estimate correction. The turn's model is the window the
-        // history has to fit.
+        // The side-call gateway picks the summary model; this value is only
+        // logged. The turn's model is the window the history has to fit, and
+        // its token-estimate correction converts the thresholds.
         let fast_model = fast_model(&snapshot, &turn.model);
         super::conversation_compaction::compact_after_reply(
             super::conversation_compaction::CompactionTarget {
                 side_calls: self.side_calls.clone(),
                 fast_model: &fast_model,
+                window_model: &turn.model,
                 state: self.state.clone(),
                 event_store: self.event_store.clone(),
                 session_id: &turn.session_id,

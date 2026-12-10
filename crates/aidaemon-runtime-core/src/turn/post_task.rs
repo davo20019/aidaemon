@@ -8,7 +8,6 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 pub use crate::memory_port::{LearnedCall, LearningContext};
-use crate::turn::loop_utils::MAX_CONSECUTIVE_SAME_TOOL;
 
 /// Process learning from a completed task - runs in background.
 pub async fn process_learning(
@@ -124,38 +123,13 @@ pub fn graceful_goal_daily_budget_response(
 /// Determine whether the current task execution is making productive progress,
 /// warranting a token budget auto-extension.
 ///
-/// Criteria:
-/// 1. At most one stall detected (`stall_count <= 1`)
-/// 2. Same-tool repetition: if count ≥ `MAX_CONSECUTIVE_SAME_TOOL`, check diversity
-///    (`unique * 2 > count`); if not diverse OR count ≥ `MAX_CONSECUTIVE_SAME_TOOL + 4`
-///    → not productive
-/// 3. Error rate: unrecovered errors * 2 < max(1, total_successful)
-/// 4. Minimum 3 successful tool calls
-pub fn is_productive(
-    learning_ctx: &LearningContext,
-    stall_count: usize,
-    consecutive_same_tool_count: usize,
-    consecutive_same_tool_unique_args: usize,
-    total_successful_tool_calls: usize,
-) -> bool {
-    // 1. Allow one transient stall (e.g., provider timeout) before disqualifying.
-    if stall_count > 1 {
-        return false;
-    }
-
-    // 2. Same-tool repetition check
-    let diverse_limit = MAX_CONSECUTIVE_SAME_TOOL + 4;
-    if consecutive_same_tool_count >= diverse_limit {
-        return false;
-    }
-    if consecutive_same_tool_count >= MAX_CONSECUTIVE_SAME_TOOL {
-        let is_diverse = consecutive_same_tool_unique_args * 2 > consecutive_same_tool_count;
-        if !is_diverse {
-            return false;
-        }
-    }
-
-    // 3. Error rate: unrecovered errors must be < half of successful calls
+/// Criteria (repeating the same call is the kernel's to stop:
+/// `SameToolStreakGuard` and the stuck guard):
+/// 1. Error rate: unrecovered errors * 2 < max(1, total_successful)
+/// 2. Minimum 3 successful tool calls
+/// 3. At least 75% of activity successful
+pub fn is_productive(learning_ctx: &LearningContext, total_successful_tool_calls: usize) -> bool {
+    // 1. Error rate: unrecovered errors must be < half of successful calls
     let unrecovered = learning_ctx
         .errors
         .iter()
@@ -166,7 +140,7 @@ pub fn is_productive(
         return false;
     }
 
-    // 4. Minimum activity threshold — require more than one or two lucky calls,
+    // 2. Minimum activity threshold — require more than one or two lucky calls,
     // but do not force long runs to hit a high fixed bar before they can
     // continue. Three successful tool calls is enough to prove the run is
     // underway without blocking short productive tasks.
@@ -174,7 +148,7 @@ pub fn is_productive(
         return false;
     }
 
-    // 5. Error ratio sanity: at least 75% of activity should be successful
+    // 3. Error ratio sanity: at least 75% of activity should be successful
     let total_activity = total_successful_tool_calls + unrecovered;
     total_activity == 0 || total_successful_tool_calls * 4 >= total_activity * 3
 }
@@ -560,14 +534,7 @@ mod tests {
     #[test]
     fn test_is_productive_happy_path() {
         let ctx = make_learning_ctx();
-        assert!(is_productive(&ctx, 0, 0, 0, 10));
-    }
-
-    #[test]
-    fn test_is_productive_stalling() {
-        let ctx = make_learning_ctx();
-        assert!(is_productive(&ctx, 1, 0, 0, 10));
-        assert!(!is_productive(&ctx, 2, 0, 0, 10));
+        assert!(is_productive(&ctx, 10));
     }
 
     #[test]
@@ -579,53 +546,20 @@ mod tests {
             ("error 3".to_string(), false),
         ];
         // 3 unrecovered errors, 5 successful → 3*2=6 >= 5 → not productive
-        assert!(!is_productive(&ctx, 0, 0, 0, 5));
+        assert!(!is_productive(&ctx, 5));
     }
 
     #[test]
     fn test_is_productive_low_activity() {
         let ctx = make_learning_ctx();
         // Only 2 successful tool calls → below minimum
-        assert!(!is_productive(&ctx, 0, 0, 0, 2));
+        assert!(!is_productive(&ctx, 2));
     }
 
     #[test]
     fn test_is_productive_short_productive_run() {
         let ctx = make_learning_ctx();
-        assert!(is_productive(&ctx, 0, 0, 0, 3));
-    }
-
-    #[test]
-    fn test_is_productive_diverse_args_ok() {
-        let ctx = make_learning_ctx();
-        // At MAX_CONSECUTIVE_SAME_TOOL consecutive same tool calls, but diverse args → productive
-        assert!(is_productive(
-            &ctx,
-            0,
-            MAX_CONSECUTIVE_SAME_TOOL,
-            MAX_CONSECUTIVE_SAME_TOOL / 2 + 2,
-            20
-        ));
-    }
-
-    #[test]
-    fn test_is_productive_same_args_not_ok() {
-        let ctx = make_learning_ctx();
-        // At MAX_CONSECUTIVE_SAME_TOOL consecutive same tool calls, too few unique args → not diverse
-        assert!(!is_productive(&ctx, 0, MAX_CONSECUTIVE_SAME_TOOL, 3, 20));
-    }
-
-    #[test]
-    fn test_is_productive_diverse_but_over_20() {
-        let ctx = make_learning_ctx();
-        // Over the diverse limit (MAX + 4) → not productive regardless of diversity
-        assert!(!is_productive(
-            &ctx,
-            0,
-            MAX_CONSECUTIVE_SAME_TOOL + 4,
-            MAX_CONSECUTIVE_SAME_TOOL,
-            25
-        ));
+        assert!(is_productive(&ctx, 3));
     }
 
     #[test]

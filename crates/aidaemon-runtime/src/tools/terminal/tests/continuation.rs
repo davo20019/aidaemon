@@ -284,6 +284,21 @@ fn reengagement_followup_cannot_import_unrelated_checklist_text() {
 }
 
 #[test]
+fn test_reengagement_log_forgets_jobs_past_the_window() {
+    let mut log = HashMap::new();
+    let t0 = Instant::now();
+    assert!(reengagement_allowed(&mut log, "s", "cargo build", t0));
+    assert!(reengagement_allowed(&mut log, "s", "cargo test", t0));
+    // One session key and two job keys.
+    assert_eq!(log.len(), 3);
+
+    let later = t0 + REENGAGE_WINDOW + Duration::from_secs(1);
+    assert!(reengagement_allowed(&mut log, "s", "cargo clippy", later));
+    // Only the session and the job of this window remain.
+    assert_eq!(log.len(), 2);
+}
+
+#[test]
 fn test_reengagement_allowed_caps_a_repeating_job_not_progress() {
     let mut log = HashMap::new();
     let t0 = Instant::now();

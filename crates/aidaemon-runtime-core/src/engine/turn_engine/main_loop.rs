@@ -1282,7 +1282,6 @@ impl TurnEngine<'_> {
                     iteration: 1,
                     user_text: &llm_user_text,
                     current_attachments: attachments,
-                    completed_tool_calls: &learning_ctx.tool_calls,
                     model: &model,
                     core_prompt: &core_prompt_bytes,
                     task_context_tail: &task_context_tail,
@@ -1300,7 +1299,6 @@ impl TurnEngine<'_> {
                     tool_defs: &tool_defs,
                     policy_bundle: &policy_bundle,
                     pending_system_messages: &mut pending_system_messages,
-                    empty_response_retry_pending: false,
                     redact_archived_shared_context: user_role != UserRole::Owner
                         && matches!(
                             channel_ctx.visibility,

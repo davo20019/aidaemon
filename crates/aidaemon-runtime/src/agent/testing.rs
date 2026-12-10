@@ -82,11 +82,6 @@ impl Agent {
         self.mcp_registry = Some(registry);
     }
 
-    /// Offer every authorized tool, whatever the policy profile would prune.
-    pub fn set_test_tool_filter_enforce(&mut self, enforce: bool) {
-        self.runtime.policy_config.tool_filter_enforce = enforce;
-    }
-
     pub fn set_test_inherited_authority(
         &mut self,
         authority: crate::authority::InheritedAuthority,

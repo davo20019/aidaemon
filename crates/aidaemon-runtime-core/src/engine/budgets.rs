@@ -275,9 +275,6 @@ pub async fn sdk_goal_budget(
     };
     let metrics = || crate::turn::budget::ScheduledRunActivityMetrics {
         evidence_gain_count: successes,
-        stall_count: usize::from(scope.repeating.load(Ordering::Relaxed)),
-        consecutive_same_tool_count: 0,
-        consecutive_same_tool_unique_args: 0,
         total_successful_tool_calls: successes,
     };
     if goal.scheduled {
@@ -389,9 +386,6 @@ pub async fn sdk_goal_budget(
             user_role: scope.user_role,
             learning_ctx: learning,
             evidence_gain_count: successes,
-            stall_count: usize::from(scope.repeating.load(Ordering::Relaxed)),
-            consecutive_same_tool_count: 0,
-            consecutive_same_tool_unique_args: 0,
             total_successful_tool_calls: successes,
             pending_system_messages: directives,
             status_tx: &scope.status_tx,

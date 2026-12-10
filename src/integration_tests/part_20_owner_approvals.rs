@@ -1817,7 +1817,6 @@ async fn mcp_approvals_harness_with(
     harness.agent.set_test_mcp_registry(registry);
     // The policy profile prunes destructive tools for a cheap model; these
     // tests are about the kernel hooks, so every MCP tool is offered.
-    harness.agent.set_test_tool_filter_enforce(false);
     (harness, approver)
 }
 
@@ -1965,7 +1964,6 @@ async fn owner_listed_read_only_mcp_tool_asks_no_card() {
     let registry =
         crate::testing::fake_mcp_registry_with_read_only(harness.state.clone(), &["rich"]).await;
     harness.agent.set_test_mcp_registry(registry);
-    harness.agent.set_test_tool_filter_enforce(false);
     run_mcp_owner_turn(&harness).await;
 
     let results = tool_results(&harness).await;

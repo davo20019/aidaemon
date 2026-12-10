@@ -567,47 +567,6 @@ pub(crate) async fn init_heartbeat_coordinator(
             });
         }
 
-        // Policy auto-tuning hooks (shadow-first).
-        if config.policy.autotune_shadow {
-            let autotune_enforce = config.policy.autotune_enforce;
-            let autotune_telemetry = telemetry;
-            heartbeat.register_job("policy_autotune", Duration::from_secs(30 * 60), move || {
-                let t = autotune_telemetry.clone();
-                async move {
-                    let snapshots = t.snapshots();
-                    if snapshots.is_empty() {
-                        return Ok(());
-                    }
-                    let total = snapshots.len() as f32;
-                    let failing = snapshots
-                        .iter()
-                        .filter(|s| s.consecutive_failures >= 2)
-                        .count() as f32;
-                    let failure_ratio = if total > 0.0 { failing / total } else { 0.0 };
-                    if let Some((old, new)) =
-                        crate::agent::apply_bounded_autotune_from_failure_ratio(
-                            failure_ratio as f64,
-                            autotune_enforce,
-                        )
-                    {
-                        info!(
-                            failure_ratio,
-                            old_uncertainty_threshold = old,
-                            new_uncertainty_threshold = new,
-                            "Auto-tuning applied bounded policy threshold update"
-                        );
-                    } else if failure_ratio >= 0.25 || failure_ratio <= 0.05 {
-                        info!(
-                            failure_ratio,
-                            enforce = autotune_enforce,
-                            "Auto-tuning evaluated; no bounded threshold change"
-                        );
-                    }
-                    Ok(())
-                }
-            });
-        }
-
         heartbeat_opt = Some(heartbeat);
     } else {
         // If heartbeat is disabled, drop the receiver and run standalone loops for critical tasks

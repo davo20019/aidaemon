@@ -23,7 +23,7 @@ manage_people 3966 992
 manage_skills 820 205
 mandate_review 4697 1175
 node_restart 766 192
-policy_metrics 459 115
+policy_metrics 452 113
 read_channel_history 944 236
 read_file 1015 254
 read_node_health 670 168
@@ -47,5 +47,5 @@ use_skill 483 121
 web_fetch 647 162
 web_search 1564 391
 write_file 1084 271
-TOTAL 85506 21377 (48 tools)
-PER_CALL 37067 9267 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)
+TOTAL 85499 21375 (48 tools)
+PER_CALL 37163 9291 (15 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files spawn_agent track_requirements; 29 deferred)

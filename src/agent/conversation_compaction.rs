@@ -90,6 +90,7 @@ mod tests {
         let target = || CompactionTarget {
             side_calls: gateway(harness.provider.clone(), state.clone(), event_store.clone()),
             fast_model: "mock-model",
+            window_model: "mock-model",
             state: state.clone(),
             event_store: event_store.clone(),
             session_id: session,
@@ -147,6 +148,7 @@ mod tests {
             CompactionTarget {
                 side_calls,
                 fast_model: "mock-model",
+                window_model: "mock-model",
                 state: harness.state.clone(),
                 event_store: events.clone(),
                 session_id: session,
@@ -182,6 +184,7 @@ mod tests {
             CompactionTarget {
                 side_calls,
                 fast_model: "mock-model",
+                window_model: "mock-model",
                 state: harness.state.clone(),
                 event_store: events.clone(),
                 session_id: session,
@@ -243,6 +246,7 @@ mod tests {
                     event_store.clone(),
                 ),
                 fast_model: "mock-model",
+                window_model: "mock-model",
                 state: harness.state.clone(),
                 event_store: event_store.clone(),
                 session_id: session,

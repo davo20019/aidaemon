@@ -35,6 +35,11 @@ pub type TurnAnchorMemory = Arc<RwLock<HashMap<String, i64>>>;
 /// building reads to find the current task's boundary.
 pub type CurrentTurnIds = Arc<RwLock<HashMap<String, String>>>;
 
+/// How many sessions' rendered prompts, rendered turns and anchors are kept.
+/// A session that falls out renders again from the store on its next turn
+/// (one re-prefill), as after a restart.
+pub const MAX_CACHED_SESSIONS: usize = 64;
+
 /// The turn runtime's settings and caches for one agent.
 pub struct TurnRuntime {
     /// Context window management.
@@ -62,6 +67,8 @@ pub struct TurnRuntime {
     pub harness_eval: Arc<RwLock<Option<HarnessEvalAccumulator>>>,
     /// Harness eval scoring settings.
     pub harness_eval_config: HarnessEvalConfig,
+    /// Which sessions the per-session caches above still keep.
+    cached_sessions: std::sync::Mutex<crate::session_lru::SessionLru>,
 }
 
 impl TurnRuntime {
@@ -88,7 +95,53 @@ impl TurnRuntime {
             current_turn_ids: Arc::default(),
             harness_eval: Arc::default(),
             harness_eval_config,
+            cached_sessions: std::sync::Mutex::new(crate::session_lru::SessionLru::new(
+                MAX_CACHED_SESSIONS,
+            )),
         }
+    }
+
+    /// Mark `session_id`'s caches as in use at the start of its turn, and
+    /// drop the rendered prompt, rendered turns and anchor of the sessions
+    /// that fell out of [`MAX_CACHED_SESSIONS`]. Their current turn ids stay:
+    /// a background run of an old session may still be writing its turn.
+    pub async fn touch_session(&self, session_id: &str) {
+        let evicted = self
+            .cached_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .touch(session_id);
+        if evicted.is_empty() {
+            return;
+        }
+        {
+            let mut prompts = self.core_prompts.write().await;
+            for session in &evicted {
+                prompts.remove(session);
+            }
+        }
+        {
+            let mut renders = self.turn_renders.write().await;
+            for session in &evicted {
+                renders.remove(session);
+            }
+        }
+        let mut anchors = self.turn_anchors.write().await;
+        for session in &evicted {
+            anchors.remove(session);
+        }
+    }
+
+    /// Drop everything kept for `session_id` (its conversation was erased).
+    pub async fn forget_session(&self, session_id: &str) {
+        self.cached_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .forget(session_id);
+        self.core_prompts.write().await.remove(session_id);
+        self.turn_renders.write().await.remove(session_id);
+        self.turn_anchors.write().await.remove(session_id);
+        self.current_turn_ids.write().await.remove(session_id);
     }
 
     /// Start evaluating the running task with `accumulator`.

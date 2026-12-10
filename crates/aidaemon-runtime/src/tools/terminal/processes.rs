@@ -282,6 +282,22 @@ impl TerminalTool {
         }
     }
 
+    /// Drop the launch trust of processes whose output can no longer be
+    /// checked: finished, and pruned from `completed`. A pid still running
+    /// keeps its trust (a pid is in `running` until it is reaped into
+    /// `completed`, so one in neither map with a trust entry is gone).
+    fn forget_launch_trust_after(&self, completed: &HashMap<u32, CompletedProcess>) {
+        let running: std::collections::HashSet<u32> = match self.running.try_lock() {
+            Ok(running) => running.keys().copied().collect(),
+            // Busy: prune on a later reap.
+            Err(_) => return,
+        };
+        self.launch_trust
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|pid, _| running.contains(pid) || completed.contains_key(pid));
+    }
+
     /// Clean up any background processes whose reader tasks have finished.
     /// Finished outputs are retained briefly in `completed` so follow-up
     /// `action="check"` can still retrieve the final result.
@@ -339,6 +355,7 @@ impl TerminalTool {
                 },
             );
             Self::prune_completed_map(&mut completed);
+            self.forget_launch_trust_after(&completed);
             info!(pid, command = %LoggedCommand(&proc.command), "Reaped finished background process");
         }
     }
@@ -814,6 +831,7 @@ impl TerminalTool {
                     },
                 );
                 Self::prune_completed_map(&mut completed);
+                self.forget_launch_trust_after(&completed);
             }
 
             let proc = {

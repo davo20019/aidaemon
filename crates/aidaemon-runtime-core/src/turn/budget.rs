@@ -13,7 +13,6 @@ use tracing::{info, warn};
 
 use crate::host::TurnHost;
 use crate::turn::completion_contract::{CompletionContract, CompletionProgress};
-use crate::turn::loop_utils::MAX_CONSECUTIVE_SAME_TOOL;
 use crate::turn::post_task::{self, LearningContext};
 use crate::turn::system_directives::SystemDirective;
 use crate::turn::validation_state::{ApprovalState, build_needs_approval_request};
@@ -33,9 +32,6 @@ pub struct GoalBudgetControlCtx<'a> {
     pub user_role: UserRole,
     pub learning_ctx: &'a LearningContext,
     pub evidence_gain_count: usize,
-    pub stall_count: usize,
-    pub consecutive_same_tool_count: usize,
-    pub consecutive_same_tool_unique_args: usize,
     pub total_successful_tool_calls: usize,
     pub pending_system_messages: &'a mut Vec<SystemDirective>,
     pub status_tx: &'a Option<mpsc::Sender<StatusUpdate>>,
@@ -77,16 +73,10 @@ pub enum ScheduledRunBudgetControlOutcome {
 
 pub struct ScheduledRunActivityMetrics {
     pub evidence_gain_count: usize,
-    pub stall_count: usize,
-    pub consecutive_same_tool_count: usize,
-    pub consecutive_same_tool_unique_args: usize,
     pub total_successful_tool_calls: usize,
 }
 
-pub fn has_meaningful_budget_progress(
-    evidence_gain_count: usize,
-    _total_successful_tool_calls: usize,
-) -> bool {
+pub fn has_meaningful_budget_progress(evidence_gain_count: usize) -> bool {
     // Transport-level success and administrative calls are not progress.
     // Only a mutation receipt or result-content verification can justify
     // spending the run's single autonomous extension.
@@ -112,9 +102,6 @@ pub fn scheduled_run_health_snapshot(
         required_mutation_progress,
         completion_requires_observation: completion_contract.requires_observation,
         verification_progress: completion_progress.verification_count > 0,
-        stall_count: metrics.stall_count,
-        consecutive_same_tool_count: metrics.consecutive_same_tool_count,
-        consecutive_same_tool_unique_args: metrics.consecutive_same_tool_unique_args,
         unrecovered_error_count: learning_ctx
             .errors
             .iter()
@@ -140,27 +127,22 @@ pub fn scheduled_run_has_structural_progress(
 pub fn scheduled_run_metrics_are_clearly_unproductive(
     health: &aidaemon_work::traits::ScheduledRunHealth,
 ) -> bool {
-    if health.stall_count > 1 {
-        return true;
-    }
-
-    let diverse_limit = MAX_CONSECUTIVE_SAME_TOOL + 4;
-    if health.consecutive_same_tool_count >= diverse_limit {
-        return true;
-    }
-    if health.consecutive_same_tool_count >= MAX_CONSECUTIVE_SAME_TOOL {
-        let is_diverse =
-            health.consecutive_same_tool_unique_args * 2 > health.consecutive_same_tool_count;
-        if !is_diverse {
-            return true;
-        }
-    }
-
+    // Repeating the same call is the kernel's to stop (`SameToolStreakGuard`
+    // and the stuck guard); a budget extension judges only the error rate.
     if health.total_successful_tool_calls == 0 {
         return health.unrecovered_error_count > 0 && health.evidence_gain_count == 0;
     }
 
     health.unrecovered_error_count >= health.total_successful_tool_calls
+}
+
+/// The budget an extension grows `old_budget` to once `used` reached it:
+/// double, at least half again past what was used, never over `cap`.
+pub fn extended_budget(old_budget: i64, used: i64, cap: i64) -> i64 {
+    old_budget
+        .saturating_mul(2)
+        .max(used.saturating_add(old_budget / 2))
+        .min(cap)
 }
 
 pub fn scheduled_run_auto_extension_candidate(
@@ -169,10 +151,7 @@ pub fn scheduled_run_auto_extension_candidate(
     hard_token_cap: i64,
 ) -> Option<i64> {
     let old_budget = status.effective_budget_per_check;
-    let new_budget = old_budget
-        .saturating_mul(2)
-        .max(status.tokens_used.saturating_add(old_budget / 2))
-        .min(hard_token_cap);
+    let new_budget = extended_budget(old_budget, status.tokens_used, hard_token_cap);
 
     let has_meaningful_progress = scheduled_run_has_structural_progress(&status.health);
     let clearly_unproductive = scheduled_run_metrics_are_clearly_unproductive(&status.health);
@@ -461,10 +440,11 @@ pub async fn enforce_goal_daily_budget_control(
     }
 
     let old_gbudget = budget_daily;
-    let new_gbudget = old_gbudget
-        .saturating_mul(2)
-        .max(ctx.status.tokens_used_today.saturating_add(old_gbudget / 2))
-        .min(ctx.hard_token_cap);
+    let new_gbudget = extended_budget(
+        old_gbudget,
+        ctx.status.tokens_used_today,
+        ctx.hard_token_cap,
+    );
 
     let productive = if ctx.is_scheduled_goal {
         // Active scheduled runs are governed by their shared per-run
@@ -472,14 +452,8 @@ pub async fn enforce_goal_daily_budget_control(
         // reaches daily control directly.
         false
     } else {
-        has_meaningful_budget_progress(ctx.evidence_gain_count, ctx.total_successful_tool_calls)
-            && post_task::is_productive(
-                ctx.learning_ctx,
-                ctx.stall_count,
-                ctx.consecutive_same_tool_count,
-                ctx.consecutive_same_tool_unique_args,
-                ctx.total_successful_tool_calls,
-            )
+        has_meaningful_budget_progress(ctx.evidence_gain_count)
+            && post_task::is_productive(ctx.learning_ctx, ctx.total_successful_tool_calls)
     };
 
     let (auto_condition, manual_condition, source_label) = match ctx.source {

@@ -42,6 +42,7 @@ impl crate::state::types::MessageStore for SqliteStateStore {
             )
             .await
             .map_err(|_| anyhow::anyhow!("append_message: working_memory write lock timed out"))?;
+            self.touch_working_memory(&mut wm, &msg.session_id);
             // Another reader may have filled it meanwhile: that one stands.
             let deque = wm
                 .entry(msg.session_id.clone())
@@ -249,6 +250,7 @@ impl crate::state::types::MessageStore for SqliteStateStore {
         .await
         {
             Ok(mut wm) => {
+                self.touch_working_memory(&mut wm, session_id);
                 wm.insert(session_id.to_string(), deque);
             }
             Err(_) => {
@@ -273,6 +275,10 @@ impl crate::state::types::MessageStore for SqliteStateStore {
             {
                 Ok(mut wm) => {
                     wm.remove(session_id);
+                    self.working_memory_sessions
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .forget(session_id);
                 }
                 Err(_) => {
                     tracing::warn!(
@@ -547,5 +553,25 @@ impl crate::state::types::MessageStore for SqliteStateStore {
             .await?;
 
         Ok(())
+    }
+}
+
+impl SqliteStateStore {
+    /// Mark `session_id`'s window as in use and drop the windows of the
+    /// sessions that fell out of [`super::MAX_WORKING_MEMORY_SESSIONS`].
+    /// Called with `working_memory`'s write lock held, so the two agree.
+    fn touch_working_memory(
+        &self,
+        windows: &mut HashMap<String, VecDeque<Message>>,
+        session_id: &str,
+    ) {
+        let evicted = self
+            .working_memory_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .touch(session_id);
+        for session in evicted {
+            windows.remove(&session);
+        }
     }
 }

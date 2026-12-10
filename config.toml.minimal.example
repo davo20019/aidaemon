@@ -13,7 +13,6 @@
 #
 # Disabled vs default:
 #   browser, cli_agents, diagnostics, files, skills, subagents, MCP servers
-#   policy.tool_filter_enforce = true (caps exposed tools per turn to 16–28)
 
 [agent]
 name = "aidaemon"
@@ -62,8 +61,6 @@ enabled = false
 enabled = false
 
 [policy]
-# Re-enable risk-based tool filtering (open-source default is true).
-tool_filter_enforce = true
 policy_enforce = true
 
 # No MCP servers — add only what you need, e.g.:

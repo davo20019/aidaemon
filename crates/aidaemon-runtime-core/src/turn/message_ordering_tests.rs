@@ -396,3 +396,24 @@ fn test_merge_combines_tool_calls() {
     let tcs = msgs[0].get("tool_calls").unwrap().as_array().unwrap();
     assert_eq!(tcs.len(), 2);
 }
+
+#[test]
+fn stripping_calls_after_a_system_message_drops_their_results() {
+    // An assistant tool call right after a system message has its calls
+    // stripped (Pass 6); its results must not stay behind with no call.
+    let mut messages = vec![
+        json!({"role": "system", "content": "core"}),
+        json!({"role": "user", "content": "earlier question"}),
+        json!({"role": "assistant", "content": "earlier answer"}),
+        json!({"role": "system", "content": "[Current Task] marker"}),
+        json!({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_a", "type": "function",
+             "function": {"name": "read_file", "arguments": "{}"}}
+        ]}),
+        json!({"role": "tool", "tool_call_id": "call_a", "content": "file body"}),
+        json!({"role": "user", "content": "next"}),
+    ];
+    fixup_message_ordering(&mut messages);
+    assert_no_orphaned_tools(&messages);
+    assert_tool_results_follow_calls(&messages);
+}

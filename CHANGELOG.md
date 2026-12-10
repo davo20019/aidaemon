@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Meta Model API as a model provider.** Connect it with an API key from dev.meta.ai: Muse Spark 1.3 answers, Muse Ember 1.1 does quick work and Muse Wonder 1.0 the hardest. Meta accepts only automatic tool choice, so a call that needs one tool is offered just that tool.
 
+### Fixed
+
+- **Background summaries fire at the size you configured.** The history threshold was converted with the summarizer model's token correction instead of the conversation model's, so with a separate fast model a summary could run at well under (or over) the configured size.
+- **A tool result can no longer be sent without its call.** When message ordering removed an assistant's tool calls (one right after a system note), their results stayed behind and a provider could reject the request; they now go with their calls.
+- **Old turns evicted from a long conversation stay evicted.** When even the newest archived turn was over budget, the history anchor reset to the start, so every later turn fetched, rendered and evicted the same turns again.
+- **The daemon's memory no longer grows with every conversation it has served.** Rendered prompts, rendered turns, history anchors and working-memory windows are kept for the most recently used conversations (64 and 128) and rebuilt from the store after that; erasing a conversation drops them at once. Finished background commands' trust records, re-engagement records past their window, usage-limit notes with no reset time and coding-agent asks whose judgment was cancelled no longer stay in memory.
+
+### Changed
+
+- **Fewer copies per model call.** The request's token estimate counts the serialized transcript without copying it, and the starting context is copied once instead of twice.
+- **The prompt cache survives background summaries.** The context-availability line after the core prompt no longer carries the summary cursor, which changed with each summary pass and invalidated the cache for every archived turn after it.
+- **`policy_metrics` reports what is measured.** It lists the tools offered per turn, prompt-size estimates, context-scope guard interventions, failed-task tokens, invalid model payloads and harness eval scores; the 18 routing, no-progress and deferred-reply counters nothing incremented (always 0) are gone.
+
+### Removed
+
+- **Policy settings that did nothing:** `tool_filter_enforce`, `uncertainty_clarify_enforce`, `context_refresh_enforce`, `autotune_shadow`, `autotune_enforce`, `uncertainty_clarify_threshold` and `pre_execution_supervision` were read by nothing (the "Policy tuning" job adjusted a threshold no code used). Configs that set them still load.
+- Unused dependencies of `aidaemon-runtime-core`, `aidaemon-runtime-base` and the channel crates, and dead code: the empty-response retry path of message building (never enabled), the budget layer's stall and same-tool checks (always zero; the kernel's guards stop repeated calls) and a second copy of the scheduled-run extension rule.
+
 ## [0.30.1] - 2026-12-08
 
 ### Added

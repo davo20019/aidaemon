@@ -345,9 +345,6 @@ impl Agent {
             trace,
             computer_use,
         } = ports;
-        crate::policy::metrics::init_policy_tunables_once(
-            policy_config.uncertainty_clarify_threshold,
-        );
         let fallback = if let Some(router) = llm_runtime.router() {
             info!(
                 default_model = router.default_model(),
@@ -816,6 +813,7 @@ impl Agent {
     /// Gateway) is told, so it drops its own copy of the conversation.
     pub async fn clear_session(&self, session_id: &str) -> anyhow::Result<()> {
         self.state.clear_session(session_id).await?;
+        self.runtime.forget_session(session_id).await;
         // Its runs' records in memory hold what they were asked and answered.
         self.running_children.runs().forget_chat(session_id);
         if let Some(observer) = self.turn_watch().and_then(|watch| watch.observer()) {

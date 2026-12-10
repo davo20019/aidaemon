@@ -284,8 +284,7 @@ fn compactor(
 ) -> sdk_policies::Compactor {
     let provider = side_calls.provider(SideCall::Summarization);
     // The side-call gateway picks the model; `fast_model` is not sent (the
-    // summarizer only logs it). `limits` still uses it for the token-estimate
-    // correction.
+    // summarizer only logs it).
     let summarizer = sdk_policies::ProviderSummarizer::new(provider, fast_model)
         .permits(SUMMARY_PERMITS.clone());
     sdk_policies::Compactor::new(
@@ -299,10 +298,10 @@ fn compactor(
     .pin_user_messages()
 }
 
-/// Thresholds in the daemon's calibrated tokens, as the SDK's raw estimate
-/// counts them.
-fn limits(fast_model: &str, threshold: usize, recent: usize) -> sdk_policies::CompactionLimits {
-    let correction = crate::context_budget::token_estimate_correction(fast_model);
+/// Thresholds in `window_model`'s calibrated tokens (the model whose window
+/// the history fills, which set them), as the SDK's raw estimate counts them.
+fn limits(window_model: &str, threshold: usize, recent: usize) -> sdk_policies::CompactionLimits {
+    let correction = crate::context_budget::token_estimate_correction(window_model);
     sdk_policies::CompactionLimits {
         threshold: ((threshold as f64) / correction).ceil() as usize,
         keep_tokens: ((recent as f64) / correction).ceil() as usize,
@@ -312,7 +311,12 @@ fn limits(fast_model: &str, threshold: usize, recent: usize) -> sdk_policies::Co
 /// Where a compaction runs: the session and the daemon's handles.
 pub struct CompactionTarget<'a> {
     pub side_calls: SideCallGateway,
+    /// The summarizer's model, for its logs (the side-call gateway picks the
+    /// model it calls).
     pub fast_model: &'a str,
+    /// The model whose context window the history fills: the thresholds are
+    /// in its tokens, so its token-estimate correction converts them.
+    pub window_model: &'a str,
     pub state: Arc<dyn CompactionStore>,
     pub event_store: Arc<EventStore>,
     pub session_id: &'a str,
@@ -340,7 +344,7 @@ pub async fn compact_now(
     .compact(
         target.session_id,
         &source,
-        limits(target.fast_model, threshold, recent),
+        limits(target.window_model, threshold, recent),
     )
     .await
 }
@@ -372,7 +376,7 @@ pub fn compact_after_reply(
     .spawn(
         target.session_id,
         source,
-        limits(target.fast_model, threshold, recent),
+        limits(target.window_model, threshold, recent),
     );
 }
 

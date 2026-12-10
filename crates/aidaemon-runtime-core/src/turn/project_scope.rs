@@ -328,6 +328,9 @@ pub fn push_project_scope(scopes: &mut Vec<String>, scope: String, max_scopes: u
     scopes.push(scope);
 }
 
+/// Explicit filesystem paths named in `text` (structural path tokens only:
+/// `~/`, `/`, `./` and the like), with relative paths resolved against the
+/// daemon cwd.
 pub fn extract_project_scopes_from_text(
     backend: &dyn aidaemon_tools::ExecutionBackend,
     text: &str,
@@ -338,21 +341,7 @@ pub fn extract_project_scopes_from_text(
     extract_project_scopes_from_text_inner(backend, text, scopes, max_scopes, alias_roots, None);
 }
 
-/// Extract only explicit filesystem paths (tokens with `~/`, `/`, `./`, etc.)
-/// from the text.  Contextual nickname matching (e.g. "modern" → modern-plants-site)
-/// is skipped.  Use this for the current user message to avoid false positives
-/// from common English words that happen to match project directory prefixes.
-pub fn extract_explicit_path_scopes_from_text(
-    backend: &dyn aidaemon_tools::ExecutionBackend,
-    text: &str,
-    scopes: &mut Vec<String>,
-    max_scopes: usize,
-    alias_roots: &[String],
-) {
-    extract_project_scopes_from_text_inner(backend, text, scopes, max_scopes, alias_roots, None);
-}
-
-/// [`extract_explicit_path_scopes_from_text`] with relative paths anchored to
+/// [`extract_project_scopes_from_text`] with relative paths anchored to
 /// the turn's typed workspace instead of the daemon cwd.
 pub fn extract_explicit_path_scopes_from_text_anchored(
     backend: &dyn aidaemon_tools::ExecutionBackend,
@@ -730,21 +719,6 @@ mod tests {
         alias_roots: &[String],
     ) {
         super::extract_project_scopes_from_text(
-            &*aidaemon_tools::testing::active_execution_backend(),
-            text,
-            scopes,
-            max_scopes,
-            alias_roots,
-        );
-    }
-
-    fn extract_explicit_path_scopes_from_text(
-        text: &str,
-        scopes: &mut Vec<String>,
-        max_scopes: usize,
-        alias_roots: &[String],
-    ) {
-        super::extract_explicit_path_scopes_from_text(
             &*aidaemon_tools::testing::active_execution_backend(),
             text,
             scopes,
@@ -1167,7 +1141,7 @@ mod tests {
         );
 
         let mut scopes = Vec::new();
-        extract_explicit_path_scopes_from_text("Use working_dir=/tmp", &mut scopes, 4, &[]);
+        extract_project_scopes_from_text("Use working_dir=/tmp", &mut scopes, 4, &[]);
         assert_eq!(scopes, vec!["/tmp".to_string()]);
     }
     #[test]

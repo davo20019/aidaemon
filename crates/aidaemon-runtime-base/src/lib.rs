@@ -44,6 +44,7 @@ pub mod prompt;
 pub mod render;
 pub mod run_state;
 pub mod scope_check;
+pub mod session_lru;
 pub mod session_model;
 pub mod settings;
 pub mod spawn;

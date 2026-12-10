@@ -392,7 +392,7 @@ impl TurnEngine<'_> {
             .lock()
             .map(|kinds| kinds.clone())
             .unwrap_or_default();
-        let fitted = fit_request_knowing(&prefix, run, &request.tools, &window, &call_kinds);
+        let fitted = fit_request_knowing(prefix, run, &request.tools, &window, &call_kinds);
         let messages = fitted.messages;
         self.observe_sent(scope.run_id, &messages);
         let mut options = to_chat_options(request);

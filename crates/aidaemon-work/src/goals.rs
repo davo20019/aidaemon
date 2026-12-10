@@ -27,9 +27,6 @@ pub struct ScheduledRunHealth {
     /// A verification receipt matched the task's target.
     #[serde(default)]
     pub verification_progress: bool,
-    pub stall_count: usize,
-    pub consecutive_same_tool_count: usize,
-    pub consecutive_same_tool_unique_args: usize,
     pub unrecovered_error_count: usize,
 }
 
