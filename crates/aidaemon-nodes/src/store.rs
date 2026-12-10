@@ -1366,6 +1366,7 @@ impl NodeStore {
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
+        notify_outbox_changed();
         Ok(CreateTurnOutcome {
             turn_id,
             state: NodeTurnState::Accepted,
@@ -1472,6 +1473,7 @@ impl NodeStore {
         ).bind(&context.node_id).bind(idempotency_key).bind(request_digest).bind(&turn_id)
             .bind(now.to_rfc3339()).bind((now + Duration::hours(24)).to_rfc3339()).execute(&mut *transaction).await?;
         transaction.commit().await?;
+        notify_outbox_changed();
         Ok((
             CreateTurnOutcome {
                 turn_id,
@@ -1601,6 +1603,7 @@ impl NodeStore {
         )
         .await?;
         transaction.commit().await?;
+        notify_outbox_changed();
         Ok(cursor)
     }
 
@@ -1628,6 +1631,7 @@ impl NodeStore {
         )
         .await?;
         transaction.commit().await?;
+        notify_outbox_changed();
         Ok(cursor)
     }
 
@@ -1659,6 +1663,7 @@ impl NodeStore {
         )
         .await?;
         transaction.commit().await?;
+        notify_outbox_changed();
         Ok(NodeTurnState::Cancelled)
     }
 
@@ -1733,6 +1738,7 @@ impl NodeStore {
         )
         .await?;
         transaction.commit().await?;
+        notify_outbox_changed();
         Ok(cursor)
     }
 
@@ -1897,6 +1903,7 @@ impl NodeStore {
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
+        notify_outbox_changed();
         Ok(QueuedAudioAnnouncement {
             cursor,
             node_id: target.node_id.clone(),
@@ -2347,6 +2354,22 @@ pub async fn node_health_snapshot(
         capabilities,
         authorizations,
     })
+}
+
+/// Wakes every Gateway long-poll waiting on a Node's outbox or turn events.
+/// It is process-wide, not per [`NodeStore`]: the daemon builds more than one
+/// store on the same database (the Gateway's, the announcement tool's), and a
+/// row any of them commits must reach a waiter on another. Waiters re-read the
+/// database, so a spurious wake costs one query and a missed one (a write from
+/// another process) is caught by their bounded re-check.
+pub fn outbox_changes() -> &'static tokio::sync::Notify {
+    static CHANGES: std::sync::LazyLock<tokio::sync::Notify> =
+        std::sync::LazyLock::new(tokio::sync::Notify::new);
+    &CHANGES
+}
+
+fn notify_outbox_changed() {
+    outbox_changes().notify_waiters();
 }
 
 async fn append_event_tx(

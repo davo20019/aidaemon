@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Meta Model API as a model provider.** Connect it with an API key from dev.meta.ai: Muse Spark 1.3 answers, Muse Ember 1.1 does quick work and Muse Wonder 1.0 the hardest. Meta accepts only automatic tool choice, so a call that needs one tool is offered just that tool.
 
+### Changed
+
+- **Nodes hear back sooner.** A Node's long-poll on its outbox or a turn's events returns the moment the reply or announcement is committed, instead of at the next 100 ms re-check of the database (a re-check each second stays as the fallback). Spoken replies start about a second sooner: a `say` process is started ahead of the next reply, and the speaker shaping ffmpeg did is done in process, so `[nodes.speech]` no longer needs ffmpeg.
+
 ### Fixed
 
 - **Background summaries fire at the size you configured.** The history threshold was converted with the summarizer model's token correction instead of the conversation model's, so with a separate fast model a summary could run at well under (or over) the configured size.

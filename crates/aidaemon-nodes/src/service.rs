@@ -165,8 +165,14 @@ impl NodeService {
         self
     }
     pub fn with_speech(mut self, speech: Arc<dyn super::speech::NodeSpeechSynthesizer>) -> Self {
+        speech.prewarm(&self.response_audio_dir());
         self.speech = speech;
         self
+    }
+
+    fn response_audio_dir(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(shellexpand::tilde(&self.config.retention.media_dir).into_owned())
+            .join("responses")
     }
     pub fn with_firmware_release(mut self, release: super::ota::FirmwareRelease) -> Self {
         self.firmware_release = Some(Arc::new(release));
@@ -914,10 +920,7 @@ impl NodeService {
         turn_id: &str,
         response: &str,
     ) -> anyhow::Result<()> {
-        let output_dir = std::path::PathBuf::from(
-            shellexpand::tilde(&self.config.retention.media_dir).into_owned(),
-        )
-        .join("responses");
+        let output_dir = self.response_audio_dir();
         let spoken_response = bounded_spoken_response(response, 170);
         let audio = self
             .speech
