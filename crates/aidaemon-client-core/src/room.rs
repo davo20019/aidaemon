@@ -155,6 +155,10 @@ pub struct Agent {
     pub posture: Posture,
     /// What it does now (its step), or how its work ended.
     pub doing: String,
+    /// The step it last began (`doing` also says it is thinking, or how a
+    /// step ended); empty when it began none.
+    #[serde(skip)]
+    pub step: String,
     /// What it was given to do; empty for the lead.
     pub task: String,
     /// Its latest run: where a word to it goes.
@@ -237,6 +241,15 @@ fn screen_of_calls(calls: &[ToolCallInfo]) -> Vec<ScreenLine> {
         );
     }
     lines
+}
+
+/// The step a run is at, while it runs.
+fn step_of_run(run: &RunSummary) -> String {
+    if run.phase.is_running() {
+        clip(&run.step, 120)
+    } else {
+        String::new()
+    }
 }
 
 /// A run's screen while it runs: its step and what its agent last said.
@@ -551,6 +564,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
                 mark: lane.run.as_ref().and_then(|r| r.agent_mark.clone()),
                 posture: Posture::of_lane(lane),
                 doing: clip(&doing, 120),
+                step: lane.run.as_ref().map(step_of_run).unwrap_or_default(),
                 task: clip(&lane.task, 160),
                 run: lane.run.as_ref().map(|r| r.id.clone()),
                 waits_on: lane.waiting_for.clone(),
@@ -585,6 +599,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
                     },
                     120,
                 ),
+                step: step_of_run(run),
                 task: clip(&run.label, 160),
                 run: Some(run.id.clone()),
                 waits_on: None,
@@ -637,6 +652,13 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
     } else {
         (Posture::Idle, String::new())
     };
+    let step = match lead_run.filter(|r| r.phase.is_running()) {
+        Some(run) => step_of_run(run),
+        None => clip(
+            turn.and_then(|t| t.step.as_deref()).unwrap_or_default(),
+            120,
+        ),
+    };
     let lead = Agent {
         id: LEAD.to_string(),
         name: lead_name,
@@ -644,6 +666,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
         mark: lead_run.and_then(|r| r.agent_mark.clone()),
         posture,
         doing: clip(&doing, 120),
+        step,
         task: String::new(),
         run: lead_run.map(|r| r.id.clone()),
         waits_on: None,
@@ -821,16 +844,16 @@ impl Watch {
             for agent in &room.agents {
                 let at_work = agent.posture.is_live()
                     && !matches!(agent.posture, Posture::Waiting | Posture::Queued);
-                if !at_work || agent.doing.trim().is_empty() {
+                if !at_work || agent.step.trim().is_empty() {
                     continue;
                 }
                 let key = (room.id.clone(), agent.id.clone());
-                let before = self.steps.insert(key, agent.doing.clone());
-                if self.primed && before.as_deref() != Some(agent.doing.as_str()) {
+                let before = self.steps.insert(key, agent.step.clone());
+                if self.primed && before.as_deref() != Some(agent.step.as_str()) {
                     out.push(Happening::Stepped {
                         room: room.id.clone(),
                         agent: agent.id.clone(),
-                        doing: agent.doing.clone(),
+                        doing: agent.step.clone(),
                     });
                 }
             }

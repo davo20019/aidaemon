@@ -187,6 +187,9 @@ class AgentView {
 
 const RISK = { low: "Low risk", medium: "Medium risk", high: "High risk", critical: "Critical" };
 
+/** How long an answered card waits for the daemon before it asks again. */
+const ANSWER_MS = 10_000;
+
 /** An approval card's printed face: who asks, and what, in the room's type. */
 function askFace(ask, who, where) {
   const c = document.createElement("canvas");
@@ -496,6 +499,31 @@ class RoomView {
     const clipBar = solid(geo("clip", () => new THREE.BoxGeometry(0.12, 0.03, 0.02).translate(0, 0.185, 0.01)), s.steel);
     cardGroup.add(clipBar);
     return cardGroup;
+  }
+
+  /**
+   * The owner answered a card: it says so at once, in place of its
+   * buttons. They come back if the daemon never takes the answer.
+   */
+  answered(approval, decision) {
+    const held = this.asks.getObjectByName(`ask:${approval}`);
+    if (!held || held.userData.answered) return;
+    held.userData.answered = true;
+    const buttons = held.children.filter((c) => c.userData.button);
+    const note = card(decision === "deny" ? "Denying…" : "Approving…", { height: 0.034, bold: true, bg: null, color: "#5a5f69" });
+    note.position.set(0, -0.1, 0.008);
+    held.remove(...buttons);
+    held.add(note);
+    setTimeout(() => {
+      if (held.parent !== this.asks) {
+        buttons.forEach(dispose);
+        return;
+      }
+      held.userData.answered = false;
+      held.remove(note);
+      dispose(note);
+      held.add(...buttons);
+    }, ANSWER_MS);
   }
 
   agentChest(id) {

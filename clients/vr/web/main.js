@@ -202,6 +202,7 @@ function select(target) {
   if (target.kind === "answer") {
     // Approving takes the owner's hands, never the voice.
     if (act({ kind: "approve", approval: target.approval, decision: target.decision })) {
+      room3d.rooms.get(target.room)?.answered(target.approval, target.decision);
       say(target.decision === "deny" ? "Denied." : "Approved.", "room", 3);
     }
     return;

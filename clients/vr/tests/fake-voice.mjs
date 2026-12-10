@@ -17,7 +17,7 @@ function tone() {
 export async function fakeVoice() {
   const seen = { minted: 0, setups: [], audioChunks: 0, turns: 0, turnsComplete: 0, toolResponses: [], notices: [], urls: [] };
   // Per owner turn: what the owner "said" and the call the model makes.
-  const script = { ownerTurns: [], onNotice: null };
+  const script = { ownerTurns: [], onNotice: null, setupMs: 0 };
   const server = http.createServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1beta/auth_tokens") {
       let body = "";
@@ -43,6 +43,7 @@ export async function fakeVoice() {
   wss.on("connection", (ws, req) => {
     seen.urls.push(req.url);
     let waitingTool = null;
+    let started = false;
     const send = (m) => ws.send(JSON.stringify(m));
     // talkMs: a long answer, its turn complete only after it.
     const speak = async (text, talkMs = 0) => {
@@ -62,7 +63,13 @@ export async function fakeVoice() {
       const msg = JSON.parse(String(raw));
       if (msg.setup) {
         seen.setups.push(msg.setup);
-        send({ setupComplete: {} });
+        setTimeout(() => send({ setupComplete: {} }), script.setupMs);
+        return;
+      }
+      // As the real one: an end with no start closes the session.
+      if (msg.realtimeInput?.activityStart) started = true;
+      if (msg.realtimeInput?.activityEnd && !started) {
+        ws.close(1007, "Unpaired realtime_input.activity_end");
         return;
       }
       if (msg.realtimeInput?.audio) seen.audioChunks += 1;
@@ -74,10 +81,21 @@ export async function fakeVoice() {
         return;
       }
       if (msg.realtimeInput?.activityEnd) {
+        started = false;
         seen.turns += 1;
         const turn = script.ownerTurns.shift() ?? { said: "" };
         if (turn.said) send({ serverContent: { inputTranscription: { text: turn.said } } });
-        if (turn.call) await call(turn.call.name, turn.call.args ?? {});
+        if (turn.call) {
+          const answered = call(turn.call.name, turn.call.args ?? {});
+          // `then`: as the real one may, its turn ends at the call and it
+          // acts on the answer in another, a while later.
+          if (turn.then) send({ serverContent: { turnComplete: true } });
+          await answered;
+          if (turn.then) {
+            await new Promise((r) => setTimeout(r, turn.then.afterMs ?? 0));
+            await call(turn.then.name, turn.then.args ?? {});
+          }
+        }
         // `silent`: as the real model does for a turn with nothing in it,
         // nothing at all comes back.
         if (!turn.silent) speak(turn.reply ?? "On it.", turn.talkMs ?? 0);

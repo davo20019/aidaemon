@@ -17,6 +17,9 @@ const TRANSCRIPT_SETTLE_MS = 2_500;
 // still follow its first word or two, so the owner's words go on this long
 // after it starts, not when its whole (unheard) answer is done.
 const ACT_GRACE_MS = 700;
+// It only read the room: how long it has to act on what it read before the
+// owner's words go on as they are.
+const READ_GRACE_MS = 4_000;
 // Talking with an agent directly: the owner's words go once this long has
 // passed with no more of them written down.
 const WORDS_QUIET_MS = 450;
@@ -190,9 +193,11 @@ export class Voice {
       for (let i = 0; i < pcm.length; i += 4) sum += (pcm[i] / 0x8000) ** 2;
       const rms = Math.sqrt(sum / Math.max(1, pcm.length / 4));
       this.micLevel = this.talking ? Math.min(1, rms * 6) : 0;
-      if (this.talking && this.ws?.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64(e.data), mimeType: "audio/pcm;rate=16000" } } }));
-      }
+      const u = this.utterance;
+      if (!this.talking || !u) return;
+      // Said while the session is still opening: kept, and sent once it is.
+      if (u.begun) this.sendAudio(b64(e.data));
+      else u.early.push(b64(e.data));
     };
     source.connect(this.mic);
     // The worklet must be pulled to run; its output is silent.
@@ -251,20 +256,30 @@ export class Voice {
     // voice, so it has nothing to answer a request with itself).
     const direct = !!target?.direct;
     if (target) target = { room: target.room, agent: target.agent ?? null };
-    this.utterance = { target, direct, startedAt: performance.now(), endedAt: null, heardAt: 0, transcript: "", sent: false, acted: false, held: [] };
+    this.utterance = { target, direct, startedAt: performance.now(), endedAt: null, heardAt: 0, transcript: "", sent: false, acted: false, held: [], begun: false, early: [] };
+    const u = this.utterance;
     // The answer comes from whom they talk to.
     this.from = target ? { room: target.room, agent: target.agent ?? "lead" } : null;
     this.state("listening");
     try {
       await this.audio();
       await this.connect();
-      if (!this.talking) {
-        // Let go before the session was up: nothing was said.
+      if (this.utterance !== u) return;
+      if (!this.talking && !u.early.length) {
+        // Let go before the microphone was up: nothing was said.
+        this.endOwnerTurn();
+        this.state("ready");
         return;
       }
       this.ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+      u.begun = true;
+      for (const data of u.early.splice(0)) this.sendAudio(data);
+      if (this.talking) this.state("listening");
+      else this.finishTurn();
     } catch (error) {
+      if (this.utterance !== u) return;
       this.talking = false;
+      this.endOwnerTurn();
       this.state("idle");
       this.onCaption(`Voice: ${error?.message ?? error}`, "room");
     }
@@ -273,21 +288,37 @@ export class Voice {
   talkEnd() {
     if (!this.talking) return;
     this.talking = false;
-    if (this.utterance) this.utterance.endedAt = performance.now();
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
-      this.state("thinking");
-      // With an agent itself: the words go to it now, the room's voice
-      // only seeing to the room (calling one over, bringing a room close).
-      if (this.utterance?.direct) this.passOn();
-      const u = this.utterance;
-      setTimeout(() => {
-        if (this.utterance !== u || this.talking || !this.ownerTurn) return;
-        if (u.transcript.trim() || u.answeredAt) return;
-        this.endOwnerTurn();
-        this.state("ready");
-      }, NOTHING_HEARD_MS);
-    } else this.state("idle");
+    const u = this.utterance;
+    u.endedAt = performance.now();
+    this.state("thinking");
+    // Let go while the session still opens: it ends once its start and its
+    // words are sent (see talkStart); the end alone closes the session.
+    if (u.begun) this.finishTurn();
+  }
+
+  /** The owner's turn is whole: the model may answer it. */
+  finishTurn() {
+    const u = this.utterance;
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      this.endOwnerTurn();
+      this.state("idle");
+      return;
+    }
+    u.endedAt = performance.now();
+    this.ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+    // With an agent itself: the words go to it now, the room's voice
+    // only seeing to the room (calling one over, bringing a room close).
+    if (u.direct) this.passOn();
+    setTimeout(() => {
+      if (this.utterance !== u || this.talking || !this.ownerTurn) return;
+      if (u.transcript.trim() || u.answeredAt) return;
+      this.endOwnerTurn();
+      this.state("ready");
+    }, NOTHING_HEARD_MS);
+  }
+
+  sendAudio(data) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ realtimeInput: { audio: { data, mimeType: "audio/pcm;rate=16000" } } }));
   }
 
   heard(msg) {
@@ -318,8 +349,11 @@ export class Voice {
         }
       }
       if (content.interrupted) this.stopPlaying();
-      if (content.turnComplete) {
-        const u = this.utterance;
+      const u = this.utterance;
+      // It only read the room so far (a turn ends at such a call): what it
+      // does with that comes next, or its grace runs out.
+      const reading = holding && !u.sent && !u.sending && u.reading === u.held.length;
+      if (content.turnComplete && !reading) {
         if (holding && u) {
           // It answered without acting: its words are dropped and the
           // owner's go to whom they talked to (most often already).
@@ -396,12 +430,22 @@ export class Voice {
   }
 
   /** The voice started answering the owner's request itself (see ACT_GRACE_MS). */
-  answering() {
+  answering(ms = ACT_GRACE_MS) {
     const u = this.utterance;
-    if (!u || u.sent || u.graceTimer) return;
+    const at = performance.now() + ms;
+    if (!u || u.sent || (u.graceTimer && u.graceAt <= at)) return;
+    clearTimeout(u.graceTimer);
+    u.graceAt = at;
     u.graceTimer = setTimeout(() => {
-      if (this.utterance === u && this.holding()) this.passOn();
-    }, ACT_GRACE_MS);
+      if (this.utterance !== u || !this.holding()) return;
+      const silent = u.reading === u.held.length;
+      this.passOn();
+      // It read the room and said nothing: no end of its turn comes.
+      if (silent) {
+        this.endOwnerTurn();
+        this.state("ready");
+      }
+    }, ms);
   }
 
   /** The owner's words go on, unasked, to whom they talked to. */
@@ -435,7 +479,16 @@ export class Voice {
     // itself) is no act of the voice's either.
     const u = this.utterance;
     const passed = u && (u.sent || u.sending);
-    if (this.ownerTurn && calls.some((c) => c.name !== "room_state" && !(c.name === "send_to" && passed))) this.release();
+    // Asked about the room itself (which agent has some work), the voice
+    // answers: reading the room for that is its act.
+    const acts = (c) => (c.name === "room_state" ? c.args?.about_the_room === true : !(c.name === "send_to" && passed));
+    if (this.ownerTurn && calls.some(acts)) this.release();
+    else if (u && !u.sent && !u.sending && this.holding()) {
+      u.reading = u.held.length;
+      clearTimeout(u.graceTimer);
+      u.graceTimer = null;
+      this.answering(READ_GRACE_MS);
+    }
     const responses = [];
     for (const call of calls) {
       let response;

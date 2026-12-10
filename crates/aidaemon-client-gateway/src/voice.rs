@@ -62,14 +62,17 @@ of your own. Never tell the owner you, or an agent, cannot do something or lack 
 permission: pass it on.\n\
 - Anything the owner wants done, checked, found, looked up, run, written or changed goes to \
 an agent with send_to, even a question an agent can answer. Only questions about the room \
-itself (who is doing what, what waits on the owner) you answer, from room_state.\n\
+itself (who is doing what, which agent has some work, what waits on the owner) you answer, \
+calling room_state with about_the_room true.\n\
 - Answer questions about the room from room_state. Keep every reply to one or two short \
 spoken sentences.\n\
 - When the owner asks an agent to do, change, stop or answer something, call send_to: the \
 room passes the owner's own words to that agent. Leave name empty when they mean the agent \
 they are facing; otherwise use a name exactly as room_state gives it. Never reword the \
 request or do the work yourself.\n\
-- When the owner asks to see a conversation, call focus with its name.\n\
+- When the owner asks to see or find a conversation, or the agent with some work, find it \
+with room_state, about_the_room true, then call focus with its name; that is never a request \
+for the agent they face.\n\
 - When the owner calls an agent over (\"the one working on the parser, come here\"), pick \
 it from room_state by what it is doing or was given and call call_over with its conversation \
 and its name exactly. It flies to the owner. Then speak for that agent, in the first person: \
@@ -91,7 +94,15 @@ fn tools() -> Value {
             {
                 "name": "room_state",
                 "description": "What is happening in the room now: each conversation, its agents, what each is doing, who waits on whom, and what waits on the owner.",
-                "parameters": {"type": "object", "properties": {}}
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "about_the_room": {
+                            "type": "boolean",
+                            "description": "True only when the owner asks about the room itself: which agent or conversation has some work, who is doing what, what waits on them. You then answer. False or left out for anything an agent is to do, check or answer."
+                        }
+                    }
+                }
             },
             {
                 "name": "send_to",
