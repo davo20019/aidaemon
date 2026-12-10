@@ -29,6 +29,14 @@ test.afterEach(async () => {
   await voice?.close();
 });
 
+// The console at rest: its rise and tilt settled. A glass point is read
+// from the screen's pose, and a spring steps at most 0.1 s a frame, so on
+// a runner drawing few frames (CI's software GL) it settles slowly.
+const panelStill = (page) => page.waitForFunction(() => {
+  const p = window.aidaemonRoom.panel;
+  return [p.lift, p.tilt].every((s) => Math.abs(s.value - s.target) < 0.002 && Math.abs(s.velocity) < 0.01);
+}, null, { timeout: 30_000, polling: 100 });
+
 async function paired(page) {
   page.on("pageerror", (e) => console.log("pageerror:", e.message));
   await page.goto(demo.link);
@@ -693,20 +701,23 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
   await page.waitForFunction(() => window.aidaemonRoom.panel.tab === "automations" && window.aidaemonRoom.panel.page?.state === "ready", null, { timeout: 10_000 });
 
   // A finger on the glass presses Pause.
+  await panelStill(page);
   const pressed = await page.evaluate(async () => {
     const p = window.aidaemonRoom.panel;
     const point = p.regionPoint("Pause");
     if (!point) return "no Pause on the glass";
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
     for (const until = performance.now() + 5000; performance.now() < until && !p.toast;) await window.__xrFrame();
-    return p.toast?.text ?? "nothing happened";
+    // Failing, say what the console was doing (CI cannot be watched).
+    const at = p.screen.worldToLocal(point.clone());
+    return p.toast?.text ?? `nothing happened: lift ${p.lift.value.toFixed(3)}, tilt ${p.tilt.value.toFixed(3)}, Pause now ${at.toArray().map((v) => v.toFixed(3))} on the screen`;
   });
   expect(pressed).toBe("Paused");
   await shot(page, "xr-panel");
 
   // On Settings, a fingertip flips a yes/no switch, and the next page key
   // turns the list.
-  const poke = (which) => page.evaluate(async (which) => {
+  const poke = async (which) => { await panelStill(page); return page.evaluate(async (which) => {
     const p = window.aidaemonRoom.panel;
     const region = p.regions.find(which.kind ? (r) => r.kind === which.kind : (r) => r.id === which.id);
     if (!region) return null;
@@ -715,7 +726,7 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
     for (const until = performance.now() + 5000; performance.now() < until && p.toast?.at === before;) await window.__xrFrame();
     return { id: region.id, on: region.on, toast: p.toast?.at === before ? null : p.toast?.text };
-  }, which);
+  }, which); };
   await page.evaluate(() => window.aidaemonRoom.panel.show("settings"));
   await page.waitForFunction(() => window.aidaemonRoom.panel.regions.some((r) => r.kind === "switch"), null, { timeout: 10_000 });
   const flipped = await poke({ kind: "switch" });
