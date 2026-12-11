@@ -11,6 +11,14 @@ fn frame(json: &str) -> Update {
     Update::Frame(serde_json::from_str::<ServerFrame>(json).expect("a frame"))
 }
 
+/// `json`, a reply, answering the command the app sent as `id`: the app
+/// takes only the answer to its own request.
+fn answer(id: &str, json: &str) -> Update {
+    let mut reply: serde_json::Value = serde_json::from_str(json).expect("a frame");
+    reply["request_id"] = serde_json::Value::String(id.to_owned());
+    frame(&reply.to_string())
+}
+
 /// The id of the last command of `kind` the app sent, once it has.
 fn wait_sent(kind: &str) -> Result<String, String> {
     for _ in 0..100 {
@@ -2358,12 +2366,15 @@ fn a_missed_run_reads_as_missed_in_the_last_run_line_and_history() -> Result<(),
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();
     app.wait_for("What can I help you with?")?;
+    let before = sent("list_automations");
     feed([Update::Connected]);
     app.press("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
-    feed([frame(
+    let read = wait_sent_new("list_automations", before.clone())?;
+    feed([answer(
+        &read,
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every day at 9:00 AM ET","status":"active","edit":{"when":"every day at 9am","instructions":"Summarize the synthetic inbox"},"recent_runs":[{"started_ms":1767088800000,"finished_ms":1767092400000,"outcome":"missed","summary":"The daemon wasn't running when this was due."},{"started_ms":1767002400000,"finished_ms":1767002460000,"outcome":"done","summary":"3 new messages, 1 needs a reply."}]}]}}"#,
     )]);
     app.wait_for(r"text:/^Last run due /")?;
@@ -2381,12 +2392,15 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();
     app.wait_for("What can I help you with?")?;
+    let before = sent("list_automations");
     feed([Update::Connected]);
     app.press("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
-    feed([frame(
+    let read = wait_sent_new("list_automations", before.clone())?;
+    feed([answer(
+        &read,
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every weekday at 9:00 AM ET","status":"active","details":["Can do: Read only – makes no changes"],"edit":{"when":"every weekday at 9am","instructions":"Summarize the synthetic inbox"}},{"id":"mandate-1","kind":"watching","name":"Status watch","what":"Watch the synthetic status page","how_often":"Every hour","status":"paused","recent_runs":[{"started_ms":1767002400000,"finished_ms":1767002460000,"outcome":"done","summary":"No change on the synthetic status page."}]},{"id":"goal-2","kind":"scheduled","name":"Repo check","what":"Check the synthetic repo","how_often":"Every day at 8:00 AM ET","status":"held_after_failures","edit":{"when":"every day at 8am","instructions":"Check the synthetic repo"},"recent_runs":[{"started_ms":1767002400000,"outcome":"failed","summary":"The synthetic token expired."},{"started_ms":1766916000000,"outcome":"done","summary":"2 open PRs."}]}]}}"#,
     )]);
     // What each one did, not only what it will do.
@@ -2428,9 +2442,17 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
         return Err(format!("no confirm dialog: {asked:?}"));
     };
     assert!(title.contains("Inbox digest"), "{title}");
+    let before = sent("change_automation");
     app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel".into()))?;
-    // A change's answer brings the list back, and says what happened.
-    feed([frame(
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(sent("change_automation"), before, "Cancel keeps it");
+    // Asked again and confirmed, it goes; the change's answer brings the
+    // list back, and says what happened.
+    app.press("Cancel automation")?;
+    app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel it".into()))?;
+    let change = wait_sent_new("change_automation", before)?;
+    feed([answer(
+        &change,
         r#"{"type":"ack","request_id":"r10","result":{"type":"automations","automations":[],"note":"Cancelled \"Inbox digest\" (scheduled). It won't run again.","changed":true}}"#,
     )]);
     app.wait_for("Nothing runs on its own yet")?;
@@ -2444,12 +2466,15 @@ fn an_automation_is_edited_in_place_and_saved() -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();
     app.wait_for("What can I help you with?")?;
+    let before = sent("list_automations");
     feed([Update::Connected]);
     app.press("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
-    feed([frame(
+    let read = wait_sent_new("list_automations", before.clone())?;
+    feed([answer(
+        &read,
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every weekday at 9:00 AM ET","status":"active","edit":{"when":"every weekday at 9am","instructions":"Summarize the synthetic inbox","notify":"every_run"}}]}}"#,
     )]);
     app.wait_for("Inbox digest")?;
@@ -2458,13 +2483,16 @@ fn an_automation_is_edited_in_place_and_saved() -> Result<(), String> {
     // What its runs tell you is part of it.
     app.wait_for("Every run")?;
     app.type_text("label:When it runs", " and saturdays")?;
+    let before = sent("edit_automation");
     app.press("Save")?;
     // The form closes; the answer brings the list as it is now.
     app.wait_for_gone(
         "Changes apply from its next run",
         std::time::Duration::from_secs(5),
     )?;
-    feed([frame(
+    let edit = wait_sent_new("edit_automation", before)?;
+    feed([answer(
+        &edit,
         r#"{"type":"ack","request_id":"r10","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every weekday and Saturday at 9:00 AM ET","status":"active","edit":{"when":"every weekday at 9am and saturdays","instructions":"Summarize the synthetic inbox"}}],"note":"Rescheduled \"Inbox digest\".","changed":true}}"#,
     )]);
     app.wait_for("Every weekday and Saturday at 9:00 AM ET")?;
@@ -3026,6 +3054,7 @@ fn an_automation_waiting_on_a_sign_in_says_so_on_its_card() -> Result<(), String
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = start();
     app.wait_for("What can I help you with?")?;
+    let before = sent("list_automations");
     feed([
         Update::Connected,
         frame(
@@ -3036,7 +3065,9 @@ fn an_automation_waiting_on_a_sign_in_says_so_on_its_card() -> Result<(), String
     app.wait_for("Automations: what runs on its own")?;
     app.press("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
-    feed([frame(
+    let read = wait_sent_new("list_automations", before.clone())?;
+    feed([answer(
+        &read,
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-7","kind":"scheduled","name":"Statement download","what":"Download the synthetic statement","how_often":"Every month on the 1st","status":"active","session_id":"telegram:synthetic-user-1","recent_runs":[{"started_ms":1767002400000,"outcome":"running"}]}]}}"#,
     )]);
     app.wait_for("Waiting for you on bank.acme.example")?;

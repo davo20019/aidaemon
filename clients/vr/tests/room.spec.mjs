@@ -29,6 +29,14 @@ test.afterEach(async () => {
   await voice?.close();
 });
 
+// The console at rest: its rise and tilt settled. A glass point is read
+// from the screen's pose, and a spring steps at most 0.1 s a frame, so on
+// a runner drawing few frames (CI's software GL) it settles slowly.
+const panelStill = (page) => page.waitForFunction(() => {
+  const p = window.aidaemonRoom.panel;
+  return [p.lift, p.tilt].every((s) => Math.abs(s.value - s.target) < 0.002 && Math.abs(s.velocity) < 0.01);
+}, null, { timeout: 30_000, polling: 100 });
+
 async function paired(page) {
   page.on("pageerror", (e) => console.log("pageerror:", e.message));
   await page.goto(demo.link);
@@ -37,6 +45,16 @@ async function paired(page) {
   await page.locator("#pair").click();
   await expect(page.locator("#status")).toHaveAttribute("data-state", "online", { timeout: 30_000 });
   await page.waitForFunction(() => window.aidaemonRoom.data.rooms.length >= 8);
+  // CI draws in software GL: fewer pixels a frame (half the pixel ratio, a
+  // quarter of each eye's framebuffer) so the room runs near real time.
+  // What is drawn, and its draw calls and triangles, stay the same.
+  if (process.env.CI) {
+    await page.evaluate(() => {
+      const r = window.aidaemonRoom.renderer;
+      r.setPixelRatio(0.5);
+      r.xr.setFramebufferScaleFactor(0.25);
+    });
+  }
 }
 
 const scene = (page) => page.evaluate(() => window.aidaemonRoom.data);
@@ -589,7 +607,8 @@ test("an agent types what its screen shows key by key, its paws pressing each ke
     const frames = [];
     peek.term.keys = () => { const k = keysOf(); keys.push(...k); if (k.length) frames.push([keys.length, peek.term.lines[0].shown]); return k; };
     const outputFirstShown = [];
-    for (const until = performance.now() + 15000; performance.now() < until && peek.term.lines[1].shown === 0;) {
+    // Typing advances with drawn frames: CI's software GL draws few.
+    for (const until = performance.now() + 60000; performance.now() < until && peek.term.lines[1].shown === 0;) {
       await new Promise((r) => requestAnimationFrame(r));
       outputFirstShown.push(peek.term.lines[0].shown);
     }
@@ -700,20 +719,31 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
 
   // Move the right index fingertip to a world point, as a hand reaching.
   await page.evaluate(() => {
+    // One XR frame: the hand's joints move only then. A slow runner (CI's
+    // software GL) draws far fewer XR frames than the window's own, so a
+    // hand paced by the window's frames never got there.
+    // Every note the console shows, kept: a toast lasts 2.7 s, which a
+    // slow runner's press and pull-back can outlast.
+    window.__notes = [];
+    const note = window.aidaemonRoom.panel.note.bind(window.aidaemonRoom.panel);
+    window.aidaemonRoom.panel.note = (text, tone) => { window.__notes.push(text); return note(text, tone); };
+    window.__xrFrame = () => new Promise((r) => window.aidaemonRoom.renderer.xr.getSession().requestAnimationFrame(() => r()));
     window.__reach = async (p) => {
       const hand = window.__xr.hands.right;
       // The emulated right hand's fingertip: of the two, the one nearer it.
       const tipOf = (h) => { const j = h.handSpace.joints["index-finger-tip"]; return j.getWorldPosition(j.position.clone()); };
       const near = (h) => tipOf(h).distanceTo(tipOf(h).set(hand.position.x, hand.position.y, hand.position.z));
       const right = [...window.aidaemonRoom.hands].sort((a, b) => near(a) - near(b))[0];
+      let miss = Infinity;
       for (let i = 0; i < 40; i++) {
-        await new Promise((r) => requestAnimationFrame(r));
+        await window.__xrFrame();
         const tip = tipOf(right);
         const d = { x: p.x - tip.x, y: p.y - tip.y, z: p.z - tip.z };
-        if (Math.hypot(d.x, d.y, d.z) < 0.002) return true;
+        miss = Math.hypot(d.x, d.y, d.z);
+        if (miss < 0.002) return true;
         hand.position.set(hand.position.x + d.x, hand.position.y + d.y, hand.position.z + d.z);
       }
-      return false;
+      throw new Error(`the fingertip stayed ${(miss * 100).toFixed(1)} cm from where it reached`);
     };
     // A press: come in from 6 cm in front of a point, push 1.5 cm past its
     // surface (a key gives way), and back.
@@ -721,7 +751,7 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
       const at = (k) => ({ x: point.x + normal.x * k, y: point.y + normal.y * k, z: point.z + normal.z * k });
       await window.__reach(at(0.06));
       await window.__reach(at(-0.015));
-      for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+      for (let i = 0; i < 4; i++) await window.__xrFrame();
       await window.__reach(at(0.06));
     };
     window.__normal = (object, axis) => {
@@ -754,29 +784,33 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
   await page.waitForFunction(() => window.aidaemonRoom.panel.tab === "automations" && window.aidaemonRoom.panel.page?.state === "ready", null, { timeout: 10_000 });
 
   // A finger on the glass presses Pause.
+  await panelStill(page);
   const pressed = await page.evaluate(async () => {
     const p = window.aidaemonRoom.panel;
     const point = p.regionPoint("Pause");
     if (!point) return "no Pause on the glass";
+    const seen = window.__notes.length;
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
-    for (let i = 0; i < 30 && !p.toast; i++) await new Promise((r) => requestAnimationFrame(r));
-    return p.toast?.text ?? "nothing happened";
+    for (const until = performance.now() + 5000; performance.now() < until && window.__notes.length === seen;) await window.__xrFrame();
+    // Failing, say what the console was doing (CI cannot be watched).
+    const at = p.screen.worldToLocal(point.clone());
+    return window.__notes[seen] ?? `nothing happened: lift ${p.lift.value.toFixed(3)}, tilt ${p.tilt.value.toFixed(3)}, Pause now ${at.toArray().map((v) => v.toFixed(3))} on the screen`;
   });
   expect(pressed).toBe("Paused");
   await shot(page, "xr-panel");
 
   // On Settings, a fingertip flips a yes/no switch, and the next page key
   // turns the list.
-  const poke = (which) => page.evaluate(async (which) => {
+  const poke = async (which) => { await panelStill(page); return page.evaluate(async (which) => {
     const p = window.aidaemonRoom.panel;
     const region = p.regions.find(which.kind ? (r) => r.kind === which.kind : (r) => r.id === which.id);
     if (!region) return null;
     const point = p.regionPoint(region.id);
-    const before = p.toast?.at;
+    const seen = window.__notes.length;
     await window.__poke(point, window.__normal(p.screen, point.clone().set(0, 0, 1)));
-    for (let i = 0; i < 30 && p.toast?.at === before; i++) await new Promise((r) => requestAnimationFrame(r));
-    return { id: region.id, on: region.on, toast: p.toast?.at === before ? null : p.toast?.text };
-  }, which);
+    for (const until = performance.now() + 5000; performance.now() < until && window.__notes.length === seen;) await window.__xrFrame();
+    return { id: region.id, on: region.on, toast: window.__notes[seen] ?? null };
+  }, which); };
   await page.evaluate(() => window.aidaemonRoom.panel.show("settings"));
   await page.waitForFunction(() => window.aidaemonRoom.panel.regions.some((r) => r.kind === "switch"), null, { timeout: 10_000 });
   const flipped = await poke({ kind: "switch" });

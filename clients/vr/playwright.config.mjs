@@ -7,7 +7,8 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "tests",
   testMatch: /.*\.spec\.mjs/,
-  timeout: 120_000,
+  // CI's runners draw in software GL, several times slower than a desktop.
+  timeout: process.env.CI ? 240_000 : 120_000,
   workers: 1,
   reporter: [["list"]],
   use: {
