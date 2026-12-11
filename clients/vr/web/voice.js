@@ -2,11 +2,14 @@
 // on a single-use credential the daemon arranges (start_voice), with the
 // session's setup fixed by the daemon. The voice talks; AIDaemon's agents
 // work. The page holds the voice to what the owner did:
-// - it hears the owner only while they hold Space or a pinch (the turn is
-//   theirs to start and end);
+// - it hears the owner only while they hold Space or a pinch, or after they
+//   pressed Talk (a turn then starts and ends with their speech, until they
+//   press it again or put the whiteboard away);
 // - a hand-off (send_to) passes on the owner's own words from that turn,
 //   once, within a short window after it, to the agent they named exactly
 //   or else the one they faced or pointed at when they started;
+// - it sees only the whiteboard, only while that is open and the owner
+//   talks;
 // - it never approves: approvals are a pinch on the card.
 // Without a voice model the room still works; replies are read with the
 // browser's own speech where it has one.
@@ -26,6 +29,16 @@ const WORDS_QUIET_MS = 450;
 // A turn that brought no words and no answer: the model may send nothing
 // back for it (a pinch let go with nothing said), so the turn ends here.
 const NOTHING_HEARD_MS = 4_000;
+// Listening freely: the owner speaks once they were louder than the room
+// this long, and are done once this long went by with nothing more.
+const SPEAKS_MS = 140;
+const PAUSE_MS = 1_200;
+// An idea waits this long for its first word.
+const IDEA_MS = 12_000;
+// What was said just before they were heard to speak.
+const BEFORE_CHUNKS = 10;
+// How often it looks at a whiteboard that changes while the owner talks.
+const LOOK_MS = 1_000;
 
 
 function b64(buffer) {
@@ -47,8 +60,12 @@ export class Voice {
    * room: the Rust room (describe, find, act, start_voice, voice_offered).
    * where(target): world position {x,y,z} of a room's agent, or null.
    * onCaption(text, who), onState(state), onFocus(roomId), onSent(acted).
+   * board: the whiteboard, as {seen(): {version, picture()} or null while
+   * it is away, files(to): the drawing for a message (its AttachmentRefs),
+   * to: whom a word at it is for when no one was named, open(bool),
+   * pin(text)}. onListening(how): what it listens freely for, or null.
    */
-  constructor({ room, where, listener, onCaption, onState, onFocus, onSent, onCallOver }) {
+  constructor({ room, where, listener, onCaption, onState, onFocus, onSent, onCallOver, board, onListening }) {
     this.room = room;
     this.where = where;
     this.listener = listener;
@@ -57,6 +74,14 @@ export class Voice {
     this.onFocus = onFocus ?? (() => {});
     this.onSent = onSent ?? (() => {});
     this.onCallOver = onCallOver ?? (() => {});
+    this.board = board ?? null;
+    this.onListening = onListening ?? (() => {});
+    // Listening freely: {target(), idea} while the owner pressed Talk.
+    this.free = null;
+    this.before = [];
+    this.loudMs = 0;
+    this.quietAt = 0;
+    this.floor = 0.02;
     this.ws = null;
     this.ready = null;
     this.ctx = null;
@@ -194,16 +219,78 @@ export class Voice {
       const rms = Math.sqrt(sum / Math.max(1, pcm.length / 4));
       this.micLevel = this.talking ? Math.min(1, rms * 6) : 0;
       const u = this.utterance;
-      if (!this.talking || !u) return;
-      // Said while the session is still opening: kept, and sent once it is.
-      if (u.begun) this.sendAudio(b64(e.data));
-      else u.early.push(b64(e.data));
+      if (this.talking && u) {
+        // Said while the session is still opening: kept, and sent once it is.
+        if (u.begun) this.sendAudio(b64(e.data));
+        else u.early.push(b64(e.data));
+      }
+      // After it: what starts a turn brings its own first words along.
+      this.listenFor(rms, e.data, pcm.length / 16);
     };
     source.connect(this.mic);
     // The worklet must be pulled to run; its output is silent.
     const mute = this.ctx.createGain();
     mute.gain.value = 0;
     this.mic.connect(mute).connect(this.ctx.destination);
+  }
+
+  /**
+   * Listen freely: the owner's turn starts when they speak and ends when
+   * they pause, with no hand held. `how`: {target(): whom they talk to,
+   * idea: one turn that starts a conversation}, or null to stop.
+   */
+  async listen(how) {
+    const was = this.free;
+    this.free = how;
+    this.before = [];
+    this.loudMs = 0;
+    this.onListening(how);
+    if (!how) {
+      // What was begun is still theirs.
+      if (was && this.talking && this.utterance?.free) this.talkEnd();
+      return;
+    }
+    how.until = how.idea ? performance.now() + IDEA_MS : Infinity;
+    try {
+      await this.audio();
+      await this.connect();
+    } catch {
+      if (this.free === how) this.listen(null);
+    }
+  }
+
+  /** Whether the owner speaks, from the microphone (listening freely). */
+  listenFor(rms, data, ms) {
+    const how = this.free;
+    if (!how) return;
+    const now = performance.now();
+    // The room's own noise: followed down at once, up slowly.
+    if (!this.talking) this.floor += (rms - this.floor) * (rms < this.floor ? 0.3 : 0.004);
+    // The voice itself, leaking into the microphone, is no word of theirs.
+    const loud = rms > Math.max(0.014, this.floor * 3) * (this.speaking() ? 3 : 1);
+    if (this.talking) {
+      if (!this.utterance?.free) return;
+      if (loud) this.quietAt = now;
+      else if (now - this.quietAt > PAUSE_MS) this.talkEnd();
+      return;
+    }
+    this.before.push(b64(data));
+    if (this.before.length > BEFORE_CHUNKS) this.before.shift();
+    this.loudMs = loud ? this.loudMs + ms : Math.max(0, this.loudMs - ms);
+    if (this.loudMs >= SPEAKS_MS) {
+      this.loudMs = 0;
+      this.quietAt = now;
+      this.talkStart(how.idea ? null : how.target?.() ?? null, { free: true, idea: !!how.idea });
+      this.utterance.early.push(...this.before.splice(0));
+    } else if (now > how.until) this.listen(null);
+  }
+
+  /** Show the voice the whiteboard, if it is open and changed. */
+  look() {
+    const now = this.board?.seen();
+    if (!now || now.version === this.saw || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.saw = now.version;
+    this.ws.send(JSON.stringify({ realtimeInput: { video: { data: now.picture(), mimeType: "image/jpeg" } } }));
   }
 
   /** A session open and set up, arranged by the daemon. */
@@ -214,6 +301,7 @@ export class Voice {
       const session = JSON.parse(await this.room.start_voice());
       const ws = new WebSocket(session.url);
       this.ws = ws;
+      this.saw = null;
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("the voice model did not answer")), 15_000);
         ws.onopen = () => ws.send(JSON.stringify(session.setup));
@@ -244,8 +332,12 @@ export class Voice {
     return this.ready;
   }
 
-  /** The owner starts talking, facing or pointing at `target` ({room, agent}) or nothing. */
-  async talkStart(target) {
+  /**
+   * The owner starts talking, facing or pointing at `target` ({room,
+   * agent}) or nothing. `free`: they hold nothing (see listen); `idea`:
+   * their words start a conversation.
+   */
+  async talkStart(target, { free = false, idea = false } = {}) {
     if (this.talking) return;
     this.talking = true;
     this.ownerTurn = true;
@@ -256,7 +348,7 @@ export class Voice {
     // voice, so it has nothing to answer a request with itself).
     const direct = !!target?.direct;
     if (target) target = { room: target.room, agent: target.agent ?? null };
-    this.utterance = { target, direct, startedAt: performance.now(), endedAt: null, heardAt: 0, transcript: "", sent: false, acted: false, held: [], begun: false, early: [], whole: false };
+    this.utterance = { target, direct, startedAt: performance.now(), endedAt: null, heardAt: 0, transcript: "", sent: false, acted: false, free, idea, held: [], begun: false, early: [], whole: false };
     const u = this.utterance;
     // The answer comes from whom they talk to.
     this.from = target ? { room: target.room, agent: target.agent ?? "lead" } : null;
@@ -273,7 +365,12 @@ export class Voice {
       }
       this.ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
       u.begun = true;
+      this.look();
       for (const data of u.early.splice(0)) this.sendAudio(data);
+      const looking = setInterval(() => {
+        if (this.utterance === u && this.talking) this.look();
+        else clearInterval(looking);
+      }, LOOK_MS);
       if (this.talking) this.state("listening");
       else this.finishTurn();
     } catch (error) {
@@ -290,6 +387,8 @@ export class Voice {
     this.talking = false;
     const u = this.utterance;
     u.endedAt = performance.now();
+    // An idea is one turn.
+    if (u.idea && this.free?.idea) this.listen(null);
     this.state("thinking");
     // Let go while the session still opens: it ends once its start and its
     // words are sent (see talkStart); the end alone closes the session.
@@ -306,10 +405,12 @@ export class Voice {
     }
     u.endedAt = performance.now();
     u.whole = true;
+    this.look();
     this.ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
     // With an agent itself: the words go to it now, the room's voice
     // only seeing to the room (calling one over, bringing a room close).
-    if (u.direct) this.passOn();
+    // An idea starts its conversation as soon.
+    if (u.direct || u.idea) this.passOn();
     setTimeout(() => {
       if (this.utterance !== u || this.talking || !this.ownerTurn) return;
       if (u.transcript.trim() || u.answeredAt) return;
@@ -434,7 +535,7 @@ export class Voice {
   /** Whether what the voice says now waits for it to act (see talkStart). */
   holding() {
     const u = this.utterance;
-    return !!(this.ownerTurn && u && u.target && !u.acted);
+    return !!(this.ownerTurn && u && (u.target || u.idea) && !u.acted);
   }
 
   /** The voice started answering the owner's request itself (see ACT_GRACE_MS). */
@@ -464,7 +565,7 @@ export class Voice {
       passed_on_unasked: r,
       direct: u.direct,
       after_ms: Math.round(performance.now() - (u.endedAt ?? performance.now())),
-    }));
+    })).catch((error) => this.onCaption(String(error?.message ?? error), "room"));
   }
 
   /** The voice acted: what it held back is said now. */
@@ -489,7 +590,7 @@ export class Voice {
     const passed = u && (u.sent || u.sending);
     // Asked about the room itself (which agent has some work), the voice
     // answers: reading the room for that is its act.
-    const acts = (c) => (c.name === "room_state" ? c.args?.about_the_room === true : !(c.name === "send_to" && passed));
+    const acts = (c) => (c.name === "room_state" ? c.args?.about_the_room === true : !(passed && (c.name === "send_to" || c.name === "new_conversation")));
     if (this.ownerTurn && calls.some(acts)) this.release();
     else if (u && !u.sent && !u.sending && this.holding()) {
       u.reading = u.held.length;
@@ -528,6 +629,15 @@ export class Voice {
       }
       case "send_to":
         return this.sendTo(String(args.name ?? "").trim());
+      case "new_conversation":
+        return this.sendTo("", true);
+      case "whiteboard":
+        if (!this.board) return { ok: false, reason: "No whiteboard here." };
+        this.board.open(args.open !== false);
+        return { ok: true };
+      case "pin_note":
+        if (!this.board?.pin(String(args.text ?? ""))) return { ok: false, reason: "The whiteboard is full, or there was nothing to pin." };
+        return { ok: true };
       case "call_over": {
         const found = this.room.call_over(String(args.conversation ?? ""), String(args.agent ?? ""));
         if (!found) return { ok: false, reason: "No agent has exactly that conversation and name. Ask the owner which one." };
@@ -542,7 +652,7 @@ export class Voice {
   }
 
   /** Pass the owner's own words of their last turn on, if it is theirs to pass. */
-  async sendTo(name) {
+  async sendTo(name, fresh = false) {
     const u = this.utterance;
     // Room notices bring the model here again and again: the reason tells
     // it to stop calling and speak.
@@ -550,26 +660,29 @@ export class Voice {
     if (!u || u.sent || u.sending) return { ok: false, reason: "The owner's words were already passed on. Call no tool now." };
     const since = performance.now() - (u.endedAt ?? performance.now());
     if (since > SEND_WINDOW_MS) return { ok: false, reason: "That was a while ago; ask the owner to say it again." };
-    let target = u.target;
-    if (name) {
+    fresh ||= u.idea;
+    let target = fresh ? null : u.target ?? this.board?.to() ?? null;
+    if (name && !fresh) {
       const found = this.room.find(name);
       if (!found) return { ok: false, reason: `No one is named exactly "${name}". Ask the owner whom they mean.` };
       target = JSON.parse(found);
     }
-    if (!target) return { ok: false, reason: "The owner faced no one. Ask whom it is for." };
+    if (!target && !fresh) return { ok: false, reason: "The owner faced no one. Ask whom it is for, or whether it is a new conversation." };
     u.sending = true;
     // The transcript may still be coming in.
     const settle = performance.now() + TRANSCRIPT_SETTLE_MS;
-    const quiet = () => !u.direct || performance.now() - u.heardAt >= WORDS_QUIET_MS;
+    const quiet = () => !(u.direct || u.idea) || performance.now() - u.heardAt >= WORDS_QUIET_MS;
     while ((this.talking || !u.transcript.trim() || !quiet()) && performance.now() < settle) {
       await new Promise((r) => setTimeout(r, 100));
     }
-    u.sending = false;
     const text = u.transcript.trim();
+    const files = text ? (await this.board?.files(target)) ?? [] : [];
+    u.sending = false;
     if (!text) return { ok: false, reason: "The owner's words did not come through; ask them to say it again." };
     u.sent = true;
-    const acted = JSON.parse(this.room.act(JSON.stringify({ kind: "send", room: target.room, agent: target.agent ?? null, text })));
-    this.from = { room: target.room, agent: target.agent ?? "lead" };
+    const asked = target ? { kind: "send", room: target.room, agent: target.agent ?? null, text, files } : { kind: "start", text, files };
+    const acted = JSON.parse(this.room.act(JSON.stringify(asked)));
+    this.from = target && { room: target.room, agent: target.agent ?? "lead" };
     this.onSent({ ...acted, text });
     return { ok: true, passed_on: text };
   }

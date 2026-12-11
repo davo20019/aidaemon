@@ -15,7 +15,7 @@ function tone() {
 }
 
 export async function fakeVoice() {
-  const seen = { minted: 0, setups: [], audioChunks: 0, turns: 0, turnsComplete: 0, toolResponses: [], notices: [], urls: [] };
+  const seen = { minted: 0, setups: [], audioChunks: 0, pictures: 0, turns: 0, turnsComplete: 0, toolResponses: [], notices: [], urls: [] };
   // Per owner turn: what the owner "said" and the call the model makes.
   const script = { ownerTurns: [], onNotice: null, setupMs: 0 };
   const server = http.createServer((req, res) => {
@@ -73,6 +73,7 @@ export async function fakeVoice() {
         return;
       }
       if (msg.realtimeInput?.audio) seen.audioChunks += 1;
+      if (msg.realtimeInput?.video) seen.pictures += 1;
       if (msg.toolResponse) {
         for (const r of msg.toolResponse.functionResponses) seen.toolResponses.push(r);
         const w = waitingTool;

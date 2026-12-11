@@ -4553,10 +4553,15 @@ impl Client {
 
     /// Say `text` in `session`, as if typed (a suggested prompt, Retry).
     pub fn ask(&mut self, session: &str, text: String) {
+        self.ask_with(session, text, Vec::new());
+    }
+
+    /// As [`Self::ask`], with files already sent to the daemon (a drawing).
+    pub fn ask_with(&mut self, session: &str, text: String, attachments: Vec<AttachmentRef>) {
         let id = self.send(Command::SendMessage {
             session_id: Some(session.to_owned()),
             text: text.clone(),
-            attachments: Vec::new(),
+            attachments: attachments.clone(),
             mid_run: None,
             project_id: None,
             model: None,
@@ -4566,7 +4571,7 @@ impl Client {
             start_from: None,
             worktree: None,
         });
-        self.echo(session, &id, (text, Vec::new()), None);
+        self.echo(session, &id, (text, attachments), None);
     }
 
     /// The messages sent in `session` that the daemon has not shown back

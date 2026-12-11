@@ -107,7 +107,7 @@ test("the voice passes on the owner's own words to whom they face or name, and n
     said: "Summarize what changed today",
     call: { name: "send_to", args: { name: "" } },
   });
-  await page.mouse.move(5, 5);
+  await page.mouse.move(640, 795);
   await page.keyboard.down("Space");
   // Held until the voice has heard the owner (the socket opens first, which
   // takes longer on a loaded machine), not for a fixed time.
@@ -121,7 +121,7 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   expect(voice.seen.lastMint.uses).toBe(1);
   expect(voice.seen.urls[0]).toContain("access_token=auth_tokens%2Ffake-1");
   const tools = voice.seen.setups[0].tools[0].functionDeclarations.map((f) => f.name);
-  expect(tools).toEqual(["room_state", "send_to", "call_over", "focus"]);
+  expect(tools).toEqual(["room_state", "send_to", "call_over", "new_conversation", "whiteboard", "pin_note", "focus"]);
   // The demo answers; the reply is for the owner, so the voice says it.
   await expect.poll(async () => (await happened(page)).some((h) => h.kind === "replied" && h.room === "app:busy-1"), { timeout: 20_000 }).toBe(true);
   await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBeGreaterThan(0);
@@ -335,7 +335,7 @@ test("an agent called over by its conversation and name flies to the owner, spea
     said: "The one on the team room, come here and tell me how it goes",
     call: { name: "call_over", args: { conversation: team.name.toLowerCase(), agent: ` ${member.name} ` } },
   });
-  await page.mouse.move(5, 5);
+  await page.mouse.move(640, 795);
   await page.keyboard.down("Space");
   await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(5);
   await page.keyboard.up("Space");
@@ -420,7 +420,7 @@ test("a conversation goes on: a far agent's answer comes to the owner, and a pin
   // The owner passes words to a room's lead, then steps back to the deck.
   await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:busy-1" }));
   voice.script.ownerTurns.push({ said: "Summarize what changed today", call: { name: "send_to", args: { name: "" } } });
-  await page.mouse.move(5, 5);
+  await page.mouse.move(640, 795);
   await page.keyboard.down("Space");
   await expect.poll(() => voice.seen.audioChunks, { timeout: 20_000 }).toBeGreaterThan(5);
   await page.keyboard.up("Space");
@@ -559,16 +559,17 @@ test("in an emulated Quest, entered in the owner's own room, a pinch switches to
   const pinchOn = async (to) => {
     const aimed = await page.evaluate(async (to) => {
       const chip = window.aidaemonRoom.room3d.views[to];
-      const at = chip.getWorldPosition(chip.position.clone());
       const hand = window.__xr.hands.right;
-      const from = { x: at.x + 0.05, y: at.y - 0.2, z: at.z + 0.45 };
-      hand.position.set(from.x, from.y, from.z);
-      const dx = at.x - from.x, dy = at.y - from.y, dz = at.z - from.z;
-      const yaw = Math.atan2(-dx, -dz);
-      const pitch = Math.atan2(dy, Math.hypot(dx, dz));
-      const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
-      hand.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
       for (const until = performance.now() + 8000; performance.now() < until;) {
+        // (It settles where the owner stands.)
+        const at = chip.getWorldPosition(chip.position.clone());
+        const from = { x: at.x + 0.05, y: at.y - 0.2, z: at.z + 0.45 };
+        hand.position.set(from.x, from.y, from.z);
+        const dx = at.x - from.x, dy = at.y - from.y, dz = at.z - from.z;
+        const yaw = Math.atan2(-dx, -dz);
+        const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+        const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+        hand.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
         await new Promise((r) => setTimeout(r, 50));
         const t = window.aidaemonRoom.hands[1].target ?? window.aidaemonRoom.hands[0].target;
         if (t?.kind === "view") return t;
