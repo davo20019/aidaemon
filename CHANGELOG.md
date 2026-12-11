@@ -9,10 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A whiteboard in the VR room.** A sheet of glass within arm's reach, drawn on with a fingertip (hand tracking), with the agents visible behind it. Talk at it and the voice hears you freely, sees the drawing and pins ideas on it; "Ask the agents" sends the drawing to the room you are in, or starts a conversation. "New idea" starts a conversation from what you say.
+- **More from the headset.** The control panel reads the conversation you are in, and opens, archives and restores any of them; a turn can be stopped.
 - **Meta Model API as a model provider.** Connect it with an API key from dev.meta.ai: Muse Spark 1.3 answers, Muse Ember 1.1 does quick work and Muse Wonder 1.0 the hardest. Meta accepts only automatic tool choice, so a call that needs one tool is offered just that tool.
 
 ### Fixed
 
+- **Agents in the VR room no longer stand inside each other.** Each has its own space, clear of the others, of you, of the control panel and of one you called over.
 - **Background summaries fire at the size you configured.** The history threshold was converted with the summarizer model's token correction instead of the conversation model's, so with a separate fast model a summary could run at well under (or over) the configured size.
 - **A tool result can no longer be sent without its call.** When message ordering removed an assistant's tool calls (one right after a system note), their results stayed behind and a provider could reject the request; they now go with their calls.
 - **Old turns evicted from a long conversation stay evicted.** When even the newest archived turn was over budget, the history anchor reset to the start, so every later turn fetched, rendered and evicted the same turns again.

@@ -1,10 +1,12 @@
-//! The room's control panel: the owner's Memory, Automations, Settings and
-//! System as a console's pages, with no rendering. Each page is what the
+//! The room's control panel: the conversation the owner is in (its messages,
+//! to read), all of their conversations, and their Memory, Automations,
+//! Settings and System, as a console's pages, with no rendering. Each page is what the
 //! app's own page reads ([`Client::refresh_memories`] and the rest), shaped
 //! as rows a console draws: a title, a line or two, a tone, a switch, and
 //! the few things that may be done from a headset ([`PanelIntent`]).
 //!
-//! What may be done is narrow on purpose: switch a yes/no setting, apply a
+//! What may be done is narrow on purpose: open, archive or restore a
+//! conversation, switch a yes/no setting, apply a
 //! reload, pause, resume or run an automation, archive, restore or forget a
 //! memory. Anything that needs typing (a key, a model, an instruction) is
 //! the app's: a headset has no keyboard worth trusting with it. Every
@@ -19,6 +21,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::Client;
 use crate::client::{Read, SystemRead};
+use crate::state::Line;
+
+/// The most messages a conversation's page shows (the newest).
+pub const MESSAGE_ROWS: usize = 40;
+
+/// The most conversations listed (the most recent).
+pub const CONVERSATION_ROWS: usize = 200;
 
 /// The most memories a page lists (the newest first); the app lists all.
 pub const MEMORY_ROWS: usize = 300;
@@ -27,6 +36,10 @@ pub const MEMORY_ROWS: usize = 300;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tab {
+    /// The conversation brought close, its messages newest first.
+    Conversation,
+    /// All of them.
+    Conversations,
     Memory,
     Automations,
     Settings,
@@ -79,6 +92,9 @@ pub struct Row {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Its detail is to be read whole, however long.
+    #[serde(skip_serializing_if = "is_false")]
+    pub whole: bool,
     /// Small print: where it came from, when, how it applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta: Option<String>,
@@ -132,11 +148,33 @@ pub enum Run {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PanelIntent {
-    Archive { memory: String },
-    Restore { memory: String },
-    Forget { memory: String },
-    Automation { id: String, run: Run },
-    Switch { key: String, on: bool },
+    /// Bring a conversation close, whether or not it has a place in the
+    /// room now (the room's owner sees to that).
+    Open {
+        session: String,
+    },
+    /// Archive a conversation, or bring it back.
+    Shelve {
+        session: String,
+        archived: bool,
+    },
+    Archive {
+        memory: String,
+    },
+    Restore {
+        memory: String,
+    },
+    Forget {
+        memory: String,
+    },
+    Automation {
+        id: String,
+        run: Run,
+    },
+    Switch {
+        key: String,
+        on: bool,
+    },
     Reload,
 }
 
@@ -148,6 +186,8 @@ fn is_false(b: &bool) -> bool {
 /// it shows.
 pub fn open(client: &mut Client, tab: Tab) {
     match tab {
+        // Kept up to date as they change.
+        Tab::Conversation | Tab::Conversations => {}
         Tab::Memory => client.refresh_memories(),
         Tab::Automations => client.refresh_automations(),
         Tab::Settings => client.refresh_settings(),
@@ -155,9 +195,11 @@ pub fn open(client: &mut Client, tab: Tab) {
     }
 }
 
-/// The page as it is now.
-pub fn page(client: &Client, tab: Tab, now_ms: u64) -> Page {
+/// The page as it is now; `close`: the conversation brought close.
+pub fn page(client: &Client, tab: Tab, close: Option<&str>, now_ms: u64) -> Page {
     match tab {
+        Tab::Conversation => conversation(client, close, now_ms),
+        Tab::Conversations => conversations(client, now_ms),
         Tab::Memory => memory(client, now_ms),
         Tab::Automations => automations(client, now_ms),
         Tab::Settings => settings(client),
@@ -219,6 +261,117 @@ fn words(key: &str) -> String {
     }
 }
 
+fn conversation(client: &Client, close: Option<&str>, now_ms: u64) -> Page {
+    let Some(session) = close else {
+        let mut page = blank(Tab::Conversation, "Conversation", Status::Ready);
+        page.note = Some("Bring a conversation close to read it here.".into());
+        return page;
+    };
+    let mut page = blank(Tab::Conversation, &client.title(session), Status::Ready);
+    let rows = client
+        .lines(session)
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(n, line)| {
+            let (who, text, at_ms, tone) = match line {
+                Line::User { text, at_ms, .. } => ("You", text, *at_ms, Tone::Good),
+                Line::Assistant { text, at_ms, .. } => ("AIDaemon", text, *at_ms, Tone::Plain),
+                Line::FromConversation { text, at_ms, from } => {
+                    (from.label.as_str(), text, *at_ms, Tone::Busy)
+                }
+                Line::Note { text, .. } => ("Note", text, 0, Tone::Muted),
+                _ => return None,
+            };
+            Some(Row {
+                id: format!("line:{n}"),
+                title: who.to_string(),
+                detail: Some(text.trim().to_string()).filter(|t| !t.is_empty()),
+                whole: true,
+                meta: (at_ms > 0).then(|| ago(at_ms, now_ms)),
+                tone,
+                switch: None,
+                actions: Vec::new(),
+            })
+        })
+        .filter(|row| row.detail.is_some())
+        .take(MESSAGE_ROWS)
+        .collect();
+    page.sections = vec![Section {
+        title: String::new(),
+        rows,
+    }];
+    page
+}
+
+fn conversations(client: &Client, now_ms: u64) -> Page {
+    let mut page = blank(Tab::Conversations, "Conversations", Status::Ready);
+    let row = |id: String, archived: bool| {
+        let working = client.is_turn_running(&id);
+        let needs = client.needs_you(&id);
+        let state = if needs {
+            Some("needs you".to_string())
+        } else {
+            working.then(|| "working".to_string())
+        };
+        let open = Action {
+            label: "Open".into(),
+            intent: PanelIntent::Open {
+                session: id.clone(),
+            },
+            danger: false,
+        };
+        let shelve = Action {
+            label: if archived { "Restore" } else { "Archive" }.into(),
+            intent: PanelIntent::Shelve {
+                session: id.clone(),
+                archived: !archived,
+            },
+            danger: false,
+        };
+        Row {
+            title: client.title(&id),
+            detail: None,
+            whole: false,
+            meta: Some(
+                [state, client.last_activity(&id).map(|at| ago(at, now_ms))]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            ),
+            tone: if needs {
+                Tone::Warn
+            } else if working {
+                Tone::Busy
+            } else {
+                Tone::Muted
+            },
+            switch: None,
+            actions: if archived {
+                vec![shelve]
+            } else {
+                vec![open, shelve]
+            },
+            id,
+        }
+    };
+    let (archived, here): (Vec<String>, Vec<String>) = client
+        .session_ids()
+        .into_iter()
+        .take(CONVERSATION_ROWS)
+        .partition(|id| client.is_archived(id));
+    for (title, ids, shelved) in [("", here, false), ("Archived", archived, true)] {
+        if !ids.is_empty() {
+            page.sections.push(Section {
+                title: title.into(),
+                rows: ids.into_iter().map(|id| row(id, shelved)).collect(),
+            });
+        }
+    }
+    page
+}
+
 fn memory(client: &Client, now_ms: u64) -> Page {
     let mut page = blank(Tab::Memory, "Memory", status_of(&client.memories));
     let Some(state) = client.memories.ready() else {
@@ -267,6 +420,7 @@ fn memory(client: &Client, now_ms: u64) -> Page {
             } else {
                 Tone::Plain
             },
+            whole: false,
             switch: None,
             actions: [
                 manage.then(|| Action {
@@ -308,6 +462,7 @@ fn memory(client: &Client, now_ms: u64) -> Page {
                     detail: Some(item.value.clone()),
                     meta: Some(ago(item.updated_ms, now_ms)),
                     tone: Tone::Muted,
+                    whole: false,
                     switch: None,
                     actions: vec![Action {
                         label: "Restore".into(),
@@ -424,6 +579,7 @@ fn automations(client: &Client, now_ms: u64) -> Page {
                     .or_else(|| a.name.as_ref().map(|_| a.what.clone())),
                 meta: Some(meta.join(" · ")),
                 tone,
+                whole: false,
                 switch: None,
                 actions,
             }
@@ -552,6 +708,7 @@ fn settings(client: &Client) -> Page {
                         detail,
                         meta: (!meta.is_empty()).then(|| meta.join(" · ")),
                         tone,
+                        whole: false,
                         switch,
                         actions: Vec::new(),
                     }
@@ -679,6 +836,7 @@ fn system(client: &Client, now_ms: u64) -> Page {
                             CheckStatus::Unknown => Tone::Muted,
                         }
                     },
+                    whole: false,
                     switch: None,
                     actions: Vec::new(),
                 })
@@ -703,6 +861,7 @@ fn system(client: &Client, now_ms: u64) -> Page {
                         "failed" => Tone::Bad,
                         _ => Tone::Muted,
                     },
+                    whole: false,
                     switch: None,
                     actions: Vec::new(),
                 })
@@ -730,6 +889,7 @@ fn system(client: &Client, now_ms: u64) -> Page {
                     } else {
                         Tone::Good
                     },
+                    whole: false,
                     switch: None,
                     actions: Vec::new(),
                 })
@@ -743,6 +903,16 @@ fn system(client: &Client, now_ms: u64) -> Page {
 /// Do what the owner's hand asked; a few words of what was done.
 pub fn act(client: &mut Client, intent: PanelIntent) -> Result<String, String> {
     match intent {
+        PanelIntent::Open { session } | PanelIntent::Shelve { session, .. }
+            if !client.session_ids().contains(&session) =>
+        {
+            Err("That conversation is gone".into())
+        }
+        PanelIntent::Open { session } => Ok(client.title(&session)),
+        PanelIntent::Shelve { session, archived } => {
+            client.archive_session(&session, archived);
+            Ok(if archived { "Archived" } else { "Restored" }.into())
+        }
         PanelIntent::Archive { memory }
         | PanelIntent::Forget { memory }
         | PanelIntent::Restore { memory }
@@ -871,11 +1041,81 @@ mod tests {
     }
 
     #[test]
+    fn conversations_are_read_opened_and_archived() {
+        let mut client = Client::new();
+        client.state.apply(
+            serde_json::from_value(serde_json::json!({
+                "type": "ack", "request_id": "r0",
+                "result": {"type": "sessions", "sessions": [
+                    {"id": "app:a", "channel": "app", "title": "Parser", "last_activity_ms": 1_000, "writable": true},
+                    {"id": "app:b", "channel": "app", "title": "Old one", "last_activity_ms": 500, "writable": true, "archived": true},
+                ]}
+            }))
+            .unwrap(),
+        );
+        let p = page(&client, Tab::Conversations, None, 61_000);
+        let titles: Vec<_> = p
+            .sections
+            .iter()
+            .map(|s| (s.title.as_str(), s.rows[0].title.as_str()))
+            .collect();
+        assert_eq!(titles, [("", "Parser"), ("Archived", "Old one")]);
+        assert_eq!(
+            p.sections[0].rows[0].actions[0].intent,
+            PanelIntent::Open {
+                session: "app:a".into()
+            }
+        );
+
+        // The one brought close, its newest message first and whole.
+        client.state.sessions.get_mut("app:a").unwrap().lines = vec![
+            Line::User {
+                text: "Hello".into(),
+                origin: String::new(),
+                at_ms: 1_000,
+                attachments: vec![],
+                thread: None,
+            },
+            Line::Assistant {
+                text: "Hi.\n\nIt is done.".into(),
+                at_ms: 2_000,
+                attachments: vec![],
+                handed_off: false,
+                served_by: None,
+            },
+        ];
+        let p = page(&client, Tab::Conversation, Some("app:a"), 61_000);
+        let said: Vec<_> = p.sections[0]
+            .rows
+            .iter()
+            .map(|r| (r.title.as_str(), r.detail.as_deref().unwrap(), r.whole))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("AIDaemon", "Hi.\n\nIt is done.", true),
+                ("You", "Hello", true)
+            ]
+        );
+        assert!(page(&client, Tab::Conversation, None, 0).note.is_some());
+
+        let shelve = PanelIntent::Shelve {
+            session: "app:a".into(),
+            archived: true,
+        };
+        assert_eq!(act(&mut client, shelve), Ok("Archived".into()));
+        let open = PanelIntent::Open {
+            session: "app:nowhere".into(),
+        };
+        assert!(act(&mut client, open).is_err());
+    }
+
+    #[test]
     fn opening_a_page_asks_for_its_read_and_it_loads_until_it_comes() {
         let mut client = Client::new();
         open(&mut client, Tab::Memory);
         assert!(matches!(sent(&mut client)[..], [Command::ListMemories]));
-        assert_eq!(page(&client, Tab::Memory, 0).status, Status::Loading);
+        assert_eq!(page(&client, Tab::Memory, None, 0).status, Status::Loading);
         open(&mut client, Tab::System);
         assert!(matches!(sent(&mut client)[..], [Command::GetSystem]));
     }
@@ -892,7 +1132,7 @@ mod tests {
             total: Some(3),
             archived: Vec::new(),
         });
-        let p = page(&client, Tab::Memory, 120_000);
+        let p = page(&client, Tab::Memory, None, 120_000);
         assert_eq!(p.status, Status::Ready);
         let titles: Vec<_> = p.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["Project", "Preference"]);
@@ -932,7 +1172,7 @@ mod tests {
         let mut client = Client::new();
         client.automations =
             Read::Ready(vec![automation("a1", "active"), automation("a2", "paused")]);
-        let p = page(&client, Tab::Automations, 3_000_000);
+        let p = page(&client, Tab::Automations, None, 3_000_000);
         let rows = &p.sections[0].rows;
         let labels = |r: &Row| {
             r.actions
@@ -968,7 +1208,7 @@ mod tests {
     fn settings_switch_only_yes_no_settings_and_never_show_secrets() {
         let mut client = Client::new();
         client.settings = Read::Ready(settings(true));
-        let p = page(&client, Tab::Settings, 0);
+        let p = page(&client, Tab::Settings, None, 0);
         let rows = &p.sections[0].rows;
         assert_eq!(p.sections[0].title, "Memory");
         let switch = rows[0].switch.as_ref().unwrap();

@@ -25,8 +25,8 @@ pub mod panel;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aidaemon_client_protocol::{
-    ApprovalDecision, Risk, RunPhase, RunStepKind, RunSummary, TEAM_LEAD, TEAM_OWNER, ToolCallInfo,
-    ToolKind,
+    ApprovalDecision, AttachmentRef, Risk, RunPhase, RunStepKind, RunSummary, TEAM_LEAD,
+    TEAM_OWNER, ToolCallInfo, ToolKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -155,6 +155,10 @@ pub struct Agent {
     pub posture: Posture,
     /// What it does now (its step), or how its work ended.
     pub doing: String,
+    /// The step it last began (`doing` also says it is thinking, or how a
+    /// step ended); empty when it began none.
+    #[serde(skip)]
+    pub step: String,
     /// What it was given to do; empty for the lead.
     pub task: String,
     /// Its latest run: where a word to it goes.
@@ -237,6 +241,15 @@ fn screen_of_calls(calls: &[ToolCallInfo]) -> Vec<ScreenLine> {
         );
     }
     lines
+}
+
+/// The step a run is at, while it runs.
+fn step_of_run(run: &RunSummary) -> String {
+    if run.phase.is_running() {
+        clip(&run.step, 120)
+    } else {
+        String::new()
+    }
 }
 
 /// A run's screen while it runs: its step and what its agent last said.
@@ -551,6 +564,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
                 mark: lane.run.as_ref().and_then(|r| r.agent_mark.clone()),
                 posture: Posture::of_lane(lane),
                 doing: clip(&doing, 120),
+                step: lane.run.as_ref().map(step_of_run).unwrap_or_default(),
                 task: clip(&lane.task, 160),
                 run: lane.run.as_ref().map(|r| r.id.clone()),
                 waits_on: lane.waiting_for.clone(),
@@ -585,6 +599,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
                     },
                     120,
                 ),
+                step: step_of_run(run),
                 task: clip(&run.label, 160),
                 run: Some(run.id.clone()),
                 waits_on: None,
@@ -637,6 +652,13 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
     } else {
         (Posture::Idle, String::new())
     };
+    let step = match lead_run.filter(|r| r.phase.is_running()) {
+        Some(run) => step_of_run(run),
+        None => clip(
+            turn.and_then(|t| t.step.as_deref()).unwrap_or_default(),
+            120,
+        ),
+    };
     let lead = Agent {
         id: LEAD.to_string(),
         name: lead_name,
@@ -644,6 +666,7 @@ fn room_of(client: &Client, session: &str, slot: usize, now_ms: u64) -> Room {
         mark: lead_run.and_then(|r| r.agent_mark.clone()),
         posture,
         doing: clip(&doing, 120),
+        step,
         task: String::new(),
         run: lead_run.map(|r| r.id.clone()),
         waits_on: None,
@@ -821,16 +844,16 @@ impl Watch {
             for agent in &room.agents {
                 let at_work = agent.posture.is_live()
                     && !matches!(agent.posture, Posture::Waiting | Posture::Queued);
-                if !at_work || agent.doing.trim().is_empty() {
+                if !at_work || agent.step.trim().is_empty() {
                     continue;
                 }
                 let key = (room.id.clone(), agent.id.clone());
-                let before = self.steps.insert(key, agent.doing.clone());
-                if self.primed && before.as_deref() != Some(agent.doing.as_str()) {
+                let before = self.steps.insert(key, agent.step.clone());
+                if self.primed && before.as_deref() != Some(agent.step.as_str()) {
                     out.push(Happening::Stepped {
                         room: room.id.clone(),
                         agent: agent.id.clone(),
-                        doing: agent.doing.clone(),
+                        doing: agent.step.clone(),
                     });
                 }
             }
@@ -1128,7 +1151,18 @@ pub enum Intent {
         #[serde(default)]
         agent: Option<String>,
         text: String,
+        /// Files already sent to the daemon (the owner's drawing).
+        #[serde(default)]
+        files: Vec<AttachmentRef>,
     },
+    /// Start a conversation with `text`.
+    Start {
+        text: String,
+        #[serde(default)]
+        files: Vec<AttachmentRef>,
+    },
+    /// Stop what `room`'s lead is doing.
+    Stop { room: String },
     /// Answer an approval: only the owner's hands make this.
     Approve {
         approval: String,
@@ -1142,15 +1176,32 @@ pub enum Intent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Acted {
-    Sent { room: String, agent: String },
-    Answered { approval: String },
-    Focused { room: String },
+    Sent {
+        room: String,
+        agent: String,
+    },
+    /// A conversation is being started ([`crate::Effect::Started`] names it).
+    Started,
+    Stopped {
+        room: String,
+    },
+    Answered {
+        approval: String,
+    },
+    Focused {
+        room: String,
+    },
 }
 
 /// Do what the owner asked, on the client (which sends it on).
 pub fn act(client: &mut Client, scene: &Scene, intent: Intent) -> Result<Acted, String> {
     match intent {
-        Intent::Send { room, agent, text } => {
+        Intent::Send {
+            room,
+            agent,
+            text,
+            files,
+        } => {
             let text = text.trim();
             if text.is_empty() {
                 return Err("Nothing to send".into());
@@ -1160,7 +1211,7 @@ pub fn act(client: &mut Client, scene: &Scene, intent: Intent) -> Result<Acted, 
                 .ok_or_else(|| "That conversation is not in the room".to_string())?;
             match agent.as_deref().filter(|a| *a != LEAD) {
                 None => {
-                    client.ask(&room, text.to_string());
+                    client.ask_with(&room, text.to_string(), files);
                     Ok(Acted::Sent {
                         room,
                         agent: LEAD.into(),
@@ -1174,6 +1225,7 @@ pub fn act(client: &mut Client, scene: &Scene, intent: Intent) -> Result<Acted, 
                         .run
                         .clone()
                         .ok_or_else(|| format!("{} has not started yet", member.name))?;
+                    client.attach_sent(files);
                     client.follow_up(&room, &run, text)?;
                     Ok(Acted::Sent {
                         room,
@@ -1181,6 +1233,25 @@ pub fn act(client: &mut Client, scene: &Scene, intent: Intent) -> Result<Acted, 
                     })
                 }
             }
+        }
+        Intent::Start { text, files } => {
+            let text = text.trim();
+            if text.is_empty() {
+                return Err("Nothing to send".into());
+            }
+            if client.is_starting() {
+                return Err("Another conversation is starting: one moment".into());
+            }
+            client.attach_sent(files);
+            client.submit(None, text, None, None)?;
+            Ok(Acted::Started)
+        }
+        Intent::Stop { room } => {
+            scene
+                .room(&room)
+                .ok_or_else(|| "That conversation is not in the room".to_string())?;
+            client.stop(&room);
+            Ok(Acted::Stopped { room })
         }
         Intent::Approve { approval, decision } => {
             let asked = client
@@ -1639,6 +1710,58 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_goes_with_the_words_and_an_idea_starts_a_conversation() {
+        let mut client = team_client();
+        let scene = scene(&client, &mut Layout::default(), 1_000);
+        client.take_outgoing();
+        let drawing: AttachmentRef =
+            serde_json::from_value(json!({"id": "f1", "name": "whiteboard.png"})).unwrap();
+        let sent = |client: &mut Client| {
+            let (_, command) = client.take_outgoing().pop().unwrap();
+            let v = serde_json::to_value(command).unwrap();
+            (
+                v["session_id"].clone(),
+                v["text"].clone(),
+                v["attachments"][0]["id"].clone(),
+            )
+        };
+        for agent in [None, Some("peer-1".to_string())] {
+            act(
+                &mut client,
+                &scene,
+                Intent::Send {
+                    room: "app:s0".into(),
+                    agent,
+                    text: "Build this".into(),
+                    files: vec![drawing.clone()],
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                sent(&mut client),
+                (json!("app:s0"), json!("Build this"), json!("f1"))
+            );
+        }
+        let start: Intent = serde_json::from_value(json!({
+            "kind": "start", "text": " A new idea ", "files": [drawing]
+        }))
+        .unwrap();
+        assert_eq!(act(&mut client, &scene, start.clone()), Ok(Acted::Started));
+        assert_eq!(
+            sent(&mut client),
+            (Value::Null, json!("A new idea"), json!("f1"))
+        );
+        // One at a time.
+        assert!(act(&mut client, &scene, start).is_err());
+        let stop = Intent::Stop {
+            room: "app:s0".into(),
+        };
+        assert!(act(&mut client, &scene, stop).is_ok());
+        let (_, command) = client.take_outgoing().pop().unwrap();
+        assert_eq!(serde_json::to_value(command).unwrap()["type"], "stop_turn");
+    }
+
+    #[test]
     fn intents_send_to_the_lead_or_a_member_and_approve_only_what_is_offered() {
         let mut client = team_client();
         let approval: aidaemon_client_protocol::Approval = serde_json::from_value(json!({
@@ -1656,6 +1779,7 @@ mod tests {
                 room: "app:s0".into(),
                 agent: Some("peer-1".into()),
                 text: "Use the v2 route".into(),
+                files: Vec::new(),
             },
         );
         assert_eq!(
@@ -1672,7 +1796,8 @@ mod tests {
                 Intent::Send {
                     room: "app:elsewhere".into(),
                     agent: None,
-                    text: "hi".into()
+                    text: "hi".into(),
+                    files: Vec::new(),
                 }
             )
             .is_err()

@@ -566,6 +566,7 @@ export class Peek {
     let target = null;
     const engaged = attention === "listening" || attention === "speaking" || attention === "gazed" || posture === "needs_you" || this.wave > 0;
     if (engaged && ctx.eye) target = ctx.eye;
+    else if (ctx.talking && ctx.lookAt) target = ctx.lookAt; // with another agent
     else if (attention === "awaiting") target = null;
     else if ((posture === "delegating" || posture === "waiting") && ctx.lookAt) target = ctx.lookAt;
     else if (ctx.eye && ctx.focused && Math.sin(p * 0.23) > 0.75) target = ctx.eye; // a glance now and then
