@@ -256,7 +256,7 @@ export class Voice {
     // voice, so it has nothing to answer a request with itself).
     const direct = !!target?.direct;
     if (target) target = { room: target.room, agent: target.agent ?? null };
-    this.utterance = { target, direct, startedAt: performance.now(), endedAt: null, heardAt: 0, transcript: "", sent: false, acted: false, held: [], begun: false, early: [] };
+    this.utterance = { target, direct, startedAt: performance.now(), endedAt: null, heardAt: 0, transcript: "", sent: false, acted: false, held: [], begun: false, early: [], whole: false };
     const u = this.utterance;
     // The answer comes from whom they talk to.
     this.from = target ? { room: target.room, agent: target.agent ?? "lead" } : null;
@@ -305,6 +305,7 @@ export class Voice {
       return;
     }
     u.endedAt = performance.now();
+    u.whole = true;
     this.ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
     // With an agent itself: the words go to it now, the room's voice
     // only seeing to the room (calling one over, bringing a room close).
@@ -322,8 +323,15 @@ export class Voice {
   }
 
   heard(msg) {
-    const content = msg.serverContent;
-    if (this.utterance && (content?.modelTurn || content?.outputTranscription || content?.turnComplete || msg.toolCall)) this.utterance.answeredAt = performance.now();
+    let content = msg.serverContent;
+    // The owner is still talking: what the voice says, and the end of its
+    // turn, are of the turn they talked over.
+    if (content && this.utterance && !this.utterance.whole && (content.modelTurn || content.outputTranscription || content.turnComplete)) {
+      const { modelTurn, outputTranscription, turnComplete, ...rest } = content;
+      if (turnComplete) this.said = "";
+      content = rest;
+    }
+    if (this.utterance?.whole && (content?.modelTurn || content?.outputTranscription || content?.turnComplete || msg.toolCall)) this.utterance.answeredAt = performance.now();
     if (content) {
       if (content.inputTranscription?.text && this.utterance) {
         this.utterance.transcript += content.inputTranscription.text;

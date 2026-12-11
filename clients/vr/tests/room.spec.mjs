@@ -208,19 +208,36 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   expect(await page.evaluate(() => window.aidaemonRoom.voice.log.filter((l) => l.closed === 1007))).toEqual([]);
   voice.script.setupMs = 0;
 
+  // 1e-3. The owner talks over the voice: the end of its turn is not the
+  //       end of theirs.
+  voice.script.ownerTurns.push({ said: "Read the summary", reply: "Reading it.", talkMs: 4_000 }, { said: "Wait, read the totals" });
+  await page.evaluate(() => window.aidaemonRoom.voice.talkStart({ room: "app:busy-1", agent: null, direct: true }) && null);
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.utterance.begun), { timeout: 10_000 }).toBe(true);
+  const completeOver = voice.seen.turnsComplete;
+  await page.evaluate(() => window.aidaemonRoom.voice.talkEnd());
+  await page.evaluate(() => window.aidaemonRoom.voice.talkStart({ room: "app:busy-1", agent: null, direct: true }) && null);
+  await expect.poll(() => voice.seen.turnsComplete, { timeout: 20_000 }).toBe(completeOver + 1);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.aidaemonRoom.voice.ownerTurn)).toBe(true);
+  await page.evaluate(() => window.aidaemonRoom.voice.talkEnd());
+  await expect.poll(() => page.evaluate(() => window.aidaemonRoom.voice.log.filter((l) => l.passed_on_unasked).at(-1)?.passed_on_unasked), { timeout: 20_000 })
+    .toMatchObject({ ok: true, passed_on: expect.stringContaining("Wait, read the totals") });
+
   // 1f. A step of the agent the owner waits on is thought aloud, as that
   //     agent, in a few words; never over the owner's own turn.
   await expect.poll(() => page.evaluate(() => { const v = window.aidaemonRoom.voice; return !v.ownerTurn && !v.speaking(); }), { timeout: 20_000 }).toBe(true);
-  const notices1f = voice.seen.notices.length;
+  // (A reply of the turns before may be told meanwhile.)
+  const aloud = () => voice.seen.notices.filter((n) => n.includes("Think aloud as that agent"));
+  const notices1f = aloud().length;
   await page.evaluate(() => window.aidaemonRoom.voice.tell({ kind: "stepped", room: "app:busy-1", agent: "lead", doing: "Searching mail for the sender" }, "Synthetic task 1 for Acme Corp"));
-  await expect.poll(() => voice.seen.notices.length, { timeout: 20_000 }).toBe(notices1f + 1);
-  expect(voice.seen.notices.at(-1)).toContain("Think aloud as that agent");
-  expect(voice.seen.notices.at(-1)).toContain("Searching mail for the sender");
+  await expect.poll(() => aloud().length, { timeout: 20_000 }).toBe(notices1f + 1);
+  expect(aloud().at(-1)).toContain("Think aloud as that agent");
+  expect(aloud().at(-1)).toContain("Searching mail for the sender");
   await page.evaluate(() => { window.aidaemonRoom.voice.ownerTurn = true; });
   await page.evaluate(() => window.aidaemonRoom.voice.tell({ kind: "stepped", room: "app:busy-1", agent: "lead", doing: "Reading the inbox" }, "Synthetic task 1 for Acme Corp"));
   await page.evaluate(() => { window.aidaemonRoom.voice.ownerTurn = false; });
   await page.waitForTimeout(500);
-  expect(voice.seen.notices.length).toBe(notices1f + 1);
+  expect(aloud().length).toBe(notices1f + 1);
 
   // 2. A room notice is not the owner: a hand-off the model tries on one
   //    is refused.
