@@ -98,7 +98,7 @@ pub fn chooser(
         .child(when(
             move || listing().is_some_and(|l| l.can_make) && !naming.get(),
             move || {
-                ui::btn("New folder", Variant::Ghost, Size::Sm, move || {
+                ui::row_action("New folder", move || {
                     new_name.set(String::new());
                     naming.set(true);
                 })
@@ -134,9 +134,7 @@ pub fn chooser(
                     ui::btn("Make", Variant::Secondary, Size::Sm, make)
                         .disabled(move || new_name.with(|n| n.trim().is_empty())),
                 )
-                .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, move || {
-                    naming.set(false)
-                }))
+                .child(ui::row_action("Cancel", move || naming.set(false)))
         },
     );
 
@@ -167,7 +165,7 @@ pub fn chooser(
                 })
                 .disabled(move || listing().is_none()),
             )
-            .child(ui::btn("Cancel", Variant::Ghost, Size::Sm, close))
+            .child(ui::row_action("Cancel", close))
     };
 
     ui::inset()
