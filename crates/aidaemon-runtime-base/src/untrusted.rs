@@ -864,8 +864,8 @@ pub struct UntrustedVerifier<'a> {
 /// without asking a model again (a bulk action made one check per item, a
 /// model call of up to 20 s each). Only a decided pass is kept; a call that
 /// changes anything else (a recipient, a path, text, a number) is checked.
-#[derive(Debug, Default)]
-pub struct PassedShapes(std::sync::Mutex<std::collections::HashSet<String>>);
+#[derive(Debug, Default, Clone)]
+pub struct PassedShapes(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
 
 impl PassedShapes {
     fn key(request: &str, tool: &str, arguments: &Value) -> String {
@@ -1000,6 +1000,70 @@ impl UntrustedVerifier<'_> {
             )
             .await;
         Some(verdict)
+    }
+}
+
+/// The clean check for a run that outlives its turn (a coding agent in the
+/// background): what [`UntrustedVerifier`] borrows from the turn, owned, so
+/// the agent's calls after it read outside content are checked against the
+/// owner's request before any card, as the turn's own calls are. The
+/// owner's messages sent while it runs are not in its request, and its
+/// verdicts are logged, not recorded as decision points.
+#[derive(Clone)]
+pub struct DetachedVerifier {
+    pub tools: Vec<std::sync::Arc<dyn aidaemon_tools::OutcomeTool>>,
+    pub gateway: SideCallGateway,
+    pub emitter: aidaemon_events::EventEmitter,
+    pub task_id: String,
+    pub origin_request: String,
+    pub origin_trusted: bool,
+    pub working_area: Option<String>,
+    pub owned_folders: aidaemon_tools::semantics::OwnedFolders,
+    pub produced_files: aidaemon_tools::semantics::ProducedFiles,
+    pub passed: PassedShapes,
+}
+
+/// Decision points a detached check does not record.
+struct NoDecisionPoints;
+
+#[async_trait]
+impl crate::decisions::DecisionRecorder for NoDecisionPoints {
+    async fn record_decision_point(
+        &self,
+        _emitter: &aidaemon_events::EventEmitter,
+        _task_id: &str,
+        _iteration: usize,
+        _decision_type: aidaemon_events::DecisionType,
+        _summary: String,
+        _metadata: Value,
+    ) {
+    }
+}
+
+impl DetachedVerifier {
+    /// The clean check's verdict, as [`UntrustedVerifier::judge`] gives it.
+    pub async fn judge(
+        &self,
+        interruption: &sdk::Interruption,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<VerifierVerdict> {
+        UntrustedVerifier {
+            tools: &self.tools,
+            gateway: &self.gateway,
+            decisions: &NoDecisionPoints,
+            emitter: &self.emitter,
+            task_id: &self.task_id,
+            origin_request: &self.origin_request,
+            origin_trusted: self.origin_trusted,
+            cancel: cancel.clone(),
+            working_area: self.working_area.as_deref(),
+            owned_folders: &self.owned_folders,
+            produced_files: &self.produced_files,
+            steered: None,
+            passed: self.passed.clone(),
+        }
+        .judge(interruption)
+        .await
     }
 }
 

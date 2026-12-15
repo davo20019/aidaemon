@@ -1668,19 +1668,33 @@ impl TurnEngine<'_> {
             && !crate::turn::loop_utils::is_trigger_session(session_id)
             && !trusted_session
             && !mandate_run;
-        let detached_judge = Arc::new(crate::approvals::DetachedNestedJudge::new(
-            detached_tools,
-            detached_hooks,
-            approvals.clone(),
-            rules.clone(),
-            shared_declines.clone(),
-            run_id,
-            session_id.to_string(),
-            grant_session.clone(),
-            detached_mission,
-            untrusted_seen.clone(),
-            can_ask_owner_untrusted,
-        ));
+        let detached_judge = Arc::new(
+            crate::approvals::DetachedNestedJudge::new(
+                detached_tools,
+                detached_hooks,
+                approvals.clone(),
+                rules.clone(),
+                shared_declines.clone(),
+                run_id,
+                session_id.to_string(),
+                grant_session.clone(),
+                detached_mission,
+                untrusted_seen.clone(),
+                can_ask_owner_untrusted,
+            )
+            .with_verifier(crate::untrusted::DetachedVerifier {
+                tools: self.tools().to_vec(),
+                gateway: self.side_calls().clone(),
+                emitter: emitter.clone(),
+                task_id: task_id.clone(),
+                origin_request: origin_request.to_string(),
+                origin_trusted,
+                working_area: project_scope.clone(),
+                owned_folders: spawn_family.owned_folders().clone(),
+                produced_files: spawn_family.produced_files().clone(),
+                passed: Default::default(),
+            }),
+        );
         // Live until this run returns or is cancelled (its future dropped):
         // a job its task leaves behind past a cancel is then nobody's.
         let _run_live = stop::TaskMark::run_live(self.tools(), &task_id);

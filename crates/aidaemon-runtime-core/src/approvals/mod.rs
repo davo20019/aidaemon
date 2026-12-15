@@ -1379,6 +1379,8 @@ pub struct DetachedNestedJudge {
     mission: Option<String>,
     untrusted_seen: Arc<std::sync::atomic::AtomicBool>,
     can_ask_owner_untrusted: bool,
+    /// The clean check a call after outside content goes to before a card.
+    verifier: Option<crate::untrusted::DetachedVerifier>,
     cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -1409,8 +1411,17 @@ impl DetachedNestedJudge {
             mission,
             untrusted_seen,
             can_ask_owner_untrusted,
+            verifier: None,
             cancel: tokio_util::sync::CancellationToken::new(),
         }
+    }
+
+    /// Check a call made after the run read outside content against the
+    /// owner's request first, as the turn's own calls are: only one the
+    /// check does not pass reaches the owner as a card.
+    pub fn with_verifier(mut self, verifier: crate::untrusted::DetachedVerifier) -> Self {
+        self.verifier = Some(verifier);
+        self
     }
 
     /// The device ceiling of the turn this judge answers for
@@ -1566,6 +1577,23 @@ impl DetachedNestedJudge {
                     kind: InterruptKind::Untrusted,
                     reason,
                 } => {
+                    let verdict = match &self.verifier {
+                        Some(verifier) => {
+                            let interruption = sdk::Interruption {
+                                call: call.clone(),
+                                reason: reason.clone(),
+                                kind: InterruptKind::Untrusted,
+                                digest: None,
+                            };
+                            verifier.judge(&interruption, cancel).await
+                        }
+                        None => None,
+                    };
+                    if verdict.as_ref().is_some_and(|verdict| verdict.consistent) {
+                        waived.push(index);
+                        index += 1;
+                        continue;
+                    }
                     if !self.can_ask_owner_untrusted {
                         return deny(reason);
                     }
@@ -1574,7 +1602,14 @@ impl DetachedNestedJudge {
                         .tool(&call.name)
                         .map(|t| t.call_effects(&call.arguments.to_string()).keys)
                         .unwrap_or_default();
-                    let request = refused_call_request(&call.name, &call.arguments, effects, None);
+                    let request = refused_call_request(
+                        &call.name,
+                        &call.arguments,
+                        effects,
+                        verdict
+                            .as_ref()
+                            .and_then(|verdict| verdict.owner_reason.as_deref()),
+                    );
                     let declined_subject = EffectKey::named(EffectClass::Call, &request.subject);
                     if declined.contains(&declined_subject) {
                         return NestedVerdict::Declined {
