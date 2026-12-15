@@ -651,6 +651,9 @@ pub struct Store {
     spotlight: Signal<Option<String>>,
     /// What the app last told the owner.
     toast: Signal<Option<crate::ui::Note>>,
+    /// What notes were about and is over (an approval answered), newest
+    /// last: their notes leave.
+    withdrawn: Signal<Vec<String>>,
     page: Signal<Page>,
     /// The project whose files the Files page shows.
     files_of: Signal<Option<String>>,
@@ -841,6 +844,7 @@ impl Store {
             suggestion: signal(None),
             spotlight: signal(None),
             toast: signal(None),
+            withdrawn: signal(Vec::new()),
             page: signal(Page::Conversation),
             connect_open: signal(false),
             files_of: signal(None),
@@ -3396,6 +3400,31 @@ impl Store {
 
     /// A conversation not on screen finished its turn: "Done", its title,
     /// and a press opens it.
+    /// Tell the owner `text`, about `about`: the note leaves once
+    /// [`Self::withdraw_note`] names it.
+    pub fn say_about(&self, text: impl Into<String>, about: String) {
+        self.withdrawn.update(|gone| gone.retain(|g| *g != about));
+        self.toast.set(Some(crate::ui::Note {
+            title: text.into(),
+            about: Some(about),
+            ..crate::ui::Note::default()
+        }));
+    }
+
+    /// What a note was about is over: the note goes.
+    pub fn withdraw_note(&self, about: String) {
+        self.withdrawn.update(|gone| {
+            gone.push(about);
+            // The recent ones are enough: a note shows for seconds.
+            let extra = gone.len().saturating_sub(32);
+            gone.drain(..extra);
+        });
+    }
+
+    pub fn withdrawn_notes(&self) -> Vec<String> {
+        self.withdrawn.get()
+    }
+
     pub fn dismiss_toast(&self) {
         self.toast.set(None);
     }
@@ -4946,7 +4975,10 @@ impl Store {
             let armed = click_armed(&mut arming, surface, approval, now_ms());
             self.click_arming.replace(arming);
             if !armed {
-                self.say("The approval just appeared or moved: read it, then answer it again");
+                self.say_about(
+                    "The approval just appeared or moved: read it, then answer it again",
+                    approval_note(approval),
+                );
                 return false;
             }
         }
@@ -4968,7 +5000,10 @@ impl Store {
             let armed = click_armed(&mut arming, surface, approval, now_ms());
             self.click_arming.replace(arming);
             if !armed {
-                self.say("The approval just appeared or moved: read it, then answer it again");
+                self.say_about(
+                    "The approval just appeared or moved: read it, then answer it again",
+                    approval_note(approval),
+                );
                 return false;
             }
         }
@@ -5389,4 +5424,10 @@ mod file_link_tests {
             assert!(gateway_file_path(url).is_none(), "{url}");
         }
     }
+}
+
+/// What a note about approval `id` names, so it leaves once the approval
+/// is answered ([`Store::withdraw_note`]).
+pub fn approval_note(id: &str) -> String {
+    format!("approval:{id}")
 }

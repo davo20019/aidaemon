@@ -367,7 +367,7 @@ fn active_sign_in_card(
                     },
                 ))
                 .child(ui::action("Copy sign-in link", move || {
-                    drop(set_clipboard(copy_url.clone()));
+                    drop(set_clipboard_text(copy_url.clone()));
                     store.say("Copied sign-in link");
                 }))
                 .child(
@@ -573,7 +573,7 @@ fn legacy_cli_fallback(store: Store, form: GoogleWorkspaceForm, bundle_names: Ve
                         .flex_row()
                         .child(ui::action("Copy commands", move || {
                             let profile = form.current_profile_untracked();
-                            drop(set_clipboard(legacy_keychain_commands(&profile)));
+                            drop(set_clipboard_text(legacy_keychain_commands(&profile)));
                             store.say("Copied keychain commands");
                         })),
                 ),
@@ -599,7 +599,9 @@ fn legacy_cli_fallback(store: Store, form: GoogleWorkspaceForm, bundle_names: Ve
                         .child(ui::action("Copy connect prompt", move || {
                             let profile = form.current_profile_untracked();
                             let bundles = form.ordered_selected_bundles(&copy_names, false);
-                            drop(set_clipboard(legacy_connect_prompt(&profile, &bundles)));
+                            drop(set_clipboard_text(legacy_connect_prompt(
+                                &profile, &bundles,
+                            )));
                             store.say("Copied connect prompt");
                         })),
                 ),
@@ -697,7 +699,7 @@ fn expanded_card(store: Store, form: GoogleWorkspaceForm, setup: EffectiveSetup)
                         .gap_2()
                         .child(ui::code(setup.callback_url.clone()).selectable(true))
                         .child(ui::action("Copy address", move || {
-                            drop(set_clipboard(callback_copy.clone()));
+                            drop(set_clipboard_text(callback_copy.clone()));
                             store.say("Copied address");
                         })),
                 ),

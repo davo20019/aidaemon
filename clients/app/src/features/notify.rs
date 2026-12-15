@@ -27,6 +27,7 @@ pub fn approvals(store: Store) {
             // Answered here or elsewhere: its notification goes.
             for gone in seen.with(|s| s.difference(&ids).cloned().collect::<Vec<_>>()) {
                 close_notification(format!("{PREFIX}{gone}"));
+                store.withdraw_note(crate::store::approval_note(&gone));
             }
             let new: Vec<_> = waiting
                 .into_iter()
@@ -39,11 +40,14 @@ pub fn approvals(store: Store) {
             // In front, but elsewhere: a note in the app, not the system's.
             if lifecycle() == Lifecycle::Active {
                 if let Some(approval) = new.iter().find(|a| !on_screen(store, &a.session_id)) {
-                    store.say(format!(
-                        "Needs you in {}: {}",
-                        store.title(&approval.session_id),
-                        approval.summary
-                    ));
+                    store.say_about(
+                        format!(
+                            "Needs you in {}: {}",
+                            store.title(&approval.session_id),
+                            approval.summary
+                        ),
+                        crate::store::approval_note(&approval.id),
+                    );
                 }
                 return;
             }

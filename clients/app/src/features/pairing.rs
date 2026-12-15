@@ -297,7 +297,7 @@ fn phone_pairing(
                         .gap_2()
                         .child(ui::row_action("Copy link", {
                             let link = link.clone();
-                            move || drop(set_clipboard(link.clone()))
+                            move || drop(set_clipboard_text(link.clone()))
                         }))
                         .child(ui::row_action("Cancel", move || phase.set(Phone::Idle))),
                 )
@@ -340,7 +340,7 @@ fn phone_pairing(
                         }))
                         .child(ui::row_action("Copy link", {
                             let link = offer.phone_link();
-                            move || drop(set_clipboard(link.clone()))
+                            move || drop(set_clipboard_text(link.clone()))
                         }))
                         .child(ui::row_action("Cancel", move || phase.set(Phone::Idle))),
                 )

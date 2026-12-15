@@ -734,7 +734,7 @@ pub(crate) fn key_bar(
         .child(
             btn("paste", Variant::Secondary, Size::Sm, move || {
                 spawn(async move {
-                    let pasted = clipboard_string().await;
+                    let pasted = clipboard_text().await;
                     if pasted.is_empty() {
                         store.say("The clipboard is empty, or the browser didn't allow reading it");
                         return;

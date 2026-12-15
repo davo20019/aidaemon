@@ -370,6 +370,7 @@ fn pairing_target(gateway: &str, remote: Option<&str>) -> String {
 fn toasts(store: Store) -> impl IntoElement {
     ui::toasts(
         move || store.toast(),
+        move || store.withdrawn_notes(),
         move || store.dismiss_toast(),
         move |session: &str| store.select(Some(session.to_owned())),
         move |sessions: &[String]| store.undo(sessions),
@@ -550,7 +551,7 @@ fn always() -> KeyOptions {
 fn copy_reply(store: Store) {
     match store.last_reply() {
         Some(reply) => {
-            drop(set_clipboard(reply));
+            drop(set_clipboard_text(reply));
             store.say("Copied the last reply");
         }
         None => store.say("No reply to copy yet"),
@@ -726,7 +727,7 @@ fn palette_dialog(store: Store, open: Signal<bool>) -> impl IntoElement {
                                 "copy-reply" => copy_reply(store),
                                 "copy-all" => {
                                     if let Some(text) = store.transcript_markdown() {
-                                        drop(set_clipboard(text));
+                                        drop(set_clipboard_text(text));
                                         store.say("Copied the conversation");
                                     }
                                 }

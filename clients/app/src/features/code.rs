@@ -451,7 +451,7 @@ fn file_diff(
                     move || split.update(|s| *s = !*s),
                 ))
                 .child(ui::row_action("Copy", move || {
-                    drop(set_clipboard(section.get_untracked()));
+                    drop(set_clipboard_text(section.get_untracked()));
                 })),
         )
         .child(dynamic(move || {

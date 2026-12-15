@@ -1572,7 +1572,7 @@ fn subview_head(store: Store, reordering: Signal<bool>) -> View {
                                 .shown_when(move || store.is_project_pinned(&pinned)),
                             ui::MenuAction::new("Copy folder path", move || {
                                 if let Some(path) = store.project(&copy).and_then(|p| p.path) {
-                                    drop(set_clipboard(path));
+                                    drop(set_clipboard_text(path));
                                 }
                             })
                             .shown_when(move || {

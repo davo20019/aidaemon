@@ -217,10 +217,10 @@ fn pair_elsewhere(store: Store) -> View {
     // field; they still tap Connect.
     if link::MOBILE {
         spawn(async move {
-            if !clipboard_has_string().await {
+            if !clipboard_has_text().await {
                 return;
             }
-            let copied = clipboard_string().await;
+            let copied = clipboard_text().await;
             if aidaemon_client_core::signin::PairingLink::parse(&copied).is_some()
                 && link_text.with_untracked(|l| l.trim().is_empty())
                 && link_text.try_set(copied.trim().to_owned())

@@ -874,8 +874,8 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     env:
-      NSH_VERSION: "0.8.1"
-      NSH_LINUX_SHA256: "3c75ac3c33a3e1b589a920e7c13899b412e403387e4882f9ebca5d73a144b076"
+      NSH_VERSION: "0.9.0"
+      NSH_LINUX_SHA256: "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200"
       WASM_BINDGEN_CLI_VERSION: "0.2.129"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -982,8 +982,8 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     env:
-      NSH_VERSION: "0.8.1"
-      NSH_LINUX_SHA256: "3c75ac3c33a3e1b589a920e7c13899b412e403387e4882f9ebca5d73a144b076"
+      NSH_VERSION: "0.9.0"
+      NSH_LINUX_SHA256: "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install Rust
@@ -1044,8 +1044,8 @@ jobs:
     if: false && needs.changes.outputs.app == 'true'
     runs-on: macos-15
     env:
-      NSH_VERSION: "0.8.1"
-      NSH_MACOS_SHA256: "9ecbf28fb7ecca8793c07adda622df5aaed51bf16bdd148c98738750f2f12c55"
+      NSH_VERSION: "0.9.0"
+      NSH_MACOS_SHA256: "eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install Rust

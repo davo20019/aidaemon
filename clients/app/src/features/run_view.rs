@@ -1019,7 +1019,7 @@ fn prompt_actions(
         .items_center()
         .gap_4()
         .child(ui::icon_btn(Glyph::Copy, "Copy", Size::Sm, move || {
-            drop(set_clipboard(copied.clone()));
+            drop(set_clipboard_text(copied.clone()));
             store.say("Copied the message");
         }))
         .child(when(
@@ -1144,7 +1144,7 @@ fn reply_actions(store: Store, reply: String) -> View {
         .items_center()
         .gap_4()
         .child(ui::icon_btn(Glyph::Copy, "Copy", Size::Sm, move || {
-            drop(set_clipboard(copied.clone()));
+            drop(set_clipboard_text(copied.clone()));
             store.say("Copied the reply");
         }))
         .child(super::conversation::read_aloud(store, move || {

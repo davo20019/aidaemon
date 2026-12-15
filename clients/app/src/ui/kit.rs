@@ -793,6 +793,9 @@ pub struct Note {
     pub opens: Option<String>,
     /// What Undo takes back (the conversations archived).
     pub undo: Option<Vec<String>>,
+    /// What it is about (an approval waiting), so the note goes once that
+    /// does: see `toasts`' `withdrawn`.
+    pub about: Option<String>,
 }
 
 impl From<String> for Note {
@@ -843,9 +846,11 @@ pub fn tick_while(on: impl Fn() -> bool + 'static, every: Duration, step: impl F
 /// thumb is on; with a pointer, at the bottom over the composer, swiped
 /// right. `current` is the note to show, `clear` is called once it is
 /// taken, `open` opens a note's conversation, `undo` takes back what a
-/// note with Undo said.
+/// note with Undo said. A note whose `about` is in `withdrawn` leaves at
+/// once (an approval answered while its note was up).
 pub fn toasts(
     current: impl Fn() -> Option<Note> + 'static,
+    withdrawn: impl Fn() -> Vec<String> + 'static,
     clear: impl Fn() + 'static,
     open: impl Fn(&str) + Clone + 'static,
     undo: impl Fn(&[String]) + Clone + 'static,
@@ -872,6 +877,25 @@ pub fn toasts(
             }
         },
     );
+    effect(move || {
+        let gone = withdrawn();
+        untracked(|| {
+            let ids: Vec<u64> = shown.with(|s: &Vec<(u64, Note, _)>| {
+                s.iter()
+                    .filter(|(_, n, _)| n.about.as_ref().is_some_and(|a| gone.contains(a)))
+                    .map(|(id, _, _)| *id)
+                    .collect()
+            });
+            if !ids.is_empty() {
+                manager.with(|m| {
+                    for id in &ids {
+                        m.dismiss(id, now());
+                    }
+                });
+                sync();
+            }
+        });
+    });
     effect(move || {
         if let Some(note) = current() {
             let id = next.replace(next.get() + 1);

@@ -531,7 +531,7 @@ pub fn output_panel(detail: impl Fn() -> String + Clone + 'static, label: &'stat
                     }))
                 }))
                 .child(btn("Copy", Variant::Ghost, Size::Sm, move || {
-                    drop(set_clipboard(copy()));
+                    drop(set_clipboard_text(copy()));
                 })),
         )
 }

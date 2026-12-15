@@ -40,7 +40,7 @@ pub fn paste_and_finish(
     finish: impl FnOnce(String) + 'static,
 ) {
     spawn(async move {
-        let pasted = clipboard_string().await;
+        let pasted = clipboard_text().await;
         let pasted = pasted.trim();
         if pasted.is_empty() {
             store.say("Couldn't read the clipboard: paste the address into the field");

@@ -538,6 +538,12 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
     // What the daemon's update check found, and what to do about it.
     app.wait_for("AIDaemon v0.29.3 is out")?;
     app.wait_for("What's new")?;
+    // On a touch screen the note comes in under the top bar, over the
+    // tabs: it leaves by itself before a tab is pressed.
+    app.wait_for_gone(
+        "Updated memory.retention_days = 30",
+        std::time::Duration::from_secs(10),
+    )?;
     // Providers name a model per job; a key in the file offers the keychain,
     // and a failover never offers the provider already in use.
     app.press("Models")?;
@@ -590,6 +596,10 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
     if app.shows("Billed per use") {
         return Err("the failover list offers OpenAI again".into());
     }
+    app.wait_for_gone(
+        "Updated provider.fallbacks[0].models.smart",
+        std::time::Duration::from_secs(10),
+    )?;
     app.press("Advanced")?;
     app.wait_for("Another setting")?;
     app.type_text("label:Setting key", "provider.mo")?;

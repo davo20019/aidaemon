@@ -453,7 +453,7 @@ fn file_view(
                 )
                 .child(ui::row_action("Copy path", {
                     let path = path.clone();
-                    move || drop(set_clipboard(path.clone()))
+                    move || drop(set_clipboard_text(path.clone()))
                 }))
                 .child(full_screen(store, id.clone(), path.clone(), in_page)),
         )

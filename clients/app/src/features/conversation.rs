@@ -1220,7 +1220,7 @@ fn direct_agent_answer(
                 let spoken = reply_text.clone();
                 actions = actions
                     .child(ui::icon_btn(Glyph::Copy, "Copy", Size::Sm, move || {
-                        drop(set_clipboard(copied.clone()));
+                        drop(set_clipboard_text(copied.clone()));
                         store.say("Copied the reply");
                     }))
                     .child(read_aloud(store, move || spoken.clone()));
@@ -1927,7 +1927,7 @@ fn header(store: Store, session: Option<String>) -> View {
                             move || {
                                 let _ = &label;
                                 if let Some(text) = store.transcript_markdown() {
-                                    drop(set_clipboard(text));
+                                    drop(set_clipboard_text(text));
                                     store.say("Copied the conversation");
                                 }
                             },
@@ -2637,8 +2637,8 @@ fn transcript_list(
     first_seen: Signal<usize>,
     last_seen: Signal<usize>,
     unfolding: ui::Unfolding,
-) -> VirtualList {
-    virtual_list(
+) -> List {
+    list(
         move || all.with(Vec::len),
         move |at| {
             let row = computed(move || all.with(|r| r.get(at.index()).cloned()));
@@ -3041,7 +3041,7 @@ fn reply_footer(
         .child(ui::icon_btn(Glyph::Copy, "Copy", Size::Sm, {
             let content = content.clone();
             move || {
-                drop(set_clipboard(content()));
+                drop(set_clipboard_text(content()));
                 store.say("Copied the reply");
             }
         }))
@@ -3128,7 +3128,7 @@ fn message_footer(
         .gap_4()
         .child(stamp(at))
         .child(ui::icon_btn(Glyph::Copy, "Copy", Size::Sm, move || {
-            drop(set_clipboard(copied()));
+            drop(set_clipboard_text(copied()));
             store.say("Copied the message");
         }))
         .child(ui::icon_btn(
