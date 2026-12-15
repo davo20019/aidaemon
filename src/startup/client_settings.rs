@@ -1105,11 +1105,14 @@ impl SettingsHost {
     }
 
     pub(crate) async fn gate(&self, change: &SettingsChange) -> Result<SettingsGate, String> {
-        let ask = |summary: String, other_device: bool| SettingsGate::Ask {
+        // Every guarded change is confirmed on a card on the device that asked
+        // (the owner's decision 2026-12-14: a second device left stale paired
+        // devices as the only ones able to approve).
+        let ask = |summary: String| SettingsGate::Ask {
             summary,
             warnings: Vec::new(),
             risk: Risk::High,
-            other_device,
+            other_device: false,
         };
         // A change to failover `index` made from a page that showed another
         // provider there (the order changed since it was read) is refused:
@@ -1137,7 +1140,6 @@ impl SettingsHost {
                     "Turn on e-ink access: an e-ink reader you pair can then reach this \
                      daemon through the bridge"
                         .to_string(),
-                    true,
                 ));
             }
             if let Some(widens) = ssh_widens(key, value.as_deref(), &current) {
@@ -1146,7 +1148,6 @@ impl SettingsHost {
                         "Turn on SSH over remote access: a paired device that may use a \
                          terminal can then reach this computer with ssh"
                             .to_string(),
-                        true,
                     )
                 } else {
                     SettingsGate::Free
@@ -1154,13 +1155,10 @@ impl SettingsHost {
             }
             if let Some(widens) = widens_authority(key, value.as_deref(), &current) {
                 return Ok(if widens {
-                    ask(
-                        format!(
-                            "Widen the assistant's authority: set `{key}` to {}",
-                            value.as_deref().unwrap_or("its default")
-                        ),
-                        true,
-                    )
+                    ask(format!(
+                        "Widen the assistant's authority: set `{key}` to {}",
+                        value.as_deref().unwrap_or("its default")
+                    ))
                 } else {
                     SettingsGate::Free
                 });
@@ -1170,7 +1168,7 @@ impl SettingsHost {
             // A provider change that stores a key asks even when the
             // config tool cannot word it yet (the key is not stored).
             if let Some(key) = self.key_change(change)? {
-                return Ok(ask(key.summary, false));
+                return Ok(ask(key.summary));
             }
             if let crate::traits::OwnerApprovalNeed::Ask(request) =
                 self.tool.owner_approval(&call).await
@@ -1183,17 +1181,15 @@ impl SettingsHost {
                 });
             }
             return Ok(match change {
-                SettingsChange::Set { key, value } if host_guarded(key) || on_trial(key) => ask(
-                    format!(
+                SettingsChange::Set { key, value } if host_guarded(key) || on_trial(key) => {
+                    ask(format!(
                         "Change `{key}` to {}",
                         value.as_deref().unwrap_or("its default")
-                    ),
-                    false,
-                ),
-                SettingsChange::RestoreBackup => ask(
-                    "Put config.toml back as it was before the last change".to_string(),
-                    false,
-                ),
+                    ))
+                }
+                SettingsChange::RestoreBackup => {
+                    ask("Put config.toml back as it was before the last change".to_string())
+                }
                 _ => SettingsGate::Free,
             });
         }
@@ -1204,7 +1200,7 @@ impl SettingsHost {
                         "`{key}` is not read from the keychain, so a secret cannot be stored for it"
                     ));
                 }
-                ask(format!("Store a new secret for `{key}`"), false)
+                ask(format!("Store a new secret for `{key}`"))
             }
             SettingsChange::Mcp { name, action } => match action {
                 McpAction::Enable | McpAction::Restart => {
@@ -1215,16 +1211,13 @@ impl SettingsHost {
                         "restart"
                     };
                     match registry.pending_launch(verb, name).await {
-                        Some((command, args)) => ask(
-                            format!(
-                                "Start MCP server `{name}`: runs `{}`",
-                                std::iter::once(command)
-                                    .chain(args)
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            ),
-                            false,
-                        ),
+                        Some((command, args)) => ask(format!(
+                            "Start MCP server `{name}`: runs `{}`",
+                            std::iter::once(command)
+                                .chain(args)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )),
                         None => SettingsGate::Free,
                     }
                 }
@@ -1236,19 +1229,16 @@ impl SettingsHost {
                     if path.trim().is_empty() {
                         return Err("Name where the database goes".to_string());
                     }
-                    ask(
-                        format!("Move the database to {} at the next restart", path.trim()),
-                        false,
-                    )
+                    ask(format!(
+                        "Move the database to {} at the next restart",
+                        path.trim()
+                    ))
                 }
                 DatabaseAction::RotateKey => {
                     if !cfg!(feature = "encryption") {
                         return Err("This build has no database encryption".to_string());
                     }
-                    ask(
-                        "Re-encrypt the database under a new key at the next restart".to_string(),
-                        false,
-                    )
+                    ask("Re-encrypt the database under a new key at the next restart".to_string())
                 }
                 DatabaseAction::Cancel => SettingsGate::Free,
                 DatabaseAction::Unknown => return Err("Unknown database action".to_string()),
@@ -1263,14 +1253,11 @@ impl SettingsHost {
                     .latest
                     .filter(|_| status.available)
                     .ok_or("No newer version is known: check for one first.")?;
-                ask(
-                    format!(
-                        "Update AIDaemon from v{} to v{latest}. It restarts, and work under way \
+                ask(format!(
+                    "Update AIDaemon from v{} to v{latest}. It restarts, and work under way \
                          stops briefly.",
-                        status.current
-                    ),
-                    false,
-                )
+                    status.current
+                ))
             }
             // Which model an agent works with widens nothing it may do.
             SettingsChange::SetAgentModel { agent, model } => {
@@ -1291,10 +1278,10 @@ impl SettingsHost {
             } => {
                 let (coding_agent, _) = agent_sign_in_choice(agent, *sign_in)?;
                 match key {
-                    Some(_) => ask(
-                        format!("Store a Gemini API key for {}", coding_agent.name()),
-                        false,
-                    ),
+                    Some(_) => ask(format!(
+                        "Store a Gemini API key for {}",
+                        coding_agent.name()
+                    )),
                     None => SettingsGate::Free,
                 }
             }
@@ -1306,14 +1293,13 @@ impl SettingsHost {
                     .may_pick(&*coding_agent, agent_mode(*mode)?)?;
                 match agent_mode(*mode)? {
                     // Nothing it does is checked from then on.
-                    aidaemon_runtime::tools::agent_mode::PermissionMode::FullAccess => ask(
-                        format!(
+                    aidaemon_runtime::tools::agent_mode::PermissionMode::FullAccess => {
+                        ask(format!(
                             "Give {} full access: it runs on this machine with nothing asked, \
                              and your rules don't see what it does.",
                             coding_agent.name()
-                        ),
-                        false,
-                    ),
+                        ))
+                    }
                     _ => SettingsGate::Free,
                 }
             }
@@ -1329,17 +1315,13 @@ impl SettingsHost {
                          dangerous ones (rm, sudo), runs without asking, and coding agents may \
                          be given full access too."
                             .to_string(),
-                        true,
                     )
                 } else {
-                    ask(
-                        format!(
-                            "Raise AIDaemon's permission level from {} to {}",
-                            now.title(),
-                            next.title()
-                        ),
-                        true,
-                    )
+                    ask(format!(
+                        "Raise AIDaemon's permission level from {} to {}",
+                        now.title(),
+                        next.title()
+                    ))
                 }
             }
             SettingsChange::AgentSameAsAidaemon { agent } => {
@@ -1350,14 +1332,11 @@ impl SettingsHost {
                     .last()
                     .copied();
                 if runs == Some(aidaemon_runtime::tools::agent_mode::PermissionMode::FullAccess) {
-                    ask(
-                        format!(
-                            "Give {} full access, as AIDaemon has: it runs on this machine with \
+                    ask(format!(
+                        "Give {} full access, as AIDaemon has: it runs on this machine with \
                              nothing asked, and your rules don't see what it does.",
-                            coding_agent.name()
-                        ),
-                        false,
-                    )
+                        coding_agent.name()
+                    ))
                 } else {
                     SettingsGate::Free
                 }
@@ -1366,7 +1345,6 @@ impl SettingsHost {
                 "Forget every sign-in the agent's browser kept. Its open tabs close, and you \
                  sign in again next time."
                     .to_string(),
-                false,
             ),
             SettingsChange::ConnectGoogleWorkspace {
                 profile,
@@ -2858,7 +2836,7 @@ allowed_user_ids = [1]
     }
 
     #[test]
-    fn only_turning_eink_access_on_needs_another_device() {
+    fn only_turning_eink_access_on_asks() {
         let off = toml::Table::new();
         let on: toml::Table =
             "[client_gateway.eink]\nbridge_url = \"wss://bridge.aidaemon.ai/v1/daemon\"\n"
@@ -2888,7 +2866,7 @@ allowed_user_ids = [1]
         assert_eq!(applies_of(key), Applies::Now);
     }
 
-    /// Turning e-ink access on asks on another device and saves the bridge;
+    /// Turning e-ink access on asks and saves the bridge;
     /// turning it off is free and takes it out of the file.
     #[tokio::test]
     async fn eink_access_round_trips_through_settings() {
@@ -2901,7 +2879,7 @@ allowed_user_ids = [1]
         assert!(matches!(
             host.gate(&on).await.unwrap(),
             SettingsGate::Ask {
-                other_device: true,
+                other_device: false,
                 ..
             }
         ));
@@ -2924,7 +2902,7 @@ allowed_user_ids = [1]
             key: key.clone(),
             value: None,
         };
-        // Off never needs another device; it is asked as any unset is.
+        // Off is asked as any unset is.
         let approved = match host.gate(&off).await.unwrap() {
             SettingsGate::Free => false,
             SettingsGate::Ask { other_device, .. } => {
@@ -3158,7 +3136,7 @@ allowed_user_ids = [1]
             mode: AgentMode::FullAccess,
         };
         assert!(host.gate(&full).await.unwrap_err().contains("Standard"));
-        // Raising AIDaemon to full access asks (on another device), then
+        // Raising AIDaemon to full access asks (on the device that asked), then
         // offers it, and full access for the agent asks too.
         let raise = SettingsChange::SetPermissionLevel {
             level: aidaemon_client_protocol::PermissionLevel::FullAccess,
@@ -3166,7 +3144,7 @@ allowed_user_ids = [1]
         assert!(matches!(
             host.gate(&raise).await.unwrap(),
             SettingsGate::Ask {
-                other_device: true,
+                other_device: false,
                 ..
             }
         ));
@@ -3343,7 +3321,7 @@ default = "synthetic-model-1"
     }
 
     #[tokio::test]
-    async fn guarded_changes_ask_and_widening_authority_needs_another_device() {
+    async fn guarded_changes_and_widening_authority_ask_on_the_same_device() {
         let (_dir, host) = host(CONFIG).await;
         let gate = host
             .gate(&set(
@@ -3378,7 +3356,7 @@ default = "synthetic-model-1"
         assert!(matches!(
             raise,
             SettingsGate::Ask {
-                other_device: true,
+                other_device: false,
                 ..
             }
         ));
