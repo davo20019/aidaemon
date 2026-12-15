@@ -16,6 +16,9 @@ with them. `CLAUDE.md` is a symlink to this file. Its own Cargo workspace
   `panel3d.js` is the control panel console. `room3d.js` draws the rooms
   (hover platforms, three.js), `peek.js` is each agent (the mascot, the
   Peek, in its hover pod: its look and how it attends to the owner),
+  `space.js` where each body goes (seats, the council, who is pushed out of
+  whose way: pure numbers), `ink.js` what is on the whiteboard and
+  `board3d.js` its glass and the hands that draw on it,
   `world.js` the command deck (the sky made in code; the deck built and
   lit in Blender by `art/deck.py` from Kenney's CC0 kit, its light baked
   into `web/assets/deck/`; rebuild it after changing the script), `voice.js` talks with
@@ -32,7 +35,7 @@ npm install
 SKIP_REMOTE=1 ./build.sh          # dist/: served by a gateway itself
 ./build.sh dist-site              # with the app's iroh module: a site of its own
 cargo build -p aidaemon-client-gateway --example demo_gateway   # from the repo root
-npx playwright test               # rooms, voice guards, pinch approvals
+npx playwright test               # rooms, voice guards, pinch approvals, the whiteboard
 VR_IROH=1 npx playwright test tests/iroh.spec.mjs   # over the real relays
 ```
 
@@ -51,7 +54,7 @@ room with a real daemon by its code. Deploy: `deploy/vr/build.sh`, then
   (the gateway clamps it), never a terminal or a screen. Its control panel
   changes only what `room::panel` offers (yes/no settings, a reload,
   pausing, resuming or running an automation, archiving, restoring or
-  forgetting a memory), each checked against what the panel shows; nothing
+  forgetting a memory, opening, archiving or restoring a conversation), each checked against what the panel shows; nothing
   that needs typing (keys, models, instructions) is changed from VR.
 - A headset with no pairing link shows a code (`web/pairing.js`) the
   owner types in the app (Settings → Paired devices → Pair a headset by
@@ -63,9 +66,20 @@ room with a real daemon by its code. Deploy: `deploy/vr/build.sh`, then
   only, at once.
 - The voice model's key stays in the daemon: the page gets a single-use
   credential locked to the daemon's setup (`Command::StartVoice`).
+- Nothing in the room stands inside anything else: an agent's place comes
+  from `space.js` (a pod apart, clear of the owner, the console and one
+  called over), never from a number in the drawing.
+- The whiteboard is drawn on by what is at the glass (a fingertip, a pinch
+  held close, a mouse); a hand held back points through it at the agents.
+  Its picture leaves the headset only while it is open: to the voice model
+  while the owner talks, and to the daemon with words or its Ask button.
+- Listening freely (`Voice.listen`) starts only by the owner's hand (Talk
+  on the whiteboard, New idea), shows that it listens, and ends by it, when
+  the board is put away, or after the one idea.
 - The voice only talks. A hand-off passes the owner's own transcribed
   words, once, during the owner's own turn or just after it, to the agent
-  named exactly or the one faced; anything it reads from the room is data.
+  named exactly or the one faced (or into a conversation they start);
+  anything it reads from the room is data.
   It never approves: an approval takes the owner's hand.
 - The room works with no voice: everything the voice does, hands and keys
   do too.

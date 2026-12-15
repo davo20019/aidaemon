@@ -1,7 +1,8 @@
-// The control panel: the owner's Memory, Automations, Settings and System
+// The control panel: the conversation brought close (to read), all the
+// owner's conversations, their Memory, Automations, Settings and System
 // on a console at their front right. Closed, it is a slim pedestal with
 // one glowing key; pressed, the console rises and its screen tilts up.
-// Four physical keys choose the page; the screen is a display drawn in
+// Physical keys choose the page; the screen is a display drawn in
 // the brand's type, with switches and buttons that answer a pinch from
 // afar or a fingertip on the glass. Its pages and what may be done there
 // come from the shared client (`aidaemon_client_core::room::panel`):
@@ -13,6 +14,8 @@ import { C, TONE, TYPE, Spring, canvasTexture, fit, fontsReady, roundRect, setTy
 import { surfaces } from "./world.js";
 
 const TABS = [
+  { id: "conversations", label: "Chats" },
+  { id: "conversation", label: "Read" },
   { id: "memory", label: "Memory" },
   { id: "automations", label: "Automations" },
   { id: "settings", label: "Settings" },
@@ -82,6 +85,14 @@ function icon(g, id, x, y, s, color) {
   const r = s / 2;
   g.beginPath();
   switch (id) {
+    case "conversations": // two speech bubbles
+      g.roundRect(-r * 0.8, -r * 0.7, r * 1.1, r * 0.8, r * 0.2);
+      g.moveTo(-r * 0.5, r * 0.1); g.lineTo(-r * 0.5, r * 0.4); g.lineTo(-r * 0.2, r * 0.1);
+      g.roundRect(-r * 0.05, r * 0.05, r * 0.85, r * 0.65, r * 0.2);
+      break;
+    case "conversation": // lines of a page
+      for (const [yy, w] of [[-0.6, 0.75], [-0.2, 0.75], [0.2, 0.75], [0.6, 0.2]]) { g.moveTo(-r * 0.75, r * yy); g.lineTo(r * w, r * yy); }
+      break;
     case "memory": // a stack of cards
       g.roundRect(-r * 0.75, -r * 0.55, r * 1.5, r * 1.1, r * 0.18);
       g.moveTo(-r * 0.55, -r * 0.8); g.lineTo(r * 0.55, -r * 0.8);
@@ -152,7 +163,7 @@ export class Panel {
     this.moveTo(kept && Number.isFinite(kept.x) && Number.isFinite(kept.z) ? new THREE.Vector3(kept.x, 0, kept.z) : SPOT);
     this.moving = false;
     this.isOpen = false;
-    this.tab = "memory";
+    this.tab = "conversations";
     this.pageIndex = 0;
     this.pageJson = "";
     this.page = null;
@@ -240,7 +251,8 @@ export class Panel {
     // The page keys, down its left side.
     this.keys = TABS.map((tab, i) => {
       const key = new THREE.Group();
-      key.position.set(-0.445, 0.2 - i * 0.133, 0.004);
+      key.position.set(-0.445, 0.235 - i * 0.094, 0.004);
+      key.scale.setScalar(0.8);
       const well = new THREE.Mesh(new RoundedBoxGeometry(0.106, 0.112, 0.01, 2, 0.012), new THREE.MeshStandardMaterial({ color: 0x0c0d0f, roughness: 0.8 }));
       const cap = new THREE.Mesh(new RoundedBoxGeometry(0.094, 0.1, 0.024, 3, 0.012), [
         graphite, graphite, graphite, graphite,
@@ -420,7 +432,7 @@ export class Panel {
     const rows = [];
     for (const section of page.sections ?? []) {
       if (section.title) rows.push({ header: section.title });
-      for (const row of section.rows) rows.push(row);
+      for (const row of section.rows) rows.push(...(row.whole ? this.pieces(g, row) : [row]));
     }
     const pages = [];
     let current = [];
@@ -451,8 +463,18 @@ export class Panel {
     this.placeHighlight(true);
   }
 
+  /** A row to be read whole, as pieces a page can end between. */
+  pieces(g, row) {
+    setType(g, "body", C.ink, 1.05);
+    const lines = wrapText(g, row.detail, LW - PAD * 2 - 32);
+    const out = [{ ...row, lines: lines.slice(0, 4), first: true }];
+    for (let i = 4; i < lines.length; i += 4) out.push({ lines: lines.slice(i, i + 4), tone: row.tone });
+    return out;
+  }
+
   rowHeight(g, row) {
     if (row.header) return 40;
+    if (row.lines) return (row.first ? 48 : 0) + row.lines.length * 36 + 8;
     let h = 14 + 34;
     if (row.detail) {
       setType(g, "body", C.ink2, 0.95);
@@ -474,6 +496,20 @@ export class Panel {
       return y + 40;
     }
     const h = this.rowHeight(g, row);
+    if (row.lines) {
+      const left = PAD + 32;
+      if (row.first) {
+        g.fillStyle = TONE[row.tone] ?? C.ink;
+        g.beginPath();
+        g.arc(PAD + 8, y + 26, 7, 0, Math.PI * 2);
+        g.fill();
+        setType(g, "overline", C.ink2, 1.25);
+        g.fillText([row.title, row.meta].filter(Boolean).join(" · ").toUpperCase(), left, y + 33);
+      }
+      setType(g, "body", C.ink, 1.05);
+      row.lines.forEach((line, i) => g.fillText(line, left, y + (row.first ? 48 : 0) + 28 + i * 36));
+      return y + h;
+    }
     // A hairline between rows; a tone dot at the start.
     g.fillStyle = C.line;
     g.fillRect(PAD, y + h - 1, LW - PAD * 2, 1);

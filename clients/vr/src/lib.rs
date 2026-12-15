@@ -18,7 +18,7 @@ use std::time::Duration;
 use aidaemon_client_core::machine::Update;
 use aidaemon_client_core::room::panel::{self, PanelIntent, Tab};
 use aidaemon_client_core::room::{self, Acted, Intent, Layout, Scene, Watch};
-use aidaemon_client_core::{Client, Connection, Context};
+use aidaemon_client_core::{Client, Connection, Context, Effect};
 use aidaemon_client_protocol::{Capability, Command, CommandResult, ServerFrame};
 use futures::channel::oneshot;
 use serde_json::json;
@@ -34,7 +34,12 @@ struct Inner {
     panel: Option<Tab>,
     send: Option<Box<dyn Fn(String, Command)>>,
     voice_offered: bool,
-    voice_waiting: HashMap<String, oneshot::Sender<Result<String, String>>>,
+    /// Answers the page waits for, by request: a voice session, a file.
+    waiting: HashMap<String, oneshot::Sender<Result<String, String>>>,
+    /// The room kept for as long as it is close, opened from the panel.
+    opened: Option<String>,
+    /// Words for the page's happenings, at the next look.
+    news: Vec<serde_json::Value>,
     on_scene: js_sys::Function,
     on_happenings: js_sys::Function,
     on_status: js_sys::Function,
@@ -101,21 +106,46 @@ impl Inner {
                 tell.calls.push((self.on_scene.clone(), text));
             }
         }
-        if !happenings.is_empty()
-            && let Ok(text) = serde_json::to_string(&json!(
-                happenings
-                    .iter()
-                    .map(|h| {
-                        let mut v = serde_json::to_value(h).unwrap_or_default();
-                        v["spoken"] = json!(h.spoken());
-                        v
-                    })
-                    .collect::<Vec<_>>()
-            ))
-        {
-            tell.calls.push((self.on_happenings.clone(), text));
+        let mut news = std::mem::take(&mut self.news);
+        news.extend(happenings.iter().map(|h| {
+            let mut v = serde_json::to_value(h).unwrap_or_default();
+            v["spoken"] = json!(h.spoken());
+            v
+        }));
+        if !news.is_empty() {
+            tell.calls
+                .push((self.on_happenings.clone(), json!(news).to_string()));
         }
         self.flush();
+    }
+
+    /// Bring `room` close (`None`: none), reading its history. One opened
+    /// from the panel gives its place up once another is.
+    fn bring(&mut self, room: Option<String>) {
+        if let Some(id) = &room {
+            self.client.load_history(id);
+        }
+        if let Some(opened) = self.opened.take_if(|o| room.as_ref() != Some(o)) {
+            self.layout.pinned.remove(&opened);
+        }
+        self.focused = room;
+    }
+
+    /// What the client's own logic asks of a screen, for the page.
+    fn effect(&mut self, effect: Effect) {
+        match effect {
+            Effect::Started(room) => self.open(&room),
+            Effect::Say(text) => self.news.push(json!({"kind": "notice", "text": text})),
+            _ => {}
+        }
+    }
+
+    /// `room` has a place in the room, and the page brings it close.
+    fn open(&mut self, room: &str) {
+        if self.layout.pinned.insert(room.to_string()) {
+            self.opened = Some(room.to_string());
+        }
+        self.news.push(json!({"kind": "opened", "room": room}));
     }
 
     fn context(&self) -> Context {
@@ -141,20 +171,23 @@ impl link::Host for PageHost {
                 }) => {
                     inner.voice_offered = server_capabilities.contains(&Capability::Voice);
                 }
-                Update::Frame(ServerFrame::Ack {
-                    request_id,
-                    result: CommandResult::VoiceSession(session),
-                }) => {
-                    if let Some(waiting) = inner.voice_waiting.remove(request_id) {
-                        let _ =
-                            waiting.send(serde_json::to_string(session).map_err(|e| e.to_string()));
+                Update::Frame(ServerFrame::Ack { request_id, result }) => {
+                    if let Some(waiting) = inner.waiting.remove(request_id) {
+                        let answer = match result {
+                            CommandResult::VoiceSession(session) => serde_json::to_string(session),
+                            CommandResult::Uploaded { attachment } => {
+                                serde_json::to_string(attachment)
+                            }
+                            _ => Ok(String::new()),
+                        };
+                        let _ = waiting.send(answer.map_err(|e| e.to_string()));
                     }
                 }
                 Update::Frame(ServerFrame::Error {
                     request_id: Some(request_id),
                     error,
                 }) => {
-                    if let Some(waiting) = inner.voice_waiting.remove(request_id) {
+                    if let Some(waiting) = inner.waiting.remove(request_id) {
                         let _ = waiting.send(Err(error.message.clone()));
                     }
                 }
@@ -162,7 +195,9 @@ impl link::Host for PageHost {
             }
             let status = !matches!(update, Update::Frame(_));
             let cx = inner.context();
-            let _ = inner.client.update(update, &cx);
+            for effect in inner.client.update(update, &cx) {
+                inner.effect(effect);
+            }
             if status {
                 tell.calls.push((
                     inner.on_status.clone(),
@@ -228,7 +263,9 @@ pub fn start(
             panel: None,
             send: None,
             voice_offered: false,
-            voice_waiting: HashMap::new(),
+            waiting: HashMap::new(),
+            opened: None,
+            news: Vec::new(),
             on_scene,
             on_happenings,
             on_status,
@@ -276,8 +313,7 @@ pub fn act(intent: &str) -> Result<String, JsValue> {
     with(|inner, tell| {
         let acted = room::act(&mut inner.client, &inner.scene, intent)?;
         if let Acted::Focused { room } = &acted {
-            inner.focused = Some(room.clone());
-            inner.client.load_history(room);
+            inner.bring(Some(room.clone()));
         }
         inner.refresh(tell);
         serde_json::to_string(&acted).map_err(|e| e.to_string())
@@ -293,10 +329,7 @@ pub fn focus(room: Option<String>) {
         if inner.focused == room {
             return;
         }
-        if let Some(id) = &room {
-            inner.client.load_history(id);
-        }
-        inner.focused = room;
+        inner.bring(room);
         inner.refresh(tell);
     });
 }
@@ -355,10 +388,28 @@ pub fn voice_offered() -> bool {
 /// as JSON (`VoiceSession`).
 #[wasm_bindgen]
 pub async fn start_voice() -> Result<String, JsValue> {
+    answer(Command::StartVoice).await
+}
+
+/// Send a file (`data`: base64) to the daemon, for a message to carry: its
+/// `AttachmentRef` as JSON, for an intent's `files`.
+#[wasm_bindgen]
+pub async fn attach(name: String, mime: String, data: String) -> Result<String, JsValue> {
+    answer(Command::UploadFile {
+        name,
+        mime: Some(mime).filter(|m| !m.is_empty()),
+        data,
+        marked_from: None,
+    })
+    .await
+}
+
+/// Send `command` and wait for the daemon's answer to it.
+async fn answer(command: Command) -> Result<String, JsValue> {
     let (tx, rx) = oneshot::channel();
     with(|inner, _| {
-        let id = inner.client.send(Command::StartVoice);
-        inner.voice_waiting.insert(id, tx);
+        let id = inner.client.send(command);
+        inner.waiting.insert(id, tx);
         inner.flush();
     })
     .ok_or_else(|| error("The room has not started"))?;
@@ -394,8 +445,8 @@ fn tab(name: &str) -> Result<Tab, JsValue> {
     serde_json::from_value(json!(name)).map_err(|_| error(format!("No panel page {name}")))
 }
 
-/// Open the control panel at `tab` (`memory`, `automations`, `settings`,
-/// `system`), or read it again; `None`: close it.
+/// Open the control panel at `tab` (`conversation`, `conversations`,
+/// `memory`, `automations`, `settings`, `system`), or read it again; `None`: close it.
 #[wasm_bindgen]
 pub fn panel_open(tab_name: Option<String>) -> Result<(), JsValue> {
     let opened = tab_name.as_deref().map(tab).transpose()?;
@@ -413,9 +464,16 @@ pub fn panel_open(tab_name: Option<String>) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn panel_page(tab_name: &str) -> Result<String, JsValue> {
     let tab = tab(tab_name)?;
-    with(|inner, _| serde_json::to_string(&panel::page(&inner.client, tab, link::now())))
-        .ok_or_else(|| error("The room has not started"))?
-        .map_err(|e| error(e.to_string()))
+    with(|inner, _| {
+        serde_json::to_string(&panel::page(
+            &inner.client,
+            tab,
+            inner.focused.as_deref(),
+            link::now(),
+        ))
+    })
+    .ok_or_else(|| error("The room has not started"))?
+    .map_err(|e| error(e.to_string()))
 }
 
 /// Do what the owner's hand asked on the panel (`room::panel::PanelIntent`
@@ -423,9 +481,18 @@ pub fn panel_page(tab_name: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn panel_act(intent: &str) -> Result<String, JsValue> {
     let intent: PanelIntent = serde_json::from_str(intent).map_err(|e| error(e.to_string()))?;
-    with(|inner, _| {
+    with(|inner, tell| {
+        let opens = match &intent {
+            PanelIntent::Open { session } => Some(session.clone()),
+            _ => None,
+        };
         let done = panel::act(&mut inner.client, intent);
-        inner.flush();
+        if done.is_ok()
+            && let Some(room) = opens
+        {
+            inner.open(&room);
+        }
+        inner.refresh(tell);
         done
     })
     .ok_or_else(|| error("The room has not started"))?

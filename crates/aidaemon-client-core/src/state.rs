@@ -103,6 +103,10 @@ pub struct LiveTurn {
     pub turn_id: String,
     pub streamed: String,
     pub status: Option<String>,
+    /// The step it last began ([`begun_step`]): unlike `status`, not its
+    /// thinking, a call's output or a call's end.
+    #[serde(skip)]
+    pub step: Option<String>,
     /// The tools the turn has started, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
@@ -279,6 +283,16 @@ pub fn status_text(status: &TurnStatus) -> String {
     }
 }
 
+/// The step a status begins, in a few words: a call, a step of a plan, or
+/// the agent's own note of what it does.
+pub fn begun_step(status: &TurnStatus) -> Option<String> {
+    matches!(
+        status,
+        TurnStatus::ToolStarted { .. } | TurnStatus::PlanStep { .. } | TurnStatus::Note { .. }
+    )
+    .then(|| status_text(status))
+}
+
 impl State {
     fn set_setup(&mut self, setup: SetupState) {
         self.setup = (setup.step != aidaemon_client_protocol::SetupStep::Done).then_some(setup);
@@ -397,6 +411,7 @@ impl State {
                 turn_id: turn.turn_id,
                 streamed: turn.streamed,
                 status: turn.status.as_ref().map(status_text),
+                step: turn.status.as_ref().and_then(begun_step),
                 tools: turn.tools,
                 calls: turn.calls,
                 started_ms: turn.started_at_ms,
@@ -714,6 +729,9 @@ impl State {
                         _ => {}
                     }
                     live.status = Some(status_text(&status));
+                    if let Some(step) = begun_step(&status) {
+                        live.step = Some(step);
+                    }
                 }
             }
             Event::UserActionRequired { message, .. } => {
@@ -2016,6 +2034,13 @@ mod tests {
             TurnStatus::tool_completed("running a command", "exit 0")
                 .with_detail("Found 0 errors."),
         ));
+        state.apply(status(TurnStatus::Thinking));
+        // The step it last began, not its end or the thinking after it.
+        let live = state.sessions["app:s1"].live.as_ref().unwrap();
+        assert_eq!(
+            live.step.as_deref(),
+            Some("running a command: typechecking...")
+        );
         // An older daemon sends no arguments: the summary stands in.
         state.apply(status(TurnStatus::tool_started(
             "reading a file",
