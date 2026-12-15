@@ -67,6 +67,32 @@ fn settle(app: &mut Headless) -> Result<(), String> {
     Ok(())
 }
 
+/// A press as a finger makes it once nothing is over its target. A menu or
+/// sheet just chosen from still covers the page while its exit motion runs
+/// (longer on a loaded machine: CI's runners, the full suite), and nsh
+/// fails a press that something covers. So a covered press waits for the
+/// cover to go, 5 s at most, as a browser test's actions wait for their
+/// target to take events; a cover that stays still fails the step.
+trait PressWhenClear {
+    fn press_clear(&mut self, selector: &str) -> Result<(), String>;
+}
+
+impl PressWhenClear for Headless {
+    fn press_clear(&mut self, selector: &str) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match self.press(selector) {
+                // nsh-testing's own failure format for a covered target
+                // (machine format: its `failure::covered` message).
+                Err(e) if e.contains("` is covered: ") && std::time::Instant::now() < deadline => {
+                    self.next_frame(std::time::Duration::from_millis(50))?;
+                }
+                done => return done,
+            }
+        }
+    }
+}
+
 /// The feed is one per process: tests take turns.
 static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -152,10 +178,10 @@ fn a_streamed_reply_an_approval_and_the_turn_s_activity() -> Result<(), String> 
         ),
     ]);
     app.wait_for("Fix the flaky test")?;
-    app.press("Fix the flaky test >> nth=0")?;
+    app.press_clear("Fix the flaky test >> nth=0")?;
     // A conversation away from code has no details pane: its steps are
     // in the chat, as they run and under the reply after.
-    assert!(app.press("Steps").is_err());
+    assert!(app.press_clear("Steps").is_err());
     feed([
         frame(
             r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:synthetic-1","event":{"type":"user_message","session_id":"app:synthetic-1","text":"Why does it fail on CI?","origin":"app"}}"#,
@@ -192,7 +218,7 @@ fn a_streamed_reply_an_approval_and_the_turn_s_activity() -> Result<(), String> 
     // The reply keeps a line of what its turn did, in words; opened, each
     // call reads as what it did to what.
     app.wait_for("Ran 1 command")?;
-    app.press("Ran 1 command")?;
+    app.press_clear("Ran 1 command")?;
     app.wait_for("text:Ran")?;
     app.wait_for("text:cargo test -q")?;
     Ok(())
@@ -210,7 +236,7 @@ fn a_site_scoped_click_card_names_the_site_and_the_button() -> Result<(), String
         ),
     ]);
     app.wait_for("Order the synthetic parts")?;
-    app.press("Order the synthetic parts >> nth=0")?;
+    app.press_clear("Order the synthetic parts >> nth=0")?;
     feed([frame(
         r#"{"type":"event","seq":1,"at_ms":5,"session_id":"app:synthetic-2","event":{"type":"approval_requested","approval":{"id":"ap-click","session_id":"app:synthetic-2","kind":"command","risk":"medium","summary":"Your assistant wants to click a button on https://shop.acme.example in the browser.","detail":"button#checkout","options":["approve_once","approve_session","deny"],"requested_at_ms":5,"card":{"action":{"kind":"click_on_site","site":"https://shop.acme.example","target":"button#checkout"}}}}}"#,
     )]);
@@ -291,7 +317,7 @@ fn the_name_carries_the_connection_as_a_dot_only_when_something_is_wrong() -> Re
     })]);
     let dot = "label:The daemon refused this app: synthetic key revoked, open System";
     app.wait_for(dot)?;
-    app.press(dot)?;
+    app.press_clear(dot)?;
     app.wait_for("Reading the daemon's status")?;
     Ok(())
 }
@@ -307,12 +333,12 @@ fn the_name_goes_home() -> Result<(), String> {
         ),
     ]);
     app.wait_for("Garden notes")?;
-    app.press("Garden notes >> nth=0")?;
+    app.press_clear("Garden notes >> nth=0")?;
     app.wait_for_gone(
         "What can I help you with?",
         std::time::Duration::from_secs(5),
     )?;
-    app.press("AIDaemon, home")?;
+    app.press_clear("AIDaemon, home")?;
     app.wait_for("What can I help you with?")?;
     Ok(())
 }
@@ -412,7 +438,7 @@ fn the_terminal_settings_are_one_page_of_models_reached_by_keyboard() -> Result<
     if app.shows("label:Move Anthropic down") || app.shows("label:Move OpenAI up") {
         return Err("a failover offers a move past an end".into());
     }
-    app.press("label:Move Anthropic up")?;
+    app.press_clear("label:Move Anthropic up")?;
     let mut moved = false;
     for _ in 0..100 {
         moved = nsh_app_aidaemon::settings_sent().iter().any(|c| {
@@ -439,7 +465,7 @@ fn the_terminal_settings_are_one_page_of_models_reached_by_keyboard() -> Result<
     // Answered, the cards take presses again.
     let mut pressed = Err(String::new());
     for _ in 0..100 {
-        pressed = app.press("label:Change the models OpenAI uses");
+        pressed = app.press_clear("label:Change the models OpenAI uses");
         if pressed.is_ok() {
             break;
         }
@@ -448,7 +474,7 @@ fn the_terminal_settings_are_one_page_of_models_reached_by_keyboard() -> Result<
     pressed?;
     app.wait_for("label:Hard work model")?;
     // A backup turns off without being removed.
-    app.press("label:Turn Anthropic off without removing it")?;
+    app.press_clear("label:Turn Anthropic off without removing it")?;
     let mut turned = false;
     for _ in 0..100 {
         turned = nsh_app_aidaemon::settings_sent().iter().any(|c| {
@@ -494,7 +520,7 @@ fn settings_shows_a_newer_version_and_installs_it() -> Result<(), String> {
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected]);
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS;
     feed([frame(&format!(
@@ -502,9 +528,9 @@ fn settings_shows_a_newer_version_and_installs_it() -> Result<(), String> {
     ))]);
     app.wait_for("AIDaemon v0.29.3 is out")?;
     app.wait_for("Update available")?;
-    app.press("Check now")?;
+    app.press_clear("Check now")?;
     sent_settings_change("check_for_update")?;
-    app.press("Update now")?;
+    app.press_clear("Update now")?;
     sent_settings_change("install_update")
 }
 
@@ -516,7 +542,7 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
     feed([Update::Connected]);
     // Earlier tests' requests stay in the sent list: wait for this one's.
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("Reading settings")?;
     feed([frame(
         r#"{"type":"event","at_ms":1,"event":{"type":"settings_updated","ok":true,"message":"Updated memory.retention_days = 30"}}"#,
@@ -546,22 +572,22 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
     )?;
     // Providers name a model per job; a key in the file offers the keychain,
     // and a failover never offers the provider already in use.
-    app.press("Models")?;
+    app.press_clear("Models")?;
     app.wait_for("synthetic-strong")?;
     app.wait_for("synthetic-quick")?;
     app.wait_for("Key in config.toml")?;
     app.wait_for("Move to keychain")?;
     // Each provider's models per job are the owner's to pick, failovers
     // included; an emptied job goes back to the catalog's model.
-    app.press("label:Change the models OpenAI uses")?;
+    app.press_clear("label:Change the models OpenAI uses")?;
     app.wait_for("label:Hard work model")?;
     // The provider's catalog models are a tap away; free text still wins.
-    app.press("label:Use gpt-astra-synthetic for hard work")?;
+    app.press_clear("label:Use gpt-astra-synthetic for hard work")?;
     app.clear("label:Hard work model")?;
     app.type_text("label:Hard work model", "gpt-strong-synthetic")?;
     // The current model is shown; emptied, the catalog's returns.
     app.clear("label:Quick jobs model")?;
-    app.press("Save models")?;
+    app.press_clear("Save models")?;
     app.wait_for_gone("label:Hard work model", std::time::Duration::from_secs(5))?;
     let mut changes = Vec::new();
     for _ in 0..100 {
@@ -590,7 +616,7 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
         r#"{"type":"event","at_ms":2,"event":{"type":"settings_updated","ok":true,"message":"Updated provider.fallbacks[0].models.smart"}}"#,
     )]);
     app.wait_for("Updated provider.fallbacks[0].models.smart")?;
-    app.press("Add a backup")?;
+    app.press_clear("Add a backup")?;
     app.wait_for("Tried when the providers before it fail.")?;
     app.wait_for("Every provider here is already in use.")?;
     if app.shows("Billed per use") {
@@ -600,14 +626,14 @@ fn the_settings_page_reads_the_settings_and_says_what_changed() -> Result<(), St
         "Updated provider.fallbacks[0].models.smart",
         std::time::Duration::from_secs(10),
     )?;
-    app.press("Advanced")?;
+    app.press_clear("Advanced")?;
     app.wait_for("Another setting")?;
     app.type_text("label:Setting key", "provider.mo")?;
     app.wait_for("provider.models.default")?;
-    app.press("provider.models.default")?;
+    app.press_clear("provider.models.default")?;
     // A value opens in the code editor.
-    app.press("Model providers · 2 changed")?;
-    app.press("Edit >> nth=0")?;
+    app.press_clear("Model providers · 2 changed")?;
+    app.press_clear("Edit >> nth=0")?;
     app.wait_for("label:Value of provider.models.default")?;
     Ok(())
 }
@@ -619,7 +645,7 @@ fn a_coding_agent_s_mode_is_picked_and_full_access_waits_for_approval() -> Resul
     app.wait_for("What can I help you with?")?;
     let before = sent("get_settings");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
         r#""restart_pending": false, "#,
@@ -638,8 +664,8 @@ fn a_coding_agent_s_mode_is_picked_and_full_access_waits_for_approval() -> Resul
     app.wait_for("Checked by AIDaemon >> nth=0")?;
     // Full access goes to the daemon, which asks first.
     let before = nsh_app_aidaemon::settings_sent_ids().len();
-    app.press("label:Claude Code permission mode")?;
-    app.press("Full access")?;
+    app.press_clear("label:Claude Code permission mode")?;
+    app.press_clear("Full access")?;
     let mut change = None;
     for _ in 0..100 {
         change = nsh_app_aidaemon::settings_sent_ids()
@@ -672,7 +698,7 @@ fn a_coding_agents_usage_left_shows_under_it_on_the_models_tab() -> Result<(), S
     app.wait_for("What can I help you with?")?;
     let before = sent("get_settings");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
         r#""restart_pending": false, "#,
@@ -682,7 +708,7 @@ fn a_coding_agents_usage_left_shows_under_it_on_the_models_tab() -> Result<(), S
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
     ))]);
     app.wait_for("On this device")?;
-    app.press("Models")?;
+    app.press_clear("Models")?;
     app.wait_for("Usage left")?;
     app.wait_for("Synthetic Models · Weekly: 64% left")?;
     app.wait_for("Synthetic Models · 5-hour: 0% left")?;
@@ -697,7 +723,7 @@ fn a_coding_agents_thinking_level_follows_the_model_it_runs() -> Result<(), Stri
     app.wait_for("What can I help you with?")?;
     let before = sent("get_settings");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let agent = |model: &str| {
         format!(
@@ -709,14 +735,14 @@ fn a_coding_agents_thinking_level_follows_the_model_it_runs() -> Result<(), Stri
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
     ))]);
     app.wait_for("On this device")?;
-    app.press("Models")?;
+    app.press_clear("Models")?;
     // Its default model lists levels; a saved level it doesn't list runs
     // as its default, and shows so.
     app.wait_for("Thinking")?;
     app.wait_for("Its default (High)")?;
     let before = nsh_app_aidaemon::settings_sent_ids().len();
-    app.press("label:Claude Code thinking")?;
-    app.press("Max")?;
+    app.press_clear("label:Claude Code thinking")?;
+    app.press_clear("Max")?;
     let mut change = None;
     for _ in 0..100 {
         change = nsh_app_aidaemon::settings_sent_ids()
@@ -764,7 +790,7 @@ fn agy_s_sign_in_is_picked_in_the_app_and_a_key_is_pasted_there() -> Result<(), 
     app.wait_for("What can I help you with?")?;
     let before = sent("get_settings");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
         r#""restart_pending": false, "#,
@@ -774,22 +800,22 @@ fn agy_s_sign_in_is_picked_in_the_app_and_a_key_is_pasted_there() -> Result<(), 
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
     ))]);
     app.wait_for("On this device")?;
-    app.press("Models")?;
+    app.press_clear("Models")?;
     // Its own sign-in, with the note while that is the choice.
     app.wait_for("Google prefers third-party apps to use agy with a Gemini API key.")?;
     app.wait_for("Learn more")?;
     // A key sign-in with no key saved waits for the key: nothing is sent
     // until it is pasted and saved.
     let before = nsh_app_aidaemon::settings_sent_ids().len();
-    app.press("label:Antigravity CLI sign-in")?;
-    app.press("Gemini API key")?;
+    app.press_clear("label:Antigravity CLI sign-in")?;
+    app.press_clear("Gemini API key")?;
     app.wait_for("No key saved yet")?;
     app.wait_for_gone(
         "Google prefers third-party apps to use agy with a Gemini API key.",
         std::time::Duration::from_secs(5),
     )?;
     app.type_text("label:Gemini API key", "synthetic-gemini-key")?;
-    app.press("Save key")?;
+    app.press_clear("Save key")?;
     let mut change = None;
     for _ in 0..100 {
         change = nsh_app_aidaemon::settings_sent_ids()
@@ -818,7 +844,7 @@ fn each_coding_agent_says_whether_it_is_ready_and_check_again_asks() -> Result<(
     app.wait_for("What can I help you with?")?;
     let before = sent("get_settings");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS.replace(
         r#""restart_pending": false, "#,
@@ -832,7 +858,7 @@ fn each_coding_agent_says_whether_it_is_ready_and_check_again_asks() -> Result<(
     app.wait_for("Run acme-coder login, then check again.")?;
     app.wait_for("Not checked yet")?;
     let before = nsh_app_aidaemon::settings_sent_ids().len();
-    app.press("Check again")?;
+    app.press_clear("Check again")?;
     let mut change = None;
     for _ in 0..100 {
         change = nsh_app_aidaemon::settings_sent_ids()
@@ -876,7 +902,7 @@ fn settings_opens_the_phone_step_and_not_now_leaves_it() -> Result<(), String> {
     feed([Update::Connected]);
     // Earlier tests' requests stay in the sent list: wait for this one's.
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = SETTINGS;
     feed([frame(&format!(
@@ -887,18 +913,18 @@ fn settings_opens_the_phone_step_and_not_now_leaves_it() -> Result<(), String> {
     if app.shows("Full access: Runs on this machine with nothing checked. Fastest; your rules don't see what it does.") {
         return Err("coding agent modes show with no agent to pick for".into());
     }
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     let before = nsh_app_aidaemon::setup_sent().len();
-    app.press("Reach it from your phone")?;
+    app.press_clear("Reach it from your phone")?;
     let id = wait_setup_sent(before, "detect")?;
     // The daemon opens its chat step again.
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"setup","setup":{{"step":"channel","channels":[{{"platform":"telegram","name":"Telegram","help_url":"https://t.me/BotFather"}}]}}}}}}"#
     ))]);
     app.wait_for("Telegram")?;
-    app.press("Telegram")?;
+    app.press_clear("Telegram")?;
     app.wait_for("Make a Telegram bot")?;
-    app.press("Not now")?;
+    app.press_clear("Not now")?;
     let id = wait_setup_sent(before, "skip_channel")?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"setup","setup":{{"step":"done"}}}}}}"#
@@ -929,17 +955,17 @@ fn first_run_connects_a_model_then_greets_with_the_phone_step_left_for_later() -
     if app.shows("Billed per use") {
         return Err("every provider shows before Use something else".into());
     }
-    app.press("Use something else")?;
+    app.press_clear("Use something else")?;
     app.wait_for("Billed per use")?;
     // A model server on this machine takes no key and no sign-in.
     app.wait_for("Runs on your own machine")?;
-    app.press("Use it")?;
+    app.press_clear("Use it")?;
     app.wait_for("Find its models")?;
     if app.shows("label:API key") || app.shows("Paste the key") {
         return Err("a local server is asked for a key".into());
     }
     // A key provider opens its form.
-    app.press("Use a key")?;
+    app.press_clear("Use a key")?;
     app.wait_for("Check key")?;
     // The key checks out: the account's own models, the usual one chosen.
     feed([frame(
@@ -994,18 +1020,18 @@ fn a_snapshot_mid_turn_shows_what_the_turn_is_doing() -> Result<(), String> {
         ),
     ]);
     app.wait_for("Count the files")?;
-    app.press("Count the files >> nth=0")?;
+    app.press_clear("Count the files >> nth=0")?;
     // The working line says what it is doing; the tools so far are a
     // line over it. The turn is also a running task: Stop alone stops it,
     // no Cancel beside it.
     app.wait_for("text:terminal: find . -name '*.rs'...")?;
     // The count of tools ends the line and opens them in place.
-    app.press("label:Tools so far")?;
+    app.press_clear("label:Tools so far")?;
     // A tool the daemon gave no kind for reads as its name in words.
     app.wait_for("Read file")?;
     // Stop is the composer's round button while it is empty.
     app.wait_for("label:Stop")?;
-    assert!(app.press("Cancel").is_err());
+    assert!(app.press_clear("Cancel").is_err());
     Ok(())
 }
 
@@ -1024,7 +1050,7 @@ fn a_background_run_shows_its_step_and_its_end() -> Result<(), String> {
         ),
     ]);
     settle(&mut app)?;
-    app.press("Prepare the synthetic release >> nth=0")?;
+    app.press_clear("Prepare the synthetic release >> nth=0")?;
     app.wait_for("text:Claude Code · Prepare the release")?;
     feed([frame(
         // A step started just now (its time is the event's): no clock yet.
@@ -1032,7 +1058,7 @@ fn a_background_run_shows_its_step_and_its_end() -> Result<(), String> {
     )]);
     app.wait_for("text:Claude Code · Running a command")?;
     let before = sent("cancel_task");
-    app.press("text:Stop")?;
+    app.press_clear("text:Stop")?;
     wait_sent_new("cancel_task", before)?;
     feed([frame(
         r#"{"type":"event","seq":8,"at_ms":3,"session_id":"app:synthetic-runs","event":{"type":"run_updated","run":{"id":"cli-agent-r1","session_id":"app:synthetic-runs","label":"Prepare the release","agent":"Claude Code","phase":"stopped","background":true,"started_at_ms":9999999757999,"ended_at_ms":9999999999999,"took":"Took 4m 2s (synthetic)","stopped_by_owner":true}}}"#,
@@ -1090,7 +1116,7 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
         )),
     ]);
     settle(&mut app)?;
-    app.press("Harden the synthetic parser >> nth=0")?;
+    app.press_clear("Harden the synthetic parser >> nth=0")?;
     app.wait_for("text:Claude Code + 2 agents · 3 working")?;
     // A lane per agent: what it was given or is doing now, a reviewer's
     // led by "read only" so a narrow row cuts it short as one line.
@@ -1108,8 +1134,8 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     // The card keeps to what needs the owner and a line an agent; the
     // history is in the Agents tab, folded.
     app.wait_for("text:2 posts")?;
-    app.press("Open agents")?;
-    app.press("History · 4 events")?;
+    app.press_clear("Open agents")?;
+    app.press_clear("History · 4 events")?;
     // A row is one line: who to whom by mark, then what the post says
     // first (not its topic); the names are in its label.
     app.wait_for("text:OSPREY: two edge cases are unhandled.")?;
@@ -1119,7 +1145,9 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
         "label:Claude Code gave Gemini: Draft the synthetic docs, Working, show its steps",
     )?;
     // A post opens to what it says.
-    app.press("Codex to Claude Code: OSPREY: two edge cases are unhandled., show what it says")?;
+    app.press_clear(
+        "Codex to Claude Code: OSPREY: two edge cases are unhandled., show what it says",
+    )?;
     app.wait_for(
         "label:Codex to Claude Code: OSPREY: two edge cases are unhandled., hide what it says",
     )?;
@@ -1146,11 +1174,11 @@ fn a_team_of_agents_shows_as_one_card_with_its_lanes_and_board() -> Result<(), S
     app.wait_for("text:Claude Code + 2 agents · a question for you")?;
     // Its offered answers are one press each, sent to the member that asked.
     let before = sent("send_message");
-    app.press("Keep it >> nth=0")?;
+    app.press_clear("Keep it >> nth=0")?;
     wait_sent_new("send_message", before)?;
     // Stop all stops every agent still running.
     let before = sent("cancel_task");
-    app.press("Stop all")?;
+    app.press_clear("Stop all")?;
     wait_sent_new("cancel_task", before)?;
     Ok(())
 }
@@ -1177,23 +1205,23 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
     let before = sent("resolve_approval");
     // A click the moment the line appears answers nothing: it may have
     // been aimed at what was there before.
-    app.press("Allow once")?;
+    app.press_clear("Allow once")?;
     settle(&mut app)?;
     if sent("resolve_approval") != before {
         return Err("an approval answered the moment it appeared".into());
     }
     std::thread::sleep(std::time::Duration::from_millis(1_100));
-    app.press("Allow once")?;
+    app.press_clear("Allow once")?;
     wait_sent_new("resolve_approval", before)?;
     feed([frame(
         r#"{"type":"event","seq":9,"at_ms":3,"session_id":"app:synthetic-pair","event":{"type":"approval_resolved","approval_id":"ap-pair","outcome":"approved"}}"#,
     )]);
     app.wait_for("label:0 of 2 done · Claude Code, Codex, open its agents")?;
-    app.press("Truncate the synthetic slugs >> nth=0")?;
+    app.press_clear("Truncate the synthetic slugs >> nth=0")?;
     app.wait_for("text:2 agents working together")?;
     // Two agents running in the background: one press stops both.
     let before = sent("cancel_task");
-    app.press("Stop all")?;
+    app.press_clear("Stop all")?;
     wait_sent_new("cancel_task", before)?;
     feed([frame(
         r#"{"type":"event","seq":10,"at_ms":3,"session_id":"app:synthetic-pair","event":{"type":"run_updated","run":{"id":"cli-agent-a","session_id":"app:synthetic-pair","label":"Truncate on branch a","agent":"Claude Code","phase":"succeeded","background":true,"started_at_ms":9999999950000,"ended_at_ms":9999999990000,"group":"task-1","edited":["/w/synthetic/slug.py","/w/synthetic/test_slug.py"]}}}"#,
@@ -1201,7 +1229,7 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
     app.wait_for("text:2 agents working together · 1 done")?;
     app.wait_for("label:1 of 2 done · Claude Code, Codex, open its agents")?;
     app.wait_for("text:Claude Code · Finished · changed 2 files")?;
-    app.press("Claude Code · Finished · changed 2 files, show its steps")?;
+    app.press_clear("Claude Code · Finished · changed 2 files, show its steps")?;
     let id = wait_sent("get_run")?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-a","task":"Add truncate_slug on branch a","steps":[{{"words":"Reading slug.py","state":"done","kind":"read","path":"/w/synthetic/slug.py"}},{{"words":"Reading test_slug.py","state":"done","kind":"read","path":"/w/synthetic/test_slug.py"}},{{"words":"Running ls","state":"done","kind":"run"}},{{"words":"Editing slug.py","state":"done","kind":"edit","path":"/w/synthetic/slug.py"}},{{"words":"Editing slug.py","state":"done","kind":"edit","path":"/w/synthetic/slug.py"}},{{"words":"Editing test_slug.py","state":"done","kind":"edit","path":"/w/synthetic/test_slug.py"}},{{"words":"Running pytest","state":"failed","kind":"run"}},{{"words":"Checking on another agent","state":"done","kind":"coordinate"}},{{"words":"Handed work to Claude Code","state":"done","kind":"hand_off","run":"cli-agent-a","agent":"Claude Code"}},{{"words":"Handed work to Codex","state":"done","kind":"hand_off","run":"cli-agent-b","agent":"Codex"}}],"permissions":[{{"label":"write: /w/synthetic/slug.py","outcome":"allowed"}},{{"label":"write: /w/synthetic/test_slug.py","outcome":"allowed"}},{{"label":"command: rm -rf /w/synthetic/build","outcome":"refused","reason":"outside its folder"}}]}}}}}}"#
@@ -1217,7 +1245,7 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
     app.wait_for("text:Handed work to")?;
     app.wait_for("label:Claude Code, open its run")?;
     app.wait_for("label:Codex, open its run")?;
-    app.press(fold)?;
+    app.press_clear(fold)?;
     app.wait_for("text:Changed slug.py · 2 edits")?;
     app.wait_for("text:Changed test_slug.py")?;
     app.wait_for("text:Running pytest")?;
@@ -1240,7 +1268,7 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
     app.wait_for("text:2 other actions allowed")?;
     // What it changed (a conversation with no Changes tab names them).
     app.wait_for("text:test_slug.py")?;
-    app.press("Back")?;
+    app.press_clear("Back")?;
     app.wait_for("text:2 agents working together · 1 done")?;
     // Both ended: their line says how, what they changed and how long,
     // and stays in the conversation, folded, its rows a press away.
@@ -1248,7 +1276,7 @@ fn agents_started_together_are_shown_together_and_open_their_steps() -> Result<(
         r#"{"type":"event","seq":12,"at_ms":4,"session_id":"app:synthetic-pair","event":{"type":"run_updated","run":{"id":"cli-agent-b","session_id":"app:synthetic-pair","label":"Truncate on branch b","agent":"Codex","phase":"succeeded","background":true,"started_at_ms":9999999950000,"ended_at_ms":9999999995000,"group":"task-1"}}}"#,
     )]);
     app.wait_for("text:2 agents finished · changed 2 files · 45s")?;
-    app.press("2 agents finished · changed 2 files · 45s")?;
+    app.press_clear("2 agents finished · changed 2 files · 45s")?;
     app.wait_for("text:Codex · Finished")?;
     Ok(())
 }
@@ -1269,7 +1297,7 @@ fn a_stopped_run_offers_try_again_and_its_prompt_copy_and_edit() -> Result<(), S
     ]);
     settle(&mut app)?;
     let before = sent("get_history");
-    app.press("Tidy the synthetic notes >> nth=0")?;
+    app.press_clear("Tidy the synthetic notes >> nth=0")?;
     let id = wait_sent_new("get_history", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"history","session_id":"app:synthetic-retry","messages":[]}}}}"#
@@ -1277,18 +1305,18 @@ fn a_stopped_run_offers_try_again_and_its_prompt_copy_and_edit() -> Result<(), S
     let line = "Codex · Stopped: aidaemon stopped it because it ran `rm aidaemon.db`.";
     app.wait_for(&format!("text:{line}"))?;
     let before = sent("get_run");
-    app.press(&format!("{line}, show its steps"))?;
+    app.press_clear(&format!("{line}, show its steps"))?;
     let id = wait_sent_new("get_run", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-r1","can_continue":true,"task":"Tidy the notes","steps":[]}}}}}}"#
     ))]);
     app.wait_for("text:Stopped · can continue")?;
     app.wait_for("text:Tidy the notes in notes.md")?;
-    app.press("label:Copy >> nth=0")?;
-    app.press("Edit and send again")?;
+    app.press_clear("label:Copy >> nth=0")?;
+    app.press_clear("Edit and send again")?;
     app.wait_for("label:Follow-up for the agent")?;
     let before = sent("send_message");
-    app.press("Try again")?;
+    app.press_clear("Try again")?;
     wait_sent_new("send_message", before)?;
     app.wait_for("text:Sending to Codex")?;
     Ok(())
@@ -1310,7 +1338,7 @@ fn another_conversations_message_and_a_new_lead_show_in_the_transcript() -> Resu
     ]);
     settle(&mut app)?;
     let before = sent("get_history");
-    app.press("Release synthetic notes >> nth=0")?;
+    app.press_clear("Release synthetic notes >> nth=0")?;
     let id = wait_sent_new("get_history", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"history","session_id":"app:synthetic-release","messages":[{{"id":"m1","role":"user","text":"Ship the notes release","at_ms":9999999900000}},{{"id":"m2","role":"assistant","text":"Please take branch heron-fix into the release.","at_ms":9999999910000,"from_conversation":{{"conversation":"app:synthetic-build","label":"Fix the parser","message":"cmsg-1"}}}},{{"id":"m3","role":"assistant","text":"The owner made Claude Code this conversation's lead.","at_ms":9999999920000,"lead_change":{{"from":"Codex","to":"Claude Code"}}}},{{"id":"m4","role":"assistant","text":"Merged; it is in the release.","at_ms":9999999930000,"to_conversation":{{"conversation":"app:synthetic-build","label":"Fix the parser","message":"cmsg-2","in_reply_to":"cmsg-1"}}}}]}}}}"#
@@ -1346,7 +1374,7 @@ fn a_stopped_lead_offers_to_continue_with_another_agent() -> Result<(), String> 
     settle(&mut app)?;
     let before_history = sent("get_history");
     let before_model = sent("get_session_model");
-    app.press("Lead synthetic notes >> nth=0")?;
+    app.press_clear("Lead synthetic notes >> nth=0")?;
     let id = wait_sent_new("get_history", before_history)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"history","session_id":"app:synthetic-lead","messages":[]}}}}"#
@@ -1359,7 +1387,7 @@ fn a_stopped_lead_offers_to_continue_with_another_agent() -> Result<(), String> 
     let line = "Codex · Stopped";
     app.wait_for(&format!("text:{line}"))?;
     let before = sent("get_run");
-    app.press(&format!("{line}, show its steps"))?;
+    app.press_clear(&format!("{line}, show its steps"))?;
     let id = wait_sent_new("get_run", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-l1","can_continue":true,"task":"Tidy the notes","steps":[]}}}}}}"#
@@ -1371,7 +1399,7 @@ fn a_stopped_lead_offers_to_continue_with_another_agent() -> Result<(), String> 
     }
     settle(&mut app)?;
     let before = sent("send_message");
-    app.press("Continue with Claude Code")?;
+    app.press_clear("Continue with Claude Code")?;
     // Claude Code leads from this message on.
     app.wait_for("text:To: Claude Code")?;
     wait_sent_new("send_message", before)?;
@@ -1393,13 +1421,13 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
         ),
     ]);
     settle(&mut app)?;
-    app.press("Fix the synthetic slug >> nth=0")?;
+    app.press_clear("Fix the synthetic slug >> nth=0")?;
     app.wait_for("text:Codex")?;
     // The agent is named by its kind; its run's task heads the card's body.
     app.wait_for("text:Fix the slug")?;
     // The card says what a press does.
     app.wait_for("text:See everything it did and reply")?;
-    app.press("Codex, show what it did")?;
+    app.press_clear("Codex, show what it did")?;
     let id = wait_sent("get_run")?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-t1","can_continue":true,"task":"Fix the slug","steps":[{{"words":"Editing slug.py","state":"done"}}]}}}}}}"#
@@ -1410,12 +1438,12 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     app.wait_for("text:Fix the slug in slug.py")?;
     app.wait_for("text:Fixed the slug.")?;
     // The reply can be copied, as a model's can.
-    app.press("label:Copy >> nth=0")?;
+    app.press_clear("label:Copy >> nth=0")?;
     app.wait_for("text:1 step")?;
     app.wait_for("text:Finished · can continue")?;
     app.type_text("label:Follow-up for the agent", "Also add a test")?;
     let before = sent("send_message");
-    app.press("Send to the agent")?;
+    app.press_clear("Send to the agent")?;
     wait_sent_new("send_message", before)?;
     app.wait_for("text:Also add a test")?;
     app.wait_for("text:Sending to Codex")?;
@@ -1429,11 +1457,11 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     app.wait_for("text:Fixed the slug.")?;
     app.wait_for("text:Also add a test")?;
     app.wait_for("text:Working")?;
-    app.press("Back")?;
+    app.press_clear("Back")?;
     app.wait_for("text:Fixed the slug.")?;
     // Its participants: one agent session, working, its two runs.
     app.wait_for("label:1 agent · 1 working")?;
-    app.press("label:1 agent · 1 working")?;
+    app.press_clear("label:1 agent · 1 working")?;
     app.wait_for("text:Codex >> nth=0")?;
     app.wait_for("text:Working · 2 runs")?;
     // Its agent asks for an approval: the card names its run, and its row
@@ -1458,19 +1486,19 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     app.wait_for("text:Fixed the slug.")?;
     assert!(app.wait_for("text:Added a test for the slug.").is_err());
     let before = sent("get_run");
-    app.press("1 follow-up, open the thread")?;
+    app.press_clear("1 follow-up, open the thread")?;
     wait_sent_new("get_run", before)?;
     app.wait_for("text:Added a test for the slug.")?;
     // Its check the record doesn't show run: one warning, not a pass.
     app.wait_for("text:pytest -q: said passed, but no run of it was seen")?;
     assert!(app.wait_for("text:pytest -q passed").is_err());
-    app.press("Back")?;
-    app.press("label:1 agent")?;
+    app.press_clear("Back")?;
+    app.press_clear("label:1 agent")?;
     // The owner names it; the daemon keeps the name and every client shows it.
-    app.press("Rename this agent")?;
+    app.press_clear("Rename this agent")?;
     app.type_text("label:Agent name", "Designer")?;
     let before = sent("rename_agent");
-    app.press("Save")?;
+    app.press_clear("Save")?;
     wait_sent_new("rename_agent", before)?;
     feed([frame(
         r#"{"type":"event","seq":12,"at_ms":5,"session_id":"app:synthetic-thread","event":{"type":"agent_renamed","session_id":"app:synthetic-thread","thread":"cli-agent-t1","name":"Designer"}}"#,
@@ -1478,18 +1506,20 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     app.wait_for("text:Designer · Codex")?;
     // Its row opens its latest run, where a follow-up goes to it.
     let before = sent("get_run");
-    app.press("Designer · Codex, Finished · can continue · 2 runs · just now, open its thread")?;
+    app.press_clear(
+        "Designer · Codex, Finished · can continue · 2 runs · just now, open its thread",
+    )?;
     wait_sent_new("get_run", before)?;
     // It opens on the latest exchange; the earlier one is folded above it,
     // a press away.
     app.wait_for("1 earlier exchange")?;
-    app.press("1 earlier exchange")?;
+    app.press_clear("1 earlier exchange")?;
     app.wait_for_gone("1 earlier exchange", std::time::Duration::from_secs(2))?;
     app.wait_for("Hide earlier exchanges")?;
     // Its plan runs out: its row says until when, as a pause, not a
     // failure, and offers nothing until then.
-    app.press("Back")?;
-    app.press("label:1 agent")?;
+    app.press_clear("Back")?;
+    app.press_clear("label:1 agent")?;
     feed([frame(
         r#"{"type":"event","seq":13,"at_ms":6,"session_id":"app:synthetic-thread","event":{"type":"run_updated","run":{"id":"cli-agent-t2","session_id":"app:synthetic-thread","label":"Add a test","agent":"Codex","phase":"stopped","background":true,"started_at_ms":9999999995000,"ended_at_ms":9999999999000,"group":"task-u","continues":"cli-agent-t1","thread":"cli-agent-t1","can_continue":true,"out_of_usage":{"resets_at_ms":99999999999000}}}}"#,
     )]);
@@ -1505,7 +1535,7 @@ fn a_finished_agent_takes_a_follow_up_in_its_own_thread() -> Result<(), String> 
     )]);
     app.wait_for("text:Usage reset · can continue · 2 runs · just now")?;
     let before = sent("send_message");
-    app.press("Continue")?;
+    app.press_clear("Continue")?;
     wait_sent_new("send_message", before)?;
     Ok(())
 }
@@ -1539,7 +1569,7 @@ fn a_direct_agent_thread_marks_owner_prompts_collapses_verbose_replies_and_steps
     ))]);
     settle(&mut app)?;
     let before_session_model = sent("get_session_model");
-    app.press("Review synthetic CLI >> nth=0")?;
+    app.press_clear("Review synthetic CLI >> nth=0")?;
     let sm_id = wait_sent_new("get_session_model", before_session_model)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{sm_id}","result":{{"type":"session_model","session_model":{{"session_id":"app:synthetic-direct","model":{{"mode":"agent","agent":"agy"}},"effort":"auto"}}}}}}"#
@@ -1551,12 +1581,12 @@ fn a_direct_agent_thread_marks_owner_prompts_collapses_verbose_replies_and_steps
     app.wait_for("text:Opening summary of the synthetic review.")?;
     app.wait_for("Show more (27 lines)")?;
     assert!(app.wait_for("text:Final synthetic conclusion.").is_err());
-    app.press("Show more (27 lines)")?;
+    app.press_clear("Show more (27 lines)")?;
     app.wait_for("text:Final synthetic conclusion.")?;
-    app.press("Show less >> nth=0")?;
+    app.press_clear("Show less >> nth=0")?;
     app.wait_for("Show more (27 lines)")?;
     let before_run = sent("get_run");
-    app.press("Antigravity CLI, show what it did >> nth=0")?;
+    app.press_clear("Antigravity CLI, show what it did >> nth=0")?;
     let run_id = wait_sent_new("get_run", before_run)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{run_id}","result":{{"type":"run","run":{{"run_id":"cli-agent-d1","can_continue":true,"task":"Review how synthetic coordination works","steps":[{{"words":"Reading files","state":"done"}}]}}}}}}"#
@@ -1568,15 +1598,15 @@ fn a_direct_agent_thread_marks_owner_prompts_collapses_verbose_replies_and_steps
     // a Wider/Narrower toggle on the right pane.
     assert!(app.wait_for("label:Follow-up for the agent").is_err());
     app.wait_for("label:Wider pane")?;
-    app.press("Wider pane")?;
+    app.press_clear("Wider pane")?;
     app.wait_for("label:Narrower pane")?;
-    app.press("Narrower pane")?;
+    app.press_clear("Narrower pane")?;
     app.wait_for("label:Wider pane")?;
     // Multi-exchange stepper is visible right under the header.
     app.wait_for("text:Exchange 1 of 2")?;
     // Next exchange jumps directly to exchange 2 without scrolling.
     let before_next = sent("get_run");
-    app.press("Next exchange")?;
+    app.press_clear("Next exchange")?;
     let next_id = wait_sent_new("get_run", before_next)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{next_id}","result":{{"type":"run","run":{{"run_id":"cli-agent-d2","can_continue":true,"task":"Summarize the top fix"}}}}}}"#
@@ -1601,18 +1631,18 @@ fn a_phone_shows_agents_under_their_conversation_and_opens_a_run() -> Result<(),
         ),
     ]);
     settle(&mut app)?;
-    app.press("Conversations")?;
+    app.press_clear("Conversations")?;
     app.wait_for("label:0 of 2 done · Claude Code, Codex, open its agents")?;
     assert!(app.wait_for("text:Running now").is_err());
-    app.press("Review the synthetic slugs >> nth=0")?;
+    app.press_clear("Review the synthetic slugs >> nth=0")?;
     app.wait_for("text:Codex · Running pytest")?;
-    app.press("Codex · Running pytest, show its steps")?;
+    app.press_clear("Codex · Running pytest, show its steps")?;
     let id = wait_sent("get_run")?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-p2","task":"Review slug.py on branch b","steps":[{{"words":"Running pytest","state":"started"}}]}}}}}}"#
     ))]);
     app.wait_for("text:Review slug.py on branch b")?;
-    app.press("Back")?;
+    app.press_clear("Back")?;
     app.wait_for("text:Codex · Running pytest")?;
     Ok(())
 }
@@ -1631,14 +1661,14 @@ fn a_medium_window_opens_a_run_over_the_page() -> Result<(), String> {
         ),
     ]);
     settle(&mut app)?;
-    app.press("Review the synthetic notes >> nth=0")?;
-    app.press("Codex · Reading notes.md, show its steps")?;
+    app.press_clear("Review the synthetic notes >> nth=0")?;
+    app.press_clear("Codex · Reading notes.md, show its steps")?;
     let id = wait_sent("get_run")?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"run","run":{{"run_id":"cli-agent-m1","task":"Review notes.md for typos","steps":[{{"words":"Reading notes.md","state":"started"}}]}}}}}}"#
     ))]);
     app.wait_for("text:Review notes.md for typos")?;
-    app.press("Back")?;
+    app.press_clear("Back")?;
     app.wait_for("text:Codex · Reading notes.md")?;
     Ok(())
 }
@@ -1692,10 +1722,10 @@ fn the_details_open_inside_a_window_of_any_width() -> Result<(), String> {
         ]);
         settle(&mut app)?;
         if phone {
-            app.press("Conversations")?;
+            app.press_clear("Conversations")?;
         }
         app.wait_for("Tidy the synthetic forms")?;
-        app.press("Tidy the synthetic forms >> nth=0")?;
+        app.press_clear("Tidy the synthetic forms >> nth=0")?;
         settle(&mut app)?;
         // The conversation first: nothing over it until asked.
         if phone {
@@ -1714,7 +1744,7 @@ fn the_details_open_inside_a_window_of_any_width() -> Result<(), String> {
         app.wait_for(open)
             .map_err(|e| format!("no way to the details at {width} pt: {e}"))?;
         for round in 0..2 {
-            app.press(open)
+            app.press_clear(open)
                 .map_err(|e| format!("no way to the details at {width} pt: {e}"))?;
             wait_details_drawer(&mut app, width, true)?;
             let (x, w) = details_drawer(&app, width).ok_or("no drawer")?;
@@ -1726,14 +1756,14 @@ fn the_details_open_inside_a_window_of_any_width() -> Result<(), String> {
             // Its tabs work: Files reads the project's folder (once; it
             // keeps what it read).
             let before = sent("list_project_files");
-            app.press("label:Files")?;
+            app.press_clear("label:Files")?;
             if round == 0 {
                 wait_sent_new("list_project_files", before)
                     .map_err(|e| format!("at {width} pt: {e}"))?;
             }
             // Back to the conversation: its Close, then Esc.
             if round == 0 {
-                app.press("label:Close")?;
+                app.press_clear("label:Close")?;
             } else {
                 app.press_key("escape")?;
             }
@@ -1768,10 +1798,10 @@ fn a_window_dragged_narrower_keeps_the_details_in_reach() -> Result<(), String> 
         ),
     ]);
     app.wait_for("Tidy the synthetic forms")?;
-    app.press("Tidy the synthetic forms >> nth=0")?;
+    app.press_clear("Tidy the synthetic forms >> nth=0")?;
     // Wide: the details are beside the page, with nothing to open.
     app.wait_for("label:Files")?;
-    assert!(app.press("label:Changes and steps").is_err());
+    assert!(app.press_clear("label:Changes and steps").is_err());
     let beside = conversation_width(&app);
     app.set_viewport(Size::new(Points(1024.0), Points(768.0)))?;
     settle(&mut app)?;
@@ -1782,9 +1812,9 @@ fn a_window_dragged_narrower_keeps_the_details_in_reach() -> Result<(), String> 
     if alone < 600.0 || alone > 1024.0 {
         return Err(format!("the page is {alone} pt wide in a 1024 pt window"));
     }
-    app.press("label:Changes and steps")?;
+    app.press_clear("label:Changes and steps")?;
     wait_details_drawer(&mut app, 1024.0, true)?;
-    app.press("label:Close")?;
+    app.press_clear("label:Close")?;
     wait_details_drawer(&mut app, 1024.0, false)?;
     // Wide again: beside the page.
     app.set_viewport(Size::new(Points(1280.0), Points(820.0)))?;
@@ -1813,15 +1843,15 @@ fn a_file_write_in_a_code_conversation_opens_its_changes() -> Result<(), String>
     ]);
     // A chat has no details pane.
     app.wait_for("Plan the trip")?;
-    app.press("Plan the trip >> nth=0")?;
-    assert!(app.press("Changes and steps").is_err());
+    app.press_clear("Plan the trip >> nth=0")?;
+    assert!(app.press_clear("Changes and steps").is_err());
     // A Code conversation (in a project's folder) names who works there;
     // one several worked in shows their marks (three, then how many more),
     // its label naming them all.
     app.wait_for("label:AIDaemon")?;
     app.wait_for("label:AIDaemon, Codex, Claude Code, Antigravity CLI, OpenCode")?;
     app.wait_for("text:+2")?;
-    app.press("Add the contact form >> nth=0")?;
+    app.press_clear("Add the contact form >> nth=0")?;
     // Opening it reads its changes; the write below reads them again.
     let opened = wait_sent("get_changes").ok();
     // The turn's first file write opens its Changes.
@@ -1848,12 +1878,12 @@ fn a_file_write_in_a_code_conversation_opens_its_changes() -> Result<(), String>
     let again = wait_sent_new("get_changes", Some(id))?;
     feed([changes(&again)]);
     app.wait_for("acme-site")?;
-    app.press("src/contact.rs, modified, written in this conversation")?;
+    app.press_clear("src/contact.rs, modified, written in this conversation")?;
     app.wait_for("All files")?;
     app.wait_for("fn main() {}")?;
     // Undo asks first; Cancel leaves the file as it is.
     app.answer_dialogs_myself();
-    app.press("Undo changes")?;
+    app.press_clear("Undo changes")?;
     let asked = app.pending_dialog().and_then(|d| d.title.clone());
     assert_eq!(
         asked.as_deref(),
@@ -1861,9 +1891,9 @@ fn a_file_write_in_a_code_conversation_opens_its_changes() -> Result<(), String>
     );
     app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel".into()))?;
     assert!(sent("revert_file").is_none());
-    app.press("Side by side")?;
-    app.press("Next change")?;
-    app.press("All files")?;
+    app.press_clear("Side by side")?;
+    app.press_clear("Next change")?;
+    app.press_clear("All files")?;
     app.wait_for("acme-site")?;
     Ok(())
 }
@@ -1883,12 +1913,12 @@ fn a_project_conversation_browses_its_files_read_only() -> Result<(), String> {
         ),
     ]);
     app.wait_for("Tidy the forms")?;
-    app.press("Tidy the forms >> nth=0")?;
+    app.press_clear("Tidy the forms >> nth=0")?;
     // A conversation in a project with a folder works on code: its details
     // have Files beside Changes.
     app.wait_for("label:Files")?;
     let before = sent("list_project_files");
-    app.press("label:Files")?;
+    app.press_clear("label:Files")?;
     let id = wait_sent_new("list_project_files", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"project_dir","dir":{{"project_id":"p-acme","branch":"main","entries":[{{"name":"src","kind":"folder","changed":true}},{{"name":".env","kind":"file","size_bytes":64,"secret":true}},{{"name":"README.md","kind":"file","size_bytes":1229}}]}}}}}}"#
@@ -1897,7 +1927,7 @@ fn a_project_conversation_browses_its_files_read_only() -> Result<(), String> {
     app.wait_for("1.2 KB")?;
     app.wait_for("label:.env, holds secrets")?;
     // A folder opens in place; the path above goes back.
-    app.press("label:src, folder, has changes")?;
+    app.press_clear("label:src, folder, has changes")?;
     let id = wait_sent_new("list_project_files", Some(id))?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"project_dir","dir":{{"project_id":"p-acme","path":"src","entries":[{{"name":"contact.rs","kind":"file","size_bytes":26,"status":"modified"}}]}}}}}}"#
@@ -1905,7 +1935,7 @@ fn a_project_conversation_browses_its_files_read_only() -> Result<(), String> {
     app.wait_for("contact.rs")?;
     // A file opens filling the pane, its text read-only.
     let before = sent("read_project_file");
-    app.press("label:contact.rs, modified")?;
+    app.press_clear("label:contact.rs, modified")?;
     let id = wait_sent_new("read_project_file", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"project_file","file":{{"project_id":"p-acme","path":"src/contact.rs","size_bytes":26,"version":"sha256:00","text":"fn send() {{}}\nfn main() {{}}\n","status":"modified"}}}}}}"#
@@ -1918,7 +1948,7 @@ fn a_project_conversation_browses_its_files_read_only() -> Result<(), String> {
     // Full screen: the file fills the window, read again; Exit puts it
     // back in the details pane, still open.
     let before = sent("read_project_file");
-    app.press("label:Full screen")?;
+    app.press_clear("label:Full screen")?;
     let id = wait_sent_new("read_project_file", before)?;
     app.wait_for("Acme site files")?;
     app.wait_for("label:Exit full screen")?;
@@ -1926,11 +1956,11 @@ fn a_project_conversation_browses_its_files_read_only() -> Result<(), String> {
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"project_file","file":{{"project_id":"p-acme","path":"src/contact.rs","size_bytes":26,"version":"sha256:00","text":"fn send() {{}}\nfn main() {{}}\n","status":"modified"}}}}}}"#
     ))]);
     app.wait_for("fn main() {}")?;
-    app.press("label:Exit full screen")?;
+    app.press_clear("label:Exit full screen")?;
     wait_sent_new("read_project_file", Some(id))?;
     app.wait_for("label:Full screen")?;
     app.wait_for_gone("Acme site files", std::time::Duration::from_secs(5))?;
-    app.press("label:src")?;
+    app.press_clear("label:src")?;
     app.wait_for("contact.rs")?;
     Ok(())
 }
@@ -1948,10 +1978,10 @@ fn a_projects_files_open_from_its_page_without_a_conversation() -> Result<(), St
         frame(r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[]}}"#),
     ]);
     app.wait_for("Docs site")?;
-    app.press("Project Docs site, 0 conversations")?;
+    app.press_clear("Project Docs site, 0 conversations")?;
     app.wait_for("label:This project's files")?;
     let before = sent("list_project_files");
-    app.press("label:This project's files")?;
+    app.press_clear("label:This project's files")?;
     let id = wait_sent_new("list_project_files", before)?;
     app.wait_for("Docs site files")?;
     feed([frame(&format!(
@@ -1976,30 +2006,30 @@ fn chats_filter_by_source_and_a_group_asks_before_posting() -> Result<(), String
     // Search is an icon until pressed: then the line is the field, and
     // Cancel clears it and brings the name back.
     app.wait_for("AIDaemon")?;
-    app.press("Search conversations")?;
+    app.press_clear("Search conversations")?;
     app.type_text("label:Search conversations", "footer")?;
     app.wait_for_gone("Weekend plan", std::time::Duration::from_secs(5))?;
     app.wait_for("Fix the footer")?;
-    app.press("Cancel")?;
+    app.press_clear("Cancel")?;
     app.wait_for("Weekend plan")?;
     app.wait_for("AIDaemon")?;
     // Each says where it came from; one filter narrows the list.
     app.wait_for("Telegram group")?;
-    app.press("Show conversations from: All")?;
+    app.press_clear("Show conversations from: All")?;
     app.wait_for("Groups")?;
-    app.press("Groups")?;
+    app.press_clear("Groups")?;
     app.wait_for_gone("Weekend plan", std::time::Duration::from_secs(5))?;
     app.wait_for("Team release notes")?;
     // A group: posting from here is the owner's explicit choice.
-    app.press("Team release notes >> nth=0")?;
+    app.press_clear("Team release notes >> nth=0")?;
     app.wait_for("Post in this group")?;
-    app.press("Post in this group")?;
+    app.press_clear("Post in this group")?;
     app.wait_for("Also posted in synthetic_coding_bot · group")?;
     app.wait_for("label:Telegram")?;
     // A direct chat posts there too, and says so.
-    app.press("Show conversations from: Groups")?;
-    app.press("All")?;
-    app.press("Fix the footer >> nth=0")?;
+    app.press_clear("Show conversations from: Groups")?;
+    app.press_clear("All")?;
+    app.press_clear("Fix the footer >> nth=0")?;
     app.wait_for("Also posted in synthetic_coding_bot")?;
     Ok(())
 }
@@ -2010,10 +2040,10 @@ fn projects_group_their_conversations_and_start_new_ones_in_their_folder() -> Re
     let mut app = start();
     app.wait_for("What can I help you with?")?;
     // Code before any project exists says how to make the first.
-    app.press("Code")?;
+    app.press_clear("Code")?;
     app.wait_for("Which project is this for?")?;
     app.wait_for("New project")?;
-    app.press("Chat")?;
+    app.press_clear("Chat")?;
     app.wait_for("What can I help you with?")?;
     feed([
         Update::Connected,
@@ -2030,44 +2060,44 @@ fn projects_group_their_conversations_and_start_new_ones_in_their_folder() -> Re
     app.wait_for("Grocery list")?;
     app.wait_for("Contact form copy")?;
     // A press goes inside a project: its folder and its conversations.
-    app.press("Project Acme site, 1 conversations")?;
+    app.press_clear("Project Acme site, 1 conversations")?;
     app.wait_for("Back to all conversations")?;
     app.wait_for_gone("Grocery list", std::time::Duration::from_secs(5))?;
     app.wait_for("Contact form copy")?;
     // Its archived conversations are a press away at the top of its page,
     // and Back returns to the project.
-    app.press("Archived conversations in this project")?;
+    app.press_clear("Archived conversations in this project")?;
     app.wait_for("Archived in Acme site")?;
     app.wait_for("Old landing page")?;
-    app.press("Back to the project")?;
+    app.press_clear("Back to the project")?;
     app.wait_for_gone("Old landing page", std::time::Duration::from_secs(5))?;
     app.wait_for("Contact form copy")?;
     // New conversation, inside a project, starts one there.
-    app.press("New conversation >> nth=0")?;
+    app.press_clear("New conversation >> nth=0")?;
     app.wait_for("Which project is this for?")?;
     app.wait_for("/home/synthetic/acme-site")?;
     // The header's switch says what a new conversation is: Chat leaves
     // the project and brings the question; Code shows the project on a
     // card, the one this device last worked in.
-    app.press("Chat")?;
+    app.press_clear("Chat")?;
     app.wait_for("What can I help you with?")?;
-    app.press("Code")?;
+    app.press_clear("Code")?;
     app.wait_for("Which project is this for?")?;
     app.wait_for("/home/synthetic/acme-site")?;
     // The card opens the projects with New project last; a press picks
     // one, and the card names it.
-    app.press("Project: Acme site, change")?;
+    app.press_clear("Project: Acme site, change")?;
     app.wait_for("New project")?;
-    app.press("Design notes >> nth=0")?;
+    app.press_clear("Design notes >> nth=0")?;
     app.wait_for("Project: Design notes, change")?;
     // New project opens the form for one.
-    app.press("Project: Design notes, change")?;
-    app.press("New project >> nth=0")?;
+    app.press_clear("Project: Design notes, change")?;
+    app.press_clear("New project >> nth=0")?;
     app.wait_for("Project name")?;
     // A conversation's menu moves it with the same picker; No project
     // takes it out of one.
     app.press_key("escape")?;
-    app.press("Back to all conversations >> nth=0")?;
+    app.press_clear("Back to all conversations >> nth=0")?;
     // The sheet says which conversation it is about: another may be the
     // one marked as open.
     open_menu(&mut app, "Grocery list >> nth=0", "Move to project…")?;
@@ -2079,22 +2109,19 @@ fn projects_group_their_conversations_and_start_new_ones_in_their_folder() -> Re
         "the menu names its conversation"
     );
     let before = sent("set_session_project");
-    app.press("Move to project…")?;
+    app.press_clear("Move to project…")?;
     app.wait_for("Move to project")?;
-    app.press("Acme site")?;
+    app.press_clear("Acme site")?;
     wait_sent_new("set_session_project", before)?;
-    // The sheet closes with a motion: a slow machine still has it over the
-    // sidebar when the next press comes.
-    app.wait_for_gone("Move to project", std::time::Duration::from_secs(10))?;
     // A new conversation from the keyboard, in a project's conversation,
     // stays in that project.
-    app.press("Contact form copy >> nth=0")?;
+    app.press_clear("Contact form copy >> nth=0")?;
     app.wait_for("Acme site · /home/synthetic/acme-site")?;
     app.press_key("mod+n")?;
     app.wait_for("Which project is this for?")?;
     // The paperclip offers pictures and files (and the camera, where a
     // phone's browser has one).
-    app.press("Attach")?;
+    app.press_clear("Attach")?;
     app.wait_for("Pictures")?;
     app.wait_for("Files")?;
     Ok(())
@@ -2143,29 +2170,29 @@ fn projects_can_be_pinned_dragged_into_order_and_deleted() -> Result<(), String>
     assert!(!app.screen().shows("Echo blog"));
     // The Projects heading's plus opens the new project form right there,
     // and pressed again puts it away.
-    app.press("label:New project")?;
+    app.press_clear("label:New project")?;
     app.wait_for("Project name")?;
-    app.press("label:New project")?;
+    app.press_clear("label:New project")?;
     app.wait_until(
         "the form put away",
         std::time::Duration::from_secs(5),
         |s| !s.shows("Project name"),
     )?;
     // Pinned from the list of every project, it is first there and on Home.
-    app.press("All projects")?;
+    app.press_clear("All projects")?;
     app.wait_for("Echo blog")?;
     open_menu(
         &mut app,
         "Project Echo blog, 0 conversations",
         "Pin to the top",
     )?;
-    app.press("Pin to the top")?;
+    app.press_clear("Pin to the top")?;
     app.wait_for("label:Project Echo blog, pinned, 0 conversations")?;
     assert!(above(app.screen(), "Echo blog", "Acme site"));
     // On touch the handles show only once Reorder is on, so they never
     // take the list's scrolls; one then drags a project a place up.
     assert!(!app.screen().matches("id:drag:project-delta")?);
-    app.press("Reorder")?;
+    app.press_clear("Reorder")?;
     app.wait_for("id:drag:project-delta")?;
     assert!(above(app.screen(), "Charlie docs", "Delta api"));
     app.drag(
@@ -2183,20 +2210,20 @@ fn projects_can_be_pinned_dragged_into_order_and_deleted() -> Result<(), String>
     )?;
     // The menu moves one too, for the keyboard.
     open_menu(&mut app, "Project Delta api, 0 conversations", "Move down")?;
-    app.press("Move down")?;
+    app.press_clear("Move down")?;
     app.wait_until(
         "Charlie docs above Delta api",
         std::time::Duration::from_secs(5),
         |s| above(s, "Charlie docs", "Delta api"),
     )?;
-    app.press("Back to all conversations >> nth=0")?;
+    app.press_clear("Back to all conversations >> nth=0")?;
     app.wait_for("label:Project Echo blog, pinned, 0 conversations")?;
     // Home's projects have no handles on touch; a finger moves one from
     // its menu.
     assert!(above(app.screen(), "Acme site", "Beta app"));
     assert!(!app.screen().matches("id:drag:project-beta")?);
     open_menu(&mut app, "Project Beta app, 0 conversations", "Move up")?;
-    app.press("Move up")?;
+    app.press_clear("Move up")?;
     app.wait_until(
         "Beta app above Acme site",
         std::time::Duration::from_secs(5),
@@ -2212,7 +2239,7 @@ fn projects_can_be_pinned_dragged_into_order_and_deleted() -> Result<(), String>
     )?;
     app.answer_dialogs_myself();
     let before = sent("delete_project");
-    app.press("Delete project…")?;
+    app.press_clear("Delete project…")?;
     let asked = app
         .pending_dialog()
         .map(|d| (d.title.clone(), d.message.clone()));
@@ -2266,10 +2293,10 @@ fn a_conversation_is_deleted_with_undo_and_only_on_a_daemon_that_deletes() -> Re
     // runs), and its note's Undo brings it back: nothing went out.
     let sent_before = sent_count("delete_session");
     open_menu(&mut app, "HERON plan >> nth=0", "Delete")?;
-    app.press("Delete")?;
+    app.press_clear("Delete")?;
     app.wait_for("Deleted")?;
     app.wait_for_gone("label:/^HERON plan/", std::time::Duration::from_secs(5))?;
-    app.press("Undo")?;
+    app.press_clear("Undo")?;
     app.wait_for("HERON plan")?;
     assert_eq!(
         sent_count("delete_session"),
@@ -2279,19 +2306,19 @@ fn a_conversation_is_deleted_with_undo_and_only_on_a_daemon_that_deletes() -> Re
     // Deleted again: the delete goes out when the next one comes. Deleting
     // the open one leaves it at once.
     open_menu(&mut app, "HERON plan >> nth=0", "Delete")?;
-    app.press("Delete")?;
+    app.press_clear("Delete")?;
     app.wait_for_gone("label:/^HERON plan/", std::time::Duration::from_secs(5))?;
     feed([frame(
         r#"{"type":"event","seq":4,"at_ms":4,"event":{"type":"session_created","session":{"id":"app:synthetic-23","channel":"app","title":"Open plan","writable":true}}}"#,
     )]);
     app.wait_for("Open plan")?;
-    app.press("Open plan >> nth=0")?;
+    app.press_clear("Open plan >> nth=0")?;
     app.wait_for_gone(
         "What can I help you with?",
         std::time::Duration::from_secs(5),
     )?;
     open_menu(&mut app, "Open plan >> nth=0", "Delete")?;
-    app.press("Delete")?;
+    app.press_clear("Delete")?;
     wait_sent_count("delete_session", sent_before + 1)?;
     app.wait_for("What can I help you with?")?;
     // Left alone, the waiting one goes out when its note's time is up.
@@ -2302,7 +2329,7 @@ fn a_conversation_is_deleted_with_undo_and_only_on_a_daemon_that_deletes() -> Re
     )?;
     // Erased while open (a `/wipe` sent in it, or deleted from another
     // device): the screen leaves it for a new conversation.
-    app.press("Kept notes >> nth=0")?;
+    app.press_clear("Kept notes >> nth=0")?;
     app.wait_for_gone(
         "What can I help you with?",
         std::time::Duration::from_secs(5),
@@ -2327,7 +2354,7 @@ fn a_file_the_agent_sends_shows_with_its_reply() -> Result<(), String> {
         ),
     ]);
     app.wait_for("Quarterly numbers")?;
-    app.press("Quarterly numbers")?;
+    app.press_clear("Quarterly numbers")?;
     feed([frame(
         r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:synthetic-files","event":{"type":"assistant_message","session_id":"app:synthetic-files","text":"Here is the report.","attachments":[{"id":"0123456789abcdef01234567","name":"synthetic-report.pdf","mime":"application/pdf","size_bytes":4,"url":"/client/v1/files/0123456789abcdef01234567/sig/synthetic-report.pdf"}]}}"#,
     )]);
@@ -2348,7 +2375,7 @@ fn a_sent_picture_shows_at_its_size_before_it_loads() -> Result<(), String> {
         ),
     ]);
     app.wait_for("Look at this")?;
-    app.press("Look at this")?;
+    app.press_clear("Look at this")?;
     feed([frame(
         r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:synthetic-pic","event":{"type":"user_message","session_id":"app:synthetic-pic","text":"What is in it?","origin":"app","attachments":[{"id":"0123456789abcdef01234567","name":"shot.png","mime":"image/png","size_bytes":4,"url":"/client/v1/files/0123456789abcdef01234567/sig/shot.png","width":800,"height":400}]}}"#,
     )]);
@@ -2364,10 +2391,10 @@ fn a_sent_picture_shows_at_its_size_before_it_loads() -> Result<(), String> {
     assert!(w > 100.0 && w <= 320.0, "{w} x {h}");
     assert!((w / h - 2.0).abs() < 0.01, "{w} x {h}");
     // A press opens it over the page (not a browser tab); Close closes it.
-    app.press("Picture: shot.png")?;
+    app.press_clear("Picture: shot.png")?;
     app.wait_for("Open in browser")?;
     app.wait_for("Close")?;
-    app.press("Close")?;
+    app.press_clear("Close")?;
     app.wait_for_gone("Open in browser", std::time::Duration::from_secs(5))?;
     Ok(())
 }
@@ -2381,9 +2408,9 @@ fn a_missed_run_reads_as_missed_in_the_last_run_line_and_history() -> Result<(),
     app.wait_for("What can I help you with?")?;
     let before = sent("list_automations");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
-    app.press("Automations: what runs on its own")?;
+    app.press_clear("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
     let read = wait_sent_new("list_automations", before.clone())?;
     feed([answer(
@@ -2393,7 +2420,7 @@ fn a_missed_run_reads_as_missed_in_the_last_run_line_and_history() -> Result<(),
     app.wait_for(r"text:/^Last run due /")?;
     app.wait_for("The daemon wasn't running when this was due.")?;
     // Its recent runs, under Details, say the same.
-    app.press("Details")?;
+    app.press_clear("Details")?;
     app.wait_for("Recent runs")?;
     app.wait_for("Missed")?;
     app.wait_for("3 new messages, 1 needs a reply.")?;
@@ -2407,9 +2434,9 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     app.wait_for("What can I help you with?")?;
     let before = sent("list_automations");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
-    app.press("Automations: what runs on its own")?;
+    app.press_clear("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
     let read = wait_sent_new("list_automations", before.clone())?;
     feed([answer(
@@ -2424,17 +2451,17 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     // Paused after its runs kept failing: the way back is a good run.
     app.wait_for("Paused after failures")?;
     app.wait_for("Try again")?;
-    app.press("Details >> nth=2")?;
+    app.press_clear("Details >> nth=2")?;
     app.wait_for("2 open PRs.")?;
     app.wait_for("Recent runs")?;
-    app.press("Details >> nth=2")?;
+    app.press_clear("Details >> nth=2")?;
     app.wait_for_gone("2 open PRs.", std::time::Duration::from_secs(5))?;
     // A watching automation changes by asking; scheduled work in place.
     app.wait_for("Edit in chat")?;
-    app.press("Edit >> nth=0")?;
+    app.press_clear("Edit >> nth=0")?;
     app.wait_for("Changes apply from its next run")?;
     app.wait_for("label:When it runs")?;
-    app.press("Discard")?;
+    app.press_clear("Discard")?;
     app.wait_for_gone(
         "Changes apply from its next run",
         std::time::Duration::from_secs(5),
@@ -2446,9 +2473,9 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     app.wait_for("Resume")?;
     app.wait_for("Run now")?;
     // Cancelling sits under Details, and asks first.
-    app.press("Details >> nth=0")?;
+    app.press_clear("Details >> nth=0")?;
     app.answer_dialogs_myself();
-    app.press("Cancel automation")?;
+    app.press_clear("Cancel automation")?;
     // The platform's alert asks first, naming it; Cancel keeps it.
     let asked = app.pending_dialog().map(|d| d.title.clone());
     let Some(Some(title)) = asked else {
@@ -2461,7 +2488,7 @@ fn automations_list_and_ask_before_cancelling() -> Result<(), String> {
     assert_eq!(sent("change_automation"), before, "Cancel keeps it");
     // Asked again and confirmed, it goes; the change's answer brings the
     // list back, and says what happened.
-    app.press("Cancel automation")?;
+    app.press_clear("Cancel automation")?;
     app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel it".into()))?;
     let change = wait_sent_new("change_automation", before)?;
     feed([answer(
@@ -2481,9 +2508,9 @@ fn an_automation_is_edited_in_place_and_saved() -> Result<(), String> {
     app.wait_for("What can I help you with?")?;
     let before = sent("list_automations");
     feed([Update::Connected]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
-    app.press("Automations: what runs on its own")?;
+    app.press_clear("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
     let read = wait_sent_new("list_automations", before.clone())?;
     feed([answer(
@@ -2491,13 +2518,13 @@ fn an_automation_is_edited_in_place_and_saved() -> Result<(), String> {
         r#"{"type":"ack","request_id":"r9","result":{"type":"automations","automations":[{"id":"goal-1","kind":"scheduled","name":"Inbox digest","what":"Summarize the synthetic inbox","how_often":"Every weekday at 9:00 AM ET","status":"active","edit":{"when":"every weekday at 9am","instructions":"Summarize the synthetic inbox","notify":"every_run"}}]}}"#,
     )]);
     app.wait_for("Inbox digest")?;
-    app.press("Edit")?;
+    app.press_clear("Edit")?;
     app.wait_for("Changes apply from its next run")?;
     // What its runs tell you is part of it.
     app.wait_for("Every run")?;
     app.type_text("label:When it runs", " and saturdays")?;
     let before = sent("edit_automation");
-    app.press("Save")?;
+    app.press_clear("Save")?;
     // The form closes; the answer brings the list as it is now.
     app.wait_for_gone(
         "Changes apply from its next run",
@@ -2575,9 +2602,9 @@ fn speaking_writes_into_the_composer() -> Result<(), String> {
     let mut app = Headless::start(config).unwrap();
     app.wait_for("What can I help you with?")?;
     app.type_text("label:Message", "Fix the footer")?;
-    app.press("Speak instead of typing")?;
+    app.press_clear("Speak instead of typing")?;
     app.wait_for("Stop listening")?;
-    app.press("Stop listening")?;
+    app.press_clear("Stop listening")?;
     app.wait_for("Speak instead of typing")?;
     app.wait_for("Fix the footer and add a test")?;
     Ok(())
@@ -2595,7 +2622,7 @@ fn a_reply_finishing_elsewhere_raises_no_toast_in_the_app() -> Result<(), String
         ),
     ]);
     app.wait_for("Plan the trip")?;
-    app.press("Plan the trip >> nth=0")?;
+    app.press_clear("Plan the trip >> nth=0")?;
     feed([frame(
         r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:synthetic-7","event":{"type":"turn_started","turn_id":"t7","session_id":"app:synthetic-7","origin":"app"}}"#,
     )]);
@@ -2610,7 +2637,7 @@ fn a_reply_finishing_elsewhere_raises_no_toast_in_the_app() -> Result<(), String
     settle(&mut app)?;
     let texts = app.screen().texts().join("\n");
     assert!(!texts.contains("Done: Draft the invoice"), "{texts}");
-    app.press("Draft the invoice >> nth=0")?;
+    app.press_clear("Draft the invoice >> nth=0")?;
     app.wait_for("The invoice is drafted.")?;
     Ok(())
 }
@@ -2644,13 +2671,13 @@ fn the_composer_picks_a_model_and_an_effort_on_a_phone() -> Result<(), String> {
     );
     // One picker holds the models (their providers under them) and the
     // efforts of the model in effect.
-    app.press("Model and effort: Auto")?;
+    app.press_clear("Model and effort: Auto")?;
     app.wait_for("Google Gemini")?;
     app.wait_for("Low")?;
-    app.press("synthetic-gemini")?;
+    app.press_clear("synthetic-gemini")?;
     app.wait_for("Model and effort: synthetic-gemini")?;
     // Gemini takes no effort: the picker drops the efforts.
-    app.press("Model and effort: synthetic-gemini")?;
+    app.press_clear("Model and effort: synthetic-gemini")?;
     app.wait_for("Google Gemini")?;
     app.wait_for_gone("Low", std::time::Duration::from_secs(2))?;
     // An existing conversation's pick goes to the daemon at once (in a
@@ -2670,14 +2697,14 @@ fn the_composer_picks_a_model_and_an_effort_on_a_phone() -> Result<(), String> {
         r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-m","channel":"app","title":"Pick a model","writable":true}]}}"#,
     )]);
     app.wait_for("Pick a model")?;
-    app.press("Pick a model >> nth=0")?;
+    app.press_clear("Pick a model >> nth=0")?;
     app.wait_for("Model and effort: Auto")?;
-    app.press("Model and effort: Auto")?;
-    app.press("synthetic-claude")?;
+    app.press_clear("Model and effort: Auto")?;
+    app.press_clear("synthetic-claude")?;
     app.wait_for("Model and effort: synthetic-claude")?;
     wait_sent_new("set_session_model", None)?;
-    app.press("Model and effort: synthetic-claude")?;
-    app.press("High")?;
+    app.press_clear("Model and effort: synthetic-claude")?;
+    app.press_clear("High")?;
     app.wait_for("Model and effort: synthetic-claude · High")?;
     Ok(())
 }
@@ -2699,33 +2726,33 @@ fn a_code_conversation_picks_who_does_the_work() -> Result<(), String> {
     // On code the composer lists who does the work (AIDaemon or a ready
     // coding agent) and keeps AIDaemon's model choices while AIDaemon is
     // selected; picking a coding agent hides model choices.
-    app.press("Code")?;
+    app.press_clear("Code")?;
     app.wait_for("Send to: AIDaemon")?;
-    app.press("Send to: AIDaemon")?;
+    app.press_clear("Send to: AIDaemon")?;
     app.wait_for("New Claude Code")?;
     app.wait_for("synthetic-claude-small")?;
-    app.press("New Codex")?;
+    app.press_clear("New Codex")?;
     app.wait_for("Send to: New Codex")?;
-    app.press("Send to: New Codex")?;
+    app.press_clear("Send to: New Codex")?;
     app.wait_for_gone("synthetic-claude-small", std::time::Duration::from_secs(2))?;
-    app.press("New Codex")?;
+    app.press_clear("New Codex")?;
     // A chat has no folder for an agent: it goes back to AIDaemon's model.
-    app.press("Chat")?;
+    app.press_clear("Chat")?;
     app.wait_for("Model and effort: Auto")?;
     // Code again starts with the agent this device picked last.
-    app.press("Code")?;
+    app.press_clear("Code")?;
     app.wait_for("Send to: New Codex")?;
     // AIDaemon picked is remembered too, and restores model choices in Code.
-    app.press("Send to: New Codex")?;
-    app.press("AIDaemon")?;
+    app.press_clear("Send to: New Codex")?;
+    app.press_clear("AIDaemon")?;
     app.wait_for("Send to: AIDaemon")?;
-    app.press("Send to: AIDaemon")?;
+    app.press_clear("Send to: AIDaemon")?;
     app.wait_for("synthetic-claude-small")?;
-    app.press("synthetic-claude-small")?;
+    app.press_clear("synthetic-claude-small")?;
     app.wait_for("Send to: AIDaemon · synthetic-claude-small")?;
-    app.press("Chat")?;
+    app.press_clear("Chat")?;
     app.wait_for("Model and effort: synthetic-claude-small")?;
-    app.press("Code")?;
+    app.press_clear("Code")?;
     app.wait_for("Send to: AIDaemon · synthetic-claude-small")?;
     Ok(())
 }
@@ -2744,15 +2771,15 @@ fn a_phone_starts_a_new_conversation_in_the_project_on_screen() -> Result<(), St
             r#"{"type":"ack","request_id":"r1","result":{"type":"sessions","sessions":[{"id":"app:synthetic-p1","channel":"app","title":"Contact form copy","writable":true,"project_id":"project-acme"}]}}"#,
         ),
     ]);
-    app.press("label:Conversations")?;
+    app.press_clear("label:Conversations")?;
     app.wait_for("Contact form copy")?;
-    app.press("Contact form copy >> nth=0")?;
+    app.press_clear("Contact form copy >> nth=0")?;
     app.wait_for_gone("Search conversations", std::time::Duration::from_secs(2))?;
     app.wait_for("Acme site · /home/synthetic/acme-site")?;
     // The drawer's pencil, from a conversation in a project: a new one on
     // code in that project's folder.
-    app.press("label:Conversations")?;
-    app.press("label:New conversation >> nth=0")?;
+    app.press_clear("label:Conversations")?;
+    app.press_clear("label:New conversation >> nth=0")?;
     app.wait_for("Which project is this for?")?;
     app.wait_for("/home/synthetic/acme-site")?;
     Ok(())
@@ -2772,22 +2799,22 @@ fn a_phone_project_page_starts_one_from_its_conversations_header() -> Result<(),
             r#"{"type":"ack","request_id":"r1","result":{"type":"sessions","sessions":[{"id":"app:synthetic-p2","channel":"app","title":"Contact form copy","writable":true,"project_id":"project-acme"}]}}"#,
         ),
     ]);
-    app.press("label:Conversations")?;
-    app.press("Project Acme site, 1 conversations")?;
+    app.press_clear("label:Conversations")?;
+    app.press_clear("Project Acme site, 1 conversations")?;
     app.wait_for("Contact form copy")?;
     // No standing row: the Conversations header's plus starts one here.
     if app.shows("text:New conversation") {
         return Err("the project page still has a New conversation row".into());
     }
-    app.press("label:New conversation in this project")?;
+    app.press_clear("label:New conversation in this project")?;
     app.wait_for("Which project is this for?")?;
     app.wait_for("/home/synthetic/acme-site")?;
     // A project with none yet shows the way as a labelled row.
-    app.press("label:Conversations")?;
-    app.press("Back to all conversations")?;
-    app.press("Project Design notes, 0 conversations")?;
+    app.press_clear("label:Conversations")?;
+    app.press_clear("Back to all conversations")?;
+    app.press_clear("Project Design notes, 0 conversations")?;
     app.wait_for("New conversation")?;
-    app.press("label:New conversation in this project")?;
+    app.press_clear("label:New conversation in this project")?;
     app.wait_for("/home/synthetic/notes")?;
     Ok(())
 }
@@ -2808,29 +2835,29 @@ fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed
     // An archived conversation is not in the list: the filter by Recent
     // offers the archived, which open as their own page.
     app.wait_for_gone("Old receipts", std::time::Duration::from_secs(2))?;
-    app.press("Show conversations from: All")?;
-    app.press("Archived")?;
+    app.press_clear("Show conversations from: All")?;
+    app.press_clear("Archived")?;
     app.wait_for("Hold a conversation to bring it back.")?;
     app.wait_for("Old receipts")?;
-    app.press("Back to all conversations")?;
+    app.press_clear("Back to all conversations")?;
     app.wait_for_gone("Old receipts", std::time::Duration::from_secs(2))?;
     // A search finds it among the others, and says it was put away.
-    app.press("Search conversations")?;
+    app.press_clear("Search conversations")?;
     app.type_text("label:Search conversations", "receipts")?;
     app.wait_for("Old receipts")?;
     app.wait_for("Archived")?;
-    app.press("Cancel")?;
+    app.press_clear("Cancel")?;
     // Archiving says so, and Undo on the note takes it back.
     open_menu(&mut app, "Write the newsletter >> nth=0", "Archive")?;
     let before = sent("archive_session");
-    app.press("Archive")?;
+    app.press_clear("Archive")?;
     wait_sent_new("archive_session", before)?;
     app.wait_for("Undo")?;
     let before = sent("archive_session");
-    app.press("Undo")?;
+    app.press_clear("Undo")?;
     wait_sent_new("archive_session", before)?;
     // A message waiting for the running work shows above the composer.
-    app.press("Write the newsletter >> nth=0")?;
+    app.press_clear("Write the newsletter >> nth=0")?;
     feed([frame(
         r#"{"type":"ack","request_id":"q1","result":{"type":"queued","session_id":"app:synthetic-10","messages":[{"id":4,"text":"Then add the event dates","queued_at_ms":1,"after":true}]}}"#,
     )]);
@@ -2838,7 +2865,7 @@ fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed
     app.wait_for("Then add the event dates")?;
     // Sent with Queue: it says it runs after.
     app.wait_for("After")?;
-    app.press("Remove from the queue")?;
+    app.press_clear("Remove from the queue")?;
     wait_sent("edit_queued")?;
     feed([frame(
         r#"{"type":"ack","request_id":"q2","result":{"type":"queued","session_id":"app:synthetic-10","messages":[]}}"#,
@@ -2855,7 +2882,7 @@ fn archived_conversations_wait_under_archived_and_queued_messages_can_be_removed
     settle(&mut app)?;
     app.type_text("label:Message", "Then proofread it")?;
     let before = sent("send_message");
-    app.press("label:Queue: send after the running work")?;
+    app.press_clear("label:Queue: send after the running work")?;
     let send_id = wait_sent_new("send_message", before)?;
     app.wait_for("Then proofread it")?;
     app.wait_for("Sending")?;
@@ -2908,51 +2935,51 @@ fn several_conversations_are_picked_and_archived_together() -> Result<(), String
     app.wait_for("Sort the receipts")?;
     // A row's menu starts the selection with that row picked.
     open_menu(&mut app, "Plan the garden >> nth=0", "Select")?;
-    app.press("Select")?;
+    app.press_clear("Select")?;
     app.wait_for("1 selected")?;
     // A press picks another; nothing opens meanwhile.
-    app.press("Draft the invite >> nth=0")?;
+    app.press_clear("Draft the invite >> nth=0")?;
     app.wait_for("2 selected")?;
     // Select all takes every conversation listed, and then offers none.
-    app.press("Select all 3")?;
+    app.press_clear("Select all 3")?;
     app.wait_for("3 selected")?;
-    app.press("Select none")?;
+    app.press_clear("Select none")?;
     app.wait_for("0 selected")?;
-    app.press("Plan the garden >> nth=0")?;
-    app.press("Sort the receipts >> nth=0")?;
+    app.press_clear("Plan the garden >> nth=0")?;
+    app.press_clear("Sort the receipts >> nth=0")?;
     app.wait_for("2 selected")?;
     // Archive acts on both, leaves the selection, and one Undo takes
     // both back.
     let before = sent_count("archive_session");
-    app.press("Archive")?;
+    app.press_clear("Archive")?;
     wait_sent_count("archive_session", before + 2)?;
     app.wait_for("Archived 2 conversations")?;
     app.wait_for_gone("2 selected", std::time::Duration::from_secs(2))?;
     let before = sent_count("archive_session");
-    app.press("Undo")?;
+    app.press_clear("Undo")?;
     wait_sent_count("archive_session", before + 2)?;
     // The header's Select starts with none picked; Cancel leaves.
-    app.press("Select conversations")?;
+    app.press_clear("Select conversations")?;
     app.wait_for("Select all 3")?;
-    app.press("Cancel")?;
+    app.press_clear("Cancel")?;
     app.wait_for_gone("Select all 3", std::time::Duration::from_secs(2))?;
     // Search, then Select: Select all takes the search's matches.
-    app.press("Search conversations")?;
+    app.press_clear("Search conversations")?;
     app.type_text("label:Search conversations", "receipts")?;
     app.wait_for_gone("Plan the garden", std::time::Duration::from_secs(5))?;
-    app.press("Select conversations")?;
-    app.press("Select 1")?;
+    app.press_clear("Select conversations")?;
+    app.press_clear("Select 1")?;
     app.wait_for("1 selected")?;
     // Delete asks nothing (none works): it leaves the list at once, and
     // Undo brings it back with nothing sent.
     let before = sent_count("delete_session");
-    app.press("Delete")?;
+    app.press_clear("Delete")?;
     app.wait_for("Deleted")?;
     app.wait_for_gone(
         "label:/^Sort the receipts/",
         std::time::Duration::from_secs(5),
     )?;
-    app.press("Undo")?;
+    app.press_clear("Undo")?;
     app.wait_for("label:/^Sort the receipts/")?;
     assert_eq!(sent_count("delete_session"), before);
     Ok(())
@@ -2977,9 +3004,9 @@ fn the_terminal_build_shows_tool_output_as_text() -> Result<(), String> {
         ),
     ]);
     // The terminal starts on the conversation; the list is a key away.
-    app.press("label:Conversations")?;
+    app.press_clear("label:Conversations")?;
     app.wait_for("Run the build")?;
-    app.press("Run the build >> nth=0")?;
+    app.press_clear("Run the build >> nth=0")?;
     // Work on code has the details pane; its Steps tab shows the output.
     feed([
         frame(
@@ -2993,8 +3020,8 @@ fn the_terminal_build_shows_tool_output_as_text() -> Result<(), String> {
     // A terminal sends Ctrl+I as Tab: the steps' key there is O.
     app.wait_for(r"text:/O steps/")?;
     app.wait_for("label:Changes and steps")?;
-    app.press("label:Changes and steps")?;
-    app.press("label:Steps")?;
+    app.press_clear("label:Changes and steps")?;
+    app.press_clear("label:Steps")?;
     feed([
         // Colours, a redrawn progress line and a wide character.
         frame(
@@ -3020,7 +3047,7 @@ fn a_handoff_card_opens_the_live_view_and_watching_needs_no_card() -> Result<(),
         ),
     ]);
     app.wait_for("Book the synthetic table")?;
-    app.press("Book the synthetic table >> nth=0")?;
+    app.press_clear("Book the synthetic table >> nth=0")?;
     feed([
         frame(
             r#"{"type":"event","at_ms":1,"event":{"type":"surface_updated","surface":{"id":"srf_live_1","kind":"browser_tab","session_id":"app:synthetic-live","title":"Sign in","site":"login.acme.example","width":1280,"height":720,"controller":{"kind":"agent"},"handoff_pending":true,"interactive":true}}}"#,
@@ -3034,21 +3061,21 @@ fn a_handoff_card_opens_the_live_view_and_watching_needs_no_card() -> Result<(),
     app.wait_for("On login.acme.example. Do it in the live view or at the computer, then press Done. The agent waits and never sees what you type. A sign-in here is kept for later tasks.")?;
     app.wait_for("Not now")?;
     let before = sent("open_surface");
-    app.press("Open the live view")?;
+    app.press_clear("Open the live view")?;
     wait_sent_new("open_surface", before)?;
     app.wait_for("Connecting to the screen…")?;
     app.wait_for("Done")?;
     // The X hides the view; the agent keeps waiting.
-    app.press("label:Hide the live view")?;
+    app.press_clear("label:Hide the live view")?;
     app.wait_for("Still waiting for you: open the live view again from the card")?;
     // Watching needs no card: the header offers the browser while it is
     // open in the conversation.
     let before = sent("open_surface");
-    app.press("label:The agent is waiting for you in its browser")?;
+    app.press_clear("label:The agent is waiting for you in its browser")?;
     wait_sent_new("open_surface", before)?;
     app.wait_for("Connecting to the screen…")?;
     // Watching, a tap can point the agent at something.
-    app.press("Point")?;
+    app.press_clear("Point")?;
     app.wait_for("Tap what you mean")?;
     // The view is built once per opening: the client's other changes (the
     // page's new title here) keep its state (a zoom, the keyboard, Point).
@@ -3074,9 +3101,9 @@ fn an_automation_waiting_on_a_sign_in_says_so_on_its_card() -> Result<(), String
             r#"{"type":"event","at_ms":1,"event":{"type":"surface_updated","surface":{"id":"srf_auto_1","kind":"browser_tab","session_id":"telegram:synthetic-user-1","title":"Sign in","site":"bank.acme.example","width":1280,"height":720,"controller":{"kind":"agent"},"handoff_pending":true,"interactive":true}}}"#,
         ),
     ]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("Automations: what runs on its own")?;
-    app.press("Automations: what runs on its own")?;
+    app.press_clear("Automations: what runs on its own")?;
     app.wait_for("Reading your automations")?;
     let read = wait_sent_new("list_automations", before.clone())?;
     feed([answer(
@@ -3085,7 +3112,7 @@ fn an_automation_waiting_on_a_sign_in_says_so_on_its_card() -> Result<(), String
     )]);
     app.wait_for("Waiting for you on bank.acme.example")?;
     let before = sent("open_surface");
-    app.press("Open the live view")?;
+    app.press_clear("Open the live view")?;
     wait_sent_new("open_surface", before)?;
     Ok(())
 }
@@ -3102,7 +3129,7 @@ fn a_sent_message_can_be_sent_again_or_edited_first() -> Result<(), String> {
         ),
     ]);
     app.wait_for("Open the sign-in page")?;
-    app.press("Open the sign-in page >> nth=0")?;
+    app.press_clear("Open the sign-in page >> nth=0")?;
     // A message no reply came to: nothing failed, so there is no Retry,
     // and the message itself can go again.
     feed([frame(
@@ -3110,18 +3137,18 @@ fn a_sent_message_can_be_sent_again_or_edited_first() -> Result<(), String> {
     )]);
     app.wait_for("Open login.acme.example and hand it over")?;
     let before = sent("send_message");
-    app.press("Send again")?;
+    app.press_clear("Send again")?;
     let again = wait_sent_new("send_message", before)?;
     // Edit puts it in the composer; Send sends what is there.
-    app.press("Edit and send again")?;
-    app.press("Send")?;
+    app.press_clear("Edit and send again")?;
+    app.press_clear("Send")?;
     wait_sent_new("send_message", Some(again))?;
     // While the conversation works, a message goes from the composer.
     feed([frame(
         r#"{"type":"event","seq":2,"at_ms":2,"session_id":"app:synthetic-again","event":{"type":"turn_started","turn_id":"t1","session_id":"app:synthetic-again","origin":"app"}}"#,
     )]);
     app.wait_for_gone("Send again", std::time::Duration::from_secs(2))?;
-    assert!(app.press("Edit and send again").is_ok());
+    assert!(app.press_clear("Edit and send again").is_ok());
     Ok(())
 }
 
@@ -3138,7 +3165,7 @@ fn a_reply_starting_in_a_long_conversation_is_in_view() -> Result<(), String> {
     ]);
     app.wait_for("A long synthetic chat")?;
     let before = sent("get_history");
-    app.press("A long synthetic chat >> nth=0")?;
+    app.press_clear("A long synthetic chat >> nth=0")?;
     let id = wait_sent_new("get_history", before)?;
     let messages = (0..120)
         .map(|i| {
@@ -3181,19 +3208,19 @@ fn pair_a_phone_answers_the_press() -> Result<(), String> {
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected]);
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{SETTINGS}}}"#
     ))]);
     let before = sent("list_devices");
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     let id = wait_sent_new("list_devices", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"devices","devices":[],"can_change":true}}}}"#
     ))]);
     app.wait_for("Pair a phone")?;
-    app.press("Pair a phone")?;
+    app.press_clear("Pair a phone")?;
     let answered = app.wait_for("text:/^Could not reach AIDaemon/");
     // SAFETY: as above.
     unsafe {
@@ -3213,9 +3240,9 @@ fn the_system_page_lists_devices_and_how_they_connect() -> Result<(), String> {
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected]);
     let before = sent("get_system");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("System")?;
-    app.press("System")?;
+    app.press_clear("System")?;
     let id = wait_sent_new("get_system", before)?;
     let fixture =
         include_str!("../../../crates/client-protocol/tests/fixtures/server_ack_system.golden");
@@ -3251,9 +3278,9 @@ fn a_new_conversation_on_a_phone_raises_the_keyboard() -> Result<(), String> {
     ]);
     settle(&mut app)?;
     let open = |app: &mut Headless| -> Result<(), String> {
-        app.press("label:Conversations")?;
+        app.press_clear("label:Conversations")?;
         app.wait_for("Plan the trip")?;
-        app.press("Plan the trip >> nth=0")?;
+        app.press_clear("Plan the trip >> nth=0")?;
         app.wait_for_gone("Search conversations", std::time::Duration::from_secs(2))?;
         // Opening it reads its history: let that redraw the page first.
         settle(app)
@@ -3266,8 +3293,8 @@ fn a_new_conversation_on_a_phone_raises_the_keyboard() -> Result<(), String> {
     }
     // Starting a new one from the list of conversations asks to write:
     // typing goes in at once.
-    app.press("label:Conversations")?;
-    app.press("label:New conversation >> nth=0")?;
+    app.press_clear("label:Conversations")?;
+    app.press_clear("label:New conversation >> nth=0")?;
     app.wait_for("What can I help you with?")?;
     app.press_keys(&["a", "b"])?;
     app.wait_for("ab")?;
@@ -3301,31 +3328,31 @@ fn composer_addresses_specific_agent_sessions_and_card_reply_sets_target() -> Re
         r#"{{"type":"ack","request_id":"{models_id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"codex","name":"Codex"}},{{"id":"agy","name":"Antigravity CLI"}}]}}}}}}"#
     ))]);
     settle(&mut app)?;
-    app.press("Multi-agent synthetic task >> nth=0")?;
+    app.press_clear("Multi-agent synthetic task >> nth=0")?;
     app.wait_for("text:First synthetic pass done.")?;
 
     // Card's "Reply" button points the composer at Antigravity CLI (idle).
-    app.press("Reply to Antigravity CLI")?;
+    app.press_clear("Reply to Antigravity CLI")?;
     app.wait_for("text:To: Antigravity CLI · idle")?;
 
     // Tap the recipient chip to switch to working Codex (accepts_mid_run: true).
-    app.press("Send to: Antigravity CLI · idle")?;
+    app.press_clear("Send to: Antigravity CLI · idle")?;
     app.wait_for("text:Antigravity CLI 2")?;
     app.wait_for("text:New Claude Code")?;
     app.wait_for("text:New Codex")?;
     app.wait_for("text:New Antigravity CLI")?;
-    app.press("Codex >> nth=0")?;
+    app.press_clear("Codex >> nth=0")?;
     app.wait_for("text:To: Codex · working")?;
 
     // Sending routes directly to Codex's thread.
     app.type_text("label:Message", "Check empty input too")?;
     let before_send = sent("send_message");
-    app.press("label:Send")?;
+    app.press_clear("label:Send")?;
     wait_sent_new("send_message", before_send)?;
 
     // Switch to working Antigravity CLI 2 (no mid-run steer): chip reflects it.
-    app.press("Send to: Codex · working")?;
-    app.press("Antigravity CLI 2")?;
+    app.press_clear("Send to: Codex · working")?;
+    app.press_clear("Antigravity CLI 2")?;
     app.wait_for("text:To: Antigravity CLI 2 · working")?;
     Ok(())
 }
@@ -3353,20 +3380,20 @@ fn a_code_conversation_switches_to_another_coding_agent() -> Result<(), String> 
     ))]);
     settle(&mut app)?;
     let before_session_model = sent("get_session_model");
-    app.press("Switch synthetic agents >> nth=0")?;
+    app.press_clear("Switch synthetic agents >> nth=0")?;
     let sm_id = wait_sent_new("get_session_model", before_session_model)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{sm_id}","result":{{"type":"session_model","session_model":{{"session_id":"app:synthetic-switch","model":{{"mode":"agent","agent":"agy"}},"effort":"auto"}}}}}}"#
     ))]);
     settle(&mut app)?;
     app.wait_for("text:To: Antigravity CLI · idle")?;
-    app.press("Send to: Antigravity CLI · idle")?;
+    app.press_clear("Send to: Antigravity CLI · idle")?;
     app.wait_for("text:Make Claude Code the lead")?;
     app.wait_for("text:Antigravity CLI stays in the conversation")?;
     app.wait_for("text:Make Codex the lead")?;
     app.wait_for("text:Out of usage")?;
     // One out of usage cannot be picked: its row is disabled.
-    match app.press("Make Codex the lead") {
+    match app.press_clear("Make Codex the lead") {
         Err(why) if why.contains("is disabled") => {}
         other => return Err(format!("an agent out of usage could be picked: {other:?}")),
     }
@@ -3376,11 +3403,11 @@ fn a_code_conversation_switches_to_another_coding_agent() -> Result<(), String> 
     if app.shows("text:New Claude Code") {
         return Err("another agent is still offered only as a new session".into());
     }
-    app.press("Make Claude Code the lead")?;
+    app.press_clear("Make Claude Code the lead")?;
     app.wait_for("text:To: Claude Code")?;
     app.type_text("label:Message", "Go on from there")?;
     let before_send = sent("send_message");
-    app.press("label:Send")?;
+    app.press_clear("label:Send")?;
     wait_sent_new("send_message", before_send)?;
     Ok(())
 }
@@ -3400,7 +3427,7 @@ fn the_changed_files_tree_takes_presses_on_folders_and_files() -> Result<(), Str
         ),
     ]);
     app.wait_for("Tidy the bots")?;
-    app.press("Tidy the bots >> nth=0")?;
+    app.press_clear("Tidy the bots >> nth=0")?;
     feed([
         frame(
             r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:synthetic-3","event":{"type":"turn_started","turn_id":"t3","session_id":"app:synthetic-3","origin":"app"}}"#,
@@ -3430,24 +3457,24 @@ fn the_changed_files_tree_takes_presses_on_folders_and_files() -> Result<(), Str
     // Folders close and open again, many presses in a row (nsh's
     // virtualized tree panicked here and the page stopped answering).
     for _ in 0..3 {
-        app.press("crates")?;
-        app.press("app")?;
+        app.press_clear("crates")?;
+        app.press_clear("app")?;
         settle(&mut app)?;
         assert!(!app.screen().texts().contains(&"b/src"));
-        app.press("crates")?;
-        app.press("app")?;
+        app.press_clear("crates")?;
+        app.press_clear("app")?;
         settle(&mut app)?;
         assert!(app.screen().texts().contains(&"b/src"));
     }
-    app.press("b/src")?;
-    app.press("a/src")?;
-    app.press("b/src")?;
-    app.press("a/src")?;
-    app.press("crates/a/src/bot.rs, modified, written in this conversation")?;
+    app.press_clear("b/src")?;
+    app.press_clear("a/src")?;
+    app.press_clear("b/src")?;
+    app.press_clear("a/src")?;
+    app.press_clear("crates/a/src/bot.rs, modified, written in this conversation")?;
     app.wait_for("All files")?;
-    app.press("All files")?;
+    app.press_clear("All files")?;
     app.wait_for("acme")?;
-    app.press("app/tests/app.rs, modified, written in this conversation")?;
+    app.press_clear("app/tests/app.rs, modified, written in this conversation")?;
     app.wait_for("All files")?;
     Ok(())
 }
@@ -3460,7 +3487,7 @@ fn the_drawer_closes_with_a_swipe_and_has_no_close_button() -> Result<(), String
     let mut app = start_at(390.0, 844.0);
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected]);
-    app.press("label:Conversations")?;
+    app.press_clear("label:Conversations")?;
     app.wait_for("Search conversations")?;
     assert!(app.wait_for("label:Close").is_err());
     let left = nsh_engine::Point {
@@ -3509,14 +3536,14 @@ fn the_composer_keeps_send_inside_the_box_on_a_narrow_phone() -> Result<(), Stri
         settle(&mut app)?;
 
         // Open the conversation from the phone drawer.
-        app.press("label:Conversations")?;
+        app.press_clear("label:Conversations")?;
         app.wait_for("Narrow phone layout")?;
-        app.press("Narrow phone layout >> nth=0")?;
+        app.press_clear("Narrow phone layout >> nth=0")?;
         app.wait_for("text:First synthetic pass done.")?;
 
         // Target the idle Antigravity CLI session while the conversation is
         // actively running a turn, and type a draft so Queue + Send both appear.
-        app.press("Reply to Antigravity CLI")?;
+        app.press_clear("Reply to Antigravity CLI")?;
         app.wait_for("label:Send to: Antigravity CLI · idle")?;
         feed([frame(
             r#"{"type":"event","seq":21,"at_ms":21,"session_id":"app:synthetic-narrow","event":{"type":"turn_started","turn_id":"t-narrow","session_id":"app:synthetic-narrow","origin":"app"}}"#,
@@ -3582,7 +3609,7 @@ fn the_composer_keeps_send_inside_the_box_on_a_narrow_phone() -> Result<(), Stri
         );
 
         let before_send = sent("send_message");
-        app.press("label:Send now: the running work reads it")?;
+        app.press_clear("label:Send now: the running work reads it")?;
         wait_sent_new("send_message", before_send)?;
     }
     Ok(())
@@ -3599,9 +3626,9 @@ fn the_memory_page_shows_duplicates_edits_archives_and_restores() -> Result<(), 
         frame(r#"{"type":"welcome","version":{"major":1,"minor":61},"owner":{},"latest_seq":0}"#),
     ]);
     // Open Memory from the settings navigation strip.
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("Memory: what the daemon remembers")?;
-    app.press("Memory: what the daemon remembers")?;
+    app.press_clear("Memory: what the daemon remembers")?;
     let list_id = wait_sent_new("list_memories", before_list)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{list_id}","result":{{"type":"memories","total":2,"memories":[{{"id":"-10","category":"user","key":"preferred_name","value":"Alice","source":"canonical:user_stated","updated_ms":1700000000000,"editable":true,"kind":"canonical","excerpt":"Call me Alice"}},{{"id":"42","category":"preference","key":"address_as","value":"Call owner Alice, not Al","source":"inferred","updated_ms":1699999000000,"editable":true,"kind":"fact","overlaps_with":"-10"}}],"archived":[{{"id":"7","category":"project","key":"staging_host","value":"staging.acme.example","source":"derived","updated_ms":1699990000000,"archived":true,"editable":true,"kind":"fact"}}]}}}}"#
@@ -3613,7 +3640,7 @@ fn the_memory_page_shows_duplicates_edits_archives_and_restores() -> Result<(), 
     app.wait_for("“Call me Alice”")?;
 
     // Review tab isolates inferred / duplicate items.
-    app.press("Needs review")?;
+    app.press_clear("Needs review")?;
     app.wait_for("1 memory to review")?;
     app.wait_for("Call owner Alice, not Al")?;
     if app.shows("“Call me Alice”") {
@@ -3621,14 +3648,14 @@ fn the_memory_page_shows_duplicates_edits_archives_and_restores() -> Result<(), 
     }
 
     // Back to All: inline edit Alice -> Alicia.
-    app.press("All")?;
+    app.press_clear("All")?;
     app.wait_for("2 memories · 1 to review")?;
     let before_edit = sent("edit_memory");
-    app.press("label:Edit: Alice")?;
+    app.press_clear("label:Edit: Alice")?;
     app.wait_for("label:Memory value")?;
     app.clear("label:Memory value")?;
     app.type_text("label:Memory value", "Alicia")?;
-    app.press("Save")?;
+    app.press_clear("Save")?;
     let edit_id = wait_sent_new("edit_memory", before_edit)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{edit_id}","result":{{"type":"memory_updated","memory":{{"id":"-10","category":"user","key":"preferred_name","value":"Alicia","source":"canonical:user_stated","updated_ms":1700000001000,"editable":true,"kind":"canonical","excerpt":"Call me Alice"}}}}}}"#
@@ -3637,7 +3664,7 @@ fn the_memory_page_shows_duplicates_edits_archives_and_restores() -> Result<(), 
 
     // Archive the duplicate flat preference.
     let before_archive = sent("archive_memory");
-    app.press("label:Archive: Call owner Alice, not Al")?;
+    app.press_clear("label:Archive: Call owner Alice, not Al")?;
     let archive_id = wait_sent_new("archive_memory", before_archive)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{archive_id}","result":{{"type":"memory_archived","memory_id":"42"}}}}"#
@@ -3645,17 +3672,17 @@ fn the_memory_page_shows_duplicates_edits_archives_and_restores() -> Result<(), 
     app.wait_for("1 memory")?;
 
     // Archived tab shows both archived memories and lets the owner restore one.
-    app.press("Archived")?;
+    app.press_clear("Archived")?;
     app.wait_for("2 archived memories")?;
     app.wait_for("staging.acme.example")?;
     let before_restore = sent("restore_memory");
-    app.press("label:Restore: staging.acme.example")?;
+    app.press_clear("label:Restore: staging.acme.example")?;
     let restore_id = wait_sent_new("restore_memory", before_restore)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{restore_id}","result":{{"type":"memory_restored","memory":{{"id":"7","category":"project","key":"staging_host","value":"staging.acme.example","source":"derived","updated_ms":1700000002000,"archived":false,"editable":true,"kind":"fact"}}}}}}"#
     ))]);
     app.wait_for("1 archived memory")?;
-    app.press("All")?;
+    app.press_clear("All")?;
     app.wait_for("staging.acme.example")?;
     Ok(())
 }
@@ -3677,23 +3704,23 @@ fn servers_one_sign_in_added_are_one_row() -> Result<(), String> {
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected]);
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = settings_with_signed_in_servers();
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
     ))]);
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     app.wait_for("Google Workspace · personal")?;
     app.wait_for("3 tools")?;
     if app.shows("personal_gmail") {
         return Err("the account's services show before it is unfolded".into());
     }
-    app.press("2 services")?;
+    app.press_clear("2 services")?;
     app.wait_for("personal_gmail")?;
     let before = nsh_app_aidaemon::settings_sent_ids().len();
     // The files server's Disable is first; the account's is second.
-    app.press("Disable >> nth=1")?;
+    app.press_clear("Disable >> nth=1")?;
     for _ in 0..100 {
         let sent = nsh_app_aidaemon::settings_sent_ids();
         let disabled: Vec<&String> = sent[before.min(sent.len())..]
@@ -3722,23 +3749,23 @@ fn a_phone_keeps_mcp_server_actions_behind_more() -> Result<(), String> {
     feed([Update::Connected]);
     settle(&mut app)?;
     if !app.shows("label:Settings: change how the daemon runs") {
-        app.press("Conversations")?;
+        app.press_clear("Conversations")?;
     }
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let result = settings_with_signed_in_servers();
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{result}}}"#
     ))]);
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     app.wait_for("Google Workspace · personal")?;
     app.wait_for("label:Options for files")?;
     app.wait_for("label:Options for Google Workspace · personal")?;
     if app.shows("Restart") {
         return Err("a phone shows MCP server actions side by side".into());
     }
-    app.press("label:Options for files")?;
+    app.press_clear("label:Options for files")?;
     app.wait_for("Restart")?;
     Ok(())
 }
@@ -3746,13 +3773,13 @@ fn a_phone_keeps_mcp_server_actions_behind_more() -> Result<(), String> {
 /// Open Settings → Connections and answer its devices read (none paired).
 fn open_paired_devices(app: &mut Headless) -> Result<(), String> {
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{SETTINGS}}}"#
     ))]);
     let before = sent("list_devices");
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     let id = wait_sent_new("list_devices", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"devices","devices":[],"can_change":true}}}}"#
@@ -3770,9 +3797,9 @@ fn the_memory_page_merges_dismisses_overlaps_and_confirms_inferred() -> Result<(
         Update::Connected,
         frame(r#"{"type":"welcome","version":{"major":1,"minor":74},"owner":{},"latest_seq":0}"#),
     ]);
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     app.wait_for("Memory: what the daemon remembers")?;
-    app.press("Memory: what the daemon remembers")?;
+    app.press_clear("Memory: what the daemon remembers")?;
     let list_id = wait_sent_new("list_memories", before_list)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{list_id}","result":{{"type":"memories","total":3,"memories":[{{"id":"10","category":"preference","key":"website_design_preference","value":"Prefers polished website designs","source":"consolidation","updated_ms":1700000000000,"editable":true}},{{"id":"11","category":"preference","key":"website_design_quality","value":"Prefers websites to look nice and polished","source":"consolidation","updated_ms":1699999000000,"editable":true,"overlaps_with":"10"}},{{"id":"12","category":"preference","key":"editor_choice","value":"Uses Helix for Rust","source":"inferred","updated_ms":1699998000000,"editable":true,"overlaps_with":"10"}}],"archived":[]}}}}"#
@@ -3783,7 +3810,7 @@ fn the_memory_page_merges_dismisses_overlaps_and_confirms_inferred() -> Result<(
 
     // Merge duplicate 11 into 10.
     let before_merge = sent("merge_memory");
-    app.press("label:Merge duplicate: Prefers websites to look nice and polished")?;
+    app.press_clear("label:Merge duplicate: Prefers websites to look nice and polished")?;
     let merge_id = wait_sent_new("merge_memory", before_merge)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{merge_id}","result":{{"type":"memory_merged","fold_id":"11","keep_id":"10"}}}}"#
@@ -3792,7 +3819,7 @@ fn the_memory_page_merges_dismisses_overlaps_and_confirms_inferred() -> Result<(
 
     // Keep both on 12 vs 10 -> Duplicate? badge clears, Confirm action appears for inferred 12.
     let before_dismiss = sent("dismiss_memory_overlap");
-    app.press("label:Keep both memories: Uses Helix for Rust")?;
+    app.press_clear("label:Keep both memories: Uses Helix for Rust")?;
     let dismiss_id = wait_sent_new("dismiss_memory_overlap", before_dismiss)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{dismiss_id}","result":{{"type":"memory_overlap_dismissed","memory_id":"12","other_id":"10"}}}}"#
@@ -3801,7 +3828,7 @@ fn the_memory_page_merges_dismisses_overlaps_and_confirms_inferred() -> Result<(
 
     // Confirm inferred memory 12 -> leaves Needs review completely!
     let before_confirm = sent("confirm_memory");
-    app.press("label:Confirm memory: Uses Helix for Rust")?;
+    app.press_clear("label:Confirm memory: Uses Helix for Rust")?;
     let confirm_id = wait_sent_new("confirm_memory", before_confirm)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{confirm_id}","result":{{"type":"memory_confirmed","memory":{{"id":"12","category":"preference","key":"editor_choice","value":"Uses Helix for Rust","source":"user_stated","updated_ms":1700001000000,"editable":true}}}}}}"#
@@ -3820,11 +3847,11 @@ fn pairing_an_eink_device_from_its_typed_code() -> Result<(), String> {
     feed([Update::Connected]);
     open_paired_devices(&mut app)?;
     app.wait_for("Pair an e-ink device")?;
-    app.press("Pair an e-ink device")?;
+    app.press_clear("Pair an e-ink device")?;
     app.wait_for("label:E-ink pairing code")?;
     app.type_text("label:E-ink pairing code", "k7f2 9qxm4htapz6cr-vtpvxvt2")?;
     let before = sent("pair_eink_device");
-    app.press("Pair")?;
+    app.press_clear("Pair")?;
     let id = wait_sent_new("pair_eink_device", before)?;
     app.wait_for("text:/^Waiting for your e-ink device/")?;
     feed([frame(&format!(
@@ -3876,7 +3903,7 @@ fn pairing_an_eink_device_from_its_qr_link_needs_its_check_code() -> Result<(), 
     // pairs.
     let mut app = open(&link)?;
     app.type_text("label:E-ink check code", "ftjb")?;
-    app.press("Pair")?;
+    app.press_clear("Pair")?;
     let id = wait_sent_new("pair_eink_device", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"eink_paired","name":"Synthetic Kindle"}}}}"#
@@ -3910,21 +3937,21 @@ fn eink_access_is_a_setting_in_connections() -> Result<(), String> {
         }
         Err(format!("{want} was not sent"))
     };
-    app.press("AIDaemon's bridge")?;
+    app.press_clear("AIDaemon's bridge")?;
     sent_for(
         serde_json::json!({"kind": "set", "key": key, "value": "\"wss://bridge.aidaemon.ai/v1/daemon\""}),
     )?;
-    app.press("My own bridge")?;
+    app.press_clear("My own bridge")?;
     app.wait_for("label:E-ink bridge address")?;
     app.type_text(
         "label:E-ink bridge address",
         "wss://bridge.example.test/v1/daemon",
     )?;
-    app.press("Save")?;
+    app.press_clear("Save")?;
     sent_for(
         serde_json::json!({"kind": "set", "key": key, "value": "\"wss://bridge.example.test/v1/daemon\""}),
     )?;
-    app.press("Off")?;
+    app.press_clear("Off")?;
     sent_for(serde_json::json!({"kind": "set", "key": key}))?;
     Ok(())
 }
@@ -3938,13 +3965,13 @@ fn an_eink_readers_level_is_chosen_in_paired_devices() -> Result<(), String> {
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected]);
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{SETTINGS}}}"#
     ))]);
     let before = sent("list_devices");
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     let id = wait_sent_new("list_devices", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"devices","devices":[{{"device_id":"dv-k","name":"Synthetic Kindle","kind":"eink","scopes":["observe","chat","approve"],"risk_ceiling":"medium","eink_access":"limited","created_at_ms":1}}],"can_change":true}}}}"#
@@ -3953,7 +3980,7 @@ fn an_eink_readers_level_is_chosen_in_paired_devices() -> Result<(), String> {
     app.wait_for("text:/^Chats and answers medium-risk agent approvals once/")?;
     app.answer_dialogs_myself();
     let before = sent("set_eink_access");
-    app.press("Full")?;
+    app.press_clear("Full")?;
     let asked = app
         .pending_dialog()
         .map(|d| (d.title.clone(), d.message.clone()));
@@ -3970,11 +3997,11 @@ fn an_eink_readers_level_is_chosen_in_paired_devices() -> Result<(), String> {
     if sent("set_eink_access") != before {
         return Err("Cancel raised it".into());
     }
-    app.press("Full")?;
+    app.press_clear("Full")?;
     app.answer_dialog(nsh_testing::DialogAnswer::Press("Confirm".into()))?;
     let raised = wait_sent_new("set_eink_access", before)?;
     // Lowering: no dialog, sent at once.
-    app.press("View only")?;
+    app.press_clear("View only")?;
     if app.pending_dialog().is_some() {
         return Err("lowering asked".into());
     }
@@ -3992,13 +4019,13 @@ fn paired_devices_show_their_use_and_another_can_be_removed() -> Result<(), Stri
     app.wait_for("What can I help you with?")?;
     feed([Update::Connected]);
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     feed([frame(&format!(
         r#"{{"type":"ack","request_id":"{id}","result":{SETTINGS}}}"#
     ))]);
     let before = sent("list_devices");
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     let id = wait_sent_new("list_devices", before)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4018,7 +4045,7 @@ fn paired_devices_show_their_use_and_another_can_be_removed() -> Result<(), Stri
     }
     app.answer_dialogs_myself();
     let before = sent("revoke_device");
-    app.press("Remove Synthetic tablet")?;
+    app.press_clear("Remove Synthetic tablet")?;
     let asked = app
         .pending_dialog()
         .map(|d| (d.title.clone(), d.message.clone()));
@@ -4052,7 +4079,7 @@ fn composer_shows_connect_panel_when_model_is_needed() -> Result<(), String> {
     app.type_text("label:Message", "Draw a synthetic logo")?;
     // Sending keeps the draft: there is no model to answer it.
     let before_send = sent("send_message");
-    app.press("Send >> nth=0")?;
+    app.press_clear("Send >> nth=0")?;
     settle(&mut app)?;
     if sent("send_message") != before_send {
         return Err("a send with no model went to the daemon".into());
@@ -4062,7 +4089,7 @@ fn composer_shows_connect_panel_when_model_is_needed() -> Result<(), String> {
         return Err(format!("the draft is {draft:?}"));
     }
     let before = sent("model_setup");
-    app.press("Connect a model")?;
+    app.press_clear("Connect a model")?;
     wait_sent_new("model_setup", before)?;
     feed([frame(MODEL_CONNECTED)]);
     Ok(())
@@ -4130,7 +4157,7 @@ fn no_connect_panel_in_agent_conversation_or_terminal() -> Result<(), String> {
         ),
     ]);
     app.wait_for("Fix the synthetic build")?;
-    app.press("Fix the synthetic build >> nth=0")?;
+    app.press_clear("Fix the synthetic build >> nth=0")?;
     settle(&mut app)?;
     if app.shows("AIDaemon needs a model to answer here.") {
         return Err("a coding-agent conversation asks for a model".into());
@@ -4156,7 +4183,7 @@ fn empty_screen_offers_terminal_agent_and_chat() -> Result<(), String> {
     ))]);
     app.wait_for("Claude Code, Codex")?;
     // The terminal opens with no model, and asks for none.
-    app.press("Open a terminal")?;
+    app.press_clear("Open a terminal")?;
     app.wait_for("What do you want to run?")?;
     if app.shows("AIDaemon needs a model to answer here.") {
         return Err("the terminal asks for a model".into());
@@ -4198,7 +4225,7 @@ fn connect_step_opens_as_the_page_with_room() -> Result<(), String> {
         app.wait_for("AIDaemon needs a model to answer here.")?;
         app.type_text("label:Message", "Draw a synthetic logo")?;
         let before = sent("model_setup");
-        app.press("Connect a model")?;
+        app.press_clear("Connect a model")?;
         let id = wait_sent_new("model_setup", before)?;
         feed([frame(&format!(
             r#"{{"type":"ack","request_id":"{id}","result":{{"type":"model_setup","setup":{{"step":"model","found":[{{"preset":"openai_chatgpt","name":"OpenAI (ChatGPT subscription) · gpt-synthetic","source":"ChatGPT sign-in on this computer","billing":"plan","works":true}}],"providers":[{{"preset":"openrouter","name":"OpenRouter","billing":"per_token","needs_key":true}}]}}}}}}"#
@@ -4260,7 +4287,7 @@ fn a_new_code_conversation_with_no_model_starts_on_the_first_agent() -> Result<(
         r#"{{"type":"ack","request_id":"{id}","result":{{"type":"models","options":{{"providers":[],"agents":[{{"id":"claude","name":"Claude Code"}},{{"id":"codex","name":"Codex"}}]}}}}}}"#
     ))]);
     settle(&mut app)?;
-    app.press("Code")?;
+    app.press_clear("Code")?;
     app.wait_for("Which project is this for?")?;
     app.wait_for_gone(
         "AIDaemon needs a model to answer here.",
@@ -4295,7 +4322,7 @@ fn conversation_shells_show_under_terminals() -> Result<(), String> {
     // At a computer its menu ends it (on a phone an × beside it does).
     open_menu(&mut app, "/home/synthetic/notes", "End")?;
     app.answer_dialogs_myself();
-    app.press("End")?;
+    app.press_clear("End")?;
     let asked = app.pending_dialog().and_then(|d| d.title.clone());
     assert_eq!(asked.as_deref(), Some("End this terminal?"));
     app.answer_dialog(nsh_testing::DialogAnswer::Press("End".into()))?;
@@ -4327,9 +4354,9 @@ fn a_chat_on_a_phone_starts_no_shell_unseen() -> Result<(), String> {
     ]);
     settle(&mut app)?;
     let before = sent("open_shell");
-    app.press("label:Conversations >> nth=0").ok();
+    app.press_clear("label:Conversations >> nth=0").ok();
     app.wait_for("Plan the synthetic trip")?;
-    app.press("Plan the synthetic trip >> nth=0")?;
+    app.press_clear("Plan the synthetic trip >> nth=0")?;
     settle(&mut app)?;
     std::thread::sleep(std::time::Duration::from_millis(300));
     settle(&mut app)?;
@@ -4354,7 +4381,7 @@ fn an_agents_question_elsewhere_is_said_in_the_app() -> Result<(), String> {
         ),
     ]);
     settle(&mut app)?;
-    app.press("Synthetic notes >> nth=0")?;
+    app.press_clear("Synthetic notes >> nth=0")?;
     feed([frame(
         r#"{"type":"event","seq":8,"at_ms":2,"session_id":"app:synthetic-team-q","event":{"type":"team_updated","team":{"tree":"tree-q","session_id":"app:synthetic-team-q","lead_agent":"claude","posts":1,"members":[],"questions":[{"seq":1,"from":"peer-root","question":"Tabs or spaces?","options":["Tabs","Spaces"],"lead_run":"cli-agent-q"}]}}}"#,
     )]);
@@ -4379,7 +4406,7 @@ fn notes_leave_by_themselves_one_after_another() -> Result<(), String> {
     for _ in 0..2 {
         open_menu(&mut app, "Sort the synthetic photos >> nth=0", "Archive")?;
         let before = sent("archive_session");
-        app.press("Archive")?;
+        app.press_clear("Archive")?;
         wait_sent_new("archive_session", before)?;
         app.wait_for("Undo")?;
         // A note with Undo stays 20 s.
@@ -4409,7 +4436,7 @@ fn a_dynamic_multi_choice_elicitation_card_renders_markdown_and_resolves_choice(
         ),
     ]);
     app.wait_for("Send synthetic status email")?;
-    app.press("Send synthetic status email >> nth=0")?;
+    app.press_clear("Send synthetic status email >> nth=0")?;
     feed([frame(
         r#"{"type":"event","seq":1,"at_ms":5,"session_id":"app:synthetic-gw","event":{"type":"approval_requested","approval":{"id":"el-1","session_id":"app:synthetic-gw","kind":"elicitation","risk":"medium","summary":"Send Gmail message","options":["deny"],"choices":[{"id":"ALLOW_ONCE","label":"Allow once"},{"id":"ALLOW_TOOL_ALWAYS","label":"Always allow tool"},{"id":"ALLOW_RESOURCE_ALWAYS","label":"Always allow resource"},{"id":"ALLOW_AUDIENCE_ALWAYS","label":"Always allow audience"},{"id":"ALLOW_OWNER_ALWAYS","label":"Always allow owner"},{"id":"DENY_ONCE","label":"Deny"}],"body_markdown":"**To:** alice@example.com\n\nSubject: Synthetic status","requested_at_ms":5}}}"#,
     )]);
@@ -4420,7 +4447,7 @@ fn a_dynamic_multi_choice_elicitation_card_renders_markdown_and_resolves_choice(
     app.wait_for("alice@example.com")?;
 
     let before = sent("resolve_elicitation");
-    app.press("Deny")?;
+    app.press_clear("Deny")?;
     wait_sent_new("resolve_elicitation", before)?;
     Ok(())
 }
@@ -4441,7 +4468,7 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
         frame(r#"{"type":"welcome","version":{"major":1,"minor":86},"owner":{},"latest_seq":0}"#),
     ]);
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let settings_json = serde_json::json!({
         "type": "settings",
@@ -4466,7 +4493,7 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
         r#"{{"type":"ack","request_id":"{id}","result":{settings_json}}}"#
     ))]);
     app.wait_for("On this device")?;
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     app.wait_for("Connect Google Workspace")?;
     // Collapsed by default: setup details are not visible yet.
     assert!(
@@ -4475,7 +4502,7 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
             .iter()
             .any(|t| t.contains("Open Google Cloud Personal Mode"))
     );
-    app.press("Connect Google Workspace")?;
+    app.press_clear("Connect Google Workspace")?;
     app.wait_for("AIDaemon runs on a server")?;
     app.wait_for("Open Google Cloud")?;
     app.wait_for("text:https://agent.example.invalid/oauth/callback")?;
@@ -4486,10 +4513,10 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
     app.wait_for("text:Client ID and Client Secret for google:personal")?;
     assert!(!app.shows("label:Google OAuth Client ID"));
     // Replace keys shows the fields; Keep saved keys hides them again.
-    app.press("Replace keys")?;
+    app.press_clear("Replace keys")?;
     app.wait_for("label:Google OAuth Client ID")?;
     app.wait_for("text:Paste both new keys to replace the saved ones.")?;
-    app.press("Keep saved keys")?;
+    app.press_clear("Keep saved keys")?;
     app.wait_for_gone(
         "label:Google OAuth Client ID",
         std::time::Duration::from_secs(5),
@@ -4505,7 +4532,7 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
 
     // Switch to the work account (no saved credentials yet), paste Client ID &
     // Secret, and press Sign in with Google.
-    app.press("text:Work")?;
+    app.press_clear("text:Work")?;
     app.wait_for("Sign in with Google")?;
     app.type_text(
         "label:Google OAuth Client ID",
@@ -4513,7 +4540,7 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
     )?;
     app.type_text("label:Google OAuth Client Secret", "synthetic-work-secret")?;
     let before_change = nsh_app_aidaemon::settings_sent_ids().len();
-    app.press("Sign in with Google")?;
+    app.press_clear("Sign in with Google")?;
 
     let mut change = None;
     for _ in 0..100 {
@@ -4586,7 +4613,7 @@ fn google_workspace_setup_card_is_collapsed_by_default_and_connects_in_app() -> 
 
     // Pressing Cancel sends cancel_google_workspace_sign_in.
     let before_cancel = nsh_app_aidaemon::settings_sent_ids().len();
-    app.press("Cancel")?;
+    app.press_clear("Cancel")?;
     let mut cancel = None;
     for _ in 0..100 {
         cancel = nsh_app_aidaemon::settings_sent_ids()
@@ -4615,7 +4642,7 @@ fn google_sign_in_waiting_on_a_loopback_callback_finishes_from_a_pasted_address(
         frame(r#"{"type":"welcome","version":{"major":1,"minor":88},"owner":{},"latest_seq":0}"#),
     ]);
     let before = sent("get_settings");
-    app.press("Settings: change how the daemon runs")?;
+    app.press_clear("Settings: change how the daemon runs")?;
     let id = wait_sent_new("get_settings", before)?;
     let settings_json = serde_json::json!({
         "type": "settings",
@@ -4644,9 +4671,9 @@ fn google_sign_in_waiting_on_a_loopback_callback_finishes_from_a_pasted_address(
         r#"{{"type":"ack","request_id":"{id}","result":{settings_json}}}"#
     ))]);
     app.wait_for("On this device")?;
-    app.press("Connections")?;
+    app.press_clear("Connections")?;
     app.wait_for("Connect Google Workspace")?;
-    app.press("Connect Google Workspace")?;
+    app.press_clear("Connect Google Workspace")?;
     app.wait_for("Signing in to google:personal")?;
     app.wait_for("Signing in on your phone or another device?")?;
     app.type_text(
@@ -4654,7 +4681,7 @@ fn google_sign_in_waiting_on_a_loopback_callback_finishes_from_a_pasted_address(
         "http://localhost:8080/oauth/callback?state=synthetic-state&code=synthetic-code",
     )?;
     let before_finish = nsh_app_aidaemon::settings_sent_ids().len();
-    app.press("Finish sign-in")?;
+    app.press_clear("Finish sign-in")?;
     let mut finish = None;
     for _ in 0..100 {
         finish = nsh_app_aidaemon::settings_sent_ids()
