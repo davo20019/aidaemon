@@ -40,7 +40,7 @@ fn expand(path: Option<&str>, home: Option<&Path>) -> Result<PathBuf, ProtocolEr
     Ok(full)
 }
 
-/// The folders in folder `path` (see [`expand`]), hidden ones only when
+/// The folders in folder `path` (`~`, `~/…` or absolute), hidden ones only when
 /// `hidden`.
 pub fn list(
     path: Option<&str>,
