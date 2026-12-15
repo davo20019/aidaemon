@@ -193,6 +193,7 @@ const GIT_OBSERVATION_SUBCOMMANDS: &[&str] = &[
     "ls-files",
     "blame",
     "rev-list",
+    "grep",
 ];
 
 /// Programs that run another command named in their arguments (and shell
@@ -2441,6 +2442,14 @@ fn observation_args_ok(program: &str, args: &[String]) -> bool {
             if rest
                 .iter()
                 .any(|a| a == "--ext-diff" || a.starts_with("--output") || a == "--textconv")
+            {
+                return false;
+            }
+            // `git grep -O<program>` opens the matching files in a program.
+            if subcommand == "grep"
+                && rest
+                    .iter()
+                    .any(|a| short_cluster_has(a, &['O']) || a.starts_with("--open-files-in-pager"))
             {
                 return false;
             }
@@ -4932,6 +4941,7 @@ mod tests {
         for observing in [
             "ls /tmp",
             "git status",
+            "git grep -iE \"a|b\" || echo none",
             "grep -r x .",
             "cat a 2>&1 | head",
             "ls > /dev/null",
@@ -5079,6 +5089,9 @@ mod tests {
             "tree -R",
             "tree --weird",
             "git -C d status",
+            "git grep -Ovim x",
+            "git grep -O x",
+            "git grep --open-files-in-pager=vim x",
             "git --git-dir=d status",
             "git --git-dir d status",
             "git --work-tree=d status",
