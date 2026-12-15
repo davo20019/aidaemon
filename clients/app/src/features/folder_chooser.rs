@@ -63,17 +63,27 @@ pub fn chooser(
             move || go(None),
         ))
         .child(
-            view().flex_1().min_w(px(0.0)).child(
-                text(move || match store.folders() {
-                    FoldersRead::Ready(l) => l.path,
-                    _ => at.get().unwrap_or_else(|| "~".to_owned()),
-                })
-                .number_of_lines(1)
-                .font_family(ui::theme::MONO)
-                .text_size(px(ui::fit::small()))
-                .font_weight(FontWeight::SEMIBOLD)
-                .role(AccessibilityRole::Header),
-            ),
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    text(move || match store.folders() {
+                        FoldersRead::Ready(l) => place(&l).0,
+                        _ => String::new(),
+                    })
+                    .number_of_lines(1)
+                    .text_size(px(ui::fit::small()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .role(AccessibilityRole::Header),
+                )
+                .child(
+                    ui::meta(move || match store.folders() {
+                        FoldersRead::Ready(l) => place(&l).1,
+                        _ => at.get().unwrap_or_else(|| "~".to_owned()),
+                    })
+                    .number_of_lines(1)
+                    .font_family(ui::theme::MONO),
+                ),
         );
 
     let options = view()
@@ -167,6 +177,27 @@ pub fn chooser(
         .child(naming_row)
         .child(list)
         .child(footer)
+}
+
+/// The folder shown: its name, and its path with the home folder as `~`.
+fn place(listing: &FolderListing) -> (String, String) {
+    let short = match listing.home.as_deref() {
+        Some(home) if listing.path == home => "~".to_owned(),
+        Some(home) => match std::path::Path::new(&listing.path).strip_prefix(home) {
+            Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+            Err(_) => listing.path.clone(),
+        },
+        None => listing.path.clone(),
+    };
+    let name = if short == "~" {
+        "Home".to_owned()
+    } else {
+        std::path::Path::new(&listing.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| listing.path.clone())
+    };
+    (name, short)
 }
 
 fn rows(
