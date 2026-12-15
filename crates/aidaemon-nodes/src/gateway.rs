@@ -569,6 +569,9 @@ async fn node_outbox(
     rate_limit_authenticated_request(&state, &context.node_id).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(query.wait_seconds.min(25));
     loop {
+        let changed = super::store::outbox_changes().notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
         let response = state
             .service
             .node_outbox(&context, query.after)
@@ -577,8 +580,21 @@ async fn node_outbox(
         if !response.events.is_empty() || tokio::time::Instant::now() >= deadline {
             return Ok(Json(response));
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        wait_for_outbox_change(changed, deadline).await;
     }
+}
+
+/// Holds a long-poll until a commit signals a new outbox row, the deadline
+/// passes, or the fallback interval ends (a row another process wrote sends
+/// no signal). `changed` must be enabled before the caller's read, so a commit
+/// between the read and this wait is not lost.
+async fn wait_for_outbox_change(
+    changed: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    deadline: tokio::time::Instant,
+) {
+    const FALLBACK_RECHECK: Duration = Duration::from_secs(1);
+    let wake_at = deadline.min(tokio::time::Instant::now() + FALLBACK_RECHECK);
+    let _ = tokio::time::timeout_at(wake_at, changed).await;
 }
 
 async fn ack_node_outbox(
@@ -909,6 +925,9 @@ async fn turn_events(
     rate_limit_authenticated_request(&state, &context.node_id).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(query.wait_seconds.min(25));
     loop {
+        let changed = super::store::outbox_changes().notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
         let events = state
             .service
             .store()
@@ -925,7 +944,7 @@ async fn turn_events(
                 next_cursor,
             }));
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        wait_for_outbox_change(changed, deadline).await;
     }
 }
 
@@ -1005,6 +1024,77 @@ mod tests {
         ) -> anyhow::Result<String> {
             Ok(format!("Companion heard: {text}"))
         }
+    }
+
+    /// Answers after a pause, as a model does.
+    struct SlowIngress(Duration);
+    #[async_trait]
+    impl NodeConversationIngress for SlowIngress {
+        async fn respond(
+            &self,
+            _context: &AuthenticatedNodeContext,
+            text: &str,
+        ) -> anyhow::Result<String> {
+            tokio::time::sleep(self.0).await;
+            Ok(format!("Companion heard: {text}"))
+        }
+    }
+
+    /// A turn's long-poll returns as the reply is committed, not at the
+    /// waiter's next re-check: the reply comes 200 ms in, and a waiter that
+    /// only re-checked (each second) could not see it before one second.
+    #[tokio::test]
+    async fn a_turn_long_poll_wakes_when_the_reply_is_committed() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::store::migrate(&pool).await.unwrap();
+        let store = Arc::new(NodeStore::new(pool, [7_u8; 32]));
+        let service = Arc::new(NodeService::new(store.clone(), NodesConfig::default()));
+        let offer = service
+            .create_pairing_offer(
+                "parent",
+                "simulator",
+                "Test Companion",
+                CHILD_COMPANION_POLICY,
+            )
+            .await
+            .unwrap();
+        let sessions: SessionMap = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+        let state = NodeGatewayState {
+            service,
+            ingress: Arc::new(SlowIngress(Duration::from_millis(200))),
+            hub: Arc::new(ChannelHub::new(Vec::new(), sessions)),
+            config: NodesConfig::default(),
+            rate_limiter: Arc::new(NodeRateLimiter::default()),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router(state)).await.unwrap();
+        });
+        let mut simulator = NodeSimulator::new(format!("http://{address}")).unwrap();
+        simulator
+            .enroll(&offer.offer_id, &offer.offer_secret)
+            .await
+            .unwrap();
+        simulator.open_session().await.unwrap();
+
+        let started = std::time::Instant::now();
+        let events = simulator.text_turn("hello").await.unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_type == "turn.complete"),
+            "{events:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "the reply reached the long-poll after {elapsed:?}"
+        );
     }
 
     #[tokio::test]

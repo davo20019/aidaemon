@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **More from the headset.** The control panel reads the conversation you are in, and opens, archives and restores any of them; a turn can be stopped.
 - **Meta Model API as a model provider.** Connect it with an API key from dev.meta.ai: Muse Spark 1.3 answers, Muse Ember 1.1 does quick work and Muse Wonder 1.0 the hardest. Meta accepts only automatic tool choice, so a call that needs one tool is offered just that tool.
 
+### Changed
+
+- **Nodes hear back sooner.** A Node's long-poll on its outbox or a turn's events returns the moment the reply or announcement is committed, instead of at the next 100 ms re-check of the database (a re-check each second stays as the fallback). Spoken replies start about a second sooner: a `say` process is started ahead of the next reply, and the speaker shaping ffmpeg did is done in process, so `[nodes.speech]` no longer needs ffmpeg.
+
 ### Fixed
 
 - **Agents in the VR room no longer stand inside each other.** Each has its own space, clear of the others, of you, of the control panel and of one you called over.
