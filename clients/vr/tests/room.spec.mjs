@@ -844,10 +844,24 @@ test("in an emulated Quest, a fingertip works the control panel, hands come from
   // a Quest's budget.
   await page.evaluate(() => window.aidaemonRoom.select({ kind: "room", room: "app:team" }));
   await page.waitForTimeout(2500);
-  const frame = await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => {
+  // Measured once the scene holds still: on CI's software GL the room is
+  // still coming close after 2.5 s, with more of the deck in view (512
+  // calls against 420 settled). Three frames in a row with the same count,
+  // 20 s at most.
+  const frame = await page.evaluate(() => new Promise((ok) => {
     const r = window.aidaemonRoom.renderer;
-    ok({ calls: r.info.render.calls, triangles: r.info.render.triangles, eyes: r.xr.getCamera().cameras.length });
-  })));
+    const end = performance.now() + 20_000;
+    let last = -1;
+    let same = 0;
+    const look = () => {
+      const now = { calls: r.info.render.calls, triangles: r.info.render.triangles, eyes: r.xr.getCamera().cameras.length };
+      same = now.calls === last ? same + 1 : 0;
+      last = now.calls;
+      if (same >= 2 || performance.now() > end) ok(now);
+      else requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }));
   console.log("xr frame", JSON.stringify(frame));
   expect(frame.calls / Math.max(1, frame.eyes)).toBeLessThan(250);
   expect(frame.triangles / Math.max(1, frame.eyes)).toBeLessThan(400_000);

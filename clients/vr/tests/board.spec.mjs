@@ -178,7 +178,8 @@ test("at the whiteboard the voice hears the owner freely, sees the drawing, answ
     const v = window.aidaemonRoom.voice;
     const real = v.listenFor.bind(v);
     const t0 = performance.now();
-    v.listenFor = (rms, data, ms) => real(performance.now() - t0 < 2500 ? 0.2 : 0.0, data, ms);
+    // 4 s of words: CI's slower frames send fewer, longer chunks (5 in 2.5 s).
+    v.listenFor = (rms, data, ms) => real(performance.now() - t0 < 4000 ? 0.2 : 0.0, data, ms);
     v.floor = 0.005;
   });
   await expect.poll(() => voice.seen.toolResponses.find((r) => r.name === "pin_note")?.response, { timeout: 30_000 }).toEqual({ ok: true });
