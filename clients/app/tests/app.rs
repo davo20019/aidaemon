@@ -2083,6 +2083,9 @@ fn projects_group_their_conversations_and_start_new_ones_in_their_folder() -> Re
     app.wait_for("Move to project")?;
     app.press("Acme site")?;
     wait_sent_new("set_session_project", before)?;
+    // The sheet closes with a motion: a slow machine still has it over the
+    // sidebar when the next press comes.
+    app.wait_for_gone("Move to project", std::time::Duration::from_secs(10))?;
     // A new conversation from the keyboard, in a project's conversation,
     // stays in that project.
     app.press("Contact form copy >> nth=0")?;
