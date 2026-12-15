@@ -12,8 +12,15 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-14
+
 ### Added
 
+- `aidaemon-client-protocol` 1.93: `list_folders` and `make_folder` commands with a `folders` result (`FolderListing`, `FolderItem`), so a client on another device can choose a folder on the daemon's computer. 1.92: `pair_headset` (a headset pairs by the code it shows). 1.91: headset devices and `start_voice`.
+- `aidaemon-client-gateway`: `folders` (listing a folder, making one inside home; `make_folder` is the one rule both the gateway and the daemon use).
+- `aidaemon-client-core`: `Client::list_folders`, `make_folder` and `can_browse_folders`; the VR room's model (`room`).
+- `aidaemon-store-sqlite`: `prune_ended_runs`; checkpoints keep the transcript apart from the run state (`run_messages`, migration 4), writing only new messages.
+- `aidaemon-core`: `canonical_json` and `text::split_ends`.
 - `aidaemon-providers`: Meta Model API (`api.meta.ai`) in the catalog as `meta`.
 - `aidaemon-providers`: `models::MODEL_FAMILIES`, one table of what is known about each model family (context window, vision, frontier), read by the runtime's context budgets, vision and trust tier and by computer use.
 - `aidaemon-providers`: `ChatDialect` (`ToolChoices`, `ReasoningField`) says where a server's Chat Completions differ from OpenAI's; `OpenAiCompatibleBuilder::dialect` sets one for a server the catalog does not know. `catalog::entry_at` finds the entry for an address and `catalog::serves` tells whether an address is one entry's service.

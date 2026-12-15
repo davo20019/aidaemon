@@ -7,29 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-14
+
 ### Added
 
+- **The VR room.** Your conversations and their agents in space, on a headset, at vr.aidaemon.ai: a command deck in orbit where each conversation is a room and each agent a Peek at its own workstation, showing what it is doing, what waits on you, and the work passing between conversations. Talk with the room's voice, or point at an agent, call it over and talk with it directly; it thinks aloud while you wait. Approvals are answered from the headset, and a control panel reaches Memory, Automations, Settings and System. Works with hand tracking, controllers, or a mouse in a desktop browser.
+- **Pair a headset by the code it shows**, as a TV pairs: open the VR page, type its code in the app (Settings → Paired devices → Pair a headset). A headset can watch, chat and approve, never more: no shells, no live views, whatever it asks for.
+- **Choose a project's folder from any device.** On the phone, the web app or a computer paired to another computer's AIDaemon, Browse… next to a project's folder opens the daemon computer's folders: open one, go up or home, show hidden folders, see which are git repositories, make a new folder (inside your home folder), and Use this folder.
 - **A whiteboard in the VR room.** A sheet of glass within arm's reach, drawn on with a fingertip (hand tracking), with the agents visible behind it. Talk at it and the voice hears you freely, sees the drawing and pins ideas on it; "Ask the agents" sends the drawing to the room you are in, or starts a conversation. "New idea" starts a conversation from what you say.
 - **More from the headset.** The control panel reads the conversation you are in, and opens, archives and restores any of them; a turn can be stopped.
 - **Meta Model API as a model provider.** Connect it with an API key from dev.meta.ai: Muse Spark 1.3 answers, Muse Ember 1.1 does quick work and Muse Wonder 1.0 the hardest. Meta accepts only automatic tool choice, so a call that needs one tool is offered just that tool.
 
 ### Changed
 
+- **Faster restarts and first connects.** Starting no longer reads the whole encrypted database (a check that took minutes on a large one now runs in the background once a day), the System page's model-call count reads only its 24 hours, and a client's first view waits for the slowest of its reads instead of all of them in turn.
+- **Long runs save much faster.** A run's checkpoints write only what changed instead of the whole conversation each time: a 100-step run spent 15 to 45 seconds saving, now under a second.
+- **Ended runs are pruned with your history.** Their journals and checkpoints were kept forever (and with them conversation text past `messages_days`); each conversation's latest run and any run still waiting are kept.
+- **Settings that widen what AIDaemon may do** (full access, a higher permission level, authority, e-ink access, SSH over remote access) are confirmed on a card on the device that asked, as other guarded settings are, so an old paired browser or headset no longer leaves nowhere to approve them.
+- The app is built on Native Shell 0.9.
 - **Nodes hear back sooner.** A Node's long-poll on its outbox or a turn's events returns the moment the reply or announcement is committed, instead of at the next 100 ms re-check of the database (a re-check each second stays as the fallback). Spoken replies start about a second sooner: a `say` process is started ahead of the next reply, and the speaker shaping ffmpeg did is done in process, so `[nodes.speech]` no longer needs ffmpeg.
+- **Fewer copies per model call.** The request's token estimate counts the serialized transcript without copying it, and the starting context is copied once instead of twice.
+- **The prompt cache survives background summaries.** The context-availability line after the core prompt no longer carries the summary cursor, which changed with each summary pass and invalidated the cache for every archived turn after it.
+- **`policy_metrics` reports what is measured.** It lists the tools offered per turn, prompt-size estimates, context-scope guard interventions, failed-task tokens, invalid model payloads and harness eval scores; the 18 routing, no-progress and deferred-reply counters nothing incremented (always 0) are gone.
 
 ### Fixed
 
+- **Fewer needless approval cards from coding agents.** A coding agent working in the background has its calls checked against your request before asking you, as a turn's own calls are; `git grep` and `git -C <folder> …` count as only reading, as `git log` and `git status` do; and Antigravity 1.5.30's calls to AIDaemon's own coordination tools pass without asking again.
+- **An approval's notes leave once it is answered.** "Needs you in …" and "The approval just appeared or moved" stayed for their six seconds after the approval was answered, over the top of the conversation on a phone.
+- **A question about running work, asked just as the work ended, is answered.** It got "Working in the background: I'll send the results when it's done" and nothing more.
+- **A run that repeats the same successful call before each stop is ended** by the idle-continuation limit, instead of each repeat counting as new progress.
+- **An automation change is never dropped behind a list read**, and a page whose read a daemon restart never answered no longer stays reading.
 - **Agents in the VR room no longer stand inside each other.** Each has its own space, clear of the others, of you, of the control panel and of one you called over.
 - **Background summaries fire at the size you configured.** The history threshold was converted with the summarizer model's token correction instead of the conversation model's, so with a separate fast model a summary could run at well under (or over) the configured size.
 - **A tool result can no longer be sent without its call.** When message ordering removed an assistant's tool calls (one right after a system note), their results stayed behind and a provider could reject the request; they now go with their calls.
 - **Old turns evicted from a long conversation stay evicted.** When even the newest archived turn was over budget, the history anchor reset to the start, so every later turn fetched, rendered and evicted the same turns again.
 - **The daemon's memory no longer grows with every conversation it has served.** Rendered prompts, rendered turns, history anchors and working-memory windows are kept for the most recently used conversations (64 and 128) and rebuilt from the store after that; erasing a conversation drops them at once. Finished background commands' trust records, re-engagement records past their window, usage-limit notes with no reset time and coding-agent asks whose judgment was cancelled no longer stay in memory.
-
-### Changed
-
-- **Fewer copies per model call.** The request's token estimate counts the serialized transcript without copying it, and the starting context is copied once instead of twice.
-- **The prompt cache survives background summaries.** The context-availability line after the core prompt no longer carries the summary cursor, which changed with each summary pass and invalidated the cache for every archived turn after it.
-- **`policy_metrics` reports what is measured.** It lists the tools offered per turn, prompt-size estimates, context-scope guard interventions, failed-task tokens, invalid model payloads and harness eval scores; the 18 routing, no-progress and deferred-reply counters nothing incremented (always 0) are gone.
 
 ### Removed
 
