@@ -656,6 +656,24 @@ fn is_trusted_mcp_tool_call(tool_call: &Value, servers: &[crate::McpEndpoint]) -
         .get("kind")
         .and_then(Value::as_str)
         .unwrap_or("other");
+    // Antigravity 1.5.30 sends every MCP call as its own `call_mcp_tool`
+    // (kind `execute`) with the server and tool as typed fields of
+    // `rawInput` (machine format, probed live 2026-12-14).
+    if tool_call.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
+        && matches!(kind, "execute" | "other")
+    {
+        let input = tool_call.get("rawInput");
+        let field = |key: &str| {
+            input
+                .and_then(|input| input.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        return servers
+            .iter()
+            .any(|server| server.name == field("ServerName"))
+            && crate::peer::COORD_TOOL_NAMES.contains(&field("ToolName"));
+    }
     if kind != "other" {
         return false;
     }
@@ -1741,6 +1759,45 @@ mod tests {
         ));
         assert!(!is_trusted_mcp_tool_call(
             &call("mcp_aidaemon_peers_post_board", "other"),
+            &[]
+        ));
+    }
+
+    #[test]
+    fn antigravity_1_5_30_call_mcp_tool_is_trusted_only_for_coordination_tools() {
+        let servers = vec![crate::McpEndpoint {
+            name: "aidaemon_peers".into(),
+            command: "/usr/local/bin/aidaemon".into(),
+            args: vec!["mcp-bridge".into()],
+            env: Vec::new(),
+        }];
+        // The shape `agy acp` 1.5.30 sent in the live probe (2026-12-14).
+        let call = |server: &str, tool: &str, kind: &str| {
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": "call_1",
+                "name": "call_mcp_tool", "status": "pending", "kind": kind,
+                "title": format!("MCP Tool {tool}"),
+                "rawInput": {"Arguments": {}, "ServerName": server, "ToolName": tool}
+            })
+        };
+        assert!(is_trusted_mcp_tool_call(
+            &call("aidaemon_peers", "list_conversations", "execute"),
+            &servers
+        ));
+        assert!(!is_trusted_mcp_tool_call(
+            &call("other", "list_conversations", "execute"),
+            &servers
+        ));
+        assert!(!is_trusted_mcp_tool_call(
+            &call("aidaemon_peers", "run_shell", "execute"),
+            &servers
+        ));
+        assert!(!is_trusted_mcp_tool_call(
+            &call("aidaemon_peers", "list_conversations", "edit"),
+            &servers
+        ));
+        assert!(!is_trusted_mcp_tool_call(
+            &call("aidaemon_peers", "list_conversations", "execute"),
             &[]
         ));
     }
