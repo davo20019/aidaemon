@@ -56,6 +56,8 @@ Features compose these and layout primitives only. A missing look becomes a vari
 
 The local desktop project form uses the standard button press motion for Browse. The system folder chooser owns opening, closing and focus, and choosing a folder updates the existing text field in place.
 
+Anywhere else (the web app, a phone, a desktop app paired to another computer's daemon) Browse opens the daemon's folder chooser in place under the field, no motion beyond the rows': an inset with Up and Home beside the folder shown (monospace, one line), a Hidden folders switch, New folder where the daemon may make one (inside its home folder), the folders as list rows (a git repository marked `git`, a hidden one faint) made a page at a time in a scroll about seven rows tall, and Use this folder (primary) beside Cancel. Use this folder fills the field and closes it; nothing is saved until the form is.
+
 Tokens: `FAST` 120 ms (hover and colour), `BASE` 180 ms (press, toggle), `ENTER` 260 ms (arriving rows, panels); press scale 0.97 (icon buttons 0.94). Reduced motion is the platform's: transitions take their end state.
 
 ### Motion inventory

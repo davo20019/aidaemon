@@ -17,11 +17,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use aidaemon_client_protocol::{
     AgentMode, AgentModelOption, AgentSignIn, Approval, ApprovalDecision, AttachmentRef,
     AutomationChange, AutomationNotify, AutomationSummary, CodingAgent, Command, CommandResult,
-    Effort, ErrorCode, Event, LiveTurnState, MemoryItem, MidRun, ModelChoice, ModelOptions,
-    PermissionLevel, ProjectDir, ProjectFile, ProjectSummary, QueuedMessage, SearchHit, SecretText,
-    ServerFrame, SessionChanges, SessionModel, Settings, SettingsChange, SettingsOutcome,
-    SetupAction, SetupStep, SlashCommand, StreamAccept, SurfaceController, SurfaceInfo,
-    SurfaceMode, SurfaceTransport, SystemStatus, TaskSummary, TurnState, TurnStatus,
+    Effort, ErrorCode, Event, FolderListing, LiveTurnState, MemoryItem, MidRun, ModelChoice,
+    ModelOptions, PermissionLevel, ProjectDir, ProjectFile, ProjectSummary, QueuedMessage,
+    SearchHit, SecretText, ServerFrame, SessionChanges, SessionModel, Settings, SettingsChange,
+    SettingsOutcome, SetupAction, SetupStep, SlashCommand, StreamAccept, SurfaceController,
+    SurfaceInfo, SurfaceMode, SurfaceTransport, SystemStatus, TaskSummary, TurnState, TurnStatus,
 };
 
 use crate::surfaces::LiveView;
@@ -137,6 +137,8 @@ const GET_SETTINGS_MINOR: u16 = 4;
 const SEND_QUEUED_NOW_MINOR: u16 = 41;
 /// The protocol minor that deletes conversations.
 const DELETE_SESSION_MINOR: u16 = 59;
+/// The protocol minor that lists and makes the daemon's folders.
+const FOLDERS_MINOR: u16 = 93;
 /// The protocol minor from which a sign-in step's answer goes only to the
 /// device that took it (no `settings_updated` to every client).
 const OWN_SIGN_IN_ANSWER_MINOR: u16 = 60;
@@ -627,6 +629,10 @@ pub struct Client {
     files_dir_asked: Option<Command>,
     pub files_file: Read<ProjectFile>,
     files_file_request: Option<String>,
+    /// The folder chooser's folder (protocol 1.93), the latest read only.
+    pub folders: Read<FolderListing>,
+    folders_request: Option<String>,
+    folders_asked: Option<Command>,
     files_file_asked: Option<Command>,
     /// The open file read again because its link failed, and when (see
     /// [`Client::resign_project_file`]).
@@ -882,6 +888,10 @@ impl Client {
                 }
                 if self.files_file_request.take().is_some() {
                     self.files_file = Read::NotYet;
+                }
+                // And the folder chooser's: it asks again when drawn.
+                if self.folders_request.take().is_some() && !self.folders.is_ready() {
+                    self.folders = Read::NotYet;
                 }
                 if self.settings.is_ready() || cx.settings_open {
                     self.refresh_settings();
@@ -1656,6 +1666,22 @@ impl Client {
             } if mine(&self.files_dir_request, request_id) => {
                 self.files_dir_request = None;
                 self.files_dir = Read::Ready(dir.clone());
+                return true;
+            }
+            ServerFrame::Ack {
+                request_id,
+                result: CommandResult::Folders { listing },
+            } if mine(&self.folders_request, request_id) => {
+                self.folders_request = None;
+                self.folders = Read::Ready(listing.clone());
+                return true;
+            }
+            ServerFrame::Error {
+                request_id: Some(request_id),
+                error,
+            } if mine(&self.folders_request, request_id) => {
+                self.folders_request = None;
+                self.folders = Read::Failed(error.message.clone());
                 return true;
             }
             ServerFrame::Ack {
@@ -2772,6 +2798,57 @@ impl Client {
         }
         self.files_dir_asked = Some(command.clone());
         self.files_dir_request = Some(self.send(command));
+    }
+
+    // ----- The daemon's folders -------------------------------------------------
+
+    /// Whether the daemon lists its folders for the folder chooser
+    /// (protocol 1.93).
+    pub fn can_browse_folders(&self) -> bool {
+        self.daemon_version
+            .is_some_and(|v| v.major == 1 && v.minor >= FOLDERS_MINOR)
+    }
+
+    /// Read the daemon's folder `path` (absolute, `~` or `~/…`; `None`: the
+    /// home folder) for the folder chooser. What shows stays until the
+    /// answer; a failed read is cleared at once.
+    pub fn list_folders(&mut self, path: Option<&str>, hidden: bool) {
+        if !self.can_browse_folders() {
+            return;
+        }
+        let command = Command::ListFolders {
+            path: path.map(str::to_owned),
+            hidden,
+        };
+        if self.folders_request.is_some() && self.folders_asked.as_ref() == Some(&command) {
+            return;
+        }
+        if !self.folders.is_ready() {
+            self.folders = Read::Loading;
+        }
+        self.folders_asked = Some(command.clone());
+        self.folders_request = Some(self.send(command));
+    }
+
+    /// Make folder `name` in the daemon's folder `parent`; the chooser
+    /// then shows the new folder.
+    pub fn make_folder(&mut self, parent: &str, name: &str) {
+        if !self.can_browse_folders() {
+            return;
+        }
+        let command = Command::MakeFolder {
+            parent: parent.to_owned(),
+            name: name.trim().to_owned(),
+        };
+        self.folders_asked = Some(command.clone());
+        self.folders_request = Some(self.send(command));
+    }
+
+    /// The folder chooser closed: forget what it showed.
+    pub fn close_folders(&mut self) {
+        self.folders = Read::NotYet;
+        self.folders_request = None;
+        self.folders_asked = None;
     }
 
     /// Read file `path` of project `project_id`, as conversation `session`
@@ -6218,6 +6295,62 @@ mod tests {
             &cx(None),
         );
         assert!(!client.can_retry("app:s1"));
+    }
+
+    #[test]
+    fn the_folder_chooser_reads_the_daemons_folders() {
+        let mut client = Client::new();
+        client.update(Update::Connected, &cx(None));
+        client.take_outgoing();
+        // A daemon before 1.93 is never asked.
+        client.list_folders(None, false);
+        assert!(client.take_outgoing().is_empty());
+        assert!(!client.can_browse_folders());
+
+        client.daemon_version = Some(aidaemon_client_protocol::ProtocolVersion {
+            major: 1,
+            minor: FOLDERS_MINOR,
+        });
+        for _ in 0..4 {
+            client.list_folders(None, false);
+        }
+        let sent = client.take_outgoing();
+        assert_eq!(sent.len(), 1, "the same unanswered read is sent once");
+        assert!(matches!(client.folders, Read::Loading));
+        client.list_folders(Some("/home/synthetic/projects"), false);
+        let (latest, _) = client.take_outgoing().pop().unwrap();
+        // The first answer comes late: it is not the one asked for.
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{}","result":{{"type":"folders","listing":{{"path":"/home/synthetic"}}}}}}"#,
+                sent[0].0
+            )),
+            &cx(None),
+        );
+        assert!(matches!(client.folders, Read::Loading));
+        client.update(
+            frame(&format!(
+                r#"{{"type":"ack","request_id":"{latest}","result":{{"type":"folders","listing":{{"path":"/home/synthetic/projects","parent":"/home/synthetic","can_make":true,"folders":[{{"name":"acme-site","repository":true}}]}}}}}}"#
+            )),
+            &cx(None),
+        );
+        let shown = client.folders.ready().unwrap();
+        assert_eq!(shown.folders[0].name, "acme-site");
+        assert!(shown.can_make);
+
+        // A refused new folder says why, and closing forgets it all.
+        client.make_folder("/home/synthetic/projects", " garden ");
+        let (made, command) = client.take_outgoing().pop().unwrap();
+        assert!(matches!(command, Command::MakeFolder { ref name, .. } if name == "garden"));
+        client.update(
+            frame(&format!(
+                r#"{{"type":"error","request_id":"{made}","error":{{"code":"invalid","message":"garden already exists","retryable":false}}}}"#
+            )),
+            &cx(None),
+        );
+        assert!(matches!(&client.folders, Read::Failed(why) if why == "garden already exists"));
+        client.close_folders();
+        assert!(matches!(client.folders, Read::NotYet));
     }
 
     #[test]

@@ -1,0 +1,22 @@
+{
+  "request_id": "5d0c2b1e-0001",
+  "result": {
+    "listing": {
+      "can_make": true,
+      "folders": [
+        {
+          "name": "acme-site",
+          "repository": true
+        },
+        {
+          "name": "designs"
+        }
+      ],
+      "home": "/home/synthetic",
+      "parent": "/home/synthetic",
+      "path": "/home/synthetic/projects"
+    },
+    "type": "folders"
+  },
+  "type": "ack"
+}

@@ -1867,6 +1867,10 @@ fn project_form(store: Store) -> View {
             .unwrap_or_default(),
     );
     let picking = signal(false);
+    // The daemon's own folder chooser, drawn here: for a device that cannot
+    // open the computer's (a phone, the web app, another computer).
+    let browsing = signal(false);
+    let native = crate::link::can_browse_project_folders();
     let (saving_label, folder_label) = if editing.is_some() {
         ("Save", "Make the folder and save")
     } else {
@@ -1901,7 +1905,15 @@ fn project_form(store: Store) -> View {
                         .flex_1()
                         .min_w(px(0.0)),
                 )
-                .child(when(crate::link::can_browse_project_folders(), move || {
+                .child(when(
+                    move || !native && store.can_browse_folders(),
+                    move || {
+                        ui::btn("Browse…", ui::Variant::Outline, ui::Size::Sm, move || {
+                            browsing.update(|open| *open = !*open)
+                        })
+                    },
+                ))
+                .child(when(native, move || {
                     ui::btn("Browse…", ui::Variant::Outline, ui::Size::Sm, move || {
                         if picking.get_untracked() {
                             return;
@@ -1938,6 +1950,17 @@ fn project_form(store: Store) -> View {
                     .disabled(move || picking.get())
                 })),
         )
+        .child(when(
+            move || browsing.get(),
+            move || {
+                crate::features::folder_chooser::chooser(
+                    store,
+                    path.get_untracked(),
+                    move |folder| path.set(folder),
+                    move || browsing.set(false),
+                )
+            },
+        ))
         .child(
             text("Any folder: a site, a repository, designs. Leave it empty for none.")
                 .text_size(px(ui::fit::meta()))

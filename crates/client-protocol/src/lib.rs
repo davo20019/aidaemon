@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 92;
+pub const PROTOCOL_MINOR: u16 = 93;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -604,6 +604,24 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
     },
+    /// The folders in one folder of the daemon's computer (protocol 1.93),
+    /// for choosing a project's folder from a device that cannot open the
+    /// computer's own folder chooser (a phone, the web app, another
+    /// computer). `path` is absolute, or `~` / `~/…` for the home folder;
+    /// absent: the home folder. Folders only; hidden ones (a name starting
+    /// with `.`) only when `hidden`. Needs scope `chat`, as naming a
+    /// project's folder does. Answers with `folders`.
+    ListFolders {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hidden: bool,
+    },
+    /// Make folder `name` in folder `parent` (protocol 1.93), as
+    /// `list_folders` gave it; only inside the home folder, as a project's
+    /// missing folder is. `name` is one folder's name, no `/`. Needs scope
+    /// `chat`. Answers with `folders`, listing the new folder.
+    MakeFolder { parent: String, name: String },
     /// One file of a project (protocol 1.32), read-only; `path` as
     /// `list_project_files`'s. A file that holds secrets, a binary one or
     /// one too large comes back without its text, and says why. Needs
@@ -1327,6 +1345,10 @@ pub enum CommandResult {
     ProjectDir {
         dir: ProjectDir,
     },
+    /// `list_folders` and `make_folder` (protocol 1.93).
+    Folders {
+        listing: FolderListing,
+    },
     /// `read_project_file` (protocol 1.32).
     ProjectFile {
         file: ProjectFile,
@@ -1831,6 +1853,42 @@ pub struct ProjectDir {
     /// The checked-out branch when the folder is in a git repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+}
+
+/// One folder of the daemon's computer and the folders in it (protocol
+/// 1.93), for choosing a folder from another device.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct FolderListing {
+    /// Absolute, links resolved.
+    pub path: String,
+    /// The folder above; absent at the top of the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The daemon's home folder, absolute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// The folders in it, by name, case ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<FolderItem>,
+    /// It holds more folders than were sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// A folder may be made in it (`make_folder`): it is inside the home
+    /// folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_make: bool,
+}
+
+/// A folder in a [`FolderListing`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct FolderItem {
+    pub name: String,
+    /// Its name starts with `.`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// It is a git repository's top folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repository: bool,
 }
 
 /// A file or folder in a [`ProjectDir`].

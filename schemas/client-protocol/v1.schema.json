@@ -2719,6 +2719,49 @@
           "type": "object"
         },
         {
+          "description": "The folders in one folder of the daemon's computer (protocol 1.93),\nfor choosing a project's folder from a device that cannot open the\ncomputer's own folder chooser (a phone, the web app, another\ncomputer). `path` is absolute, or `~` / `~/…` for the home folder;\nabsent: the home folder. Folders only; hidden ones (a name starting\nwith `.`) only when `hidden`. Needs scope `chat`, as naming a\nproject's folder does. Answers with `folders`.",
+          "properties": {
+            "hidden": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "list_folders",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Make folder `name` in folder `parent` (protocol 1.93), as\n`list_folders` gave it; only inside the home folder, as a project's\nmissing folder is. `name` is one folder's name, no `/`. Needs scope\n`chat`. Answers with `folders`, listing the new folder.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "type": "string"
+            },
+            "type": {
+              "const": "make_folder",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "parent",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
           "description": "One file of a project (protocol 1.32), read-only; `path` as\n`list_project_files`'s. A file that holds secrets, a binary one or\none too large comes back without its text, and says why. Needs\nscope `chat`. Answers with `project_file`.",
           "properties": {
             "path": {
@@ -3857,6 +3900,23 @@
           "required": [
             "type",
             "dir"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`list_folders` and `make_folder` (protocol 1.93).",
+          "properties": {
+            "listing": {
+              "$ref": "#/$defs/FolderListing"
+            },
+            "type": {
+              "const": "folders",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "listing"
           ],
           "type": "object"
         },
@@ -5624,6 +5684,68 @@
           "type": "string"
         }
       ]
+    },
+    "FolderItem": {
+      "description": "A folder in a [`FolderListing`].",
+      "properties": {
+        "hidden": {
+          "description": "Its name starts with `.`.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repository": {
+          "description": "It is a git repository's top folder.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "FolderListing": {
+      "description": "One folder of the daemon's computer and the folders in it (protocol\n1.93), for choosing a folder from another device.",
+      "properties": {
+        "can_make": {
+          "description": "A folder may be made in it (`make_folder`): it is inside the home\nfolder.",
+          "type": "boolean"
+        },
+        "folders": {
+          "description": "The folders in it, by name, case ignored.",
+          "items": {
+            "$ref": "#/$defs/FolderItem"
+          },
+          "type": "array"
+        },
+        "home": {
+          "description": "The daemon's home folder, absolute.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "description": "The folder above; absent at the top of the disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute, links resolved.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "It holds more folders than were sent.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
     },
     "FoundModel": {
       "description": "A model connection already on this machine.",

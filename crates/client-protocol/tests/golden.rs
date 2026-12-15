@@ -388,6 +388,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::ListBranches { .. } => "list_branches",
         Command::ListProjectFiles { .. } => "list_project_files",
         Command::ReadProjectFile { .. } => "read_project_file",
+        Command::ListFolders { .. } => "list_folders",
+        Command::MakeFolder { .. } => "make_folder",
         Command::ListQueued { .. } => "list_queued",
         Command::EditQueued { .. } => "edit_queued",
         Command::ListSurfaces => "list_surfaces",
@@ -460,6 +462,7 @@ fn result_name(result: &CommandResult) -> &'static str {
         CommandResult::Branches { .. } => "branches",
         CommandResult::ProjectDir { .. } => "project_dir",
         CommandResult::ProjectFile { .. } => "project_file",
+        CommandResult::Folders { .. } => "folders",
         CommandResult::Projects { .. } => "projects",
         CommandResult::Automations { .. } => "automations",
         CommandResult::Run { .. } => "run",
@@ -706,6 +709,20 @@ fn client_samples() -> Vec<ClientFrame> {
                 path: Some("src".into()),
                 ignored: false,
                 session_id: Some("app:synthetic-1".into()),
+            },
+        ),
+        command(
+            "5d0c2b1e-0016c",
+            Command::ListFolders {
+                path: Some("~/projects".into()),
+                hidden: false,
+            },
+        ),
+        command(
+            "5d0c2b1e-0016d",
+            Command::MakeFolder {
+                parent: "/home/synthetic/projects".into(),
+                name: "acme-site".into(),
             },
         ),
         command(
@@ -1895,6 +1912,27 @@ fn server_samples() -> Vec<ServerFrame> {
                 ],
                 truncated: false,
                 branch: Some("feature/contact-form".into()),
+            },
+        }),
+        ack(CommandResult::Folders {
+            listing: FolderListing {
+                path: "/home/synthetic/projects".into(),
+                parent: Some("/home/synthetic".into()),
+                home: Some("/home/synthetic".into()),
+                folders: vec![
+                    FolderItem {
+                        name: "acme-site".into(),
+                        hidden: false,
+                        repository: true,
+                    },
+                    FolderItem {
+                        name: "designs".into(),
+                        hidden: false,
+                        repository: false,
+                    },
+                ],
+                truncated: false,
+                can_make: true,
             },
         }),
         ack(CommandResult::ProjectFile {

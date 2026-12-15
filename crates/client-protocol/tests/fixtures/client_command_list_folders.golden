@@ -1,0 +1,8 @@
+{
+  "command": {
+    "path": "~/projects",
+    "type": "list_folders"
+  },
+  "request_id": "5d0c2b1e-0016c",
+  "type": "command"
+}

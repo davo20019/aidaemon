@@ -54,6 +54,7 @@ mod config;
 mod eink;
 pub mod files;
 pub mod first_run;
+pub mod folders;
 pub mod git;
 pub mod headset_code;
 mod observer;
@@ -683,6 +684,9 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         // A project's source is more than a watch should read; a device
         // that may chat could ask the agent for it anyway.
         Command::ListProjectFiles { .. } | Command::ReadProjectFile { .. } => Some(Scope::Chat),
+        // The folders of the daemon's computer, for a project's folder,
+        // which a device that may chat can already name.
+        Command::ListFolders { .. } | Command::MakeFolder { .. } => Some(Scope::Chat),
         Command::CreateProject { .. }
         | Command::UpdateProject { .. }
         | Command::DeleteProject { .. }
@@ -2112,6 +2116,26 @@ impl ClientGateway {
                     ProtocolError::new(ErrorCode::Internal, "Could not read the folder")
                 })??;
                 Ok(CommandResult::ProjectDir { dir })
+            }
+            Command::ListFolders { path, hidden } => {
+                let listing = tokio::task::spawn_blocking(move || {
+                    folders::list(path.as_deref(), hidden, dirs::home_dir().as_deref())
+                })
+                .await
+                .map_err(|_| {
+                    ProtocolError::new(ErrorCode::Internal, "Could not read the folder")
+                })??;
+                Ok(CommandResult::Folders { listing })
+            }
+            Command::MakeFolder { parent, name } => {
+                let listing = tokio::task::spawn_blocking(move || {
+                    folders::make(&parent, &name, dirs::home_dir().as_deref())
+                })
+                .await
+                .map_err(|_| {
+                    ProtocolError::new(ErrorCode::Internal, "Could not make the folder")
+                })??;
+                Ok(CommandResult::Folders { listing })
             }
             Command::ReadProjectFile {
                 project_id,

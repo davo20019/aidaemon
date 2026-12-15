@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use aidaemon_client_gateway::folders::make_folder;
 use aidaemon_client_protocol::{ErrorCode, ProjectSummary, ProtocolError};
 use aidaemon_work::traits::{DEFAULT_PROJECT_ID, WorkProject};
 
@@ -384,41 +385,6 @@ fn folder(path: &str, create: bool) -> Result<String, ProtocolError> {
         )));
     }
     Ok(resolved.to_string_lossy().into_owned())
-}
-
-/// Make `path` and its missing parents, only under `home`: no `..`, and its
-/// nearest existing parent (links resolved) is a folder inside `home`.
-fn make_folder(path: &Path, home: &Path) -> Result<(), ProtocolError> {
-    let outside = || {
-        refused(format!(
-            "Only a folder inside your home folder can be made; make {} yourself",
-            path.display()
-        ))
-    };
-    if path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(outside());
-    }
-    let home = dunce::canonicalize(home).map_err(|_| outside())?;
-    let parent = path
-        .ancestors()
-        .skip(1)
-        .find(|p| p.exists())
-        .ok_or_else(outside)?;
-    let parent_resolved = dunce::canonicalize(parent).map_err(|_| outside())?;
-    if !parent_resolved.starts_with(&home) {
-        return Err(outside());
-    }
-    if !parent_resolved.is_dir() {
-        return Err(refused(format!(
-            "{} is a file, not a folder",
-            parent_resolved.display()
-        )));
-    }
-    std::fs::create_dir_all(path)
-        .map_err(|e| refused(format!("Could not make {}: {e}", path.display())))
 }
 
 #[cfg(test)]

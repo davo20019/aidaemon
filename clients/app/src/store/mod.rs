@@ -133,6 +133,8 @@ pub type RunRead = Read<aidaemon_client_protocol::RunDetail>;
 pub type ChangesRead = Read<SessionChanges>;
 /// The details pane's Files: a folder of the project, as last read.
 pub type FolderRead = Read<aidaemon_client_protocol::ProjectDir>;
+/// The folder chooser's folder of the daemon's computer.
+pub type FoldersRead = Read<aidaemon_client_protocol::FolderListing>;
 /// The file open in the Files tab.
 pub type FileRead = Read<aidaemon_client_protocol::ProjectFile>;
 /// The Memory page's data.
@@ -350,6 +352,7 @@ struct Reads {
     settings_asking_here: Memo<Vec<String>>,
     changes: Memo<ChangesRead>,
     folder: Memo<FolderRead>,
+    folders: Memo<FoldersRead>,
     file: Memo<FileRead>,
     draft_files: Memo<Vec<DraftFile>>,
     starting: Memo<bool>,
@@ -553,6 +556,7 @@ impl Reads {
                 })
             }),
             folder: computed(move || client.with(|c| c.files_dir.clone())),
+            folders: computed(move || client.with(|c| c.folders.clone())),
             file: computed(move || client.with(|c| c.files_file.clone())),
             draft_files: computed(move || client.with(|c| c.draft_files.clone())),
             starting: computed(move || client.with(Client::is_starting)),
@@ -2916,6 +2920,28 @@ impl Store {
     pub fn list_project_files(&self, project: &str, path: &str, ignored: bool) {
         let session = self.selected.get_untracked();
         self.act(|c| c.list_project_files(project, session.as_deref(), path, ignored));
+    }
+
+    /// The folder chooser's folder of the daemon's computer.
+    pub fn folders(&self) -> FoldersRead {
+        self.reads.folders.get()
+    }
+
+    /// Whether the daemon lists its folders, so any device can choose one.
+    pub fn can_browse_folders(&self) -> bool {
+        self.read(|c| c.can_browse_folders())
+    }
+
+    pub fn list_folders(&self, path: Option<&str>, hidden: bool) {
+        self.act_quietly(true, |c| c.list_folders(path, hidden));
+    }
+
+    pub fn make_folder(&self, parent: &str, name: &str) {
+        self.act_quietly(true, |c| c.make_folder(parent, name));
+    }
+
+    pub fn close_folders(&self) {
+        self.act_quietly(true, |c| c.close_folders());
     }
 
     pub fn read_project_file(&self, project: &str, path: &str) {

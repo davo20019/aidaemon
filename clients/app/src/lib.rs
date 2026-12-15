@@ -75,6 +75,8 @@ const LOGGED: &[&str] = &[
     "send_message",
     "list_project_files",
     "read_project_file",
+    "list_folders",
+    "make_folder",
     "list_devices",
     "pair_eink_device",
     "set_eink_access",

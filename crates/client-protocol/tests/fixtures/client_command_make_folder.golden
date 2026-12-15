@@ -1,0 +1,9 @@
+{
+  "command": {
+    "name": "acme-site",
+    "parent": "/home/synthetic/projects",
+    "type": "make_folder"
+  },
+  "request_id": "5d0c2b1e-0016d",
+  "type": "command"
+}
