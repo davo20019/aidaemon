@@ -1121,8 +1121,34 @@ pub fn only_reads_this_computer(command: &str) -> bool {
         "cd" => true,
         "ddev" => ddev_query_ok(args),
         "curl" => !curl_saves_files(args) && reads_only_local_sites(program, args),
+        // `git -C <dir>` reads as `cd <dir> && git` does here.
+        "git" => is_program_observation(program, &without_git_dir(args)),
         _ => is_program_observation(program, args),
     })
+}
+
+/// git's arguments without its leading `-C <dir>` options: the directory
+/// change `cd` makes, which [`only_reads_this_computer`] already accepts.
+/// Every other redirection (`--git-dir`, `--work-tree`, `-c`) stays.
+fn without_git_dir(args: &[String]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if !arg.starts_with('-') {
+            kept.push(arg.clone());
+            kept.extend(iter.cloned());
+            break;
+        }
+        if arg == "-C" {
+            iter.next();
+        } else {
+            kept.push(arg.clone());
+            if arg == "-c" {
+                kept.extend(iter.next().cloned());
+            }
+        }
+    }
+    kept
 }
 
 /// Whether every command only reads, here or across the network, and
@@ -1139,6 +1165,8 @@ pub fn only_reads(command: &str) -> bool {
         "cd" => true,
         "ddev" => ddev_query_ok(args),
         "curl" => !curl_saves_files(args),
+        // `git -C <dir>` reads as `cd <dir> && git` does here.
+        "git" => is_program_observation(program, &without_git_dir(args)),
         _ => is_program_observation(program, args),
     })
 }
@@ -4934,6 +4962,32 @@ mod tests {
         }
         // Observations still refuse file redirects.
         assert!(!command_effects("ls > out").observation_only);
+    }
+
+    #[test]
+    fn git_dir_option_reads_as_cd_does() {
+        for reading in [
+            "cd /tmp/aidaemon-test/p && git status",
+            "git -C /tmp/aidaemon-test/p status",
+            "git -C /tmp/aidaemon-test/p grep -iE \"a|b\" || echo none",
+            "git -C a -C b log --oneline",
+        ] {
+            assert!(only_reads_this_computer(reading), "{reading}");
+            assert!(only_reads(reading), "{reading}");
+        }
+        for other in [
+            "git -C /tmp/aidaemon-test/p commit -m x",
+            "git -C /tmp/aidaemon-test/p push",
+            "git -C d -c core.pager=x log",
+            "git -C d --git-dir=e status",
+            "git -C d --work-tree=e status",
+            "git -C d grep -Ovim x",
+            "git -C",
+        ] {
+            assert!(!only_reads_this_computer(other), "{other}");
+        }
+        // The plain observation check still has no folder to vouch for.
+        assert!(!command_effects("git -C d status").observation_only);
     }
 
     #[test]
