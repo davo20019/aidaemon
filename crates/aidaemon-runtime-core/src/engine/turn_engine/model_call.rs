@@ -341,6 +341,7 @@ impl TurnEngine<'_> {
             extra.push(note);
         }
         self.sdk_note_delivered_notices(scope).await;
+        self.sdk_join_owner_units(scope, false).await;
         let run = {
             let raised: Vec<String> = scope
                 .extra_system

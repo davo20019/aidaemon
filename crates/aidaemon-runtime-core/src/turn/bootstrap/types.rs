@@ -64,6 +64,9 @@ pub struct BootstrapData {
     /// it before prompt construction so scoped project instructions and the
     /// execution loop use the exact same project decision.
     pub turn_context: TurnContext,
+    /// The owner's units of work, still being compiled: they join the run
+    /// when they arrive.
+    pub pending_owner_units: Option<crate::turn::owner_units::PendingOwnerUnits>,
     /// Authorized, task-local instruction hierarchy state. `None` for turns
     /// without a single trusted project scope; otherwise used to discover
     /// deeper instruction files before the first tool action in that subtree.

@@ -604,13 +604,20 @@ impl RunAggregate {
     }
 
     fn install_contract(&mut self, compiled: TaskContractCompiledData) {
-        let fingerprint = serde_json::to_vec(&compiled).ok().map(|bytes| {
-            let digest = Sha256::digest(bytes);
-            hex::encode(digest)
-        });
+        // The owner's units are compiled beside the run and may join its
+        // contract after the run began, so they are not part of what may
+        // not change: the same contract with its units is that contract
+        // completed, and any other difference is a conflict.
+        let mut fixed = compiled.clone();
+        fixed.contract.owner_units.clear();
+        let fingerprint = serde_json::to_vec(&fixed)
+            .ok()
+            .map(|bytes| hex::encode(Sha256::digest(bytes)));
         if self.contract_present {
             if self.contract_fingerprint != fingerprint {
                 self.record_invariant("conflicting_contract_installation");
+            } else if !compiled.contract.owner_units.is_empty() {
+                self.owner_units = compiled.contract.owner_units;
             }
             return;
         }
@@ -7656,6 +7663,27 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         compiled
+    }
+
+    /// The owner's units may join a contract after its run began; nothing
+    /// else about it may change.
+    #[test]
+    fn owner_units_may_join_an_installed_contract() {
+        let mut events = vec![
+            contract(Vec::new()),
+            owner_contract(&[("Install the synthetic site", true)]),
+        ];
+        renumber(&mut events);
+        let aggregate = RunAggregate::replay("task-1", &events);
+        assert_eq!(aggregate.uncovered_owner_units(), vec![0]);
+        assert!(aggregate.invariant_violations.is_empty());
+
+        let mut other = contract(Vec::new());
+        other.data["contract"]["requires_observation"] = serde_json::json!(true);
+        events.push(other);
+        renumber(&mut events);
+        let aggregate = RunAggregate::replay("task-1", &events);
+        assert!(!aggregate.invariant_violations.is_empty());
     }
 
     fn linked(mut item: ExecutorExpectationItem, units: &[usize]) -> ExecutorExpectationItem {

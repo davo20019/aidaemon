@@ -210,6 +210,9 @@ pub struct TurnScope<'a> {
     /// System context raised during the run and not yet sent; the next model
     /// call pins it at the run's current end (`placed_directives`).
     pub extra_system: std::sync::Mutex<Vec<String>>,
+    /// The owner's units of work while they are still being compiled; taken
+    /// by the model call or stop that finds them ready.
+    pub pending_owner_units: std::sync::Mutex<Option<crate::turn::owner_units::PendingOwnerUnits>>,
     /// When the turn started, and the notices delivered since then that a
     /// model call already carried: each model call reads the new ones, so
     /// the reply agrees with what the owner was told meanwhile.

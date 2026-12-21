@@ -53,6 +53,8 @@ pub struct MockProvider {
     /// The request compiler's replies (the owner's units of work), kept
     /// apart from the main-loop queue. With none, it compiles nothing.
     owner_unit_responses: Mutex<Vec<ProviderResponse>>,
+    /// Holds those replies back until notified.
+    owner_units_held: Option<Arc<tokio::sync::Notify>>,
     response_delays: Mutex<Vec<Duration>>,
     pub call_log: Mutex<Vec<MockChatCall>>,
     reject_non_default_options: bool,
@@ -79,6 +81,7 @@ impl MockProvider {
             responses: Mutex::new(Vec::new()),
             relationship_assessment_responses: Mutex::new(Vec::new()),
             owner_unit_responses: Mutex::new(Vec::new()),
+            owner_units_held: None,
             response_delays: Mutex::new(Vec::new()),
             call_log: Mutex::new(Vec::new()),
             reject_non_default_options: false,
@@ -97,6 +100,7 @@ impl MockProvider {
             responses: Mutex::new(responses),
             relationship_assessment_responses: Mutex::new(Vec::new()),
             owner_unit_responses: Mutex::new(Vec::new()),
+            owner_units_held: None,
             response_delays: Mutex::new(Vec::new()),
             call_log: Mutex::new(Vec::new()),
             reject_non_default_options: false,
@@ -118,6 +122,7 @@ impl MockProvider {
             responses: Mutex::new(responses),
             relationship_assessment_responses: Mutex::new(Vec::new()),
             owner_unit_responses: Mutex::new(Vec::new()),
+            owner_units_held: None,
             response_delays: Mutex::new(response_delays),
             call_log: Mutex::new(Vec::new()),
             reject_non_default_options: false,
@@ -206,6 +211,13 @@ impl MockProvider {
     /// the next owner messages, in order.
     pub fn with_owner_units(mut self, responses: Vec<ProviderResponse>) -> Self {
         self.owner_unit_responses = Mutex::new(responses);
+        self
+    }
+
+    /// Hold the request compiler's replies back until `released`, as a slow
+    /// backend would.
+    pub fn holding_owner_units(mut self, released: Arc<tokio::sync::Notify>) -> Self {
+        self.owner_units_held = Some(released);
         self
     }
 
@@ -376,6 +388,9 @@ impl MockProvider {
                 s.contains(aidaemon_runtime::turn::task_planning::REQUEST_UNITS_SYSTEM)
             })
         }) {
+            if let Some(released) = &self.owner_units_held {
+                released.notified().await;
+            }
             let mut units = self.owner_unit_responses.lock().await;
             if !units.is_empty() {
                 return Ok(units.remove(0));

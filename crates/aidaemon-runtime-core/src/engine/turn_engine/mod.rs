@@ -275,6 +275,8 @@ pub struct SdkTurnSetup {
     /// call, in the daemon providers' wire format.
     pub prefix: Vec<Value>,
     pub contract: crate::turn::completion_contract::CompletionContract,
+    /// The owner's units of work, when they are still being compiled.
+    pub pending_owner_units: Option<crate::turn::owner_units::PendingOwnerUnits>,
     /// Post-task learning state from bootstrap; the run adds its tool calls.
     pub learning_ctx: crate::turn::post_task::LearningContext,
     /// Matched skills reference untrusted external content: tools that could
@@ -695,6 +697,7 @@ impl TurnEngine<'_> {
             model,
             prefix,
             contract,
+            pending_owner_units,
             learning_ctx,
             instruction_tracker,
             restrict_untrusted_reference_tools,
@@ -1744,6 +1747,7 @@ impl TurnEngine<'_> {
             projected_source_turn_ids,
             instruction_tracker: instruction_tracker.map(tokio::sync::Mutex::new),
             extra_system: std::sync::Mutex::new(Vec::new()),
+            pending_owner_units: std::sync::Mutex::new(pending_owner_units),
             notices_seen: std::sync::Mutex::new((chrono::Utc::now(), HashSet::new())),
             placed_directives: std::sync::Mutex::new(Vec::new()),
             absorbed_steering: std::sync::Mutex::new(Vec::new()),

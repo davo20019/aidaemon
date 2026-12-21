@@ -599,6 +599,44 @@ async fn a_held_stop_tells_the_model_its_reply_was_not_delivered() {
     );
 }
 
+/// The request compiler runs beside the run: the first model call does not
+/// wait for it, and units that arrive later still bind the stop and reach
+/// the model.
+#[tokio::test]
+async fn owner_units_compiled_beside_the_run_still_bind_its_stop() {
+    let session = "owner-units-late";
+    let story = "Once upon a time, Mia's turtle ate a whole pizza. The end.";
+    let released = Arc::new(tokio::sync::Notify::new());
+    let provider = MockProvider::with_responses(vec![
+        MockProvider::text_response(story),
+        MockProvider::text_response(story),
+        MockProvider::text_response("UNREACHED"),
+    ])
+    .with_owner_units(vec![MockProvider::owner_units(&[(
+        "Make a story about a turtle",
+        true,
+    )])])
+    .holding_owner_units(released.clone());
+    let harness = unattempted_work_harness(provider).await;
+    let provider = harness.provider.clone();
+    // Answered only once the run's first model call was made.
+    let release = tokio::spawn(async move {
+        while provider.call_log.lock().await.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        released.notify_one();
+    });
+    let _reply = ask_owner_turn(&harness, session, "Make a story about a turtle.").await;
+    release.await.unwrap();
+
+    assert!(held_for_unattempted_work(&harness, session).await);
+    let calls = harness.provider.call_log.lock().await;
+    let sent = |call: usize| serde_json::to_string(&calls[call].messages).unwrap();
+    assert!(!sent(0).contains("[What the owner asked for]"));
+    assert!(sent(1).contains("[What the owner asked for]"), "{}", sent(1));
+    assert!(sent(1).contains("arrived after you began"));
+}
+
 // ==================== The request is the owner's words ====================
 //
 // Live 2026-11-13, after `/clear`: "Have two parallel agents. One installing

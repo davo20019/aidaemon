@@ -266,32 +266,13 @@ async fn finalize_turn_assessment(
     // cost/volume reasons; task outcome reconciliation must still survive a
     // provider failure, restart, or finalizer fallback with the exact same
     // typed obligation set.
-    let persisted_contract = crate::turn::completion_contract::persistable_completion_contract(
-        &turn_context.completion_contract,
-    );
-    let required_invocations = turn_context
-        .completion_contract
-        .evidence_requirements
-        .iter()
-        .filter(|requirement| {
-            requirement.purpose == aidaemon_events::traits::EvidencePurpose::Outcome
-        })
-        .filter_map(|requirement| requirement.receipt.clone())
-        .fold(Vec::new(), |mut values, receipt| {
-            if !values.contains(&receipt) {
-                values.push(receipt);
-            }
-            values
-        });
     emitter
         .emit(
             EventType::TaskContractCompiled,
-            aidaemon_events::TaskContractCompiledData {
-                schema_version: aidaemon_events::TaskContractCompiledData::SCHEMA_VERSION,
-                task_id: task_id.to_string(),
-                contract: persisted_contract,
-                required_invocations,
-            },
+            crate::turn::completion_contract::contract_compiled_data(
+                task_id,
+                &turn_context.completion_contract,
+            ),
         )
         .await
         .map_err(|error| {
@@ -471,6 +452,7 @@ async fn build_isolated_mandate_bootstrap(
         llm_router: None,
         model,
         turn_context,
+        pending_owner_units: None,
         project_instruction_tracker,
         core_prompt_bytes,
         fresh_task_context_tail,
@@ -576,15 +558,6 @@ async fn annotate_identity(
         warn!(session_id, %error, "Could not store the identity flag");
     }
 }
-
-/// When the digest gave no answer, how long after the planner starts the
-/// request compiler may still finish (its p50 was 1.8 s on 2026-11-14).
-const COMPILER_WAIT_WITHOUT_DIGEST: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// How long after the planner starts the turn waits for the request
-/// compiler when the digest did answer. Its p50 was 2.2 s and its p90 9.7 s
-/// on 2026-12-09 (112 calls), with 8 at its 20 s deadline.
-const COMPILER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub async fn run_bootstrap(
     agent: &dyn TurnHost,
@@ -1194,18 +1167,16 @@ pub async fn run_bootstrap(
         }
     };
     // The request compiler reads only a message a person wrote, beside the
-    // router and the digest.
-    let compile_units = async {
-        if !compiles_units {
-            return None;
-        }
-        crate::turn::task_planning::compile_owner_units(
+    // router and the digest, and past them beside the run's first model
+    // call: the turn never waits for it to start.
+    let planner_started = std::time::Instant::now();
+    let compiling = compiles_units.then(|| {
+        crate::turn::owner_units::PendingOwnerUnits::start(
             agent.side_calls(),
             user_text,
             planner_context.as_deref(),
         )
-        .await
-    };
+    });
     let relationship_and_digest = async {
         match digest {
             Some(digest) if digest_awaited => {
@@ -1273,75 +1244,29 @@ pub async fn run_bootstrap(
             None => (router.await, None),
         }
     };
-    // The compiler runs beside the digest. When the digest answers first
-    // that the message asks for no change, the compiler is dropped: its
-    // units would all be looks, which closeout never demands.
-    let planner_started = std::time::Instant::now();
-    let (relationship_fallback, digest_outcome, digest_ms, owner_units, request_units) = {
-        let mut compile_units = std::pin::pin!(compile_units);
-        let mut relationship_and_digest = std::pin::pin!(relationship_and_digest);
-        let mut compiled_first = None;
-        let (relationship_fallback, digest_outcome) = tokio::select! {
-            shaped = &mut relationship_and_digest => shaped,
-            units = &mut compile_units => {
-                compiled_first = Some(units);
-                relationship_and_digest.await
+    let (relationship_fallback, digest_outcome) = relationship_and_digest.await;
+    let digest_ms = planner_started.elapsed().as_millis() as u64;
+    // When the digest says the message asks for no change, a compiler still
+    // running is dropped: its units would all be looks, which closeout
+    // never demands.
+    let asks_no_change = digest_gates_units
+        && digest_outcome
+            .as_ref()
+            .is_some_and(crate::turn::task_planning::digest_asks_no_change);
+    let (owner_units, pending_owner_units, request_units) = match compiling {
+        None => (None, None, "not_run"),
+        Some(compiling) => {
+            let compiled = if asks_no_change {
+                compiling.if_ready().await
+            } else {
+                compiling.before_first_call().await
+            };
+            match compiled {
+                Ok(units) => (units, None, "compiled"),
+                Err(_) if asks_no_change => (None, None, "skipped_no_change"),
+                Err(pending) => (None, Some(pending), "beside_the_run"),
             }
-        };
-        let digest_ms = planner_started.elapsed().as_millis() as u64;
-        let (owner_units, request_units) = match compiled_first {
-            Some(units) => (
-                units,
-                if compiles_units {
-                    "compiled"
-                } else {
-                    "not_run"
-                },
-            ),
-            None if digest_gates_units
-                && digest_outcome
-                    .as_ref()
-                    .is_some_and(crate::turn::task_planning::digest_asks_no_change) =>
-            {
-                (None, "skipped_no_change")
-            }
-            // The digest gave no answer (timed out or failed), so nothing
-            // says the units are only looks, and the backend that missed
-            // it is often slow for the compiler too. Units are a planning
-            // hint (receipts decide completion), so a compiler past its
-            // usual time is not waited for.
-            None if digest_outcome.as_ref().is_some_and(|outcome| {
-                matches!(
-                    outcome,
-                    crate::llm::decisions::DecisionOutcome::UseDefault(_)
-                )
-            }) =>
-            {
-                let budget = COMPILER_WAIT_WITHOUT_DIGEST.saturating_sub(planner_started.elapsed());
-                match tokio::time::timeout(budget, &mut compile_units).await {
-                    Ok(units) => (units, "compiled"),
-                    Err(_) => (None, "abandoned_slow"),
-                }
-            }
-            // The owner waits on the turn's start, so the compiler gets a
-            // bounded wait here too: past it the turn starts without units
-            // (a planning hint; receipts decide completion). Its own
-            // deadline (20 s) held turns back that long on a slow backend.
-            None => {
-                let budget = COMPILER_WAIT.saturating_sub(planner_started.elapsed());
-                match tokio::time::timeout(budget, &mut compile_units).await {
-                    Ok(units) => (units, "compiled"),
-                    Err(_) => (None, "abandoned_slow"),
-                }
-            }
-        };
-        (
-            relationship_fallback,
-            digest_outcome,
-            digest_ms,
-            owner_units,
-            request_units,
-        )
+        }
     };
     let planner_ms = planner_started.elapsed().as_millis() as u64;
     let before_planner_ms = planner_started
@@ -1702,6 +1627,7 @@ pub async fn run_bootstrap(
         llm_router,
         model,
         turn_context,
+        pending_owner_units,
         project_instruction_tracker,
         core_prompt_bytes,
         fresh_task_context_tail,

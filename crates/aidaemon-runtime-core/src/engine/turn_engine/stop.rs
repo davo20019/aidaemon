@@ -213,6 +213,74 @@ impl TurnEngine<'_> {
         });
     }
 
+    /// Put the owner's units of work, compiled beside the run, into its
+    /// contract and before its model. A model call takes only units already
+    /// here; a stop, which judges them, waits within their usual time.
+    pub async fn sdk_join_owner_units(&self, scope: &TurnScope<'_>, stopping: bool) {
+        let Some(pending) = scope
+            .pending_owner_units
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        else {
+            return;
+        };
+        let elapsed_ms = pending.elapsed_ms();
+        let units = if stopping {
+            pending.for_stop().await
+        } else {
+            match pending.if_ready().await {
+                Ok(units) => units,
+                Err(pending) => {
+                    if let Ok(mut slot) = scope.pending_owner_units.lock() {
+                        *slot = Some(pending);
+                    }
+                    return;
+                }
+            }
+        };
+        let Some(units) = units.filter(|units| !units.is_empty()) else {
+            return;
+        };
+        tracing::info!(
+            task_id = scope.task_id,
+            units = units.len(),
+            elapsed_ms,
+            stopping,
+            "Owner units joined the run"
+        );
+        let note = crate::turn::owner_units::late_note(&units);
+        let mut contract = scope.contract.clone();
+        contract.owner_units = units;
+        if let Err(error) = scope
+            .emitter
+            .emit(
+                aidaemon_events::EventType::TaskContractCompiled,
+                crate::turn::completion_contract::contract_compiled_data(scope.task_id, &contract),
+            )
+            .await
+        {
+            // The run goes on as one whose compiler gave no answer.
+            tracing::warn!(task_id = scope.task_id, %error, "Could not record the owner's units");
+            return;
+        }
+        if let Err(error) = crate::turn::dialogue_state::record_dialogue_completion_contract(
+            self.host,
+            scope.session_id,
+            scope.user_text,
+            &contract,
+        )
+        .await
+        {
+            tracing::warn!(task_id = scope.task_id, %error, "Could not keep the owner's units with the request");
+        }
+        if let Some(note) = note
+            && let Ok(mut extra) = scope.extra_system.lock()
+        {
+            extra.push(note);
+        }
+    }
+
     async fn judge_sdk_stop(&self, scope: &TurnScope<'_>, check: StopCheck) {
         // A coding agent's conversation: the agent's run is the whole turn,
         // and nothing is asked of a reply no model wrote.
@@ -220,6 +288,7 @@ impl TurnEngine<'_> {
             let _ = check.reply.send(sdk::StopDecision::Accept);
             return;
         }
+        self.sdk_join_owner_units(scope, true).await;
         let mut decision = self.sdk_mandate_commit_check(scope).await;
         // A stop that would hand the turn to a running job first answers for
         // every declared item: one nothing took on is launched or asked

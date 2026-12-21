@@ -219,6 +219,33 @@ pub fn persistable_completion_contract(contract: &CompletionContract) -> Request
     }
 }
 
+/// The correctness-critical record of a task's contract: its typed
+/// obligations and the invocations it requires.
+pub fn contract_compiled_data(
+    task_id: &str,
+    contract: &CompletionContract,
+) -> aidaemon_events::TaskContractCompiledData {
+    let mut required_invocations = Vec::new();
+    for receipt in contract
+        .evidence_requirements
+        .iter()
+        .filter(|requirement| {
+            requirement.purpose == aidaemon_events::traits::EvidencePurpose::Outcome
+        })
+        .filter_map(|requirement| requirement.receipt.as_ref())
+    {
+        if !required_invocations.contains(receipt) {
+            required_invocations.push(receipt.clone());
+        }
+    }
+    aidaemon_events::TaskContractCompiledData {
+        schema_version: aidaemon_events::TaskContractCompiledData::SCHEMA_VERSION,
+        task_id: task_id.to_string(),
+        contract: persistable_completion_contract(contract),
+        required_invocations,
+    }
+}
+
 pub fn completion_contract_from_persisted(
     contract: &RequestCompletionContract,
 ) -> CompletionContract {
