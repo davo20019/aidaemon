@@ -389,6 +389,13 @@ fn lexical_fallback_score(query_lower: &str, tokens: &[&str], fact: &Fact) -> f3
     (matched as f32 / tokens.len() as f32) * FACT_LEXICAL_MAX_SCORE
 }
 
+/// The stored signals a query scores facts by, by fact id.
+struct FactQuerySignals {
+    indexed_scores: std::collections::HashMap<i64, f32>,
+    fts_fact_ids: std::collections::HashSet<i64>,
+    graph_fact_ids: std::collections::HashSet<i64>,
+}
+
 impl SqliteMemory {
     /// Cosine scores for the facts in `ids` that `indexed` has no score for,
     /// from each fact's own stored vector. Usually none: every fact with a
@@ -426,6 +433,36 @@ impl SqliteMemory {
             }
         }
         scores
+    }
+
+    /// What the index, the claims' text search and the memory graph each say
+    /// of `query`. Independent reads, so they run together; one that fails
+    /// leaves its signal empty.
+    #[allow(clippy::too_many_arguments)]
+    async fn fact_query_signals(
+        &self,
+        query: &str,
+        query_vec: &[f32],
+        facts: usize,
+        channel_id: Option<&str>,
+        visibility: ChannelVisibility,
+        requester_is_owner: bool,
+        claims: usize,
+    ) -> FactQuerySignals {
+        let (scores, claims, graph) = tokio::join!(
+            self.fact_embedding_scores(query_vec, facts),
+            self.search_memory_claims(query, channel_id, visibility, requester_is_owner, claims),
+            self.graph_fact_ids_for_query(query),
+        );
+        FactQuerySignals {
+            indexed_scores: scores.unwrap_or_default(),
+            fts_fact_ids: claims
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|claim| claim.source_fact_id)
+                .collect(),
+            graph_fact_ids: graph.unwrap_or_default(),
+        }
     }
 
     /// The active fact a key with no active row was folded into, following
@@ -2058,27 +2095,21 @@ impl FactStore for SqliteMemory {
         let now = Utc::now();
         let query_lower = query.to_lowercase();
         let tokens = query_tokens(&query_lower);
-        let indexed_scores = self
-            .fact_embedding_scores(&query_vec, rows.len())
-            .await
-            .unwrap_or_default();
-        let fts_fact_ids: std::collections::HashSet<i64> = self
-            .search_memory_claims(
+        let FactQuerySignals {
+            indexed_scores,
+            fts_fact_ids,
+            graph_fact_ids,
+        } = self
+            .fact_query_signals(
                 query,
+                &query_vec,
+                rows.len(),
                 None,
                 ChannelVisibility::Internal,
                 true,
                 max.saturating_mul(4).max(16),
             )
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|claim| claim.source_fact_id)
-            .collect();
-        let graph_fact_ids = self
-            .graph_fact_ids_for_query(query)
-            .await
-            .unwrap_or_default();
+            .await;
 
         // Score facts using stored embeddings, with a small recency boost for sorting.
         // IMPORTANT: the recency boost must not change which facts pass the semantic threshold.
@@ -2259,27 +2290,21 @@ impl FactStore for SqliteMemory {
         let now = Utc::now();
         let query_lower = query.to_lowercase();
         let tokens = query_tokens(&query_lower);
-        let indexed_scores = self
-            .fact_embedding_scores(&query_vec, rows.len())
-            .await
-            .unwrap_or_default();
-        let fts_fact_ids: std::collections::HashSet<i64> = self
-            .search_memory_claims(
+        let FactQuerySignals {
+            indexed_scores,
+            fts_fact_ids,
+            graph_fact_ids,
+        } = self
+            .fact_query_signals(
                 query,
+                &query_vec,
+                rows.len(),
                 channel_id,
                 visibility,
                 requester_is_owner,
                 max.saturating_mul(4).max(16),
             )
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|claim| claim.source_fact_id)
-            .collect();
-        let graph_fact_ids = self
-            .graph_fact_ids_for_query(query)
-            .await
-            .unwrap_or_default();
+            .await;
 
         let fallback_scores = self
             .unindexed_fact_scores(&query_vec, filtered.iter().map(|f| f.id), &indexed_scores)

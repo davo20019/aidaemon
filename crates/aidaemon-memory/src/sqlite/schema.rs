@@ -720,26 +720,35 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
-    // A change counter for `memory_embeddings`, so the in-memory vector
-    // cache in `SqliteEmbeddingIndex` knows when to reload. Triggers keep it
-    // exact whichever code (or process) writes the table.
+    // The rows of `memory_embeddings` changed last, so the in-memory vectors
+    // in `SqliteEmbeddingIndex` read only those again. Triggers keep it exact
+    // whichever code (or process) writes the table. AUTOINCREMENT: a number
+    // is never used twice, however the log is pruned. The counter it replaces
+    // made every write reload every vector.
     for statement in [
-        "CREATE TABLE IF NOT EXISTS memory_embedding_generation (
-            id INTEGER PRIMARY KEY CHECK(id = 1),
-            generation INTEGER NOT NULL
+        "DROP TRIGGER IF EXISTS memory_embeddings_generation_insert",
+        "DROP TRIGGER IF EXISTS memory_embeddings_generation_update",
+        "DROP TRIGGER IF EXISTS memory_embeddings_generation_delete",
+        "DROP TABLE IF EXISTS memory_embedding_generation",
+        "CREATE TABLE IF NOT EXISTS memory_embedding_changes (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            embedding_id INTEGER NOT NULL
         )",
-        "INSERT OR IGNORE INTO memory_embedding_generation (id, generation) VALUES (1, 0)",
-        "CREATE TRIGGER IF NOT EXISTS memory_embeddings_generation_insert
+        "CREATE TRIGGER IF NOT EXISTS memory_embeddings_change_insert
          AFTER INSERT ON memory_embeddings BEGIN
-            UPDATE memory_embedding_generation SET generation = generation + 1 WHERE id = 1;
+            INSERT INTO memory_embedding_changes (embedding_id) VALUES (NEW.id);
          END",
-        "CREATE TRIGGER IF NOT EXISTS memory_embeddings_generation_update
+        "CREATE TRIGGER IF NOT EXISTS memory_embeddings_change_update
          AFTER UPDATE ON memory_embeddings BEGIN
-            UPDATE memory_embedding_generation SET generation = generation + 1 WHERE id = 1;
+            INSERT INTO memory_embedding_changes (embedding_id) VALUES (NEW.id);
          END",
-        "CREATE TRIGGER IF NOT EXISTS memory_embeddings_generation_delete
+        "CREATE TRIGGER IF NOT EXISTS memory_embeddings_change_delete
          AFTER DELETE ON memory_embeddings BEGIN
-            UPDATE memory_embedding_generation SET generation = generation + 1 WHERE id = 1;
+            INSERT INTO memory_embedding_changes (embedding_id) VALUES (OLD.id);
+         END",
+        "CREATE TRIGGER IF NOT EXISTS memory_embedding_changes_prune
+         AFTER INSERT ON memory_embedding_changes BEGIN
+            DELETE FROM memory_embedding_changes WHERE seq <= NEW.seq - 4096;
          END",
     ] {
         sqlx::query(statement).execute(pool).await?;

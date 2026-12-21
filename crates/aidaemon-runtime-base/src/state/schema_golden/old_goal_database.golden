@@ -565,28 +565,34 @@ CREATE TABLE memory_embeddings (
             UNIQUE(owner_type, owner_id, embedding_purpose, embedding_model, content_hash)
         )
 
-table memory_embedding_generation on memory_embedding_generation
-CREATE TABLE memory_embedding_generation (
-            id INTEGER PRIMARY KEY CHECK(id = 1),
-            generation INTEGER NOT NULL
+table memory_embedding_changes on memory_embedding_changes
+CREATE TABLE memory_embedding_changes (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            embedding_id INTEGER NOT NULL
         )
 
-trigger memory_embeddings_generation_insert on memory_embeddings
-CREATE TRIGGER memory_embeddings_generation_insert
+trigger memory_embeddings_change_insert on memory_embeddings
+CREATE TRIGGER memory_embeddings_change_insert
          AFTER INSERT ON memory_embeddings BEGIN
-            UPDATE memory_embedding_generation SET generation = generation + 1 WHERE id = 1;
+            INSERT INTO memory_embedding_changes (embedding_id) VALUES (NEW.id);
          END
 
-trigger memory_embeddings_generation_update on memory_embeddings
-CREATE TRIGGER memory_embeddings_generation_update
+trigger memory_embeddings_change_update on memory_embeddings
+CREATE TRIGGER memory_embeddings_change_update
          AFTER UPDATE ON memory_embeddings BEGIN
-            UPDATE memory_embedding_generation SET generation = generation + 1 WHERE id = 1;
+            INSERT INTO memory_embedding_changes (embedding_id) VALUES (NEW.id);
          END
 
-trigger memory_embeddings_generation_delete on memory_embeddings
-CREATE TRIGGER memory_embeddings_generation_delete
+trigger memory_embeddings_change_delete on memory_embeddings
+CREATE TRIGGER memory_embeddings_change_delete
          AFTER DELETE ON memory_embeddings BEGIN
-            UPDATE memory_embedding_generation SET generation = generation + 1 WHERE id = 1;
+            INSERT INTO memory_embedding_changes (embedding_id) VALUES (OLD.id);
+         END
+
+trigger memory_embedding_changes_prune on memory_embedding_changes
+CREATE TRIGGER memory_embedding_changes_prune
+         AFTER INSERT ON memory_embedding_changes BEGIN
+            DELETE FROM memory_embedding_changes WHERE seq <= NEW.seq - 4096;
          END
 
 index idx_memory_claims_active on memory_claims
@@ -1725,7 +1731,7 @@ rows memory_resolution_reviews = 0
 rows memory_write_audit = 0
 rows memory_edges = 0
 rows memory_embeddings = 0
-rows memory_embedding_generation = 1
+rows memory_embedding_changes = 0
 rows terminal_backend_allowed_prefixes = 0
 rows terminal_capability_grants = 0
 rows command_patterns = 0

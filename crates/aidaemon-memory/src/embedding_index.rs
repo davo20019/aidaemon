@@ -1,6 +1,6 @@
 //! Backend-neutral storage contract for derived memory embeddings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -62,20 +62,26 @@ pub trait EmbeddingIndex: Send + Sync {
 /// The `memory_embeddings` table, searched exactly (every live vector is
 /// scored).
 ///
-/// Decoded vectors are kept in memory per filter and reused until the table
-/// changes. A trigger installed by [`crate::sqlite::migrate`] bumps
-/// `memory_embedding_generation` on every insert, update or delete, whoever
-/// writes the row (this index, retention, a wipe, another process), and a
-/// search first compares that number with the one its vectors were loaded at.
-/// Without the generation table (a database [`crate::sqlite::migrate`] has
-/// not seen) every search reads the table, as before.
+/// Decoded vectors are kept in memory per filter. Triggers installed by
+/// [`crate::sqlite::migrate`] log the id of every row inserted, updated or
+/// deleted in `memory_embedding_changes`, whoever writes it (this index,
+/// retention, a wipe, another process), and a search first applies the rows
+/// logged since its vectors were read: a turn that learned one thing reads
+/// one row, not the table. A cache further behind than the log reaches is
+/// read again whole. Without the log (a database [`crate::sqlite::migrate`]
+/// has not seen) every search reads the table.
 ///
 /// Clones share the cache, so hold one index per database and clone it.
 #[derive(Clone)]
 pub struct SqliteEmbeddingIndex {
     pool: SqlitePool,
-    cache: Arc<Mutex<HashMap<CacheKey, Arc<VectorSet>>>>,
+    cache: Arc<Mutex<HashMap<CacheKey, Arc<CacheSlot>>>>,
 }
+
+/// One filter's vectors and the last logged change they include, locked
+/// while they are brought up to date, so searches that arrive together read
+/// the table once between them.
+type CacheSlot = tokio::sync::Mutex<Option<(i64, Arc<VectorSet>)>>;
 
 /// One filter's worth of decoded vectors.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -87,17 +93,54 @@ struct CacheKey {
 
 /// Vectors of one dimension, stored contiguously with their norms so a
 /// search is a dot product per row.
+#[derive(Clone)]
 struct VectorSet {
-    generation: i64,
     dim: usize,
+    /// `memory_embeddings.id` of each row.
+    ids: Vec<i64>,
     owners: Vec<MemoryOwner>,
     norms: Vec<f32>,
     values: Vec<f32>,
 }
 
 impl VectorSet {
+    fn new(dim: usize) -> Self {
+        Self {
+            dim,
+            ids: Vec::new(),
+            owners: Vec::new(),
+            norms: Vec::new(),
+            values: Vec::new(),
+        }
+    }
+
     fn len(&self) -> usize {
         self.owners.len()
+    }
+
+    fn push(&mut self, id: i64, owner: MemoryOwner, vector: &[f32]) {
+        self.ids.push(id);
+        self.owners.push(owner);
+        self.norms
+            .push(vector.iter().map(|x| x * x).sum::<f32>().sqrt());
+        self.values.extend_from_slice(vector);
+    }
+
+    fn remove(&mut self, ids: &HashSet<i64>) {
+        let mut index = 0;
+        while index < self.len() {
+            if !ids.contains(&self.ids[index]) {
+                index += 1;
+                continue;
+            }
+            let last = self.len() - 1;
+            self.ids.swap_remove(index);
+            self.owners.swap_remove(index);
+            self.norms.swap_remove(index);
+            self.values
+                .copy_within(last * self.dim..(last + 1) * self.dim, index * self.dim);
+            self.values.truncate(last * self.dim);
+        }
     }
 }
 
@@ -109,27 +152,40 @@ impl SqliteEmbeddingIndex {
         }
     }
 
-    /// The table's change counter, or `None` when the database has no
-    /// generation table (searches then read the table every time).
-    async fn generation(&self) -> Option<i64> {
-        sqlx::query_scalar("SELECT generation FROM memory_embedding_generation WHERE id = 1")
-            .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten()
+    /// The first and last change the log holds (0 when it is empty), or
+    /// `None` when the database has no log.
+    async fn logged_changes(&self) -> Option<(i64, i64)> {
+        sqlx::query_as(
+            "SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM memory_embedding_changes",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .ok()
     }
 
-    async fn load(
+    /// Append the live rows `filter` matches to `set`: all of them, or only
+    /// those logged in `changed` (first exclusive, last inclusive).
+    async fn read_into(
         &self,
+        set: &mut VectorSet,
         filter: &EmbeddingSearchFilter,
-        dim: usize,
-        generation: i64,
-    ) -> anyhow::Result<VectorSet> {
+        changed: Option<(i64, i64)>,
+    ) -> anyhow::Result<()> {
         let mut builder = QueryBuilder::<Sqlite>::new(
-            "SELECT owner_type, owner_id, embedding_dim, embedding
+            "SELECT id, owner_type, owner_id, embedding_dim, embedding
              FROM memory_embeddings WHERE stale_at IS NULL",
         );
-        builder.push(" AND embedding_dim = ").push_bind(dim as i64);
+        builder
+            .push(" AND embedding_dim = ")
+            .push_bind(set.dim as i64);
+        if let Some((after, last)) = changed {
+            builder
+                .push(" AND id IN (SELECT embedding_id FROM memory_embedding_changes WHERE seq > ")
+                .push_bind(after)
+                .push(" AND seq <= ")
+                .push_bind(last)
+                .push(")");
+        }
         if let Some(purpose) = &filter.purpose {
             builder.push(" AND embedding_purpose = ").push_bind(purpose);
         }
@@ -144,32 +200,57 @@ impl SqliteEmbeddingIndex {
             }
             separated.push_unseparated(")");
         }
-        let rows = builder.build().fetch_all(&self.pool).await?;
-
-        let mut set = VectorSet {
-            generation,
-            dim,
-            owners: Vec::with_capacity(rows.len()),
-            norms: Vec::with_capacity(rows.len()),
-            values: Vec::with_capacity(rows.len() * dim),
-        };
-        for row in rows {
+        for row in builder.build().fetch_all(&self.pool).await? {
             let blob: Vec<u8> = row.get("embedding");
-            let Ok(vector) = decode_embedding_with_dim(&blob, dim) else {
+            let Ok(vector) = decode_embedding_with_dim(&blob, set.dim) else {
                 continue;
             };
-            if vector.len() != dim {
+            if vector.len() != set.dim {
                 continue;
             }
-            set.norms
-                .push(vector.iter().map(|x| x * x).sum::<f32>().sqrt());
-            set.values.extend_from_slice(&vector);
-            set.owners.push(MemoryOwner {
-                owner_type: row.get("owner_type"),
-                owner_id: row.get("owner_id"),
-            });
+            set.push(
+                row.get("id"),
+                MemoryOwner {
+                    owner_type: row.get("owner_type"),
+                    owner_id: row.get("owner_id"),
+                },
+                &vector,
+            );
         }
-        Ok(set)
+        Ok(())
+    }
+
+    /// `set` with the changes logged in `after..=last` (`after` itself
+    /// exclusive) applied.
+    async fn catch_up(
+        &self,
+        set: &Arc<VectorSet>,
+        filter: &EmbeddingSearchFilter,
+        after: i64,
+        last: i64,
+    ) -> anyhow::Result<Arc<VectorSet>> {
+        let changed: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT embedding_id FROM memory_embedding_changes
+             WHERE seq > ? AND seq <= ?",
+        )
+        .bind(after)
+        .bind(last)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut fresh = VectorSet::new(set.dim);
+        self.read_into(&mut fresh, filter, Some((after, last)))
+            .await?;
+        let changed: HashSet<i64> = changed.into_iter().collect();
+        if fresh.len() == 0 && !set.ids.iter().any(|id| changed.contains(id)) {
+            return Ok(set.clone());
+        }
+        let mut next = VectorSet::clone(set);
+        next.remove(&changed);
+        next.ids.append(&mut fresh.ids);
+        next.owners.append(&mut fresh.owners);
+        next.norms.append(&mut fresh.norms);
+        next.values.append(&mut fresh.values);
+        Ok(Arc::new(next))
     }
 
     async fn vectors(
@@ -185,27 +266,37 @@ impl SqliteEmbeddingIndex {
             purpose: filter.purpose.clone(),
             model: filter.model.clone(),
         };
-        // Read the generation before the rows: a write that lands in
-        // between bumps it again, so the set is reloaded next time rather
-        // than served stale.
-        let Some(generation) = self.generation().await else {
-            return Ok(Arc::new(self.load(filter, dim, -1).await?));
-        };
-        if let Some(set) = self
+        let slot = self
             .cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            && set.generation == generation
-            && set.dim == dim
-        {
-            return Ok(set.clone());
+            .entry(key)
+            .or_default()
+            .clone();
+        let mut cached = slot.lock().await;
+        // Read the log's end before the rows: a write that lands in between
+        // is logged after it, so it is applied (again) next time rather
+        // than missed.
+        let Some((first, last)) = self.logged_changes().await else {
+            let mut set = VectorSet::new(dim);
+            self.read_into(&mut set, filter, None).await?;
+            return Ok(Arc::new(set));
+        };
+        if let Some((seq, set)) = cached.as_ref().filter(|(_, set)| set.dim == dim) {
+            if *seq == last {
+                return Ok(set.clone());
+            }
+            // Every change since is still in the log.
+            if *seq < last && first <= seq + 1 {
+                let set = self.catch_up(set, filter, *seq, last).await?;
+                *cached = Some((last, set.clone()));
+                return Ok(set);
+            }
         }
-        let set = Arc::new(self.load(filter, dim, generation).await?);
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, set.clone());
+        let mut set = VectorSet::new(dim);
+        self.read_into(&mut set, filter, None).await?;
+        let set = Arc::new(set);
+        *cached = Some((last, set.clone()));
         Ok(set)
     }
 }
@@ -412,44 +503,110 @@ mod tests {
         assert!(top(&index, &[1.0, 0.0]).await.is_empty());
     }
 
-    #[tokio::test]
-    async fn clones_share_one_cache_and_unchanged_tables_are_not_reread() {
-        let (pool, index) = index().await;
-        index.upsert(item("1", vec![1.0, 0.0])).await.unwrap();
-        let clone = index.clone();
-        assert_eq!(top(&clone, &[1.0, 0.0]).await, ["1"]);
-        let generation = index.generation().await.unwrap();
-
-        // Corrupt the stored row without bumping the generation: a search
-        // that reread the table would now skip it, a cached one still finds it.
-        sqlx::query("DROP TRIGGER memory_embeddings_generation_update")
-            .execute(&pool)
+    /// Make every stored vector unreadable without logging a change: a
+    /// search that read the table would now find nothing.
+    async fn hide_the_table(pool: &SqlitePool) {
+        sqlx::query("DROP TRIGGER memory_embeddings_change_update")
+            .execute(pool)
             .await
             .unwrap();
         sqlx::query("UPDATE memory_embeddings SET embedding = x'00'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn clones_share_one_cache_and_only_changed_rows_are_read_again() {
+        let (pool, index) = index().await;
+        index.upsert(item("1", vec![1.0, 0.0])).await.unwrap();
+        index.upsert(item("2", vec![0.9, 0.1])).await.unwrap();
+        let clone = index.clone();
+        assert_eq!(top(&clone, &[1.0, 0.0]).await, ["1", "2"]);
+        hide_the_table(&pool).await;
+        assert_eq!(top(&index, &[1.0, 0.0]).await, ["1", "2"]);
+
+        // A new row, and one of another kind, join the vectors held.
+        index.upsert(item("3", vec![0.8, 0.2])).await.unwrap();
+        let mut other = item("9", vec![1.0, 0.0]);
+        other.owner.owner_type = "span".to_string();
+        index.upsert(other).await.unwrap();
+        assert_eq!(top(&index, &[1.0, 0.0]).await, ["1", "2", "3"]);
+        // A deleted one leaves them.
+        sqlx::query("DELETE FROM memory_embeddings WHERE owner_id = '1'")
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(index.generation().await, Some(generation));
+        assert_eq!(top(&index, &[1.0, 0.0]).await, ["2", "3"]);
+    }
+
+    #[tokio::test]
+    async fn vectors_older_than_the_log_are_read_whole() {
+        let (pool, index) = index().await;
+        index.upsert(item("1", vec![1.0, 0.0])).await.unwrap();
+        assert_eq!(top(&index, &[1.0, 0.0]).await, ["1"]);
+        index.upsert(item("2", vec![0.9, 0.1])).await.unwrap();
+        index.upsert(item("3", vec![0.8, 0.2])).await.unwrap();
+        // The log no longer holds the change that added "2".
+        sqlx::query(
+            "DELETE FROM memory_embedding_changes
+             WHERE seq < (SELECT MAX(seq) FROM memory_embedding_changes)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(top(&index, &[1.0, 0.0]).await, ["1", "2", "3"]);
+        // Nor any at all, as after a wipe.
+        sqlx::query("DELETE FROM memory_embeddings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM memory_embedding_changes")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(top(&index, &[1.0, 0.0]).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_change_log_stays_bounded() {
+        let (pool, index) = index().await;
+        index.upsert(item("1", vec![1.0, 0.0])).await.unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO memory_embeddings
+                (owner_type, owner_id, embedding_purpose, embedding_model,
+                 embedding_dim, content_hash, embedding, created_at, updated_at)
+             SELECT 'span', i, 'recall', 'synthetic-model', 1, 'raw', x'00000000',
+                    datetime('now'), datetime('now') FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory_embedding_changes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, 4096);
         assert_eq!(top(&index, &[1.0, 0.0]).await, ["1"]);
     }
 
     #[tokio::test]
-    async fn a_database_without_the_generation_table_still_searches() {
+    async fn a_database_without_the_change_log_still_searches() {
         let (pool, index) = index().await;
         index.upsert(item("1", vec![1.0, 0.0])).await.unwrap();
-        sqlx::query("DROP TABLE memory_embedding_generation")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for trigger in ["insert", "update", "delete"] {
+        for change in ["insert", "update", "delete"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP TRIGGER memory_embeddings_generation_{trigger}"
+                "DROP TRIGGER memory_embeddings_change_{change}"
             )))
             .execute(&pool)
             .await
             .unwrap();
         }
+        sqlx::query("DROP TABLE memory_embedding_changes")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(top(&index, &[1.0, 0.0]).await, ["1"]);
         index.upsert(item("2", vec![1.0, 0.1])).await.unwrap();
         assert_eq!(top(&index, &[1.0, 0.0]).await, ["1", "2"]);
@@ -463,18 +620,9 @@ mod tests {
             ("c", vec![0.2, 0.9, 0.1]),
             ("zero", vec![0.0, 0.0, 0.0]),
         ];
-        let mut set = VectorSet {
-            generation: 0,
-            dim: 3,
-            owners: Vec::new(),
-            norms: Vec::new(),
-            values: Vec::new(),
-        };
-        for (id, vector) in &vectors {
-            set.owners.push(MemoryOwner::new("claim", *id));
-            set.norms
-                .push(vector.iter().map(|x| x * x).sum::<f32>().sqrt());
-            set.values.extend_from_slice(vector);
+        let mut set = VectorSet::new(3);
+        for (row, (id, vector)) in vectors.iter().enumerate() {
+            set.push(row as i64, MemoryOwner::new("claim", *id), vector);
         }
         let query = [0.8, 0.3, 0.0];
         let hits = rank(&set, &query, 3);

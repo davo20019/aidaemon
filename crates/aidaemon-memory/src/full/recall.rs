@@ -228,6 +228,15 @@ impl RecallSource {
     }
 }
 
+/// A task stopped when the recall that waits for it is dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// A recall read that fails soft: the section renders empty, and the error is
 /// logged so a broken store does not look like an empty memory.
 fn or_logged<T: Default, E: std::fmt::Display>(result: Result<T, E>, section: &str) -> T {
@@ -547,34 +556,47 @@ impl FullRecall {
 
         // Facts: always channel-scoped semantic retrieval, so unrelated facts
         // never bleed into prompts for unrelated queries.
+        // Scoring thousands of facts is work, not waiting, so it gets a task
+        // of its own: on this one it would hold up the lookups below, which
+        // run beside it.
         let recall_started = std::time::Instant::now();
-        let facts = if !allowed {
-            vec![]
-        } else {
-            or_logged(
+        let facts_task = allowed.then(|| {
+            let store = store.clone();
+            let query = query.to_string();
+            let max_facts = source.settings.max_facts;
+            let channel_id = turn.channel_id.clone();
+            let (visibility, owner) = (turn.visibility, turn.owner);
+            AbortOnDrop(tokio::spawn(async move {
                 store
                     .get_relevant_facts_for_channel(
-                        query,
-                        source.settings.max_facts,
-                        turn.channel_id.as_deref(),
-                        turn.visibility,
-                        turn.owner,
+                        &query,
+                        max_facts,
+                        channel_id.as_deref(),
+                        visibility,
+                        owner,
                     )
-                    .await,
-                "facts",
-            )
+                    .await
+            }))
+        });
+        let facts = async {
+            let facts = match facts_task {
+                None => vec![],
+                Some(mut task) => match (&mut task.0).await {
+                    Ok(facts) => or_logged(facts, "facts"),
+                    Err(error) => or_logged(Err(error), "facts"),
+                },
+            };
+            let facts_ms = recall_started.elapsed().as_millis() as u64;
+            // The optional recall filter asks which of these facts matter to
+            // the message. It starts as soon as they are known and is awaited
+            // where they are rendered.
+            let fact_filter = self.spawn_fact_filter(query, &facts);
+            (facts, facts_ms, fact_filter)
         };
-
-        // The optional recall filter asks which of these facts matter to the
-        // message. It runs beside the lookups below and is awaited where the
-        // facts are rendered.
-        let facts_ms = recall_started.elapsed().as_millis() as u64;
-        let fact_filter = self.spawn_fact_filter(query, &facts);
 
         // The sections below read independent stores, so they run together:
         // run one after another they put ten round trips (and the query
         // embeddings) in front of every turn's first model call.
-        let lookups_started = std::time::Instant::now();
         let critical_facts = async {
             // Critical facts (identity/profile): canonical structured personal
             // memory first, then bounded legacy identity categories, owner DMs
@@ -699,6 +721,20 @@ impl FullRecall {
             let core_profile = self.core_profile(people_enabled).await;
             (people, current_person, current_person_facts, core_profile)
         };
+        let lookups = async {
+            let found = tokio::join!(
+                critical_facts,
+                episodes,
+                goals,
+                patterns,
+                procedures,
+                error_solutions,
+                profile,
+                people_and_core
+            );
+            (found, recall_started.elapsed().as_millis() as u64)
+        };
+        let ((facts, facts_ms, fact_filter), (found, lookups_ms)) = tokio::join!(facts, lookups);
         let (
             mut critical_fact_summary,
             episodes,
@@ -708,21 +744,10 @@ impl FullRecall {
             error_solutions,
             profile,
             (people, current_person, current_person_facts, core_profile),
-        ) = tokio::join!(
-            critical_facts,
-            episodes,
-            goals,
-            patterns,
-            procedures,
-            error_solutions,
-            profile,
-            people_and_core
-        );
+        ) = found;
         if let Some(configured_name) = source.settings.assistant_name.clone() {
             critical_fact_summary.assistant_name = Some(configured_name);
         }
-        let lookups_ms = lookups_started.elapsed().as_millis() as u64;
-
         let filter_wait_started = std::time::Instant::now();
         let facts = match fact_filter {
             Some(filter) => match filter.await {
