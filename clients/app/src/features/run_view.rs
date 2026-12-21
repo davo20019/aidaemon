@@ -244,7 +244,7 @@ impl Composer {
     /// the composer shows them as sending until a run continues it.
     fn send(self, store: Store, latest: &RunSummary, words: &str) -> bool {
         let words = words.trim();
-        if words.is_empty() || !store.follow_up(&latest.session_id, &latest.id, words) {
+        if words.is_empty() || !store.thread_shortcut(&latest.session_id, &latest.id, words) {
             return false;
         }
         self.sent.set(Some((words.to_string(), latest.id.clone())));
@@ -1367,6 +1367,16 @@ fn follow_up(
     direct_agent: Memo<bool>,
 ) -> View {
     let draft = composer.draft;
+    let draft_key = computed(move || {
+        latest.with(|run| {
+            run.as_ref()
+                .map(crate::store::DraftKey::thread)
+                .unwrap_or_else(|| crate::store::DraftKey::Thread {
+                    session: String::new(),
+                    thread: String::new(),
+                })
+        })
+    });
     let sent_tick = signal(0u64);
     let dragging = signal(false);
     let touch = ui::touch();
@@ -1413,7 +1423,7 @@ fn follow_up(
     let name = computed(move || who.with(|(name, _, _)| name.clone()));
     let can_send = computed(move || {
         let has_text = draft.with(|d| !d.trim().is_empty());
-        let files = store.draft_files();
+        let files = store.draft_files(draft_key);
         let uploading = files
             .iter()
             .any(|f| matches!(f.state, DraftFileState::Uploading));
@@ -1424,7 +1434,7 @@ fn follow_up(
     });
     let send = move || {
         let text = draft.get_untracked();
-        let files = store.draft_files();
+        let files = store.draft_files(draft_key);
         let has_ready_file = files
             .iter()
             .any(|f| matches!(f.state, DraftFileState::Ready(_)));
@@ -1523,6 +1533,7 @@ fn follow_up(
                                 if store.takes_files() {
                                     super::conversation::attach_dropped(
                                         store,
+                                        draft_key.get_untracked(),
                                         drop.uris.clone(),
                                         drop.mime_types.clone(),
                                     );
@@ -1537,7 +1548,7 @@ fn follow_up(
                                         .text_color(colors::ACCENT)
                                 },
                             ))
-                            .child(super::conversation::draft_files(store))
+                            .child(super::conversation::draft_files(store, draft_key))
                             .child(
                                 input()
                                     .on_paste(move |paste: &PasteEvent| {
@@ -1546,6 +1557,7 @@ fn follow_up(
                                         }
                                         for file in &paste.files {
                                             store.attach_file(
+                                                draft_key.get_untracked(),
                                                 file.name.clone(),
                                                 file.mime.clone(),
                                                 &file.data,
@@ -1562,7 +1574,7 @@ fn follow_up(
                                     })
                                     .on_submit(move |_: &str| send())
                                     .placeholder(move || {
-                                        let files = store.draft_files();
+                                        let files = store.draft_files(draft_key);
                                         if files.iter().any(|f| f.marked_from.is_some()) {
                                             "Say what to do with the marked part".to_owned()
                                         } else if !files.is_empty() {
@@ -1606,7 +1618,9 @@ fn follow_up(
                                     .flex_row()
                                     .items_center()
                                     .gap_1()
-                                    .child(super::conversation::attach_button(store, terminal))
+                                    .child(super::conversation::attach_button(
+                                        store, terminal, draft_key,
+                                    ))
                                     .child(super::conversation::dictation_for(
                                         store,
                                         terminal,

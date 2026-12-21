@@ -109,6 +109,17 @@ pub trait AgentIngress: Send + Sync {
         request: InboundMessageRequest,
     ) -> anyhow::Result<AgentResponseEnvelope>;
 
+    /// Record delivery and return the work result, if the runtime knows it.
+    /// A delivered reply alone is no evidence the task succeeded.
+    async fn record_delivery_with_outcome(
+        &self,
+        session_id: &str,
+        delivery: aidaemon_events::ResponseDeliveryData,
+    ) -> anyhow::Result<Option<aidaemon_events::TaskOutcome>> {
+        self.record_response_delivery(session_id, delivery).await?;
+        Ok(None)
+    }
+
     async fn record_response_delivery(
         &self,
         _session_id: &str,

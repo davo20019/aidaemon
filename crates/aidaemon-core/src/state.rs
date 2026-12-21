@@ -152,6 +152,10 @@ pub struct RunState {
     /// are checked against this, like `turn` and `tool_calls`.
     #[serde(default)]
     pub run_usage: Usage,
+    // Keep proposals across compaction and checkpoint/resume. Some calls
+    // never produce a receipt (e.g. an interrupted batch).
+    #[serde(default)]
+    pub(crate) run_proposals: Vec<String>,
     pub turn: u32,
     pub tool_calls: u32,
     /// Wall-clock time already spent, summed across resumes.
@@ -236,6 +240,7 @@ impl RunState {
             receipts: Vec::new(),
             usage: Usage::default(),
             run_usage: Usage::default(),
+            run_proposals: Vec::new(),
             turn: 0,
             tool_calls: 0,
             elapsed_ms: 0,
@@ -281,6 +286,7 @@ impl RunState {
         self.messages.push(input.into());
         self.run_id = RunId::new();
         self.run_usage = Usage::default();
+        self.run_proposals.clear();
         self.turn = 0;
         self.tool_calls = 0;
         self.elapsed_ms = 0;
@@ -344,5 +350,11 @@ impl RunState {
     pub fn run_receipts(&self) -> impl Iterator<Item = &Receipt> {
         let run_id = self.run_id;
         self.receipts.iter().filter(move |r| r.run_id == run_id)
+    }
+
+    /// Tool names proposed in this run, in model order, including calls
+    /// without receipts. Checkpoints predating this log start with it empty.
+    pub fn run_proposals(&self) -> &[String] {
+        &self.run_proposals
     }
 }

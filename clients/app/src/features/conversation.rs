@@ -14,7 +14,7 @@ use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
 use super::approvals;
-use crate::store::{ActivityMode, DraftFileState, Felt, Store};
+use crate::store::{ActivityMode, DraftFileState, DraftKey, Felt, Store};
 use crate::ui::{self, Glyph, Size, Variant, colors, radius, size, working};
 
 /// A row of the transcript.
@@ -101,6 +101,14 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
                 rows.push(Row::Day(ui::time::day_label(at, now)));
             }
         }
+        let outcome = match &line {
+            Line::Assistant {
+                outcome,
+                handed_off: false,
+                ..
+            } => *outcome,
+            _ => None,
+        };
         rows.push(match line {
             Line::User {
                 text,
@@ -119,6 +127,7 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
                 attachments,
                 handed_off,
                 served_by,
+                ..
             } => Row::Assistant(text, at_ms, attachments, handed_off, false, served_by),
             Line::Note { text, .. } => Row::Note(text),
             Line::FromConversation { text, at_ms, from } => {
@@ -129,6 +138,16 @@ fn rows(store: Store, session: &str) -> Vec<Row> {
             Line::Activity { .. } if mode == ActivityMode::Hidden => continue,
             Line::Activity { tools, secs, calls } => Row::Activity(tools, secs, calls),
         });
+        use aidaemon_client_protocol::WorkOutcome;
+        match outcome {
+            Some(WorkOutcome::Partial) => rows.push(Row::Note(
+                "Partial · Review what remains before continuing".into(),
+            )),
+            Some(WorkOutcome::Failed) => {
+                rows.push(Row::Note("Task failed · Review the reply and steps".into()))
+            }
+            _ => {}
+        }
     }
     // A run of replies shows its time and Copy once, under the last; a
     // launch line never does (its report is the reply that matters).
@@ -3244,9 +3263,9 @@ fn files(store: Store, attached: impl Fn() -> Vec<AttachmentRef> + 'static, mine
 
 /// The files attached to the message being written, each with a way to
 /// take it off.
-pub(crate) fn draft_files(store: Store) -> View {
+pub(crate) fn draft_files(store: Store, draft_key: Memo<DraftKey>) -> View {
     view().child(dynamic(move || {
-        let files = store.draft_files();
+        let files = store.draft_files(draft_key);
         if files.is_empty() {
             return None;
         }
@@ -3456,6 +3475,10 @@ fn live(store: Store, session: String) -> View {
 }
 
 fn composer(store: Store, session: Option<String>) -> View {
+    let draft_key = {
+        let session = session.clone();
+        computed(move || DraftKey::Conversation(session.clone()))
+    };
     // At least one line: shorter, the browser shows a scroll bar for the
     // rest of it (a phone's line is 24 pt).
     let height = signal(ui::fit::read_lh());
@@ -3469,7 +3492,7 @@ fn composer(store: Store, session: Option<String>) -> View {
             && !(new_conversation && store.is_starting())
             && (!store.draft().trim().is_empty()
                 || store
-                    .draft_files()
+                    .draft_files(draft_key)
                     .iter()
                     .any(|f| matches!(f.state, DraftFileState::Ready(_))))
     };
@@ -3665,7 +3688,12 @@ fn composer(store: Store, session: Option<String>) -> View {
                 .on_file_drop(move |drop: &FileDropEvent| {
                     dragging.set(false);
                     if store.takes_files() {
-                        attach_dropped(store, drop.uris.clone(), drop.mime_types.clone());
+                        attach_dropped(
+                            store,
+                            draft_key.get_untracked(),
+                            drop.uris.clone(),
+                            drop.mime_types.clone(),
+                        );
                     }
                 })
                 .child(when(
@@ -3677,7 +3705,7 @@ fn composer(store: Store, session: Option<String>) -> View {
                             .text_color(colors::ACCENT)
                     },
                 ))
-                .child(draft_files(store))
+                .child(draft_files(store, draft_key))
                 .child(
                     input()
                         .element_ref(&field)
@@ -3688,7 +3716,12 @@ fn composer(store: Store, session: Option<String>) -> View {
                                 return;
                             }
                             for file in &paste.files {
-                                store.attach_file(file.name.clone(), file.mime.clone(), &file.data);
+                                store.attach_file(
+                                    draft_key.get_untracked(),
+                                    file.name.clone(),
+                                    file.mime.clone(),
+                                    &file.data,
+                                );
                             }
                         })
                         .value(move || store.draft())
@@ -3745,7 +3778,7 @@ fn composer(store: Store, session: Option<String>) -> View {
                                 // The field says what to write here (and, when
                                 // addressing a coding-agent session, what
                                 // sending will do).
-                                let files = store.draft_files();
+                                let files = store.draft_files(draft_key);
                                 let tv = target_view.get();
                                 let ask = if files.iter().any(|f| f.marked_from.is_some()) {
                                     "Say what to do with the marked part".to_owned()
@@ -3801,7 +3834,7 @@ fn composer(store: Store, session: Option<String>) -> View {
                         .flex_row()
                         .items_center()
                         .gap(px(if touch { 2.0 } else { 4.0 }))
-                        .child(attach_button(store, terminal))
+                        .child(attach_button(store, terminal, draft_key))
                         .child(dictation(store, terminal))
                         // Recipient / model chip: keep visible on phones too
                         // whenever addressing a session so the owner always
@@ -4214,7 +4247,7 @@ fn slash_list(store: Store, matches: Memo<Vec<aidaemon_client_protocol::SlashCom
 /// each by its name, as the paperclip's are. Directories and files that
 /// cannot be read say so.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_dropped(store: Store, uris: Vec<String>, mimes: Vec<String>) {
+pub(crate) fn attach_dropped(store: Store, draft: DraftKey, uris: Vec<String>, mimes: Vec<String>) {
     spawn(async move {
         let read = background(async move {
             uris.iter()
@@ -4243,7 +4276,7 @@ pub(crate) fn attach_dropped(store: Store, uris: Vec<String>, mimes: Vec<String>
                     } else {
                         mime
                     };
-                    store.attach_file(name, mime, &bytes)
+                    store.attach_file(draft.clone(), name, mime, &bytes)
                 }
                 None => store.say(format!(
                     "{name} could not be attached (a folder, or unreadable)"
@@ -4254,20 +4287,22 @@ pub(crate) fn attach_dropped(store: Store, uris: Vec<String>, mimes: Vec<String>
 }
 
 /// Paperclip menu for attaching camera photos, pictures, or files.
-pub(crate) fn attach_button(store: Store, terminal: bool) -> View {
+pub(crate) fn attach_button(store: Store, terminal: bool, draft_key: Memo<DraftKey>) -> View {
     view().child(when(
         move || !terminal && store.takes_files(),
         move || {
             let mut ways = Vec::new();
             if untracked(|| store.takes_pictures()) {
                 ways.push(ui::MenuAction::new("Take a picture", move || {
-                    store.take_picture()
+                    store.take_picture(draft_key.get_untracked())
                 }));
             }
             ways.push(ui::MenuAction::new("Pictures", move || {
-                store.pick_pictures()
+                store.pick_pictures(draft_key.get_untracked())
             }));
-            ways.push(ui::MenuAction::new("Files", move || store.pick_files()));
+            ways.push(ui::MenuAction::new("Files", move || {
+                store.pick_files(draft_key.get_untracked())
+            }));
             ui::press_menu(Glyph::Attach, "Attach", ways)
         },
     ))
@@ -4275,7 +4310,13 @@ pub(crate) fn attach_button(store: Store, terminal: bool) -> View {
 
 /// The browser hands no paths: nothing to read.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn attach_dropped(_store: Store, _uris: Vec<String>, _mimes: Vec<String>) {}
+pub(crate) fn attach_dropped(
+    _store: Store,
+    _draft: DraftKey,
+    _uris: Vec<String>,
+    _mimes: Vec<String>,
+) {
+}
 
 /// The local path of a `file:` URL, its `%XX` escapes decoded.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]

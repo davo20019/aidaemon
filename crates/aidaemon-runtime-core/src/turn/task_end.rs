@@ -583,22 +583,6 @@ pub fn task_end_decision_and_outcome(
         (_, aidaemon_events::RunTerminalDecision::Pending) if background_in_flight => {
             aidaemon_events::TaskOutcome::Partial
         }
-        // A refused operation is work the owner asked for that did not happen,
-        // whether or not the contract listed it. Obligations only cover what the
-        // contract expected, so a fulfilled contract beside a refused call would
-        // otherwise close the request as answered and drop the refused work.
-        // Stay partial so the request remains open for the owner's follow-up.
-        // `ClosedByPolicyDenial` (nothing else dispatched) keeps its boundary
-        // rule below.
-        (
-            _,
-            aidaemon_events::RunTerminalDecision::Succeeded
-            | aidaemon_events::RunTerminalDecision::SucceededByEvidence,
-        ) if outcome == aidaemon_events::TaskOutcome::Succeeded
-            && run_aggregate.owed_policy_denials() > 0 =>
-        {
-            aidaemon_events::TaskOutcome::Partial
-        }
         (
             _,
             aidaemon_events::RunTerminalDecision::Succeeded
@@ -635,26 +619,15 @@ pub fn task_end_decision_and_outcome(
         {
             aidaemon_events::TaskOutcome::Failed
         }
-        // A refused operation is owed work that did not happen. When the run
-        // also dispatched something else, the refusal is not "no proof of
-        // work" (`ClosedByPolicyDenial` handles that case); without this arm
-        // the reply's success would close the owner's request as answered and
-        // the refused work would be lost. Stay partial so the request remains
-        // open for the owner's follow-up.
-        // Same refusal rule for runs whose contract expected nothing.
-        (_, aidaemon_events::RunTerminalDecision::Unspecified)
-            if outcome == aidaemon_events::TaskOutcome::Succeeded
-                && run_aggregate.owed_policy_denials() > 0 =>
-        {
-            aidaemon_events::TaskOutcome::Partial
-        }
         (_, aidaemon_events::RunTerminalDecision::Unspecified) => outcome,
     };
-    // The owner declined part of what the run set out to do, or the working
-    // agent itself said the request is partial or blocked: whatever the
-    // receipts or the closing reply say, that is not a success.
+    // Apply the cap after reconciliation. A fulfilled contract may promote
+    // a partial/failed proposal, but cannot prove a refused mutation happened.
+    // An unrelated denied read owes nothing.
     let effective_outcome = if effective_outcome == aidaemon_events::TaskOutcome::Succeeded
-        && (run_aggregate.owner_declined() || run_aggregate.executor_claimed_unfinished())
+        && (run_aggregate.owner_declined()
+            || run_aggregate.executor_claimed_unfinished()
+            || run_aggregate.owed_policy_denials() > 0)
     {
         aidaemon_events::TaskOutcome::Partial
     } else {

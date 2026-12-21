@@ -59,8 +59,30 @@ fn tabs(store: Store, shown: Memo<bool>) -> View {
                     // every conversation has its terminal and browser.
                     view().flex_1().child(dynamic(move || {
                         let tabs = detail_tabs(coding.get(), drawer.get(), agents.get());
+                        let selected = store.inspector_tab();
+                        let picked = selected.get();
                         Some(untracked(move || {
-                            ui::bar_tabs_of(store.inspector_tab(), &tabs)
+                            let (visible, more) = split_tabs(&tabs, picked);
+                            let mut row = view().w_full().flex_row().items_end().child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(ui::bar_tabs_of(selected, &visible)),
+                            );
+                            if !more.is_empty() {
+                                let actions = more
+                                    .into_iter()
+                                    .map(|(index, label)| {
+                                        ui::MenuAction::new(label, move || selected.set(index))
+                                    })
+                                    .collect();
+                                row = row.child(ui::press_menu(
+                                    Glyph::More,
+                                    "More sections",
+                                    actions,
+                                ));
+                            }
+                            row
                         }))
                     })),
                 )
@@ -211,4 +233,40 @@ fn step_detail(detail: impl Fn() -> String + Clone + 'static) -> View {
                 Some(untracked(move || ui::quiet_disclosure(label, all)))
             }))
         }))
+}
+
+type Section = (usize, &'static str);
+
+/// Two labels fit even in the 320 px pane. Pin the first, bring the
+/// current section beside it, and keep every other section in More.
+fn split_tabs(tabs: &[Section], picked: usize) -> (Vec<Section>, Vec<Section>) {
+    let second = tabs
+        .iter()
+        .skip(1)
+        .find(|(id, _)| *id == picked)
+        .or(tabs.get(1));
+    tabs.iter()
+        .copied()
+        .partition(|tab| Some(tab) == tabs.first() || Some(tab) == second)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_section_is_visible_and_more_reaches_every_other_section() {
+        for drawer in [true, false] {
+            let all = detail_tabs(true, drawer, true);
+            for (id, _) in &all {
+                let (visible, more) = split_tabs(&all, *id);
+                assert_eq!(visible.len(), 2);
+                assert!(visible.iter().any(|(i, _)| i == id));
+                assert!(
+                    all.iter()
+                        .all(|tab| visible.contains(tab) != more.contains(tab))
+                );
+            }
+        }
+    }
 }

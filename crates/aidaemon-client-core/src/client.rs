@@ -275,9 +275,34 @@ pub struct Bot {
     pub project: Option<String>,
 }
 
+/// Captured when the owner opens a picker, before any asynchronous work.
+/// The main composer and each agent thread have independent drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftKey {
+    Conversation(Option<String>),
+    Thread { session: String, thread: String },
+}
+
+impl DraftKey {
+    pub fn thread(run: &aidaemon_client_protocol::RunSummary) -> Self {
+        Self::Thread {
+            session: run.session_id.clone(),
+            thread: run.thread.clone().unwrap_or_else(|| run.id.clone()),
+        }
+    }
+
+    fn session(&self) -> Option<&str> {
+        match self {
+            Self::Conversation(session) => session.as_deref(),
+            Self::Thread { session, .. } => Some(session),
+        }
+    }
+}
+
 /// A file attached to the message being written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftFile {
+    pub draft: DraftKey,
     pub number: u64,
     pub name: String,
     pub state: DraftFileState,
@@ -661,18 +686,12 @@ pub struct Client {
     refused_draft: Option<RefusedDraft>,
     /// Open the next conversation the daemon starts (the greeting).
     open_greeting: bool,
-    /// Files attached to the message being written in the open
-    /// conversation's composer.
+    /// Files across all drafts. Upload numbers are unique across composers.
     pub draft_files: Vec<DraftFile>,
-    /// Files attached to the drafts of conversations not open now, by
-    /// conversation (`""`: a new conversation), set aside when another one
-    /// opened ([`Client::switch_draft_files`]): a message sends only the
-    /// files attached in its own conversation.
-    parked_files: BTreeMap<String, Vec<DraftFile>>,
-    /// The conversation whose draft `draft_files` is (`None`: a new one).
-    draft_conversation: Option<String>,
     /// Uploads not yet answered: request id to the draft file's number.
     uploads: BTreeMap<String, u64>,
+    // Where a refused file send goes back, including queued sends.
+    sent_files: BTreeMap<String, (DraftKey, Vec<AttachmentRef>)>,
     next_upload: u64,
     /// Conversations that got a reply the owner has not looked at.
     pub unread: BTreeSet<String>,
@@ -698,7 +717,7 @@ pub struct Client {
     sending: BTreeMap<String, Vec<Sending>>,
     /// Stop requests in flight, by request id: the conversation each was
     /// for, so its report lands there and not on every page.
-    stop_sends: BTreeMap<String, String>,
+    stop_sends: BTreeMap<String, (String, bool)>,
     /// Run stops in flight, by request id: their report is shown by the
     /// run's own row ("Stopped by you"), so it is not said again.
     run_stops: BTreeSet<String>,
@@ -841,9 +860,6 @@ impl Client {
 
     /// What the link reported.
     pub fn update(&mut self, update: Update, cx: &Context) -> Vec<Effect> {
-        // The draft's files follow the conversation on screen, however it
-        // came to be open.
-        self.switch_draft_files(cx.selected.as_deref());
         match update {
             Update::Connecting => {
                 if !matches!(self.connection, Connection::Offline { .. }) {
@@ -1019,9 +1035,14 @@ impl Client {
             event: Event::SessionDeleted { session_id },
             ..
         } = &frame
-            && cx.selected.as_deref() == Some(session_id.as_str())
         {
-            effects.push(Effect::Gone(session_id.clone()));
+            self.draft_files
+                .retain(|f| f.draft.session() != Some(session_id));
+            self.sent_files
+                .retain(|_, (key, _)| key.session() != Some(session_id));
+            if cx.selected.as_deref() == Some(session_id.as_str()) {
+                effects.push(Effect::Gone(session_id.clone()));
+            }
         }
         // An open run's record is read again as it moves.
         if let ServerFrame::Event {
@@ -1212,6 +1233,23 @@ impl Client {
     /// to learn from it.
     fn answer(&mut self, frame: &ServerFrame, cx: &Context, out: &mut Vec<Effect>) -> bool {
         let mine = |slot: &Option<String>, id: &str| slot.as_deref() == Some(id);
+        match frame {
+            ServerFrame::Ack { request_id, .. } => {
+                self.sent_files.remove(request_id);
+            }
+            ServerFrame::Error {
+                request_id: Some(id),
+                ..
+            } => {
+                if let Some((session, _)) = self.stop_sends.remove(id) {
+                    self.stopping.remove(&session);
+                }
+                if let Some((key, files)) = self.sent_files.remove(id) {
+                    self.attach_sent(key, files);
+                }
+            }
+            _ => {}
+        }
         if let ServerFrame::Error {
             request_id: Some(request_id),
             error,
@@ -1261,7 +1299,9 @@ impl Client {
                 request_id,
                 result: CommandResult::Stopped { report },
             } if self.stop_sends.contains_key(request_id) => {
-                if let Some(session) = self.stop_sends.remove(request_id) {
+                // The typed terminal event owns a live turn's note and retry
+                // state, whether it arrives before or after the stop report.
+                if let Some((session, false)) = self.stop_sends.remove(request_id) {
                     self.state.note(&session, report.clone());
                 }
                 return true;
@@ -2245,7 +2285,7 @@ impl Client {
     /// picked for it.
     fn refused_for_no_model(&mut self, request_id: &str) {
         self.state.model_missing = true;
-        let (session, text, attachments) = if self.starting.as_deref() == Some(request_id) {
+        let (session, text, _) = if self.starting.as_deref() == Some(request_id) {
             self.starting = None;
             if let Some(pick) = self.starting_model.take() {
                 self.new_model = pick;
@@ -2261,25 +2301,6 @@ impl Client {
         } else {
             return;
         };
-        // Back on the draft of the conversation it was sent from, open or
-        // not.
-        for attachment in attachments {
-            self.next_upload += 1;
-            let file = DraftFile {
-                number: self.next_upload,
-                name: attachment.name.clone(),
-                state: DraftFileState::Ready(attachment),
-                marked_from: None,
-            };
-            if session == self.draft_conversation {
-                self.draft_files.push(file);
-            } else {
-                self.parked_files
-                    .entry(session.clone().unwrap_or_default())
-                    .or_default()
-                    .push(file);
-            }
-        }
         self.refused_draft = Some(RefusedDraft { session, text });
     }
 
@@ -3707,7 +3728,10 @@ impl Client {
     pub fn can_retry(&self, session: &str) -> bool {
         !self.is_running(session)
             && matches!(
-                self.lines(session).last(),
+                self.lines(session)
+                    .iter()
+                    .rev()
+                    .find(|line| !matches!(line, Line::Note { ended: None, .. })),
                 Some(Line::Note {
                     ended: Some(TurnState::Cancelled | TurnState::Failed),
                     ..
@@ -4331,6 +4355,28 @@ impl Client {
         self.submit(Some(session), text, None, None)
     }
 
+    fn ready_files(&self, key: &DraftKey) -> Result<Vec<AttachmentRef>, String> {
+        self.draft_files
+            .iter()
+            .filter(|f| &f.draft == key)
+            .filter_map(|f| match &f.state {
+                DraftFileState::Uploading => {
+                    Some(Err("Wait for the files to finish attaching".into()))
+                }
+                DraftFileState::Ready(file) => Some(Ok(file.clone())),
+                DraftFileState::Failed(_) => None,
+            })
+            .collect()
+    }
+
+    fn spend_files(&mut self, id: &str, key: DraftKey, files: Vec<AttachmentRef>) {
+        if !files.is_empty() {
+            self.draft_files
+                .retain(|f| f.draft != key || !matches!(f.state, DraftFileState::Ready(_)));
+            self.sent_files.insert(id.to_owned(), (key, files));
+        }
+    }
+
     /// Send `text` (with the draft's ready files) to `session`, or start a
     /// conversation in `project`. A leading `/` runs a slash command in an
     /// existing session. `Ok(true)` when it went (the draft is spent),
@@ -4350,21 +4396,8 @@ impl Client {
             return Ok(false);
         }
         let text = text.trim().to_owned();
-        if self
-            .draft_files
-            .iter()
-            .any(|f| matches!(f.state, DraftFileState::Uploading))
-        {
-            return Err("Wait for the files to finish attaching".into());
-        }
-        let attachments: Vec<AttachmentRef> = self
-            .draft_files
-            .iter()
-            .filter_map(|f| match &f.state {
-                DraftFileState::Ready(attachment) => Some(attachment.clone()),
-                _ => None,
-            })
-            .collect();
+        let key = DraftKey::Conversation(session.map(str::to_owned));
+        let attachments = self.ready_files(&key)?;
         if text.is_empty() && attachments.is_empty() {
             return Ok(false);
         }
@@ -4380,9 +4413,6 @@ impl Client {
             return Err(format!(
                 "/{name} runs inside a conversation: open one, or start this one with a message first"
             ));
-        }
-        if !attachments.is_empty() {
-            self.draft_files.clear();
         }
         match (
             session,
@@ -4512,7 +4542,7 @@ impl Client {
                 let id = self.send(Command::SendMessage {
                     session_id: session.map(str::to_owned),
                     text,
-                    attachments,
+                    attachments: attachments.clone(),
                     mid_run: effective_mid_run,
                     project_id: session.is_none().then_some(project).flatten(),
                     model,
@@ -4524,6 +4554,7 @@ impl Client {
                     start_from,
                     worktree,
                 });
+                self.spend_files(&id, key, attachments);
                 if queueing && let Some(session) = session {
                     let after = effective_mid_run == Some(MidRun::Queue);
                     self.list_sending(session, &id, &text_sent, after);
@@ -4570,27 +4601,42 @@ impl Client {
     /// itself works, the daemon delivers a mid-run note when supported or
     /// queues after that run.
     pub fn follow_up(&mut self, session: &str, run_id: &str, text: &str) -> Result<bool, String> {
+        let key = match self.state.runs.get(run_id) {
+            Some(run) if run.session_id != session => {
+                return Err("This agent belongs to another conversation".into());
+            }
+            Some(run) => DraftKey::thread(run),
+            None => DraftKey::Thread {
+                session: session.to_owned(),
+                thread: run_id.to_owned(),
+            },
+        };
+        let attachments = self.ready_files(&key)?;
+        self.send_to_thread(session, run_id, text, Some(key), attachments)
+    }
+
+    /// A quick answer or a continuation button must leave the composer's
+    /// unsent attachments alone, even in the same thread.
+    pub fn thread_shortcut(
+        &mut self,
+        session: &str,
+        run_id: &str,
+        text: &str,
+    ) -> Result<bool, String> {
+        self.send_to_thread(session, run_id, text, None, Vec::new())
+    }
+
+    fn send_to_thread(
+        &mut self,
+        session: &str,
+        run_id: &str,
+        text: &str,
+        draft: Option<DraftKey>,
+        attachments: Vec<AttachmentRef>,
+    ) -> Result<bool, String> {
         let text = text.trim();
-        if self
-            .draft_files
-            .iter()
-            .any(|f| matches!(f.state, DraftFileState::Uploading))
-        {
-            return Err("Wait for the files to finish attaching".into());
-        }
-        let attachments: Vec<AttachmentRef> = self
-            .draft_files
-            .iter()
-            .filter_map(|f| match &f.state {
-                DraftFileState::Ready(attachment) => Some(attachment.clone()),
-                _ => None,
-            })
-            .collect();
         if text.is_empty() && attachments.is_empty() {
             return Ok(false);
-        }
-        if !attachments.is_empty() {
-            self.draft_files.clear();
         }
         // Addressing this agent also updates the conversation's sticky target.
         let thread = self
@@ -4615,6 +4661,9 @@ impl Client {
             start_from: None,
             worktree: None,
         });
+        if let Some(key) = draft {
+            self.spend_files(&id, key, echo.clone());
+        }
         if self.is_turn_running(session) {
             self.list_sending(session, &id, text, false);
         } else {
@@ -4864,17 +4913,18 @@ impl Client {
     /// Put the files of a sent message back on the message being written
     /// (the owner edits it before sending it again). They are already
     /// uploaded; one already on the draft is not added twice.
-    pub fn attach_sent(&mut self, attachments: Vec<AttachmentRef>) {
+    pub fn attach_sent(&mut self, draft: DraftKey, attachments: Vec<AttachmentRef>) {
         for attachment in attachments {
-            let there = self
-                .draft_files
-                .iter()
-                .any(|f| matches!(&f.state, DraftFileState::Ready(a) if a.id == attachment.id));
+            let there = self.draft_files.iter().any(|f| {
+                f.draft == draft
+                    && matches!(&f.state, DraftFileState::Ready(a) if a.id == attachment.id)
+            });
             if there {
                 continue;
             }
             self.next_upload += 1;
             self.draft_files.push(DraftFile {
+                draft: draft.clone(),
                 number: self.next_upload,
                 name: attachment.name.clone(),
                 state: DraftFileState::Ready(attachment),
@@ -4885,8 +4935,14 @@ impl Client {
 
     /// Attach a file to the message being written: it uploads now. `Err`
     /// with what to tell the owner when it is too large.
-    pub fn attach_file(&mut self, name: String, mime: String, bytes: &[u8]) -> Result<(), String> {
-        self.attach(name, mime, bytes, None)
+    pub fn attach_file(
+        &mut self,
+        draft: DraftKey,
+        name: String,
+        mime: String,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        self.attach(draft, name, mime, bytes, None)
     }
 
     /// Attach a picture the owner drew marks over: a copy of sent
@@ -4894,16 +4950,18 @@ impl Client {
     /// the owner's.
     pub fn attach_marked_up(
         &mut self,
+        draft: DraftKey,
         name: String,
         mime: String,
         bytes: &[u8],
         marked_from: String,
     ) -> Result<(), String> {
-        self.attach(name, mime, bytes, Some(marked_from))
+        self.attach(draft, name, mime, bytes, Some(marked_from))
     }
 
     fn attach(
         &mut self,
+        draft: DraftKey,
         name: String,
         mime: String,
         bytes: &[u8],
@@ -4919,6 +4977,7 @@ impl Client {
         self.next_upload += 1;
         let number = self.next_upload;
         self.draft_files.push(DraftFile {
+            draft,
             number,
             name: name.clone(),
             state: DraftFileState::Uploading,
@@ -4937,28 +4996,7 @@ impl Client {
     /// Draft file `number`, in the open conversation's draft or one set
     /// aside (an upload answered after the owner switched conversations).
     fn draft_file_mut(&mut self, number: u64) -> Option<&mut DraftFile> {
-        self.draft_files
-            .iter_mut()
-            .chain(self.parked_files.values_mut().flatten())
-            .find(|f| f.number == number)
-    }
-
-    /// The open conversation becomes `to` (`None`: a new conversation):
-    /// the files attached to the draft of the one open before are set
-    /// aside and `to`'s come back, as each conversation's draft text does.
-    pub fn switch_draft_files(&mut self, to: Option<&str>) {
-        if self.draft_conversation.as_deref() == to {
-            return;
-        }
-        let from = std::mem::replace(&mut self.draft_conversation, to.map(str::to_owned));
-        let leaving = std::mem::take(&mut self.draft_files);
-        if !leaving.is_empty() {
-            self.parked_files.insert(from.unwrap_or_default(), leaving);
-        }
-        self.draft_files = self
-            .parked_files
-            .remove(to.unwrap_or_default())
-            .unwrap_or_default();
+        self.draft_files.iter_mut().find(|f| f.number == number)
     }
 
     pub fn remove_draft_file(&mut self, number: u64) {
@@ -4971,7 +5009,8 @@ impl Client {
         let id = self.send(Command::StopTurn {
             session_id: session.to_owned(),
         });
-        self.stop_sends.insert(id, session.to_owned());
+        let live = self.is_turn_running(session);
+        self.stop_sends.insert(id, (session.to_owned(), live));
     }
 
     pub fn cancel(&mut self, task: &str) {
@@ -6026,6 +6065,10 @@ mod tests {
         // Attached files go with the follow-up too (even with no caption),
         // and sending waits while an upload is still in flight.
         client.draft_files.push(DraftFile {
+            draft: DraftKey::Thread {
+                session: "app:s1".into(),
+                thread: "cli-agent-1".into(),
+            },
             number: 1,
             name: "screen.png".into(),
             state: DraftFileState::Uploading,
@@ -6042,6 +6085,14 @@ mod tests {
             height: None,
             marked_from: None,
         });
+        assert_eq!(
+            client.thread_shortcut("app:s1", "cli-agent-1", "Continue"),
+            Ok(true)
+        );
+        assert!(
+            matches!(&client.take_outgoing()[..], [(_,Command::SendMessage{attachments,..})] if attachments.is_empty())
+        );
+        assert_eq!(client.draft_files.len(), 1);
         assert_eq!(client.follow_up("app:s1", "cli-agent-1", ""), Ok(true));
         let sent = client.take_outgoing();
         assert!(matches!(
@@ -7224,6 +7275,7 @@ mod tests {
         client.take_outgoing();
         client
             .attach_marked_up(
+                DraftKey::Conversation(None),
                 "shot-marked.jpg".into(),
                 "image/jpeg".into(),
                 b"jpeg",
@@ -7241,7 +7293,12 @@ mod tests {
         );
         // A plain attachment names none.
         client
-            .attach_file("notes.txt".into(), "text/plain".into(), b"hi")
+            .attach_file(
+                DraftKey::Conversation(None),
+                "notes.txt".into(),
+                "text/plain".into(),
+                b"hi",
+            )
             .unwrap();
         let (_, sent) = client.take_outgoing().pop().unwrap();
         assert!(matches!(
@@ -7783,6 +7840,31 @@ mod tests {
     /// showed on every other conversation until dismissed. It is a note in
     /// the conversation that was stopped.
     #[test]
+    fn stopping_a_live_turn_has_one_retryable_note_in_either_order() {
+        for end_first in [true, false] {
+            let mut c = Client::new();
+            let here = cx(Some("app:a"));
+            c.update(frame(r#"{"type":"event","seq":1,"at_ms":1,"session_id":"app:a","event":{"type":"turn_started","turn_id":"t","session_id":"app:a","origin":"app"}}"#), &here);
+            c.stop("app:a");
+            let (request_id, _) = c.take_outgoing().pop().unwrap();
+            let ack = Update::Frame(ServerFrame::Ack {
+                request_id,
+                result: CommandResult::Stopped {
+                    report: "Stopped work".into(),
+                },
+            });
+            let end = frame(
+                r#"{"type":"event","seq":2,"at_ms":2,"session_id":"app:a","event":{"type":"turn_completed","turn_id":"t","text":"","state":"cancelled"}}"#,
+            );
+            for f in if end_first { [end, ack] } else { [ack, end] } {
+                c.update(f, &here);
+            }
+            assert!(c.can_retry("app:a"));
+            assert_eq!(c.state.sessions["app:a"].lines.len(), 1);
+        }
+    }
+
+    #[test]
     fn a_stop_report_is_a_note_in_the_stopped_conversation() {
         let mut client = Client::new();
         let here = cx(Some("app:a"));
@@ -7947,6 +8029,7 @@ mod tests {
         let mut client = Client::new();
         client.update(Update::Connected, &cx(Some("app:synthetic-a")));
         client.draft_files.push(DraftFile {
+            draft: DraftKey::Conversation(Some("app:synthetic-a".into())),
             number: 1,
             name: "plan.txt".into(),
             state: DraftFileState::Ready(
@@ -7955,8 +8038,12 @@ mod tests {
             ),
             marked_from: None,
         });
-        client.switch_draft_files(Some("app:synthetic-b"));
-        assert!(client.draft_files.is_empty());
+        assert!(
+            client
+                .ready_files(&DraftKey::Conversation(Some("app:synthetic-b".into())))
+                .unwrap()
+                .is_empty()
+        );
         client.take_outgoing();
         assert_eq!(
             client.submit(Some("app:synthetic-b"), "hello", None, None),
@@ -7971,9 +8058,33 @@ mod tests {
         assert_eq!(client.draft_files[0].name, "plan.txt");
     }
 
-    /// A send refused because no model is connected goes back to its
-    /// composer: the text, its files and (for a new conversation) the model
-    /// picked for it.
+    #[test]
+    fn files_belong_to_the_composer_that_started_the_upload() {
+        let mut c = Client::new();
+        let a = DraftKey::Conversation(Some("app:a".into()));
+        c.attach_file(a.clone(), "a.txt".into(), "text/plain".into(), b"a")
+            .unwrap();
+        let (upload, _) = c.take_outgoing().pop().unwrap();
+        assert!(c.submit(Some("app:a"), "wait", None, None).is_err());
+        assert_eq!(c.submit(Some("app:b"), "other", None, None), Ok(true));
+        c.update(frame(&format!(r#"{{"type":"ack","request_id":"{upload}","result":{{"type":"uploaded","attachment":{{"id":"f","name":"a.txt"}}}}}}"#)),&cx(Some("app:b")));
+        c.submit(Some("app:b"), "other again", None, None).unwrap();
+        c.follow_up("app:a", "run", "another composer").unwrap();
+        for (_, command) in c.take_outgoing() {
+            assert!(
+                matches!(command, Command::SendMessage {attachments,..} if attachments.is_empty())
+            );
+        }
+        c.submit(Some("app:a"), "here", None, None).unwrap();
+        let (id, cmd) = c.take_outgoing().pop().unwrap();
+        assert!(matches!(cmd,Command::SendMessage{attachments,..} if attachments.len()==1));
+        assert!(c.draft_files.is_empty());
+        c.update(refused(&id), &cx(Some("app:b")));
+        assert_eq!(c.draft_files[0].draft, a);
+        assert_eq!(c.draft_files.len(), 1);
+    }
+
+    /// A send refused because no model is connected restores its draft.
     #[test]
     fn refused_send_keeps_the_draft() {
         let mut client = Client::new();
@@ -7981,6 +8092,7 @@ mod tests {
         client.update(no_model_welcome(), &cx(None));
         client.take_outgoing();
         client.draft_files.push(DraftFile {
+            draft: DraftKey::Conversation(None),
             number: 1,
             name: "plan.txt".into(),
             state: DraftFileState::Ready(
@@ -8766,8 +8878,14 @@ mod tests {
         ));
 
         // Edited first: its files are on the draft once, already uploaded.
-        client.attach_sent(vec![file.clone()]);
-        client.attach_sent(vec![file.clone()]);
+        client.attach_sent(
+            DraftKey::Conversation(Some("app:a".into())),
+            vec![file.clone()],
+        );
+        client.attach_sent(
+            DraftKey::Conversation(Some("app:a".into())),
+            vec![file.clone()],
+        );
         assert_eq!(client.draft_files.len(), 1);
         assert_eq!(client.draft_files[0].state, DraftFileState::Ready(file));
 

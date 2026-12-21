@@ -188,6 +188,14 @@ pub async fn run_with_trace(
     scenario: &DaemonScenario,
     run: usize,
 ) -> anyhow::Result<(HarnessEvalRunResult, Vec<Event>)> {
+    anyhow::ensure!(
+        scenario.instructions.is_none(),
+        "daemon scenarios do not support instructions"
+    );
+    anyhow::ensure!(
+        scenario.limits.is_none(),
+        "daemon scenarios do not support limits"
+    );
     let setup = scenario.setup.clone().unwrap_or_default();
     let session_id = setup
         .session_id
@@ -273,14 +281,33 @@ pub(super) async fn collect_result(
 /// The mock serves one tool call per response.
 fn mock_response(reply: &ScriptedReply) -> anyhow::Result<ProviderResponse> {
     let calls = reply.tool_calls.as_deref().unwrap_or_default();
-    match (reply.text.as_deref(), calls) {
-        (Some(text), []) => Ok(MockProvider::text_response(text)),
-        (None, [call]) => Ok(MockProvider::tool_call_response(
-            &call.name,
-            &call.arguments.to_json_string(),
-        )),
+    let mut response = match (reply.text.as_deref(), calls) {
+        (Some(text), []) => MockProvider::text_response(text),
+        (None, [call]) => {
+            MockProvider::tool_call_response(&call.name, &call.arguments.to_json_string())
+        }
         _ => anyhow::bail!("a daemon script reply is one text or one tool call"),
+    };
+    if let Some(usage) = reply.usage {
+        anyhow::ensure!(
+            usage.cached_input_tokens <= usage.input_tokens,
+            "cached_input_tokens exceeds input_tokens"
+        );
+        let actual = response
+            .usage
+            .as_mut()
+            .context("mock response missing usage")?;
+        actual.input_tokens = usage
+            .input_tokens
+            .try_into()
+            .context("input_tokens exceeds u32")?;
+        actual.output_tokens = usage
+            .output_tokens
+            .try_into()
+            .context("output_tokens exceeds u32")?;
+        actual.cached_input_tokens = Some(usage.cached_input_tokens.try_into()?);
     }
+    Ok(response)
 }
 
 async fn apply_seed(
@@ -346,8 +373,18 @@ pub fn trajectory_of(result: HarnessEvalRunResult) -> Trajectory<HarnessEvalRunR
             })
             .collect(),
         turns: result.execution_llm_calls,
-        billable_tokens: result.harness_eval.cost.total_input_tokens
-            + result.harness_eval.cost.total_output_tokens,
+        billable_tokens: aidaemon_core::Usage {
+            input_tokens: result.harness_eval.cost.total_input_tokens,
+            output_tokens: result.harness_eval.cost.total_output_tokens,
+            cached_input_tokens: result
+                .task_end
+                .efficiency
+                .as_ref()
+                .and_then(|e| e.cached_input_tokens)
+                .unwrap_or_default(),
+            ..Default::default()
+        }
+        .billable_tokens(),
         run_failures: Vec::new(),
         observed: result,
     }
@@ -672,6 +709,26 @@ mod tests {
             .await
             .expect_err("a run that stops before its script ends must fail");
         assert!(error.to_string().contains("1 execution"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn harness_eval_rejects_unsupported_run_options() {
+        for (key, value) in [("instructions", "be brief"), ("limits", "{ max_turns: 1 }")] {
+            let scenario = parse(&format!(
+                "name: unsupported\ninput: Hello\n{key}: {value}\nscript: [{{ text: hello }}]\n"
+            ));
+            let error = DaemonSubject.run(&scenario, 0).await.unwrap_err();
+            assert!(error.to_string().contains(key), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn harness_eval_scripted_usage_discounts_cached_tokens() {
+        let scenario = parse(
+            "name: metered\ninput: Hello\nscript:\n  - text: Hello.\n    usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 5 }\n",
+        );
+        let t = DaemonSubject.run(&scenario, 0).await.unwrap();
+        assert_eq!(t.billable_tokens, 25);
     }
 
     #[tokio::test]

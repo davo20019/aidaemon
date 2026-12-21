@@ -441,6 +441,9 @@ impl<'a> Driver<'a> {
             let mut message = Message::assistant(response.text.clone(), calls.clone())
                 .with_reasoning(response.reasoning.clone());
             self.scrubber().message(&mut message);
+            self.state
+                .run_proposals
+                .extend(message.tool_calls.iter().map(|call| call.name.clone()));
             self.state.messages.push(message);
 
             // Work that went on since the last cut-off earns a new ask: a

@@ -1068,3 +1068,37 @@ async fn log_trail_ends_with_the_code() {
         .unwrap();
     assert!(last.content.contains(TRAIL_CODE));
 }
+
+#[tokio::test]
+async fn trajectory_survives_compaction_but_resets_on_follow_up() {
+    use aidaemon_core::testing::{ScriptedProvider, call, text, tool_calls};
+    let mut builder = Agent::builder("followup")
+        .allow_unguarded()
+        .model("m")
+        .provider(Arc::new(ScriptedProvider::new([
+            tool_calls([call("read", "read_file", serde_json::json!({"path":"a"}))]),
+            text("done"),
+            text("next"),
+        ])));
+    for tool in example_tools() {
+        builder = builder.tool_arc(tool);
+    }
+    let agent = builder.build().unwrap();
+    let mut first = agent.run("s", "read a").await.unwrap();
+    first.state.messages.clear();
+    first.state = serde_json::from_slice(&serde_json::to_vec(&first.state).unwrap()).unwrap();
+    let t = Trajectory::from_outcome(&first);
+    assert_eq!(t.proposed, ["read_file"]);
+    assert_eq!(t.receipts.len(), 1);
+    let second = agent
+        .run_from(
+            first.state.with_user_message("follow up"),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let t = Trajectory::from_outcome(&second);
+    assert!(t.proposed.is_empty() && t.receipts.is_empty());
+    assert_eq!(t.billable_tokens, 120);
+    assert_eq!(second.usage().billable_tokens(), 360);
+}

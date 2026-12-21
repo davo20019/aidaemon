@@ -262,7 +262,7 @@ pub(super) fn team_findings(store: Store, team: Memo<Option<TeamView>>) -> View 
                         // its team); the lead's, to the conversation.
                         match run.as_deref() {
                             Some(run) if peer != aidaemon_client_protocol::TEAM_LEAD => {
-                                store.follow_up(&session, run, &words);
+                                store.thread_shortcut(&session, run, &words);
                             }
                             _ => store.ask(&session, words.clone()),
                         }
@@ -553,23 +553,33 @@ fn quiet_for(store: Store, lane: &Lane) -> Option<u64> {
     (quiet >= 180).then_some(quiet)
 }
 
+// Keep the failure or wait reason ahead of secondary metadata.
+fn lane_status(lane: &Lane) -> String {
+    let detail = lane_detail(lane);
+    if !lane.read_only || lane.is_lead() {
+        return detail;
+    }
+    if detail.is_empty() {
+        return "read only".into();
+    }
+    if lane.failing.is_some()
+        || matches!(
+            lane.state,
+            LaneState::Waiting | LaneState::NeedsYou | LaneState::Failed
+        )
+    {
+        format!("{detail} · read only")
+    } else {
+        format!("read only · {detail}")
+    }
+}
+
 /// One agent of the team: its mark, name and what it is doing or how it
 /// ended, its time, and Stop while it runs. Pressing it opens its run.
 fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
     let depth = untracked(|| lane.with(|lane| lane.depth));
     let name = computed(move || lane.with(|lane| lane.name.clone()));
-    // A reviewer reads only (it changed nothing): said first in its
-    // detail, which cuts short on a narrow screen.
-    let detail = computed(move || {
-        lane.with(|lane| {
-            let detail = lane_detail(lane);
-            match (lane.read_only && !lane.is_lead(), detail.is_empty()) {
-                (true, true) => "read only".to_string(),
-                (true, false) => format!("read only · {detail}"),
-                (false, _) => detail,
-            }
-        })
-    });
+    let detail = computed(move || lane.with(lane_status));
     // A working lane's mark says what its run is doing (its step's typed
     // kind); any other state shows the state's own mark.
     let mark = computed(move || {
@@ -628,43 +638,46 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                             }))
                         }))
                         .child(
-                            // Cut short only when nothing else is left to give.
-                            text(move || name.get())
+                            view()
+                                .flex_1()
                                 .min_w(px(0.0))
-                                .max_w(px(160.0))
-                                .number_of_lines(1)
-                                .text_size(px(ui::fit::small()))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors::TEXT),
-                        )
-                        .child(
-                            text(move || {
-                                store.tick();
-                                let quiet = lane.with(|lane| quiet_for(store, lane));
-                                match quiet {
-                                    Some(secs) => format!(
-                                        "{} · quiet for {}",
-                                        detail.get(),
-                                        ui::time::span(secs)
-                                    ),
-                                    None => detail.get(),
-                                }
-                            })
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .number_of_lines(1)
-                            .text_size(px(ui::fit::small()))
-                            .text_color(move || {
-                                if needs.get() {
-                                    colors::WARNING
-                                } else if lane
-                                    .with(|lane| lane.failing.is_some() && lane.state.is_live())
-                                {
-                                    colors::DANGER
-                                } else {
-                                    colors::MUTED
-                                }
-                            }),
+                                .gap_1()
+                                .child(
+                                    text(move || name.get())
+                                        .min_w(px(0.0))
+                                        .number_of_lines(1)
+                                        .text_size(px(ui::fit::small()))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT),
+                                )
+                                .child(
+                                    text(move || {
+                                        store.tick();
+                                        let quiet = lane.with(|lane| quiet_for(store, lane));
+                                        match quiet {
+                                            Some(secs) => format!(
+                                                "{} · quiet for {}",
+                                                detail.get(),
+                                                ui::time::span(secs)
+                                            ),
+                                            None => detail.get(),
+                                        }
+                                    })
+                                    .min_w(px(0.0))
+                                    .number_of_lines(2)
+                                    .text_size(px(ui::fit::small()))
+                                    .text_color(move || {
+                                        if needs.get() {
+                                            colors::WARNING
+                                        } else if lane.with(|lane| {
+                                            lane.failing.is_some() && lane.state.is_live()
+                                        }) {
+                                            colors::DANGER
+                                        } else {
+                                            colors::MUTED
+                                        }
+                                    }),
+                                ),
                         ),
                 ),
         )
@@ -679,7 +692,7 @@ fn lane_row(store: Store, lane: ReadSignal<Lane>) -> View {
                             let end = run.ended_at_ms.unwrap_or_else(crate::store::now_ms);
                             let took = ui::time::span(end.saturating_sub(run.started_at_ms) / 1000);
                             // What its runs cost, when its agent counted it.
-                            match lane.tokens {
+                            match lane.tokens.filter(|_| !store.is_compact()) {
                                 Some(tokens) => format!("{took} · {}", tokens_words(tokens)),
                                 None => took,
                             }
@@ -943,6 +956,34 @@ pub(super) fn posted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_lane_leads_with_what_needs_attention() {
+        let mut lane = Lane {
+            peer: "reviewer".into(),
+            depth: 1,
+            name: "Reviewer".into(),
+            agent: "test".into(),
+            task: "Check the synthetic parser".into(),
+            state: LaneState::Working,
+            run: None,
+            waiting_for: None,
+            read_only: true,
+            isolated: false,
+            tokens: Some(50000),
+            failing: Some(aidaemon_client_protocol::SeenCheck {
+                program: "cargo".into(),
+                subcommand: Some("test".into()),
+                passed: Some(false),
+                failures: 3,
+            }),
+        };
+        assert!(lane_status(&lane).starts_with("cargo test failed 3 times"));
+        lane.state = LaneState::Waiting;
+        lane.failing = None;
+        lane.waiting_for = Some("the lead".into());
+        assert_eq!(lane_status(&lane), "Waiting for the lead · read only");
+    }
 
     #[test]
     fn an_exchange_key_reads_back_its_team_and_lead_run() {

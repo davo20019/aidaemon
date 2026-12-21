@@ -3,10 +3,10 @@
   "packages": [
     {
       "name": "nsh-extra",
-      "version": "0.9.0",
+      "version": "0.10.1",
       "source": "crates.io",
-      "checksum": "sha256-8654c7f68c88179f5388ebea67bf52087a52ae310c8b8a8c5947f005e8de0a35",
-      "dir": "nsh-extra/0.9.0",
+      "checksum": "sha256-da4511a2b28a8759770fe6597698dd51d4cbff5a889c4f39363a50dd31b8c14e",
+      "dir": "nsh-extra/0.10.1",
       "module": "nsh-extra"
     }
   ]

@@ -1120,6 +1120,7 @@ pub aidaemon_core::RunState::untrusted_seen: bool
 pub aidaemon_core::RunState::usage: aidaemon_core::Usage
 impl aidaemon_core::RunState
 pub fn aidaemon_core::RunState::new(&str, &str, impl core::convert::Into<aidaemon_core::Message>) -> Self
+pub fn aidaemon_core::RunState::run_proposals(&self) -> &[alloc::string::String]
 pub fn aidaemon_core::RunState::run_receipts(&self) -> impl core::iter::traits::iterator::Iterator<Item = &aidaemon_core::Receipt>
 pub fn aidaemon_core::RunState::schema(&self) -> u32
 pub fn aidaemon_core::RunState::share_declines(self, aidaemon_core::SharedDeclines) -> Self

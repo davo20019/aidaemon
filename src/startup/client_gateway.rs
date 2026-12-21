@@ -524,33 +524,48 @@ struct SessionEnds {
     latest: std::collections::HashMap<String, String>,
 }
 
-/// The model each of `ids` (a session's replies) was recorded under, from
+/// Model and task result for each assistant reply. The task id comes from
 /// its `assistant_response` event; a reply with none is left out.
-async fn reply_models(
+async fn reply_metadata(
     pool: &sqlx::SqlitePool,
     session_id: &str,
     ids: &[&str],
-) -> std::collections::HashMap<String, String> {
+) -> std::collections::HashMap<
+    String,
+    (
+        Option<String>,
+        Option<aidaemon_client_protocol::WorkOutcome>,
+    ),
+> {
     let mut out = std::collections::HashMap::new();
     for chunk in ids.chunks(200) {
         let marks = vec!["?"; chunk.len()].join(",");
         // Only fixed text and `?` placeholders are joined; every id is bound.
         let sql = format!(
-            "SELECT json_extract(data, '$.message_id'), json_extract(data, '$.model') \
-             FROM events WHERE session_id = ? AND event_type = 'assistant_response' \
+            "SELECT json_extract(data, '$.message_id'), json_extract(data, '$.model'), \
+             (SELECT json_extract(t.data, '$.outcome') FROM events t \
+              WHERE t.session_id = e.session_id AND t.task_id = e.task_id \
+              AND t.event_type = 'task_end' ORDER BY t.id DESC LIMIT 1) \
+             FROM events e WHERE session_id = ? AND event_type = 'assistant_response' \
              AND json_extract(data, '$.message_id') IN ({marks})"
         );
-        let mut query =
-            sqlx::query_as::<_, (Option<String>, Option<String>)>(sqlx::AssertSqlSafe(sql))
-                .bind(session_id);
+        let mut query = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
+            sqlx::AssertSqlSafe(sql),
+        )
+        .bind(session_id);
         for id in chunk {
             query = query.bind(*id);
         }
         match query.fetch_all(pool).await {
-            Ok(rows) => out.extend(
-                rows.into_iter()
-                    .filter_map(|(id, model)| Some((id?, model?))),
-            ),
+            Ok(rows) => out.extend(rows.into_iter().filter_map(|(id, model, outcome)| {
+                Some((
+                    id?,
+                    (
+                        model,
+                        outcome.and_then(|v| serde_json::from_value(v.into()).ok()),
+                    ),
+                ))
+            })),
             Err(error) => tracing::warn!(%error, "Could not read the models of replies"),
         }
     }
@@ -1153,7 +1168,7 @@ impl ClientHost for DaemonClientHost {
             .filter(|m| m.role == "assistant")
             .map(|m| m.id.as_str())
             .collect();
-        let models = reply_models(&self.system.pool, session_id, &reply_ids).await;
+        let metadata = reply_metadata(&self.system.pool, session_id, &reply_ids).await;
         let config = self.config_table();
         // Runtime continuations, system notices, and internal untrusted-tool
         // continuity records live in history for the model; they are not
@@ -1318,13 +1333,18 @@ impl ClientHost for DaemonClientHost {
                 && !marked
                 && aidaemon_runtime::background_run::is_launch_line(&text);
             let served_by = (m.role == "assistant")
-                .then(|| models.get(&m.id))
+                .then(|| metadata.get(&m.id))
                 .flatten()
+                .and_then(|(model, _)| model.as_ref())
                 .and_then(|model| {
                     super::client_models::served_by(&self.llm, config.as_ref(), model)
                 });
             out.push(HistoryMessage {
                 in_run,
+                outcome: metadata
+                    .get(&m.id)
+                    .and_then(|(_, o)| *o)
+                    .filter(|_| !handed_off),
                 served_by,
                 handed_off,
                 from_conversation,
@@ -2263,6 +2283,27 @@ mod tests {
         run_outcome, session_ends, shown_output, shown_result, snippet, tool_calls,
     };
     use aidaemon_tools::shown::CALL_OUTPUT_CHARS;
+
+    #[tokio::test]
+    async fn reply_metadata_uses_the_same_session_and_task_even_without_a_model() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT, task_id TEXT, event_type TEXT, data TEXT)").execute(&pool).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO events VALUES
+            (1, 's', 'a', 'assistant_response', '{"message_id":"m"}'),
+            (2, 's', 'a', 'task_end', '{"outcome":"partial"}'),
+            (3, 'other', 'a', 'task_end', '{"outcome":"succeeded"}'),
+            (4, 's', 'b', 'task_end', '{"outcome":"failed"}')"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let replies = super::reply_metadata(&pool, "s", &["m"]).await;
+        assert_eq!(
+            replies["m"],
+            (None, Some(aidaemon_client_protocol::WorkOutcome::Partial))
+        );
+    }
 
     #[test]
     fn browser_setup_requires_an_installed_web_app() {

@@ -213,8 +213,9 @@ fn a_streamed_reply_an_approval_and_the_turn_s_activity() -> Result<(), String> 
     // Waiting on its owner, the working line says so, not the last tool.
     app.wait_for("text:Waiting for your approval")?;
     feed([frame(
-        r#"{"type":"event","seq":4,"at_ms":6,"session_id":"app:synthetic-1","event":{"type":"turn_completed","turn_id":"t1","text":"It races on the shared port.","state":"completed"}}"#,
+        r#"{"type":"event","seq":4,"at_ms":6,"session_id":"app:synthetic-1","event":{"type":"turn_completed","turn_id":"t1","text":"It races on the shared port.","state":"completed","outcome":"partial"}}"#,
     )]);
+    app.wait_for("Partial · Review what remains before continuing")?;
     // The reply keeps a line of what its turn did, in words; opened, each
     // call reads as what it did to what.
     app.wait_for("Ran 1 command")?;
@@ -1800,6 +1801,7 @@ fn a_window_dragged_narrower_keeps_the_details_in_reach() -> Result<(), String> 
     app.wait_for("Tidy the synthetic forms")?;
     app.press_clear("Tidy the synthetic forms >> nth=0")?;
     // Wide: the details are beside the page, with nothing to open.
+    app.wait_for("label:More sections")?;
     app.wait_for("label:Files")?;
     assert!(app.press_clear("label:Changes and steps").is_err());
     let beside = conversation_width(&app);
@@ -3021,7 +3023,8 @@ fn the_terminal_build_shows_tool_output_as_text() -> Result<(), String> {
     app.wait_for(r"text:/O steps/")?;
     app.wait_for("label:Changes and steps")?;
     app.press_clear("label:Changes and steps")?;
-    app.press_clear("label:Steps")?;
+    app.press_clear("label:More sections")?;
+    app.press_clear("Steps")?;
     feed([
         // Colours, a redrawn progress line and a wide character.
         frame(
@@ -4702,6 +4705,36 @@ fn google_sign_in_waiting_on_a_loopback_callback_finishes_from_a_pasted_address(
         })
     {
         return Err(format!("unexpected change sent: {}", sent_cmd["change"]));
+    }
+    Ok(())
+}
+
+#[test]
+fn risky_sidebar_requests_open_the_full_card_before_allowing() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    for (risk, warnings) in [
+        ("high", "[]"),
+        ("critical", "[]"),
+        ("medium", r#"["Check destination"]"#),
+    ] {
+        let mut app = start_desktop();
+        app.wait_for("What can I help you with?")?;
+        feed([
+            Update::Connected,
+            frame(
+                r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:review","channel":"app","title":"Synthetic request","writable":true}]}}"#,
+            ),
+            frame(&format!(
+                r#"{{"type":"event","seq":1,"at_ms":2,"session_id":"app:review","event":{{"type":"approval_requested","approval":{{"id":"ap-review","session_id":"app:review","kind":"command","risk":"{risk}","warnings":{warnings},"summary":"Publish report","options":["approve_once","deny"],"requested_at_ms":2,"card":{{"action":{{"kind":"command","line":"publish --to example.invalid"}}}}}}}}}}"#
+            )),
+        ]);
+        app.wait_for("Review")?;
+        assert!(!app.screen().texts().contains(&"Allow once"));
+        let before = sent("resolve_approval");
+        app.press_clear("Review")?;
+        app.wait_for("publish --to example.invalid")?;
+        app.wait_for("Allow once")?;
+        assert_eq!(before, sent("resolve_approval"));
     }
     Ok(())
 }

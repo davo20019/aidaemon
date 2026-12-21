@@ -251,13 +251,20 @@ mod tests {
             aggregate.terminal_decision(),
             crate::events::RunTerminalDecision::Succeeded
         );
-        let (_, outcome) = task_end_decision_and_outcome(
-            &aggregate,
-            TaskStatus::Completed,
-            crate::events::TaskOutcome::Succeeded,
-            false,
-        );
-        assert_eq!(outcome, crate::events::TaskOutcome::Partial);
+        use crate::events::TaskOutcome::{Failed, Partial, Succeeded};
+        for proposal in [Succeeded, Partial, Failed] {
+            let (_, outcome) =
+                task_end_decision_and_outcome(&aggregate, TaskStatus::Completed, proposal, false);
+            assert_eq!(outcome, Partial, "{proposal:?}");
+        }
+        let (_, cancelled) =
+            task_end_decision_and_outcome(&aggregate, TaskStatus::Cancelled, Partial, false);
+        assert_eq!(cancelled, Failed);
+        // A denied probe unrelated to the request does not cap a proven result.
+        aggregate.operations.get_mut("op-denied").unwrap().mutating = false;
+        let (_, outcome) =
+            task_end_decision_and_outcome(&aggregate, TaskStatus::Completed, Partial, false);
+        assert_eq!(outcome, Succeeded);
     }
 
     #[test]

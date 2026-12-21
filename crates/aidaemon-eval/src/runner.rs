@@ -140,16 +140,10 @@ impl Trajectory {
             succeeded: outcome.is_succeeded(),
             unmet: outcome.unmet().to_vec(),
             final_text: outcome.final_text.clone(),
-            proposed: outcome
-                .state
-                .messages
-                .iter()
-                .flat_map(|message| &message.tool_calls)
-                .map(|call| call.name.clone())
-                .collect(),
+            proposed: outcome.state.run_proposals().to_vec(),
             receipts: outcome
-                .receipts()
-                .iter()
+                .state
+                .run_receipts()
                 .map(|r| CallRecord {
                     tool: r.tool.clone(),
                     status: Some(r.status),
@@ -157,7 +151,7 @@ impl Trajectory {
                 })
                 .collect(),
             turns: outcome.turns(),
-            billable_tokens: outcome.usage().billable_tokens(),
+            billable_tokens: outcome.run_usage().billable_tokens(),
             run_failures: Vec::new(),
             observed: (),
         }

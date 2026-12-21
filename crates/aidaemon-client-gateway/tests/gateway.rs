@@ -41,6 +41,14 @@ struct ScriptedAgent {
 
 #[async_trait]
 impl AgentIngress for ScriptedAgent {
+    async fn record_delivery_with_outcome(
+        &self,
+        _: &str,
+        _: aidaemon_events::ResponseDeliveryData,
+    ) -> anyhow::Result<Option<aidaemon_events::TaskOutcome>> {
+        Ok(Some(aidaemon_events::TaskOutcome::Partial))
+    }
+
     async fn handle_inbound_message(
         &self,
         request: InboundMessageRequest,
@@ -209,6 +217,7 @@ impl ClientHost for Host {
                 tools: Vec::new(),
                 calls: Vec::new(),
                 handed_off: false,
+                outcome: None,
                 served_by: None,
             })
             .collect())
@@ -631,6 +640,7 @@ async fn a_restart_ends_the_turns_the_previous_process_left_running() {
                     attachments: Vec::new(),
                     state: TurnState::Completed,
                     error: None,
+                    outcome: None,
                     served_by: None,
                 },
             ),
@@ -739,10 +749,20 @@ async fn http_mode_runs_a_turn_and_long_polls_its_events() {
         ],
         "HTTP mode carries durable events only"
     );
-    let Event::TurnCompleted { text, state, .. } = events.last().unwrap() else {
+    let Event::TurnCompleted {
+        text,
+        state,
+        outcome,
+        ..
+    } = events.last().unwrap()
+    else {
         unreachable!()
     };
     assert_eq!((text.as_str(), *state), ("Done.", TurnState::Completed));
+    assert_eq!(
+        *outcome,
+        Some(aidaemon_client_protocol::WorkOutcome::Partial)
+    );
 
     // The same request again: the first answer, and no second turn.
     let again = f

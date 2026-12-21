@@ -808,6 +808,7 @@ impl ClientHost for Host {
                     .collect(),
                 calls: demo_tools(session_id, role, text),
                 handed_off: text.starts_with("Started in the background"),
+                outcome: None,
                 served_by: None,
             })
             .collect())
@@ -1869,6 +1870,7 @@ mod team_demo {
             tools: Vec::new(),
             calls: Vec::new(),
             handed_off: false,
+            outcome: None,
             served_by: None,
         })
         .collect()

@@ -25,8 +25,9 @@ mod shells;
 pub use shells::{ShellLink, ShellSink, TerminalTarget};
 
 pub use aidaemon_client_core::client::{
-    Activity, ActivityKind, Bot, Connection, DraftFile, DraftFileState, Felt, MemoriesState, Read,
-    SearchRead, Source, SystemRead, TurnLog, channel_name, platform_name, platform_of,
+    Activity, ActivityKind, Bot, Connection, DraftFile, DraftFileState, DraftKey, Felt,
+    MemoriesState, Read, SearchRead, Source, SystemRead, TurnLog, channel_name, platform_name,
+    platform_of,
 };
 
 /// The Automations page's list, as last read.
@@ -3066,7 +3067,8 @@ impl Store {
             self.say("Send or clear what you are writing first");
             return;
         }
-        self.act(|c| c.attach_sent(files));
+        let key = DraftKey::Conversation(self.selected_untracked());
+        self.act(|c| c.attach_sent(key, files));
         self.set_draft(text);
         self.composer_edit.update(|n| *n += 1);
     }
@@ -3080,6 +3082,16 @@ impl Store {
     /// Say `text` in `session`, as if typed (a suggested prompt pressed).
     pub fn ask(&self, session: &str, text: String) {
         self.act(|c| c.ask(session, text));
+    }
+
+    pub fn thread_shortcut(&self, session: &str, run: &str, text: &str) -> bool {
+        match self.act(|c| c.thread_shortcut(session, run, text)) {
+            Ok(sent) => sent,
+            Err(note) => {
+                self.say(note);
+                false
+            }
+        }
     }
 
     /// Follow up on run `run` of `session`: `text` and any attached draft
@@ -3852,8 +3864,6 @@ impl Store {
         crate::ui::motion::next_layout();
         self.close_panes();
         self.page.set(Page::Conversation);
-        // The files attached to a conversation's draft stay with it.
-        self.act(|c| c.switch_draft_files(id.as_deref()));
         if let Some(id) = &id {
             self.act(|c| {
                 // A run view belongs to its conversation.
@@ -4082,8 +4092,12 @@ impl Store {
         self.reads.starting.get()
     }
 
-    pub fn draft_files(&self) -> Vec<DraftFile> {
-        self.reads.draft_files.get()
+    pub fn draft_files(&self, draft: Memo<DraftKey>) -> Vec<DraftFile> {
+        draft.with(|key| {
+            self.reads
+                .draft_files
+                .with(|files| files.iter().filter(|f| &f.draft == key).cloned().collect())
+        })
     }
 
     /// Whether files can go with a message here: the app's own
@@ -4093,31 +4107,31 @@ impl Store {
     }
 
     /// Attach a file to the message being written: it uploads now.
-    pub fn attach_file(&self, name: String, mime: String, bytes: &[u8]) {
-        if let Err(note) = self.act(|c| c.attach_file(name, mime, bytes)) {
+    pub fn attach_file(&self, draft: DraftKey, name: String, mime: String, bytes: &[u8]) {
+        if let Err(note) = self.act(|c| c.attach_file(draft, name, mime, bytes)) {
             self.say(note);
         }
     }
 
     /// Pick pictures to attach (scaled to fit 2048 px).
-    pub fn pick_pictures(&self) {
+    pub fn pick_pictures(&self, draft: DraftKey) {
         let store = *self;
         spawn(async move {
             let mut request = nsh_core::picker::PickRequest::new(true, 4);
             request.max_dimension = Some(DevicePixels(2048));
             for file in pick_images(request).await {
-                store.attach_file(file.name, file.mime, file.data.bytes());
+                store.attach_file(draft.clone(), file.name, file.mime, file.data.bytes());
             }
         });
     }
 
     /// Pick files of any type to attach, as they are.
-    pub fn pick_files(&self) {
+    pub fn pick_files(&self, draft: DraftKey) {
         let store = *self;
         spawn(async move {
             let request = nsh_core::picker::FilePickRequest::new(true, 4);
             for file in pick_files(request).await {
-                store.attach_file(file.name, file.mime, file.data.bytes());
+                store.attach_file(draft.clone(), file.name, file.mime, file.data.bytes());
             }
         });
     }
@@ -4129,13 +4143,20 @@ impl Store {
     }
 
     /// Take a picture with the camera and attach it (scaled to fit 2048 px).
-    pub fn take_picture(&self) {
+    pub fn take_picture(&self, draft: DraftKey) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = draft;
         #[cfg(target_arch = "wasm32")]
         {
             let store = *self;
             spawn(async move {
                 if let Some(bytes) = crate::link::web::take_picture(2048).await {
-                    store.attach_file("photo.jpg".to_owned(), "image/jpeg".to_owned(), &bytes);
+                    store.attach_file(
+                        draft,
+                        "photo.jpg".to_owned(),
+                        "image/jpeg".to_owned(),
+                        &bytes,
+                    );
                 }
             });
         }
@@ -4148,6 +4169,7 @@ impl Store {
         {
             let store = *self;
             let url = shown.url.clone();
+            let draft = DraftKey::Conversation(self.selected_untracked());
             let original = shown.id.clone();
             let stem = shown
                 .name
@@ -4167,6 +4189,7 @@ impl Store {
                     Some(bytes) => {
                         let note = store.act(|c| {
                             c.attach_marked_up(
+                                draft,
                                 format!("{stem}-marked.jpg"),
                                 "image/jpeg".to_owned(),
                                 &bytes,

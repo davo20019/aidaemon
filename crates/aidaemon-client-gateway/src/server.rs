@@ -1133,6 +1133,58 @@ pub(crate) async fn refuse(
     anyhow::bail!("{message}")
 }
 
+/// Reserve positions while frames are still in socket order. Spawning
+/// first and then taking a mutex would order by scheduler arrival instead.
+#[derive(Default)]
+struct SessionWrites(std::collections::HashMap<String, tokio::sync::oneshot::Receiver<()>>);
+
+impl SessionWrites {
+    fn reserve(
+        &mut self,
+        command: &Command,
+    ) -> impl std::future::Future<Output = Option<tokio::sync::oneshot::Sender<()>>> + use<> {
+        let key = match command {
+            Command::SendMessage {
+                session_id: Some(session_id),
+                ..
+            }
+            | Command::ClearSession { session_id }
+            | Command::RunSlash { session_id, .. }
+            | Command::SetSessionProject { session_id, .. }
+            | Command::SetSessionModel { session_id, .. }
+            | Command::RenameSession { session_id, .. }
+            | Command::RenameAgent { session_id, .. }
+            | Command::ArchiveSession { session_id, .. }
+            | Command::DeleteSession { session_id }
+            | Command::RevertFile { session_id, .. }
+            | Command::MergeWorktree { session_id, .. }
+            | Command::CheckOutWorktree { session_id, .. }
+            | Command::EditQueued { session_id, .. } => Some(session_id),
+            // Reads, stop and approval responses must stay responsive.
+            _ => None,
+        };
+        let mut previous = None;
+        let guard = key.map(|session| {
+            self.0.retain(|_, tail| {
+                matches!(
+                    tail.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                )
+            });
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            previous = self.0.insert(session.clone(), rx);
+            tx
+        });
+        async move {
+            if let Some(rx) = previous {
+                let _ = rx.await;
+            }
+            // Dropping this sender releases the next write even on error.
+            guard
+        }
+    }
+}
+
 async fn run_socket(
     gateway: Arc<ClientGateway>,
     mut socket: WebSocket,
@@ -1292,6 +1344,7 @@ async fn run_socket(
         ready_ms = accepted.elapsed().as_millis(),
         "Client socket opened"
     );
+    let mut writes = SessionWrites::default();
     let ended = async {
     loop {
         let idle = tokio::time::sleep_until(last_heard + IDLE_LIMIT);
@@ -1312,7 +1365,9 @@ async fn run_socket(
                         let gateway = gateway.clone();
                         let caller = caller.clone();
                         let replies = replies_tx.clone();
+                        let position = writes.reserve(&command);
                         tokio::spawn(async move {
+                            let _guard = position.await;
                             let file_read = match &command {
                                 Command::ListProjectFiles { .. } => Some("list_project_files"),
                                 Command::ReadProjectFile { .. } => Some("read_project_file"),
@@ -1484,6 +1539,41 @@ async fn replay(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn dependent_writes_wait_in_issue_order_and_independent_work_does_not() {
+        use super::{Command, SessionWrites};
+        let mut q = SessionWrites::default();
+        let rename = |s: &str| Command::RenameSession {
+            session_id: s.into(),
+            title: None,
+        };
+        let first = q.reserve(&rename("a"));
+        let mut second = std::pin::pin!(q.reserve(&rename("a")));
+        let mut third = std::pin::pin!(q.reserve(&rename("a")));
+        assert!(futures::poll!(&mut second).is_pending());
+        assert!(futures::poll!(&mut third).is_pending());
+        assert!(q.reserve(&rename("b")).await.is_some());
+        assert!(
+            q.reserve(&Command::GetSessionModel {
+                session_id: "a".into()
+            })
+            .await
+            .is_none()
+        );
+        assert!(
+            q.reserve(&Command::StopTurn {
+                session_id: "a".into()
+            })
+            .await
+            .is_none()
+        );
+        drop(first.await);
+        let guard = second.await;
+        assert!(futures::poll!(&mut third).is_pending());
+        drop(guard);
+        assert!(third.await.is_some());
+    }
+
     #[test]
     fn the_app_runs_no_inline_script_and_reaches_no_plain_ws_host() {
         let csp = super::APP_CSP;

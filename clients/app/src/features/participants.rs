@@ -341,7 +341,7 @@ fn shown(store: Store, p: ReadSignal<Participant>, editing: Signal<bool>) -> Vie
                     ui::action("Continue", move || {
                         let (session, run) = p
                             .with_untracked(|p| (p.latest.session_id.clone(), p.latest.id.clone()));
-                        store.follow_up(&session, &run, GO_ON);
+                        store.thread_shortcut(&session, &run, GO_ON);
                     })
                 })
             })

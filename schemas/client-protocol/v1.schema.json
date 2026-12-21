@@ -5080,6 +5080,17 @@
                 "null"
               ]
             },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Work result when known (protocol 1.94)."
+            },
             "served_by": {
               "anyOf": [
                 {
@@ -6029,6 +6040,17 @@
             }
           ],
           "description": "The owner made another coding agent this conversation's lead here\n(protocol 1.82); `text` says so in words."
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Work result when known (protocol 1.94)."
         },
         "role": {
           "description": "`user` or `assistant`.",
@@ -12145,6 +12167,15 @@
           "type": "string"
         }
       ]
+    },
+    "WorkOutcome": {
+      "description": "The result of the work, independent of reply delivery (protocol 1.94).",
+      "enum": [
+        "succeeded",
+        "partial",
+        "failed"
+      ],
+      "type": "string"
     },
     "WorktreeOf": {
       "description": "The checkout a conversation's worktree belongs to (protocol 1.69).",

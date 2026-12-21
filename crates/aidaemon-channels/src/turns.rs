@@ -337,6 +337,14 @@ pub trait TurnObserver: Send + Sync {
     /// One of the turn's status updates, as the surface gets it.
     fn turn_status(&self, session_id: &str, turn: u64, update: &StatusUpdate);
     fn turn_finished(&self, turn: &TurnFinish<'_>);
+    /// Delivery and task success are independent.
+    fn turn_finished_with_outcome(
+        &self,
+        turn: &TurnFinish<'_>,
+        _outcome: Option<aidaemon_events::TaskOutcome>,
+    ) {
+        self.turn_finished(turn);
+    }
     /// A helper run (sub-agent, launched coding agent, background command)
     /// started, took a step or ended, from the runtime's record of it. Its
     /// updates go on after the turn that started it is over.
@@ -1489,8 +1497,8 @@ impl TurnRunner {
                             None => surface.deliver(&envelope, &reply).await,
                         }
                     };
-                    let _ = agent
-                        .record_response_delivery(
+                    let outcome = agent
+                        .record_delivery_with_outcome(
                             &session_id,
                             envelope.delivery(
                                 platform,
@@ -1499,14 +1507,16 @@ impl TurnRunner {
                                 delivered.error,
                             ),
                         )
-                        .await;
+                        .await
+                        .ok()
+                        .flatten();
                     let end = if empty {
                         TurnEnd::Empty
                     } else {
                         TurnEnd::Delivered
                     };
                     if let Some(observer) = observer.as_ref() {
-                        observer.turn_finished(&TurnFinish {
+                        observer.turn_finished_with_outcome(&TurnFinish {
                             session_id: &session_id,
                             turn: task_id,
                             platform,
@@ -1516,7 +1526,7 @@ impl TurnRunner {
                                 == aidaemon_events::AssistantResponseDisposition::BackgroundHandoff,
                             error: None,
                             model: envelope.model.as_deref(),
-                        });
+                        }, outcome);
                     }
                     if let Some(card) = &card {
                         card.close(surface.as_ref()).await;

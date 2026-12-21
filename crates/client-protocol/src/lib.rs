@@ -44,7 +44,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 93;
+pub const PROTOCOL_MINOR: u16 = 94;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -3131,6 +3131,9 @@ pub enum Event {
         /// `None` when there was none or it is not known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         served_by: Option<ServedBy>,
+        /// Work result when known (protocol 1.94).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<WorkOutcome>,
     },
     ApprovalRequested {
         approval: Approval,
@@ -3373,6 +3376,18 @@ pub enum Pane {
     Chat,
     Approvals,
     Tasks,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// The result of the work, independent of reply delivery (protocol 1.94).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkOutcome {
+    Succeeded,
+    Partial,
+    Failed,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -3917,6 +3932,9 @@ pub struct HistoryMessage {
     /// For a reply: the provider and model that wrote it (protocol 1.35).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_by: Option<ServedBy>,
+    /// Work result when known (protocol 1.94).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<WorkOutcome>,
     /// A message another conversation's lead sent this one (protocol
     /// 1.82): who sent it; `text` is its words, the other agent's, shown as
     /// data.

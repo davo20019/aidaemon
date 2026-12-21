@@ -1225,7 +1225,16 @@ pub fn act(client: &mut Client, scene: &Scene, intent: Intent) -> Result<Acted, 
                         .run
                         .clone()
                         .ok_or_else(|| format!("{} has not started yet", member.name))?;
-                    client.attach_sent(files);
+                    let key = client
+                        .state
+                        .runs
+                        .get(&run)
+                        .map(crate::client::DraftKey::thread)
+                        .unwrap_or_else(|| crate::client::DraftKey::Thread {
+                            session: room.clone(),
+                            thread: run.clone(),
+                        });
+                    client.attach_sent(key, files);
                     client.follow_up(&room, &run, text)?;
                     Ok(Acted::Sent {
                         room,
@@ -1242,7 +1251,7 @@ pub fn act(client: &mut Client, scene: &Scene, intent: Intent) -> Result<Acted, 
             if client.is_starting() {
                 return Err("Another conversation is starting: one moment".into());
             }
-            client.attach_sent(files);
+            client.attach_sent(crate::client::DraftKey::Conversation(None), files);
             client.submit(None, text, None, None)?;
             Ok(Acted::Started)
         }
@@ -1618,6 +1627,7 @@ mod tests {
             at_ms: 7,
             attachments: Vec::new(),
             handed_off: false,
+            outcome: None,
             served_by: None,
         });
         let next = scene(&client, &mut layout, 1_000);

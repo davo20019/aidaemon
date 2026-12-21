@@ -44,6 +44,8 @@ pub enum Line {
         /// The provider and model that wrote it, when the daemon said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         served_by: Option<ServedBy>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<aidaemon_client_protocol::WorkOutcome>,
     },
     /// A message another conversation's lead sent this conversation: the
     /// other agent's words (data), and who sent it.
@@ -562,6 +564,7 @@ impl State {
                         attachments: m.attachments,
                         handed_off: m.handed_off,
                         served_by: m.served_by,
+                        outcome: m.outcome,
                     });
                 }
             }
@@ -629,6 +632,7 @@ impl State {
                     at_ms,
                     attachments,
                     handed_off: false,
+                    outcome: None,
                     served_by: None,
                 });
                 view.suggestions = suggestions;
@@ -749,6 +753,7 @@ impl State {
                 error,
                 attachments,
                 served_by,
+                outcome,
             } => {
                 // Whether the turn's background work already ended: it
                 // started runs and every one of them ended (a coding
@@ -788,6 +793,7 @@ impl State {
                             attachments,
                             handed_off: state == TurnState::HandedOff,
                             served_by,
+                            outcome,
                         });
                     }
                     return;
@@ -797,7 +803,7 @@ impl State {
                 // (with its tool line), so it is not added again (live
                 // 2026-12-05: a launch line stood under the agent's answer).
                 let began = view.live.as_ref().map_or(0, |live| live.started_ms);
-                let shown = reply_shown(&view.lines, &text, began);
+                let shown = reply_shown(&mut view.lines, &text, began, outcome);
                 if let Some(live) = view.live.take()
                     && !live.tools.is_empty()
                     && !shown
@@ -820,6 +826,7 @@ impl State {
                         attachments,
                         handed_off: state == TurnState::HandedOff,
                         served_by,
+                        outcome,
                     });
                 }
                 view.background = state == TurnState::HandedOff && !ended_already;
@@ -1138,17 +1145,31 @@ fn marked_line(m: HistoryMessage) -> Option<Line> {
 /// already: a reply with its words, stored since then, after the owner's
 /// last message. History has no event ids to match on (see [`said`]); the
 /// time keeps an earlier turn's same words from counting.
-fn reply_shown(lines: &[Line], text: &str, began: u64) -> bool {
-    !text.is_empty()
-        && began > 0
-        && lines
-            .iter()
-            .rev()
-            .take_while(|line| !matches!(line, Line::User { .. }))
-            .any(|line| {
-                matches!(line, Line::Assistant { text: shown, at_ms, .. }
-                    if shown == text && *at_ms >= began)
-            })
+fn reply_shown(
+    lines: &mut [Line],
+    text: &str,
+    began: u64,
+    outcome: Option<aidaemon_client_protocol::WorkOutcome>,
+) -> bool {
+    if text.is_empty() || began == 0 {
+        return false;
+    }
+    for line in lines.iter_mut().rev() {
+        match line {
+            Line::User { .. } => break,
+            Line::Assistant {
+                text: shown,
+                at_ms,
+                outcome: recorded,
+                ..
+            } if shown == text && *at_ms >= began => {
+                *recorded = outcome.or(*recorded);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The transcript after a history read (`history`, the latest page, oldest
@@ -1761,6 +1782,7 @@ mod tests {
                 attachments: Vec::new(),
                 state: TurnState::HandedOff,
                 error: None,
+                outcome: None,
                 served_by: None,
             },
         ));
@@ -1778,6 +1800,53 @@ mod tests {
         assert_eq!((replies, tool_lines), (1, 1), "{:?}", view.lines);
         assert!(view.live.is_none());
         assert!(view.background);
+    }
+
+    #[test]
+    fn identical_replies_show_the_recorded_outcome_live_and_on_reload() {
+        use aidaemon_client_protocol::WorkOutcome::{Failed, Partial, Succeeded};
+        for result in [Some(Partial), Some(Failed), Some(Succeeded), None] {
+            let mut state = State::default();
+            let frame = |at_ms, event| ServerFrame::Event {
+                seq: None,
+                at_ms,
+                session_id: Some("app:s".into()),
+                event,
+            };
+            let message = |outcome| {
+                serde_json::from_value(serde_json::json!({
+                "id":"m","role":"assistant","text":"Here is the report.","at_ms":2,"outcome":outcome,
+            })).unwrap()
+            };
+            state.apply(frame(
+                1,
+                Event::TurnStarted {
+                    session_id: "app:s".into(),
+                    turn_id: "t".into(),
+                    origin: "app".into(),
+                },
+            ));
+            state.set_history("app:s", vec![message(None)]);
+            state.apply(frame(
+                3,
+                Event::TurnCompleted {
+                    turn_id: "t".into(),
+                    text: "Here is the report.".into(),
+                    attachments: Vec::new(),
+                    state: TurnState::Completed,
+                    error: None,
+                    served_by: None,
+                    outcome: result,
+                },
+            ));
+            let mut reloaded = State::default();
+            reloaded.set_history("app:s", vec![message(result)]);
+            for s in [state, reloaded] {
+                assert!(
+                    matches!(&s.sessions["app:s"].lines[..],[Line::Assistant{outcome,..}] if *outcome==result)
+                );
+            }
+        }
     }
 
     /// A handed-off turn whose runs all ended before it reported (a coding
@@ -1806,6 +1875,7 @@ mod tests {
                 attachments: Vec::new(),
                 state: TurnState::HandedOff,
                 error: None,
+                outcome: None,
                 served_by: None,
             },
         ));
@@ -1836,6 +1906,7 @@ mod tests {
                     attachments: Vec::new(),
                     state,
                     error: None,
+                    outcome: None,
                     served_by: None,
                 },
             )
@@ -1885,6 +1956,7 @@ mod tests {
                     attachments: Vec::new(),
                     state: end,
                     error: None,
+                    outcome: None,
                     served_by: None,
                 },
             ));
@@ -1951,6 +2023,7 @@ mod tests {
                 attachments: Vec::new(),
                 state: TurnState::Completed,
                 error: None,
+                outcome: None,
                 served_by: None,
             },
         );
@@ -1991,6 +2064,7 @@ mod tests {
                 attachments: Vec::new(),
                 state: TurnState::Completed,
                 error: None,
+                outcome: None,
                 served_by: Some(served.clone()),
             },
         ));
@@ -2055,6 +2129,7 @@ mod tests {
                 attachments: Vec::new(),
                 state: TurnState::Completed,
                 error: None,
+                outcome: None,
                 served_by: None,
             },
         ));
@@ -2128,6 +2203,7 @@ mod tests {
                 }],
                 attachments: Vec::new(),
                 handed_off: false,
+                outcome: None,
                 served_by: None,
                 in_run: None,
                 from_conversation: None,
@@ -2267,6 +2343,7 @@ mod tests {
             at_ms,
             attachments: Vec::new(),
             handed_off: false,
+            outcome: None,
             served_by: None,
         }
     }
@@ -2307,6 +2384,7 @@ mod tests {
             calls: Vec::new(),
             attachments: Vec::new(),
             handed_off: false,
+            outcome: None,
             served_by: None,
             from_conversation: None,
             to_conversation: None,
@@ -2349,6 +2427,7 @@ mod tests {
             calls: Vec::new(),
             attachments: Vec::new(),
             handed_off: false,
+            outcome: None,
             served_by: None,
             from_conversation: None,
             to_conversation: None,

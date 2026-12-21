@@ -1,6 +1,7 @@
 {
   "at_ms": 1767225600000,
   "event": {
+    "outcome": "partial",
     "served_by": {
       "model": "synthetic-model-1",
       "preset": "anthropic",

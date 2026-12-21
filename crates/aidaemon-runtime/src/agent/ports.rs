@@ -385,6 +385,16 @@ impl AgentIngress for Agent {
         session_id: &str,
         delivery: aidaemon_events::ResponseDeliveryData,
     ) -> anyhow::Result<()> {
+        self.record_delivery_with_outcome(session_id, delivery)
+            .await
+            .map(|_| ())
+    }
+
+    async fn record_delivery_with_outcome(
+        &self,
+        session_id: &str,
+        delivery: aidaemon_events::ResponseDeliveryData,
+    ) -> anyhow::Result<Option<aidaemon_events::TaskOutcome>> {
         anyhow::ensure!(
             delivery.task_id.trim() != "" && delivery.response_id.trim() != "",
             "delivery event requires generated response and task identities"
@@ -407,8 +417,9 @@ impl AgentIngress for Agent {
                 task_kernel_phase = ?aggregate.lifecycle_phase(),
                 "Recorded durable response-delivery transition"
             );
+            return Ok(aggregate.recorded_task_outcome);
         }
-        Ok(())
+        Ok(None)
     }
 }
 

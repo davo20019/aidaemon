@@ -456,6 +456,8 @@ fn ask_line(store: Store, approval: Approval) -> View {
                 .text_size(px(ui::fit::meta()))
                 .text_color(colors::WARNING),
         );
+    let review =
+        approval.risk >= aidaemon_client_protocol::Risk::High || !approval.warnings.is_empty();
     store.answer_shown(AnswerSurface::Line, &approval.id);
     if approval.choices.is_empty() {
         for (decision, label, variant) in [
@@ -469,6 +471,13 @@ fn ask_line(store: Store, approval: Approval) -> View {
         ] {
             if approval.options.contains(&decision) {
                 let id = approval.id.clone();
+                if review && decision == ApprovalDecision::ApproveOnce {
+                    line = line.child(ui::action("Review", move || {
+                        let id = id.clone();
+                        store.leave_drawer(move || store.show_approval(&id));
+                    }));
+                    continue;
+                }
                 line = line.child(ui::btn(label, variant, ui::Size::Sm, move || {
                     store.resolve_clicked(AnswerSurface::Line, &id, decision);
                 }));

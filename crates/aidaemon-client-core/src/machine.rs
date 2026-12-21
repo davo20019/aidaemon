@@ -10,7 +10,6 @@
 //! Time is the caller's monotonic clock in milliseconds, so the machine runs
 //! the same on a desktop, in a browser and in a test.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use aidaemon_client_protocol::{
@@ -110,7 +109,7 @@ pub struct LinkMachine {
     /// The last durable `seq` delivered to the app.
     cursor: Option<u64>,
     /// Commands sent but not answered, by request id.
-    pending: BTreeMap<String, Command>,
+    pending: Vec<(String, Command)>,
     /// The gateway refused the token on this socket.
     refused: Option<String>,
     /// The socket is open and `hello` was sent.
@@ -144,7 +143,7 @@ impl LinkMachine {
             device,
             capabilities,
             cursor: None,
-            pending: BTreeMap::new(),
+            pending: Vec::new(),
             refused: None,
             open: false,
             last_heard_ms: 0,
@@ -169,7 +168,7 @@ impl LinkMachine {
 
     /// Commands sent and not yet answered.
     pub fn pending(&self) -> impl Iterator<Item = (&String, &Command)> {
-        self.pending.iter()
+        self.pending.iter().map(|(id, cmd)| (id, cmd))
     }
 
     /// The socket opened at `now_ms`: send these frames, in order (`hello`,
@@ -213,7 +212,12 @@ impl LinkMachine {
     /// The app sends `command`. It is kept until answered; the frame to send
     /// now comes back while a socket is open (otherwise `opened` sends it).
     pub fn command(&mut self, request_id: String, command: Command) -> Option<ClientFrame> {
-        self.pending.insert(request_id.clone(), command.clone());
+        // Request IDs are opaque. A reconnect must preserve issue order.
+        if let Some((_, old)) = self.pending.iter_mut().find(|(id, _)| id == &request_id) {
+            *old = command.clone();
+        } else {
+            self.pending.push((request_id.clone(), command.clone()));
+        }
         self.open.then_some(ClientFrame::Command {
             request_id,
             command,
@@ -295,7 +299,7 @@ impl LinkMachine {
                 request_id: Some(request_id),
                 ..
             } => {
-                self.pending.remove(request_id);
+                self.pending.retain(|(id, _)| id != request_id);
             }
             ServerFrame::Error {
                 request_id: None,
@@ -532,6 +536,36 @@ mod tests {
             socket_url("https://daemon.example.invalid"),
             "wss://daemon.example.invalid/client/v1/ws"
         );
+    }
+
+    #[test]
+    fn reconnect_preserves_issue_order_across_lost_acks() {
+        let mut m = machine();
+        for id in ["z", "a", "m"] {
+            m.command(
+                id.into(),
+                Command::RenameSession {
+                    session_id: "app:s".into(),
+                    title: Some(id.into()),
+                },
+            );
+        }
+        let order = |m: &mut LinkMachine| {
+            m.opened(0)
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    ClientFrame::Command { request_id, .. } => Some(request_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&mut m), ["z", "a", "m"]);
+        m.received(
+            r#"{"type":"ack","request_id":"a","result":{"type":"stopped","report":"ok"}}"#,
+            1,
+        );
+        m.closed("gone");
+        assert_eq!(order(&mut m), ["z", "m"]);
     }
 
     #[test]

@@ -1081,6 +1081,7 @@ mod tests {
                 at_ms: 2_000,
                 attachments: vec![],
                 handed_off: false,
+                outcome: None,
                 served_by: None,
             },
         ];

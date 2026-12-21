@@ -913,6 +913,7 @@ impl ClientGateway {
                             attachments: Vec::new(),
                             state: TurnState::Cancelled,
                             error: Some("The daemon restarted before this turn finished.".into()),
+                            outcome: None,
                             served_by: None,
                         },
                     )

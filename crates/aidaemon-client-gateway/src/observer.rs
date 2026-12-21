@@ -560,6 +560,7 @@ impl TurnObserver for GatewayObserver {
                     calls: Vec::new(),
                     attachments: Vec::new(),
                     handed_off: false,
+                    outcome: None,
                     served_by: None,
                     from_conversation,
                     to_conversation,
@@ -580,6 +581,23 @@ impl TurnObserver for GatewayObserver {
     }
 
     fn turn_finished(&self, turn: &TurnFinish<'_>) {
+        self.turn_finished_with_outcome(turn, None);
+    }
+
+    fn turn_finished_with_outcome(
+        &self,
+        turn: &TurnFinish<'_>,
+        outcome: Option<aidaemon_events::TaskOutcome>,
+    ) {
+        use aidaemon_client_protocol::WorkOutcome;
+        use aidaemon_events::TaskOutcome;
+        let outcome = outcome
+            .filter(|_| !turn.handed_off)
+            .map(|value| match value {
+                TaskOutcome::Succeeded => WorkOutcome::Succeeded,
+                TaskOutcome::Partial => WorkOutcome::Partial,
+                TaskOutcome::Failed => WorkOutcome::Failed,
+            });
         let (description, started) = self
             .running
             .lock()
@@ -605,6 +623,7 @@ impl TurnObserver for GatewayObserver {
                 attachments: Vec::new(),
                 state,
                 error: turn.error.map(str::to_string),
+                outcome,
                 served_by: turn
                     .model
                     .filter(|_| !turn.reply.is_empty())
