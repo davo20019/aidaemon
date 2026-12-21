@@ -1362,3 +1362,54 @@ async fn a_batch_without_a_generation_looks_for_itself() {
     assert!(second.contains("AXStaticText \"7878\""), "{second}");
     tool.pins.clear_task(task).await;
 }
+
+#[tokio::test]
+async fn focused_replacement_is_an_approved_mutation_and_never_global_select_all() {
+    let dir = TempDir::new().unwrap();
+    let mut tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            max_mutating_actions: 2,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "focused-edit";
+    let args = json!({
+        "action":"batch","app":"Calculator","observe":"tree",
+        "actions":[
+            {"action":"press_key","key":"Command+a"},
+            {"action":"type_text","text":"Orbit 789"}
+        ]
+    })
+    .to_string();
+    tool.approval_state = super::ApprovalState::new();
+    let denied = tool
+        .call_with_execution_context(&args, None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(denied.output.starts_with("Error:"));
+    assert_eq!(tool.approval_state.mutations_used(task).await, 0);
+    tool.approval_state
+        .approve_all_for_test("telegram:1", "com.apple.calculator")
+        .await;
+    // The test desktop has no focused editor. Refuse even with an app grant.
+    let stopped = tool
+        .call_with_execution_context(&args, None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(
+        stopped.output.contains("step 1 of 2 after 0 completed"),
+        "{}",
+        stopped.output
+    );
+    assert!(!stopped.output.contains("[CONFIRMED]"));
+    assert_eq!(tool.approval_state.mutations_used(task).await, 2);
+    let key = super::cache::SnapshotKey {
+        task_id: task.into(),
+        session_id: "telegram:1".into(),
+        bundle_id: "com.apple.calculator".into(),
+    };
+    assert!(tool.cache.lock().await.current_generation(&key).is_none());
+}

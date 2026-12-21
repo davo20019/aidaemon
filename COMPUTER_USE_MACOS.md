@@ -196,24 +196,84 @@ search field.
 }
 ```
 
-A batch takes 2–8 steps in a single foreground window. It accepts digits,
-navigation keys, an initial Find shortcut, a bounded wait for search focus
-and a single-line search value immediately after that wait. The wait polls
-the focused control locally. No model call or screenshot is needed between
-steps. Use individual calls for clicks, submission and other shortcuts.
+A batch accepts 2–8 steps in one foreground window. Only a bounded focus
+probe can repeat. Use individual calls for clicks, submissions, other
+shortcuts, or any step that depends on reading an earlier result.
 
-The tool reserves the input budget up front. A wait costs no input. Bringing
-the app forward, when no generation is given, costs one. After
-an interruption, earlier actions can have taken effect and the reservation
-remains charged. Inspect again before continuing. Verify the actual result
-before reporting success.
+| Task | Sequence | Required state |
+| --- | --- | --- |
+| Navigate or enter digits | Supported navigation keys and digits | Approved running app |
+| Find text | `Command+f`, `wait_for` an `AXSearchField`, then `type_text` | Enabled search field |
+| Replace a whole field | `Command+a`, then `type_text` | Focused editable text control |
+| Insert at the caret or replace a selection | `wait_for` the exact `AXTextField` or `AXTextArea` role, then `type_text` | Focused control with a readable selection and writable selected text |
+| Fill multiple fields | Two or more `set_value` steps with distinct `element_index` and `value` | Exact current generation and complete tree |
+| Scroll within a pane | Repeated `scroll` steps with `direction` on one axis | Focus inside a pane with a writable native scrollbar |
+
+### Editing without extra model calls
+
+Use whole-field replacement only when the request explicitly identifies the
+entire focused content as the target. For example, to replace the contents
+of an already focused scratch document in TextEdit, send one call.
+
+```json
+{
+  "action": "batch",
+  "app": "TextEdit",
+  "observe": "tree",
+  "actions": [
+    {"action": "press_key", "key": "Command+a"},
+    {"action": "type_text", "text": "Orbit 789"}
+  ]
+}
+```
+
+The select-all step binds the text control. The next step writes directly
+to that control through Accessibility. Neither step emits a global shortcut
+or uses the clipboard. Selection editing preserves text outside the selected
+range. These edits work on plain strings. Use individual actions where text
+formatting matters. Each supplied string must be a single line of 1–1024
+UTF-8 bytes. A whole-field edit replaces the complete previous value,
+including any line breaks.
+
+For forms, first inspect the window. Use the actual generation and indices
+from that observation. For example, the following steps replace two fields.
+
+```json
+{
+  "action": "batch",
+  "app": "Example",
+  "observe": "tree",
+  "snapshot_generation": 7,
+  "actions": [
+    {"action": "set_value", "element_index": 2, "value": "Acme"},
+    {"action": "set_value", "element_index": 5, "value": "North"}
+  ]
+}
+```
+
+The tool binds all fields before writing any of them. It checks each original
+value before setting it, reads it back and checks every edited field again
+after the refresh. Omit `expect` for edits. Confirmation comes from the fields
+themselves. An already matching field needs no write. Unsupported controls,
+secure fields, dialogs, changed targets and lost focus stop the sequence.
+
+A scroll step moves roughly one visible page, clamped at either end. The
+batch stays on one axis in the original pane. It requires a writable native
+scrollbar and measurable content and viewport sizes. It checks the scrollbar
+position after each change and never sends a mouse event.
+
+Text edits and scrolling require an already focused window. They do not
+activate a background document. The tool reserves the input budget up front.
+A wait costs no input. Activation costs one when performed. If a step fails,
+previous writes can persist and the budget stays charged. Inspect before
+continuing and never replay the whole sequence blindly.
 
 ## Safety model
 
 The app approval covers inspection and control. A session grant is scoped
 to the bundle identifier. Consequential clicks still require a separate
-one-use confirmation. A batch is held to one window: the exact generation it
-names, or the one it reads itself after bringing its approved app forward. It
+one-use confirmation. A batch stays in the window identified by its current
+snapshot or by the fresh observation taken before input. It
 stops on an unverified target and never activates another app.
 A paired owner's takeover interrupts local input. Keep the Mac unlocked
 and avoid moving focus while an operation is in progress.

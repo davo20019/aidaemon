@@ -21,11 +21,47 @@ pub enum BatchStep {
     Key(String),
     WaitSearch,
     TypeSearch(String),
+    /// Pin the recipient. Never send a global select-all.
+    SelectAll,
+    ReplaceText(String),
+    WaitText(&'static str),
+    InsertText(String),
+    SetField {
+        index: u32,
+        value: String,
+    },
+    Scroll {
+        horizontal: bool,
+        forward: bool,
+    },
+}
+
+impl BatchStep {
+    pub(super) fn probe(&self) -> bool {
+        matches!(self, Self::WaitSearch | Self::WaitText(_))
+    }
+
+    pub(super) fn writes_text(&self) -> bool {
+        matches!(
+            self,
+            Self::ReplaceText(_) | Self::InsertText(_) | Self::SetField { .. }
+        )
+    }
 }
 
 /// Held only for the life of a batch. False means a probe is not ready yet.
 pub trait BatchInput: Send {
+    /// Bind every indexed field before the first write. No coordinate fallback.
+    fn bind_fields(&mut self, _: &[&super::types::IndexedElement]) -> Result<(), String> {
+        Err("This desktop cannot bind form fields".into())
+    }
+
     fn perform(&mut self, step: &BatchStep) -> Result<bool, String>;
+
+    /// Read the same retained controls after refresh, never an unrelated label.
+    fn verify_edits(&self, _: usize) -> Result<(), String> {
+        Err("This desktop cannot verify edits".into())
+    }
 }
 
 #[async_trait]

@@ -12,18 +12,45 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         .as_array()
         .filter(|a| (2..=MAX_STEPS).contains(&a.len()))
         .ok_or("batch requires 2–8 actions")?;
+    // Never silently edit the focused control when the caller supplied a
+    // different target on the outer call. Step arguments belong in actions.
+    if [
+        "element_index",
+        "element_title",
+        "element_role",
+        "occurrence",
+        "x",
+        "y",
+        "text",
+        "value",
+        "key",
+        "direction",
+        "pages",
+    ]
+    .iter()
+    .any(|&name| !args[name].is_null())
+    {
+        return Err("Batch targets and inputs must be specified inside actions".into());
+    }
+    // A malformed or zero generation must not turn into permission to refocus.
+    if !args["snapshot_generation"].is_null() && optional_generation(args).is_none() {
+        return Err("Invalid batch snapshot_generation".into());
+    }
     let mut plan = Vec::with_capacity(steps.len());
     for item in steps {
-        // Tool protocol fields and exact keyboard command tokens only.
+        // Exact tool protocol tokens. Validate every field before any input.
         let fields = item.as_object().ok_or("Expected an action object")?;
-        if fields.len() != 2 {
-            return Err("Each step needs action and exactly one argument".into());
+        let action = required_str(item, "action")?;
+        let arity = if action == "set_value" { 3 } else { 2 };
+        if fields.len() != arity {
+            return Err("Unexpected batch step arguments".into());
         }
-        let step = match required_str(item, "action")?.as_str() {
+        let step = match action.as_str() {
             "press_key" => {
                 let key = required_str(item, "key")?;
                 match key.as_str() {
                     "Command+f" if plan.is_empty() => BatchStep::Find,
+                    "Command+a" => BatchStep::SelectAll,
                     "Up" | "Down" | "Left" | "Right" | "PageUp" | "PageDown" | "Home" | "End" => {
                         BatchStep::Key(key)
                     }
@@ -37,40 +64,152 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     }
                 }
             }
-            "wait_for" if item["element_role"] == "AXSearchField" => BatchStep::WaitSearch,
-            "type_text" if matches!(plan.last(), Some(BatchStep::WaitSearch)) => {
-                let text = item["text"]
-                    .as_str()
-                    .filter(|s| {
-                        !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control)
-                    })
-                    .ok_or("Expected single-line search text up to 1024 bytes")?;
-                BatchStep::TypeSearch(text.to_owned())
+            "scroll" => {
+                let (horizontal, forward) = match item["direction"].as_str() {
+                    Some("up") => (false, false),
+                    Some("down") => (false, true),
+                    Some("left") => (true, false),
+                    Some("right") => (true, true),
+                    _ => return Err("Expected a scroll direction".into()),
+                };
+                BatchStep::Scroll {
+                    horizontal,
+                    forward,
+                }
             }
-            _ => {
-                return Err(
-                    "Unsupported batch step. Type only after wait_for AXSearchField.".into(),
-                );
+            "set_value" => {
+                let index = optional_u32(item, "element_index")
+                    .filter(|i| *i > 0)
+                    .ok_or("Missing field index")?;
+                if optional_generation(args).is_none()
+                    || plan
+                        .iter()
+                        .any(|s| matches!(s, BatchStep::SetField { index: other, .. } if *other == index))
+                {
+                    return Err(
+                        "Form edits need a current snapshot_generation and distinct fields".into(),
+                    );
+                }
+                BatchStep::SetField {
+                    index,
+                    value: single_line(&item["value"])?,
+                }
             }
+            "wait_for" => match item["element_role"].as_str() {
+                Some("AXSearchField") => BatchStep::WaitSearch,
+                Some("AXTextField") => BatchStep::WaitText("AXTextField"),
+                Some("AXTextArea") => BatchStep::WaitText("AXTextArea"),
+                _ => return Err("Expected a text or search field role".into()),
+            },
+            "type_text" => {
+                let text = single_line(&item["text"])?;
+                match plan.last() {
+                    Some(BatchStep::SelectAll) => BatchStep::ReplaceText(text),
+                    Some(BatchStep::WaitText(_)) => BatchStep::InsertText(text),
+                    Some(BatchStep::WaitSearch) => BatchStep::TypeSearch(text),
+                    _ => return Err("Batch typing needs a guarded field or Command+a".into()),
+                }
+            }
+            _ => return Err("Unsupported batch step".into()),
         };
         if matches!(plan.last(), Some(BatchStep::Find)) && step != BatchStep::WaitSearch {
             return Err("Command+f must be followed by wait_for AXSearchField".into());
         }
         plan.push(step);
     }
-    if plan.iter().all(|s| *s == BatchStep::WaitSearch) {
-        return Err("Batch requires an input action".into());
+    use BatchStep::*;
+    // Keep whole-field replacement, insertion and indexed edits distinct.
+    // Mixed plans must not redirect a write with navigation or a shortcut.
+    match plan.as_slice() {
+        [SelectAll, ReplaceText(_)]
+        | [WaitText(_) | WaitSearch, SelectAll, ReplaceText(_)]
+        | [Find, WaitSearch, SelectAll, ReplaceText(_)]
+        | [WaitText(_), InsertText(_)] => {}
+        _ if plan.iter().all(|s| matches!(s, SetField { .. })) => {}
+        [Scroll { horizontal, .. }, ..]
+            if plan
+                .iter()
+                .all(|s| matches!(s, Scroll { horizontal: h, .. } if h == horizontal)) => {}
+        _ if plan
+            .iter()
+            .all(|s| matches!(s, Key(_) | Find | WaitSearch | TypeSearch(_)))
+            && !plan.iter().all(BatchStep::probe) => {}
+        _ => {
+            return Err(
+                "Use a separate batch for focused editing, indexed form edits or scrolling".into(),
+            );
+        }
+    }
+    if plan.iter().any(BatchStep::writes_text)
+        && let Some(expect) = expected(args)
+        && !matches!(plan.last(), Some(ReplaceText(text)) if text == expect)
+    {
+        return Err(
+            "Only a focused replacement may specify expect, equal to the replacement".into(),
+        );
     }
     Ok(plan)
 }
 
+fn single_line(value: &Value) -> Result<String, String> {
+    value
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 1024
+                && !s
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| "Expected single-line text up to 1024 bytes".into())
+}
+
+fn needs_activation(plan: &[BatchStep], args: &Value) -> bool {
+    optional_generation(args).is_none()
+        && !plan
+            .iter()
+            .any(|s| s.writes_text() || matches!(s, BatchStep::Scroll { .. }))
+}
+
 pub(super) fn mutation_count(args: &Value) -> Result<u32, String> {
-    let inputs = parse(args)?
-        .iter()
-        .filter(|s| **s != BatchStep::WaitSearch)
-        .count() as u32;
-    // A batch that looks first also brings the app to the front.
-    Ok(inputs + u32::from(optional_generation(args).is_none()))
+    let plan = parse(args)?;
+    let inputs = plan.iter().filter(|s| !s.probe()).count() as u32;
+    Ok(inputs + u32::from(needs_activation(&plan, args)))
+}
+
+fn form_targets<'a>(
+    plan: &[BatchStep],
+    before: &'a AppSnapshot,
+) -> Result<Vec<&'a IndexedElement>, String> {
+    plan.iter()
+        .filter_map(|s| {
+            if let BatchStep::SetField { index, .. } = s {
+                Some(index)
+            } else {
+                None
+            }
+        })
+        .map(|index| {
+            before
+                .elements
+                .iter()
+                .find(|e| {
+                    e.index == *index
+                        && e.interactive
+                        && e.enabled
+                        && !before.truncated
+                        && !e.in_dialog
+                        && e.bounds.is_some()
+                        && matches!(
+                            e.role.as_str(),
+                            "AXTextField" | "AXTextArea" | "AXSearchField"
+                        )
+                        && !policy::is_secure_element(e)
+                })
+                .ok_or_else(|| format!("Cannot bind editable field {index} in this snapshot"))
+        })
+        .collect()
 }
 
 /// How long a batch waits for the text it was told to expect.
@@ -114,7 +253,7 @@ async fn run(
                 break Err("Timed out waiting for the expected UI".to_string());
             }
             match input.perform(step) {
-                Ok(false) if *step == BatchStep::WaitSearch => {
+                Ok(false) if step.probe() => {
                     tokio::time::sleep_until(
                         deadline.min(Instant::now() + Duration::from_millis(30)),
                     )
@@ -177,26 +316,36 @@ impl ComputerUseTool {
         .await?;
         let mut bound = ctx.clone();
         bound.target = Some(resolved.clone());
-        // Without a generation the batch looks for itself, once the app is
-        // approved: it brings the app forward and reads it, and the input
-        // below is held to that window like any other batch's.
+        // Editors and scroll panes must already own focus. Do not bring a
+        // different document forward to make an edit possible.
         if generation.is_none() {
             let mut look = bound.clone();
             look.capture_image = false;
-            self.harness
-                .activate_app(&resolved.bundle_id, None, &look, &mut cache)
-                .await?;
+            if needs_activation(&plan, args) {
+                self.harness
+                    .activate_app(&resolved.bundle_id, None, &look, &mut cache)
+                    .await?;
+            } else {
+                self.harness
+                    .get_app_state(&resolved.bundle_id, &look, &mut cache)
+                    .await?;
+            }
         }
         let before = cache.invalidate(&key).ok_or("Missing batch snapshot")?;
         if before.pid != resolved.pid {
             return Err("App changed before batch input. Inspect before retrying.".into());
         }
         let mut input = self.harness.begin_batch(&resolved, &before)?;
+        let fields = form_targets(&plan, &before)?;
+        if !fields.is_empty() {
+            input.bind_fields(&fields)?;
+        }
+        let edits = plan.iter().filter(|s| s.writes_text()).count();
         run(input.as_mut(), &plan, self.config.action_timeout()).await?;
         let refresh_failed = |e: String| {
             format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
         };
-        let expect = expected(args);
+        let expect = expected(args).filter(|_| edits == 0);
         if let Some(text) = expect {
             // A display can redraw a moment after its input. Wait on its
             // text alone; the read below takes the image, if one is wanted.
@@ -224,11 +373,24 @@ impl ComputerUseTool {
             return Err("App changed after batch input. Inspect before retrying.".into());
         }
         drop(cache);
-        let checked = match expect {
-            Some(text) => verdict(text, &before, &after),
-            None => "This is the app's state after the input. Inspect again only if it does not \
+        let checked = if edits > 0 {
+            input.verify_edits(edits).map_err(|e| {
+                format!(
+                    "Input was attempted. {e}. Inspect before retrying. Do not replay the batch."
+                )
+            })?;
+            format!(
+                "[CONFIRMED] Read back the exact requested result in {edits} edited field(s) after input. No further check needed."
+            )
+        } else {
+            match expect {
+                Some(text) => verdict(text, &before, &after),
+                None => {
+                    "This is the app's state after the input. Inspect again only if it does not \
                      settle the result."
-                .to_string(),
+                        .to_string()
+                }
+            }
         };
         // The caller never saw the state its input landed on.
         let found = match generation {
@@ -278,6 +440,167 @@ mod tests {
     }
 
     #[test]
+    fn text_edits_require_an_unambiguous_target_and_no_trailing_action() {
+        let select = json!({"action":"press_key","key":"Command+a"});
+        let text = json!({"action":"type_text","text":"Orbit 789"});
+        let field = json!({"action":"wait_for","element_role":"AXTextArea"});
+        let key = json!({"action":"press_key","key":"Down"});
+        let replace = json!({"actions":[select,text],"expect":"Orbit 789"});
+        assert_eq!(mutation_count(&replace), Ok(2));
+        assert_eq!(
+            parse(&replace).unwrap(),
+            [
+                BatchStep::SelectAll,
+                BatchStep::ReplaceText("Orbit 789".into())
+            ]
+        );
+        assert_eq!(mutation_count(&json!({"actions":[field,text]})), Ok(1));
+        assert_eq!(
+            mutation_count(&json!({"actions":[field,select,text]})),
+            Ok(2)
+        );
+        for invalid in [
+            json!({"actions":[select,text],"element_index":2}),
+            json!({"actions":[select,text],"element_title":"Other field"}),
+            json!({"actions":[select,text],"x":0,"y":0}),
+            json!({"actions":[select,text],"key":"Return"}),
+            json!({"actions":[key,select]}),
+            json!({"actions":[select,key]}),
+            json!({"actions":[select,text,key]}),
+            json!({"actions":[key,select,text]}),
+            json!({"actions":[select,text],"expect":"unrelated"}),
+            json!({"actions":[select,text],"snapshot_generation":0}),
+            json!({"actions":[select,text],"snapshot_generation":"bad"}),
+            json!({"actions":[select,{"action":"type_text","text":"entry","key":"Return"}]}),
+            json!({"actions":[{"action":"wait_for","element_role":"AXSecureTextField"},text]}),
+        ] {
+            assert!(parse(&invalid).is_err(), "{invalid}");
+        }
+        for invalid in [
+            "",
+            "a\nb",
+            "a\rb",
+            "a\tb",
+            "a\u{2028}b",
+            "\u{0}",
+            "a\u{7f}b",
+            &"🍏".repeat(257),
+        ] {
+            assert!(
+                parse(&json!({"actions":[select,{"action":"type_text","text":invalid}]})).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn forms_require_distinct_safe_fields_in_a_complete_snapshot() {
+        let field = |i| json!({"action":"set_value","element_index":i,"value":"new"});
+        let form = json!({"snapshot_generation":2,"actions":[field(1),field(2)]});
+        let plan = parse(&form).unwrap();
+        assert_eq!(mutation_count(&form), Ok(2));
+        for invalid in [
+            json!({"actions":[field(1),field(2)]}),
+            json!({"snapshot_generation":2,"actions":[field(1),field(1)]}),
+            json!({"snapshot_generation":2,"actions":[field(1),field(0)]}),
+            json!({"snapshot_generation":2,"actions":[field(1),{"action":"press_key","key":"Down"}]}),
+            json!({"snapshot_generation":2,"actions":[field(1),{"action":"set_value","element_index":2,"value":"a\nb"}]}),
+        ] {
+            assert!(parse(&invalid).is_err(), "{invalid}");
+        }
+        let edit = |index| IndexedElement {
+            index,
+            role: "AXTextField".into(),
+            enabled: true,
+            interactive: true,
+            bounds: Some(ElementBounds {
+                x: 0.,
+                y: index as f64 * 20.,
+                width: 100.,
+                height: 16.,
+            }),
+            ..Default::default()
+        };
+        let mut snapshot = AppSnapshot {
+            elements: vec![edit(1), edit(2)],
+            ..Default::default()
+        };
+        assert_eq!(form_targets(&plan, &snapshot).unwrap().len(), 2);
+        for bad in [
+            IndexedElement {
+                subrole: Some("AXSecureTextField".into()),
+                ..edit(2)
+            },
+            IndexedElement {
+                enabled: false,
+                ..edit(2)
+            },
+            IndexedElement {
+                in_dialog: true,
+                ..edit(2)
+            },
+            IndexedElement {
+                role: "AXButton".into(),
+                ..edit(2)
+            },
+            IndexedElement {
+                bounds: None,
+                ..edit(2)
+            },
+            edit(3),
+        ] {
+            snapshot.elements[1] = bad;
+            assert!(form_targets(&plan, &snapshot).is_err());
+        }
+        snapshot.elements[1] = edit(2);
+        snapshot.truncated = true;
+        assert!(form_targets(&plan, &snapshot).is_err());
+    }
+
+    #[test]
+    fn scrolling_stays_on_one_axis_and_charges_every_increment() {
+        let scroll = |d: &str| json!({"action":"scroll","direction":d});
+        let vertical = json!({"actions":[scroll("down"),scroll("up")]});
+        assert_eq!(mutation_count(&vertical), Ok(2));
+        assert!(parse(&json!({"actions":[scroll("left"),scroll("right")]})).is_ok());
+        for bad in [
+            scroll("left"),
+            scroll("other"),
+            json!({"action":"press_key","key":"Up"}),
+            json!({"action":"scroll","direction":"down","pages":100}),
+        ] {
+            assert!(parse(&json!({"actions":[scroll("up"),bad]})).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_form_write_stops_without_replaying_any_field() {
+        #[derive(Default)]
+        struct Form(Vec<u32>);
+        impl BatchInput for Form {
+            fn perform(&mut self, step: &BatchStep) -> Result<bool, String> {
+                let BatchStep::SetField { index, .. } = step else {
+                    unreachable!()
+                };
+                self.0.push(*index);
+                if *index == 2 {
+                    return Err("Field changed".into());
+                }
+                Ok(true)
+            }
+        }
+        let mut input = Form::default();
+        let steps = [1, 2, 3].map(|index| BatchStep::SetField {
+            index,
+            value: "draft".into(),
+        });
+        let err = run(&mut input, &steps, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert_eq!(input.0, [1, 2]);
+        assert!(err.contains("step 2 of 3 after 1 completed"));
+    }
+
+    #[test]
     fn only_new_display_text_confirms_a_result() {
         let showing = |role: &str, title: &str, interactive| AppSnapshot {
             elements: vec![IndexedElement {
@@ -318,6 +641,7 @@ mod tests {
                 BatchStep::Find => self.inputs.push("find".into()),
                 BatchStep::TypeSearch(_) if self.fail => return Err("lost focus".into()),
                 BatchStep::Key(key) | BatchStep::TypeSearch(key) => self.inputs.push(key.clone()),
+                _ => unreachable!(),
             }
             Ok(true)
         }

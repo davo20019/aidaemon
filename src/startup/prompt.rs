@@ -230,7 +230,9 @@ pub(crate) fn build_base_system_prompt(
         localhost dev servers. Call get_app_state first and pass its \
         snapshot_generation to every mutating action, except that a batch may look for itself. Prefer element_index over raw \
         coordinates when the accessibility tree exposes the target. Use observe=tree \
-        for accessible controls and batch for predictable navigation in one focused window. \
+        for accessible controls. Batch predictable keys, focused text replacement (Command+a then type_text), \
+        selection edits, same-pane scrolling or indexed form fields in a single window. \
+        Use a current generation for indexed fields. Never batch submissions. \
         Check the fresh state returned with the action. Inspect again if the result is unclear, \
         and always visually verify coordinate clicks with a separate observation."
     } else {

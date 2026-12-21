@@ -144,6 +144,8 @@ impl ComputerHarness for MacOsHarness {
                 return Err("Focused window changed. Inspect again.".into());
             }
             Ok(Box::new(MacBatch {
+                targets: Default::default(),
+                limits: AxWalkLimits::for_app(&self.config, &app.bundle_id),
                 app: app.clone(),
                 window,
                 key_target: None,
@@ -483,13 +485,23 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 
 /// A batch never activates or reclaims a window. Keep the original AX
 /// objects alive so losing focus invalidates the sequence, even in one app.
+mod batch_targets;
+
 struct MacBatch {
+    targets: batch_targets::Targets,
+    limits: AxWalkLimits,
     app: AppInfo,
     window: AXUIElement,
     key_target: Option<AXUIElement>,
 }
 
 impl BatchInput for MacBatch {
+    fn bind_fields(&mut self, fields: &[&IndexedElement]) -> Result<(), String> {
+        blocking(|| self.bind_form(fields))
+    }
+    fn verify_edits(&self, count: usize) -> Result<(), String> {
+        blocking(|| self.confirm_fields(count))
+    }
     fn perform(&mut self, step: &BatchStep) -> Result<bool, String> {
         // Only the live desktop shares control with the paired owner.
         // Check again after the AX queries, just before sending input.
@@ -532,7 +544,7 @@ impl BatchInput for MacBatch {
             }
             let focus = system.focused_ui_element().map_err(|e| e.to_string())?;
             let Some(focus) = focus else {
-                return if *step == BatchStep::WaitSearch {
+                return if step.probe() {
                     Ok(false)
                 } else {
                     Err("Cannot verify focus".into())
@@ -556,6 +568,26 @@ impl BatchInput for MacBatch {
                 return Err("Owner took control".into());
             }
             match step {
+                BatchStep::WaitText(role) => {
+                    if element.role != *role
+                        || optional_bool_attr(&focus, AX_ENABLED_ATTRIBUTE) == Some(false)
+                    {
+                        return Ok(false);
+                    }
+                    self.key_target = Some(focus);
+                }
+                BatchStep::SelectAll => self.pin_text(focus, false)?,
+                BatchStep::ReplaceText(text) => self.write_text(None, text)?,
+                BatchStep::InsertText(text) => {
+                    let target = self.key_target.take().ok_or("Missing text focus")?;
+                    self.pin_text(target, true)?;
+                    self.write_text(None, text)?;
+                }
+                BatchStep::SetField { index, value } => self.write_text(Some(*index), value)?,
+                BatchStep::Scroll {
+                    horizontal,
+                    forward,
+                } => self.scroll_pane(focus, *horizontal, *forward)?,
                 BatchStep::WaitSearch => {
                     if search {
                         self.key_target = Some(focus);

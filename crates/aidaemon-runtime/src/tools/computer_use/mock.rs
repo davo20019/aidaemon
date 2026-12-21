@@ -92,6 +92,7 @@ impl BatchInput for ScriptedInput {
                 self.display.lock().unwrap().push_str(key)
             }
             BatchStep::Key(_) => (),
+            _ => return Err("Scripted Calculator has no editable field or scroll pane".into()),
         }
         Ok(true)
     }

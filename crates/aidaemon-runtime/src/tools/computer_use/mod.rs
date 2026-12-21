@@ -1549,11 +1549,11 @@ impl Tool for ComputerUseTool {
     fn description(&self) -> &str {
         "Control visible native macOS apps. Never use for filesystem, processes, system info, \
          command output, or shell fallback. Use launch_app for closed or windowless apps. \
-         When the request itself gives keys batch supports, and the app is running, call batch first \
-         without snapshot_generation: it focuses and reads the app before any input. Set expect when you know \
-         the text the result must display. Otherwise start with get_app_state, observe=tree, and copy the latest \
-         snapshot_generation for mutations. Prefer exact labels. Every action returns the app's state read after it: \
-         check that against the goal before reporting success, and inspect again only if it is unclear or incomplete. For inaccessible \
+         Batch predictable inputs first. To replace a focused field, batch Command+a then type_text \
+         without snapshot_generation. The tool reads back the result. For other supported keys batch \
+         without generation to focus and inspect first. Use expect for a known display result. Otherwise \
+         get_app_state with observe=tree first and copy its exact snapshot_generation for mutations. \
+         Verify returned state before reporting success. Inspect again only if unclear. For inaccessible \
          targets use observe=image and normalized x/y. Always verify coordinate clicks with a \
          separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input."
     }
@@ -1584,14 +1584,17 @@ impl Tool for ComputerUseTool {
                     },
                     "actions": {
                         "type": "array", "minItems": 2, "maxItems": 8,
-                        "description": "2–8 steps in one focused window. Digits and navigation only, or Command+f first, wait_for AXSearchField, then optional type_text. No clicks or submission.",
+                        "description": "2–8 steps in one window. Choose one sequence: digits/navigation; Command+f, wait_for AXSearchField, type_text; Command+a then type_text to replace focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. No clicks or submission.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{
-                                "action":{"type":"string","description":"One local input or focus check.","enum":["press_key","wait_for","type_text"]},
-                                "key":{"type":"string","description":"A navigation key, digit or initial Find shortcut.","enum":["Command+f","Up","Down","Left","Right","PageUp","PageDown","Home","End","0","1","2","3","4","5","6","7","8","9"]},
-                                "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField"]},
-                                "text":{"type":"string","description":"Only immediately after wait_for AXSearchField."}
+                                "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","set_value","scroll"]},
+                                "key":{"type":"string","description":"Command+a only for focused text replacement.","enum":["Command+a","Command+f","Up","Down","Left","Right","PageUp","PageDown","Home","End","0","1","2","3","4","5","6","7","8","9"]},
+                                "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField","AXTextField","AXTextArea"]},
+                                "text":{"type":"string","description":"type_text only. One line, 1–1024 bytes."},
+                                "element_index":{"type":"integer","minimum":1,"description":"set_value only. Requires snapshot_generation."},
+                                "value":{"type":"string","description":"set_value only. Replace field with one line, 1–1024 bytes."},
+                                "direction":{"type":"string","description":"One page in the focused scroll area.","enum":["up","down","left","right"]}
                             }
                         }
                     },
@@ -1601,7 +1604,7 @@ impl Tool for ComputerUseTool {
                     },
                     "expect": {
                         "type": "string",
-                        "description": "batch only: the exact text the app must display afterwards. The tool waits for it and confirms it."
+                        "description": "Exact display expected after keys. Omit for edits, which verify their own values."
                     },
                     "app": {
                         "type": "string",
