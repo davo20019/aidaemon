@@ -160,7 +160,7 @@ impl ComputerUseTool {
         }
         drop(cache);
         let body = format!(
-            "Completed {} batch steps. Verify the result.\n{}",
+            "Completed {} batch steps. Check the fresh state below. Inspect again if inconclusive.\n{}",
             plan.len(),
             if args["observe"] == "changes" {
                 types::format_changes(&before, &after)

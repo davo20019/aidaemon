@@ -137,6 +137,13 @@ Use the existing `browser` tool for web pages. For native apps, choose the
 | `changes` | For `get_app_state` and `batch`, compare with the exact supplied `snapshot_generation`. Fall back to a full tree for a different window, a truncated tree or more than 20 changed rows. |
 | `image` | Require vision and include the screenshot. |
 
+When enabled and available in the current chat, the desktop tool is included
+in the initial tool list. This saves a discovery call on a new session and
+adds about 800 estimated tokens to the initial tool list. After each mutation,
+check the returned controls and read-only display text against the goal. If
+the result is missing, ambiguous or still updating, inspect again. Always
+follow a coordinate click with a separate visual observation.
+
 Screenshot requests and coordinate clicks require image support. A tree
 refresh cannot verify a coordinate click. The daemon passes intermediate
 screenshots to the model in memory, scoped to a task and session. It saves an
@@ -250,7 +257,8 @@ microbenchmarks.
 
 ### Live application comparison
 
-These measurements include model calls. The timer covered a complete
+These measurements predate initial tool loading and the addition of display
+text to mutation results. They include model calls. The timer covered a complete
 `Agent::handle_message` turn through its final reply, with an independent
 Accessibility check of the actual result afterward. Each app was open,
 focused and approved in a fresh test session. Launch, setup, user approval
@@ -268,3 +276,21 @@ inspected the app before and after input. The updated version also received
 guidance to prefer the accessibility tree and batch consecutive digits.
 All eight final turns returned the expected result. The sample is small
 and specific to these tasks, model, permissions and host load.
+
+### Agent loop with a simulated Calculator
+
+A separate follow-up timed the same agent entry point and live model with
+a scripted Calculator. Both versions received the same request to batch
+the digits 7, 8, 9 and verify the display using a fresh tree observation.
+The harness checked the recorded inputs and the final answer. This measures
+agent latency without macOS interactions.
+
+| Tool configuration | Turn times | Mean | Main model calls per turn |
+| --- | --- | ---: | ---: |
+| Deferred discovery and earlier refresh (`0137ae98`) | 17.75 s, 16.16 s | 16.96 s | 5 |
+| Initial tool list and display text in the refresh | 16.52 s, 15.70 s | 16.11 s | 4 |
+
+The order reversed for the second pair. The model still requested a separate
+read after input in all four turns. The scripted integration test exercises
+a three-call path, which depends on the model accepting the refreshed state.
+Two pairs are too few to establish a reliable wall-time improvement.

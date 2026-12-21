@@ -231,7 +231,8 @@ pub(crate) fn build_base_system_prompt(
         snapshot_generation to every mutating action. Prefer element_index over raw \
         coordinates when the accessibility tree exposes the target. Use observe=tree \
         for accessible controls and batch for predictable navigation in one focused window. \
-        Verify the result from fresh state or an available screenshot before reporting success."
+        Check the fresh state returned with the action. Inspect again if the result is unclear, \
+        and always visually verify coordinate clicks with a separate observation."
     } else {
         ""
     };

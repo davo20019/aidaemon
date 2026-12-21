@@ -214,11 +214,10 @@ fn bounds_match(a: Option<ElementBounds>, b: Option<ElementBounds>) -> bool {
 /// observed derailment was the model *narrating* its next click as a code
 /// comment via edit_file (and grepping saved result files) instead of emitting
 /// the actual call — this reminds it that only a computer_use call does anything.
-const GUI_TASK_ANCHOR: &str = "\n[NEXT] You are operating an app through computer_use. Do the next \
-step by emitting a computer_use tool call NOW — prefer targeting by the exact element_title shown \
-in get_app_state (with occurrence for repeats). Do NOT write/edit files, run terminal or grep on \
-saved results, or describe the action in a comment: only a computer_use call changes anything on \
-screen.";
+const GUI_TASK_ANCHOR: &str = "\n[NEXT] If this fresh observation verifies the requested result, \
+report it now. A coordinate click still needs a separate visual check. If more GUI work is needed, \
+make a computer_use call using the exact element_title and occurrence when available. Never use \
+files, shell commands or comments to perform GUI actions or inspect saved results.";
 
 /// Which desktop a [`ComputerUseTool`] drives. The caller picks it; no
 /// cargo feature swaps one for the other.
@@ -1549,25 +1548,13 @@ impl Tool for ComputerUseTool {
     }
 
     fn description(&self) -> &str {
-        "Inspect and control native macOS applications via accessibility trees and screenshots. \
-         Use this only for a task that requires viewing or interacting with a visible desktop GUI. \
-         Never use it to inspect files, directories, paths, processes, command output, or system \
-         information, and never use it as a fallback when a filesystem or terminal tool fails; a \
-         locked screen affects GUI automation but does not imply that shell commands are unavailable. \
-         Only apps that are already running can be controlled — if the target app is not listed by \
-         list_apps, call launch_app to start it first; if it is listed but get_app_state reports no \
-         accessible window, call launch_app to reopen its window. Call get_app_state before mutating actions; \
-         copy the exact snapshot_generation from the most recent result into every mutation (do not \
-         increment or guess it). To click or type into a control, prefer targeting it by \
-         element_title (and element_role) rather than element_index — titles are stable while \
-         indices renumber on every re-render; use occurrence for repeated labels. type_text focuses \
-         the element you target before typing, so always pass element_title/element_index when \
-         typing into a specific field (e.g. an address bar). After your final mutating action, call \
-         get_app_state and confirm the visible state matches the goal before reporting success. \
-         When a screenshot is available and the tree exposes no addressable elements (common in a \
-         browser and custom-drawn UIs), click by COORDINATE instead: read the target's position \
-         off the screenshot and call click with normalized x/y (0-1000 each, no snapshot_generation \
-         needed). Never fall back to terminal shell/AppleScript for GUI control."
+        "Control visible native macOS apps. Never use for filesystem, processes, system info, \
+         command output, or shell fallback. Use launch_app for closed or windowless apps. \
+         Start with get_app_state, observe=tree. Copy the latest snapshot_generation for mutations. \
+         Prefer exact labels and batch consecutive supported keys. Verify the fresh action result \
+         against the goal before reporting success. Inspect again if unclear or incomplete. For inaccessible \
+         targets use observe=image and normalized x/y. Always verify coordinate clicks with a \
+         separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input."
     }
 
     fn schema(&self) -> Value {
@@ -1592,11 +1579,11 @@ impl Tool for ComputerUseTool {
                             "set_value",
                             "batch"
                         ],
-                        "description": "The desktop action to perform. computer_use can only control apps that are already running; use launch_app to start an absent app or reopen an app whose process is listed but has no accessible window."
+                        "description": "Desktop operation."
                     },
                     "actions": {
                         "type": "array", "minItems": 2, "maxItems": 8,
-                        "description": "For batch only, in one already focused window. Use press_key for digits or navigation. To find, start with Command+f, then wait_for AXSearchField, then type_text (single line). No submission, arbitrary shortcuts or clicks. Returns one final refresh. If interrupted, inspect before retrying.",
+                        "description": "2–8 steps in one focused window. Digits and navigation only, or Command+f first, wait_for AXSearchField, then optional type_text. No clicks or submission.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{
@@ -1609,40 +1596,40 @@ impl Tool for ComputerUseTool {
                     },
                     "observe": {
                         "type": "string", "enum": ["auto", "tree", "changes", "image"],
-                        "description": "Use tree for fast accessibility-only results without screenshots. With get_app_state or batch, changes compares with the exact supplied snapshot_generation and omits screenshots. Auto (default) includes an image when supported. Image requires vision. Screenshots and coordinate clicks require vision."
+                        "description": "tree skips images. auto includes one if supported. image requires vision. changes returns a diff for get_app_state or batch with an exact generation."
                     },
                     "app": {
                         "type": "string",
-                        "description": "Application name or bundle id. Required for every action except list_apps. Call launch_app with this name to start an absent app or reopen a listed app that has no accessible window."
+                        "description": "App name or bundle ID. Required for every action except list_apps."
                     },
                     "snapshot_generation": {
                         "type": "integer",
-                        "description": "Generation from the latest get_app_state for this app. Required for mutating actions; optional for activate_app (activation may be your first action on an app, and 0 is treated as omitted)."
+                        "description": "Latest generation for this app, optional for activate_app. Never guess."
                     },
                     "element_index": {
                         "type": "integer",
-                        "description": "Indexed element from the accessibility tree. WARNING: indices renumber whenever the screen changes (page load, scroll, new element). Prefer targeting by element_title/element_role, which are stable. Used by click, type_text, scroll, set_value."
+                        "description": "Current interactive index. Recheck after changes."
                     },
                     "element_title": {
                         "type": "string",
-                        "description": "Target an element by its exact title/label as get_app_state lists it (case-insensitive, whitespace-normalized; no partial or synonym matching), resolved against the latest snapshot. More robust than element_index because it survives re-renders. Combine with occurrence to disambiguate repeats."
+                        "description": "Exact label ignoring case and whitespace differences. Prefer over index."
                     },
                     "element_role": {
                         "type": "string",
-                        "description": "Target an element by its accessibility role, e.g. 'button' or 'AXButton', 'textfield'. Use with or instead of element_title to disambiguate."
+                        "description": "Role such as button or AXTextArea. Can combine with title."
                     },
                     "occurrence": {
                         "type": "integer",
-                        "description": "1-based: which match to use when element_title/element_role match several elements (e.g. occurrence 1 = first 'Like' button in a feed). Required when several elements match."
+                        "description": "1-based match number when several controls match."
                     },
-                    "x": { "type": "number", "description": "Coordinate-click X in NORMALIZED image space 0-1000 (0=left edge, 1000=right edge of the screenshot you were shown). Use this with y to click by pointing at the screenshot when the element list is empty or the target has no stable title/role (common for web pages in a browser). No snapshot_generation needed for a coordinate click." },
-                    "y": { "type": "number", "description": "Coordinate-click Y in NORMALIZED image space 0-1000 (0=top edge, 1000=bottom edge of the screenshot). Pair with x." },
-                    "text": { "type": "string", "description": "Text to type. For type_text, also pass element_title (or element_index) to focus that field first; otherwise the text goes to whatever currently has keyboard focus." },
+                    "x": { "type": "number", "description": "Coordinate click X, 0–1000 from left to right on observed image." },
+                    "y": { "type": "number", "description": "Coordinate click Y, 0–1000 from top to bottom." },
+                    "text": { "type": "string", "description": "Text to type. Specify a target to focus that field, otherwise types at current focus." },
                     "key": { "type": "string", "description": "Key combo such as Return or Command+s" },
                     "direction": {
                         "type": "string",
                         "enum": ["up", "down", "left", "right"],
-                        "description": "Scroll direction. For scroll, element_index/element_title are OPTIONAL — omit them to scroll the whole page/feed; provide one only to scroll a specific pane."
+                        "description": "Scroll whole window or target pane."
                     },
                     "pages": { "type": "number", "description": "Scroll amount in pages (default 1)" },
                     "value": { "type": "string", "description": "Value for set_value" }
@@ -1809,6 +1796,9 @@ impl Tool for ComputerUseTool {
 impl crate::tools::traits::ToolSemantics for ComputerUseTool {
     fn dispatch_facts(&self) -> crate::tools::traits::ToolDispatchFacts {
         crate::tools::traits::ToolDispatchFacts {
+            // Registration is opt-in. A new desktop turn can inspect the
+            // target directly without a model round trip to load the schema.
+            offering: aidaemon_tools::semantics::Offering::Core,
             same_tool_streak: crate::tools::traits::SameToolStreak::Stepwise,
             needs_live_model: true,
             // App approvals are kept per session and per bundle, and

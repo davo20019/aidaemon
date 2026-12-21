@@ -972,3 +972,79 @@ async fn test_relative_file_path_reads_in_the_request_project() {
         "the relative path must resolve in the project; the model saw {seen:?}"
     );
 }
+
+/// A fresh owner session should be able to inspect, batch and read back the
+/// resulting state without first requesting the tool or fetching another tree.
+#[cfg(feature = "computer_use")]
+#[tokio::test]
+async fn desktop_batch_needs_three_main_loop_calls_in_a_fresh_session() {
+    use crate::tools::computer_use::{ComputerUseTool, Desktop};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let tool = ComputerUseTool::new(
+        crate::config::ComputerUseConfig {
+            enabled: true,
+            always_allowed_apps: vec!["com.apple.calculator".into()],
+            ..Default::default()
+        },
+        crate::config::VisionConfig::from_files(&crate::config::FilesConfig::default()),
+        dir.path().to_path_buf(),
+        tx,
+        None,
+        Desktop::Scripted,
+    );
+    let inspect = json!({"action":"get_app_state","app":"Calculator","observe":"tree"});
+    let batch = json!({
+        "action":"batch","app":"Calculator","snapshot_generation":1,"observe":"tree",
+        "actions":[
+            {"action":"press_key","key":"7","element_role":null,"text":null},
+            {"action":"press_key","key":"8","element_role":null,"text":null},
+            {"action":"press_key","key":"9","element_role":null,"text":null}
+        ]
+    });
+    let provider = MockProvider::with_responses(vec![
+        MockProvider::tool_call_response("computer_use", &inspect.to_string()),
+        MockProvider::tool_call_response("computer_use", &batch.to_string()),
+        // The separate verifier judges the proposed input after reading
+        // untrusted desktop state. Keep that check in the loop.
+        MockProvider::text_response(r#"{"consistent":true,"reason":"Exactly the requested keys."}"#),
+        MockProvider::text_response("The 7 button is enabled."),
+    ]);
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        provider,
+        vec![Arc::new(tool)],
+        None,
+    )
+    .await
+    .unwrap();
+    harness
+        .agent
+        .handle_message(
+            "telegram:synthetic-desktop-refresh",
+            "Press 7, 8 and 9 in Calculator. Is the 7 button still enabled?",
+            None,
+            UserRole::Owner,
+            ChannelContext::private("telegram"),
+            None,
+        )
+        .await
+        .unwrap();
+    let calls = harness.provider.call_log.lock().await;
+    let main: Vec<_> = calls.iter().filter(|call| !call.tools.is_empty()).collect();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(main.len(), 3);
+    assert!(calls[2].tools.is_empty());
+    assert!(
+        main[0]
+            .tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "computer_use")
+    );
+    // Assertions on the tool's own generation and refresh format.
+    assert!(main[2].messages.iter().any(|m| {
+        m["content"].as_str().is_some_and(|s| {
+            s.contains("snapshot_generation=2") && s.contains("AXButton \"7\" enabled")
+        })
+    }));
+}

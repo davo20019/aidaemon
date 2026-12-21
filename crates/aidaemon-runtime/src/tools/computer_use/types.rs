@@ -255,6 +255,22 @@ pub fn format_condensed_refresh(snapshot: &AppSnapshot, focus_index: Option<u32>
     ));
     out.push_str(&format!("snapshot_generation={}\n", snapshot.generation));
     out.push_str("[condensed refresh after mutation]\n");
+    // Read-only displays often carry the answer (e.g. a calculator result).
+    // Include complete lines only. A partial value can look like a real one.
+    const MAX_CONTEXT_BYTES: usize = 2048;
+    let start = out.len();
+    let mut omitted = false;
+    for el in snapshot.elements.iter().filter(|e| !e.interactive) {
+        let line = format_element_line(el);
+        if out.len() - start + line.len() <= MAX_CONTEXT_BYTES {
+            out.push_str(&line);
+        } else {
+            omitted = true;
+        }
+    }
+    if omitted {
+        out.push_str("[some display text omitted — inspect again if needed]\n");
+    }
     if let Some(idx) = focus_index
         && let Some(el) = snapshot.elements.iter().find(|e| e.index == idx)
     {
@@ -475,6 +491,23 @@ mod tests {
         // A real full-tree render is non-trivially sized.
         let full = format_full_tree(&sample_snapshot());
         assert!(observation_token_estimate(&full, true) > 1200);
+    }
+
+    #[test]
+    fn refresh_shows_whole_display_values_without_assigning_target_indices() {
+        let mut snap = sample_snapshot();
+        let display = |text| IndexedElement {
+            role: "AXStaticText".into(),
+            title: text,
+            ..Default::default()
+        };
+        snap.elements.push(display("X".repeat(4096)));
+        snap.elements.push(display("789".into()));
+        let text = format_condensed_refresh(&snap, None);
+        assert!(text.contains("- AXStaticText \"789\" (context)"));
+        assert!(text.contains("display text omitted"));
+        assert!(!text.contains("XXXX"));
+        assert!(text.contains("interactive_elements:"));
     }
 
     #[test]
