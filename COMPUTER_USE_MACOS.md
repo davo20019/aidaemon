@@ -153,9 +153,34 @@ when vision is used.
 
 ## Short input sequences
 
-Inspect the focused application with `get_app_state` first. The example below
-assumes the returned generation was 42 and the app exposes its Find control
-as an accessibility search field.
+When the request itself names the keys and the app is running, send the batch
+first, without `snapshot_generation`. Once the app is approved, the tool brings
+it forward and reads it, then sends the input to that window. The result shows
+the display text from before and after the input.
+
+```json
+{
+  "action": "batch",
+  "app": "Calculator",
+  "observe": "tree",
+  "expect": "789",
+  "actions": [
+    {"action": "press_key", "key": "7"},
+    {"action": "press_key", "key": "8"},
+    {"action": "press_key", "key": "9"}
+  ]
+}
+```
+
+`expect` is the exact read-only text the app must show afterwards. The tool
+waits up to two seconds for it and answers `[CONFIRMED]` only when the text was
+not there before the input, so the agent need not inspect again. Anything else
+is `[NOT CONFIRMED]`, with the state to judge by.
+
+When the steps depend on what the app shows, inspect it with `get_app_state`
+first and pass its generation. The example below assumes the returned
+generation was 42 and the app exposes its Find control as an accessibility
+search field.
 
 ```json
 {
@@ -177,7 +202,8 @@ and a single-line search value immediately after that wait. The wait polls
 the focused control locally. No model call or screenshot is needed between
 steps. Use individual calls for clicks, submission and other shortcuts.
 
-The tool reserves the input budget up front. A wait costs no input. After
+The tool reserves the input budget up front. A wait costs no input. Bringing
+the app forward, when no generation is given, costs one. After
 an interruption, earlier actions can have taken effect and the reservation
 remains charged. Inspect again before continuing. Verify the actual result
 before reporting success.
@@ -186,8 +212,9 @@ before reporting success.
 
 The app approval covers inspection and control. A session grant is scoped
 to the bundle identifier. Consequential clicks still require a separate
-one-use confirmation. Batches require the exact current generation and
-process, stop on an unverified target, and never activate another app.
+one-use confirmation. A batch is held to one window: the exact generation it
+names, or the one it reads itself after bringing its approved app forward. It
+stops on an unverified target and never activates another app.
 A paired owner's takeover interrupts local input. Keep the Mac unlocked
 and avoid moving focus while an operation is in progress.
 

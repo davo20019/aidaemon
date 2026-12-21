@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A turn no longer waits for its request to be broken down.** The list of what you asked for is compiled beside the run instead of before its first model call (a wait of up to five seconds). When it arrives it joins the run and still decides whether the work is finished.
+- **Desktop work takes fewer model calls.** `computer_use` batches can look first by themselves, so a request that names its keys goes in with one call, and `expect` names the text the app must then display: the tool waits for it and confirms it, instead of the model looking again.
+
 ## [0.30.2] - 2026-12-14
 
 ### Added

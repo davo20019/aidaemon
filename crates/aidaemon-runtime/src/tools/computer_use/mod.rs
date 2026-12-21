@@ -1230,7 +1230,6 @@ impl ComputerUseTool {
         }
         if action == ComputerActionKind::Batch {
             batch::mutation_count(args).ok()?;
-            required_generation(args).ok()?;
             required_str(args, "app").ok()?;
         }
         let ctx = Self::parse_context(facts).ok()?;
@@ -1550,9 +1549,11 @@ impl Tool for ComputerUseTool {
     fn description(&self) -> &str {
         "Control visible native macOS apps. Never use for filesystem, processes, system info, \
          command output, or shell fallback. Use launch_app for closed or windowless apps. \
-         Start with get_app_state, observe=tree. Copy the latest snapshot_generation for mutations. \
-         Prefer exact labels and batch consecutive supported keys. Verify the fresh action result \
-         against the goal before reporting success. Inspect again if unclear or incomplete. For inaccessible \
+         When the request itself gives keys batch supports, and the app is running, call batch first \
+         without snapshot_generation: it focuses and reads the app before any input. Set expect when you know \
+         the text the result must display. Otherwise start with get_app_state, observe=tree, and copy the latest \
+         snapshot_generation for mutations. Prefer exact labels. Every action returns the app's state read after it: \
+         check that against the goal before reporting success, and inspect again only if it is unclear or incomplete. For inaccessible \
          targets use observe=image and normalized x/y. Always verify coordinate clicks with a \
          separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input."
     }
@@ -1598,13 +1599,17 @@ impl Tool for ComputerUseTool {
                         "type": "string", "enum": ["auto", "tree", "changes", "image"],
                         "description": "tree skips images. auto includes one if supported. image requires vision. changes returns a diff for get_app_state or batch with an exact generation."
                     },
+                    "expect": {
+                        "type": "string",
+                        "description": "batch only: the exact text the app must display afterwards. The tool waits for it and confirms it."
+                    },
                     "app": {
                         "type": "string",
                         "description": "App name or bundle ID. Required for every action except list_apps."
                     },
                     "snapshot_generation": {
                         "type": "integer",
-                        "description": "Latest generation for this app, optional for activate_app. Never guess."
+                        "description": "Latest generation for this app. Omit it for a batch that should look first; optional for activate_app. Never guess."
                     },
                     "element_index": {
                         "type": "integer",

@@ -1309,3 +1309,56 @@ async fn interrupted_batch_invalidates_old_indices() {
     assert!(replay.output.contains("No snapshot"), "{}", replay.output);
     assert_eq!(tool.approval_state.mutations_used(task).await, 1);
 }
+
+/// A request that names its own keys needs no look first: the batch brings
+/// the app forward, reads it, acts, and confirms what the app shows.
+#[tokio::test]
+async fn a_batch_without_a_generation_looks_for_itself() {
+    let dir = TempDir::new().unwrap();
+    let mut tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "look-first-batch";
+    let batch = json!({"action":"batch","app":"Calculator","observe":"tree","expect":"78","actions":[
+        {"action":"press_key","key":"7"},
+        {"action":"press_key","key":"8"}
+    ]});
+    // The app is read and driven only once it is approved.
+    tool.approval_state = super::ApprovalState::new();
+    let call = batch.to_string();
+    let refused = tool
+        .call_with_execution_context(&call, None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(refused.output.starts_with("Error:"), "{}", refused.output);
+    assert_eq!(tool.approval_state.mutations_used(task).await, 0);
+    tool.approval_state
+        .approve_all_for_test("telegram:1", "com.apple.calculator")
+        .await;
+
+    let first = tool
+        .call_with_execution_context(&call, None, cu_facts(task))
+        .await
+        .unwrap()
+        .output;
+    assert!(first.contains("[CONFIRMED]"), "{first}");
+    assert!(first.contains("[before this input]"), "{first}");
+    assert!(first.contains("AXStaticText \"78\""), "{first}");
+    // Two keys, and bringing the app forward.
+    assert_eq!(tool.approval_state.mutations_used(task).await, 3);
+
+    // Keys added to what was there do not make the expected text.
+    let second = tool
+        .call_with_execution_context(&call, None, cu_facts(task))
+        .await
+        .unwrap()
+        .output;
+    assert!(second.contains("[NOT CONFIRMED]"), "{second}");
+    assert!(second.contains("AXStaticText \"7878\""), "{second}");
+    tool.pins.clear_task(task).await;
+}

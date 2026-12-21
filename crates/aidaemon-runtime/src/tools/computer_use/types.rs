@@ -91,7 +91,7 @@ pub enum PointTarget {
 }
 
 /// Window + tree metadata for a captured app state.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppSnapshot {
     pub generation: u64,
     pub bundle_id: String,
@@ -242,21 +242,31 @@ pub fn observation_token_estimate(ax_text: &str, has_screenshot: bool) -> usize 
     ax_tokens + screenshot_tokens
 }
 
-/// Condensed refresh returned after mutating actions.
-pub fn format_condensed_refresh(snapshot: &AppSnapshot, focus_index: Option<u32>) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "app={} bundle_id={} pid={} window_id={} window_title={}\n",
-        snapshot.app_name,
-        snapshot.bundle_id,
-        snapshot.pid,
-        snapshot.window_id,
-        snapshot.window_title
-    ));
-    out.push_str(&format!("snapshot_generation={}\n", snapshot.generation));
-    out.push_str("[condensed refresh after mutation]\n");
-    // Read-only displays often carry the answer (e.g. a calculator result).
-    // Include complete lines only. A partial value can look like a real one.
+impl AppSnapshot {
+    /// Whether some read-only text is exactly `text`, apart from invisible
+    /// direction marks and spacing (a machine format macOS adds to display
+    /// values). A control's own label is not a display.
+    pub fn displays(&self, text: &str) -> bool {
+        let wanted = display_text(text);
+        self.elements
+            .iter()
+            .any(|el| !el.interactive && display_text(&el.title) == wanted)
+    }
+}
+
+fn display_text(text: &str) -> String {
+    let visible: String = text
+        .chars()
+        .filter(|c| {
+            !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        })
+        .collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Read-only text is often the answer (a calculator's result). Complete
+/// lines only: a partial value can look like a real one.
+fn push_display_lines(out: &mut String, snapshot: &AppSnapshot) {
     const MAX_CONTEXT_BYTES: usize = 2048;
     let start = out.len();
     let mut omitted = false;
@@ -271,6 +281,30 @@ pub fn format_condensed_refresh(snapshot: &AppSnapshot, focus_index: Option<u32>
     if omitted {
         out.push_str("[some display text omitted — inspect again if needed]\n");
     }
+}
+
+/// What the app showed when a batch that looked for itself began.
+pub fn format_display_before(before: &AppSnapshot) -> String {
+    let mut out = format!("[before this input] window_title={}\n", before.window_title);
+    push_display_lines(&mut out, before);
+    out.push_str("[after this input]\n");
+    out
+}
+
+/// Condensed refresh returned after mutating actions.
+pub fn format_condensed_refresh(snapshot: &AppSnapshot, focus_index: Option<u32>) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "app={} bundle_id={} pid={} window_id={} window_title={}\n",
+        snapshot.app_name,
+        snapshot.bundle_id,
+        snapshot.pid,
+        snapshot.window_id,
+        snapshot.window_title
+    ));
+    out.push_str(&format!("snapshot_generation={}\n", snapshot.generation));
+    out.push_str("[app state read after this action]\n");
+    push_display_lines(&mut out, snapshot);
     if let Some(idx) = focus_index
         && let Some(el) = snapshot.elements.iter().find(|e| e.index == idx)
     {
@@ -515,7 +549,7 @@ mod tests {
         let snap = sample_snapshot();
         let full = format_full_tree(&snap);
         let condensed = format_condensed_refresh(&snap, Some(1));
-        assert!(condensed.contains("condensed refresh"));
+        assert!(condensed.contains("read after this action"));
         assert!(full.contains("snapshot_generation=3"));
     }
 }

@@ -227,8 +227,8 @@ pub(crate) fn build_base_system_prompt(
     let computer_use_guidance = if cfg!(feature = "computer_use") && config.computer_use.enabled {
         "\n\n## Desktop Computer Use\n\
         Use computer_use only for native macOS apps; use browser for websites and \
-        localhost dev servers. Always call get_app_state first and pass its \
-        snapshot_generation to every mutating action. Prefer element_index over raw \
+        localhost dev servers. Call get_app_state first and pass its \
+        snapshot_generation to every mutating action, except that a batch may look for itself. Prefer element_index over raw \
         coordinates when the accessibility tree exposes the target. Use observe=tree \
         for accessible controls and batch for predictable navigation in one focused window. \
         Check the fresh state returned with the action. Inspect again if the result is unclear, \

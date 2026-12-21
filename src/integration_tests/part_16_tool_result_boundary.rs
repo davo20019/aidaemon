@@ -1048,3 +1048,65 @@ async fn desktop_batch_needs_three_main_loop_calls_in_a_fresh_session() {
         })
     }));
 }
+
+/// Keys the request names go in with the first call, and the tool's own
+/// confirmation settles the result: two main-loop calls in all.
+#[cfg(feature = "computer_use")]
+#[tokio::test]
+async fn a_look_first_desktop_batch_needs_two_main_loop_calls() {
+    use crate::tools::computer_use::{ComputerUseTool, Desktop};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let tool = ComputerUseTool::new(
+        crate::config::ComputerUseConfig {
+            enabled: true,
+            always_allowed_apps: vec!["com.apple.calculator".into()],
+            ..Default::default()
+        },
+        crate::config::VisionConfig::from_files(&crate::config::FilesConfig::default()),
+        dir.path().to_path_buf(),
+        tx,
+        None,
+        Desktop::Scripted,
+    );
+    let batch = json!({
+        "action":"batch","app":"Calculator","observe":"tree","expect":"789",
+        "actions":[
+            {"action":"press_key","key":"7"},
+            {"action":"press_key","key":"8"},
+            {"action":"press_key","key":"9"}
+        ]
+    });
+    let provider = MockProvider::with_responses(vec![
+        MockProvider::tool_call_response("computer_use", &batch.to_string()),
+        MockProvider::text_response("Calculator shows 789."),
+        MockProvider::text_response("UNREACHED"),
+    ]);
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        provider,
+        vec![Arc::new(tool)],
+        None,
+    )
+    .await
+    .unwrap();
+    let reply = harness
+        .agent
+        .handle_message(
+            "telegram:synthetic-desktop-look-first",
+            "Press 7, 8 and 9 in Calculator and tell me what it shows.",
+            None,
+            UserRole::Owner,
+            ChannelContext::private("telegram"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "Calculator shows 789.");
+    let calls = harness.provider.call_log.lock().await;
+    // The input was composed before anything untrusted was read, so the
+    // untrusted-content check has nothing to judge.
+    assert_eq!(calls.len(), 2);
+    let sent = serde_json::to_string(&calls[1].messages).unwrap();
+    assert!(sent.contains("[CONFIRMED]"), "{sent}");
+}

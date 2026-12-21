@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use async_trait::async_trait;
 
 use crate::settings::ComputerUseConfig;
@@ -9,15 +11,20 @@ use super::types::{AppInfo, AppSnapshot, AxWalkLimits, IndexedElement, PointTarg
 /// Deterministic harness for Linux CI and unit tests.
 pub struct MockHarness {
     config: ComputerUseConfig,
+    /// The digits batches pressed, shown once there are any.
+    display: Arc<Mutex<String>>,
 }
 
 impl MockHarness {
     pub fn new(config: ComputerUseConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            display: Arc::default(),
+        }
     }
 
     fn calculator_snapshot(&self, generation: u64, image: bool) -> AppSnapshot {
-        AppSnapshot {
+        let mut snapshot = AppSnapshot {
             generation,
             bundle_id: "com.apple.calculator".to_string(),
             app_name: "Calculator".to_string(),
@@ -57,13 +64,23 @@ impl MockHarness {
             } else {
                 Vec::new()
             },
+        };
+        let display = self.display.lock().unwrap().clone();
+        if !display.is_empty() {
+            snapshot.elements.push(IndexedElement {
+                role: "AXStaticText".to_string(),
+                title: display,
+                ..Default::default()
+            });
         }
+        snapshot
     }
 }
 
 #[derive(Default)]
 struct ScriptedInput {
     searching: bool,
+    display: Arc<Mutex<String>>,
 }
 
 impl BatchInput for ScriptedInput {
@@ -71,6 +88,9 @@ impl BatchInput for ScriptedInput {
         match step {
             BatchStep::Find => self.searching = true,
             BatchStep::WaitSearch | BatchStep::TypeSearch(_) => return Ok(self.searching),
+            BatchStep::Key(key) if key.chars().all(|c| c.is_ascii_digit()) => {
+                self.display.lock().unwrap().push_str(key)
+            }
             BatchStep::Key(_) => (),
         }
         Ok(true)
@@ -84,7 +104,10 @@ impl ComputerHarness for MockHarness {
     }
 
     fn begin_batch(&self, _: &AppInfo, _: &AppSnapshot) -> Result<Box<dyn BatchInput>, String> {
-        Ok(Box::new(ScriptedInput::default()))
+        Ok(Box::new(ScriptedInput {
+            display: self.display.clone(),
+            ..Default::default()
+        }))
     }
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, String> {

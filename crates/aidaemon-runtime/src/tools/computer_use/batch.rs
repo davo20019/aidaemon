@@ -65,10 +65,41 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
 }
 
 pub(super) fn mutation_count(args: &Value) -> Result<u32, String> {
-    Ok(parse(args)?
+    let inputs = parse(args)?
         .iter()
         .filter(|s| **s != BatchStep::WaitSearch)
-        .count() as u32)
+        .count() as u32;
+    // A batch that looks first also brings the app to the front.
+    Ok(inputs + u32::from(optional_generation(args).is_none()))
+}
+
+/// How long a batch waits for the text it was told to expect.
+const EXPECT_WAIT: Duration = Duration::from_secs(2);
+const EXPECT_POLL: Duration = Duration::from_millis(50);
+
+/// The display text the call says its result must show, if it names one.
+fn expected(args: &Value) -> Option<&str> {
+    args["expect"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// What the app's own display says of the expected text, read by the tool
+/// so the model need not look again. Only text that was not there before
+/// the input confirms it.
+fn verdict(expect: &str, before: &AppSnapshot, after: &AppSnapshot) -> String {
+    match (before.displays(expect), after.displays(expect)) {
+        (false, true) => format!(
+            "[CONFIRMED] The app now displays exactly {expect:?} and did not before this input. \
+             This was read after the input: do not inspect again to check it."
+        ),
+        (true, true) => format!(
+            "[NOT CONFIRMED] The app displays {expect:?}, but it already did before this input."
+        ),
+        (_, false) => format!(
+            "[NOT CONFIRMED] No display text is exactly {expect:?}. Judge by the state below."
+        ),
+    }
 }
 
 async fn run(
@@ -114,7 +145,7 @@ impl ComputerUseTool {
         ctx: &HarnessRequestContext,
     ) -> Result<ToolCallOutcome, String> {
         let plan = parse(args)?;
-        let generation = required_generation(args)?;
+        let generation = optional_generation(args);
         let app = required_str(args, "app")?;
         if app.trim().is_empty() {
             return Err("Batch requires an explicit app".into());
@@ -122,11 +153,13 @@ impl ComputerUseTool {
         let resolved = self.resolve_app(&app).await?;
         let key = self.snapshot_key(&resolved.bundle_id, ctx);
         let mut cache = self.cache.lock().await;
-        let snapshot = cache.validate_generation(&key, generation)?;
-        if snapshot.generation != generation || snapshot.pid != resolved.pid {
-            return Err(
-                "Batch requires the exact current app snapshot. Call get_app_state.".into(),
-            );
+        if let Some(generation) = generation {
+            let snapshot = cache.validate_generation(&key, generation)?;
+            if snapshot.generation != generation || snapshot.pid != resolved.pid {
+                return Err(
+                    "Batch requires the exact current app snapshot. Call get_app_state.".into(),
+                );
+            }
         }
         // This action can only perform local inputs covered by app approval.
         // Reserve the whole sequence before sending any input. A partial run
@@ -142,25 +175,68 @@ impl ComputerUseTool {
             None,
         )
         .await?;
-        let mut input = self.harness.begin_batch(&resolved, snapshot)?;
-        let before = cache.invalidate(&key).ok_or("Missing batch snapshot")?;
-        run(input.as_mut(), &plan, self.config.action_timeout()).await?;
         let mut bound = ctx.clone();
         bound.target = Some(resolved.clone());
+        // Without a generation the batch looks for itself, once the app is
+        // approved: it brings the app forward and reads it, and the input
+        // below is held to that window like any other batch's.
+        if generation.is_none() {
+            let mut look = bound.clone();
+            look.capture_image = false;
+            self.harness
+                .activate_app(&resolved.bundle_id, None, &look, &mut cache)
+                .await?;
+        }
+        let before = cache.invalidate(&key).ok_or("Missing batch snapshot")?;
+        if before.pid != resolved.pid {
+            return Err("App changed before batch input. Inspect before retrying.".into());
+        }
+        let mut input = self.harness.begin_batch(&resolved, &before)?;
+        run(input.as_mut(), &plan, self.config.action_timeout()).await?;
+        let refresh_failed = |e: String| {
+            format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
+        };
+        let expect = expected(args);
+        if let Some(text) = expect {
+            // A display can redraw a moment after its input. Wait on its
+            // text alone; the read below takes the image, if one is wanted.
+            let mut look = bound.clone();
+            look.capture_image = false;
+            let deadline = Instant::now() + EXPECT_WAIT;
+            while !self
+                .harness
+                .get_app_state(&resolved.bundle_id, &look, &mut cache)
+                .await
+                .map_err(refresh_failed)?
+                .displays(text)
+                && Instant::now() < deadline
+            {
+                tokio::time::sleep(EXPECT_POLL).await;
+            }
+        }
         let after = self
             .harness
             .get_app_state(&resolved.bundle_id, &bound, &mut cache)
             .await
-            .map_err(|e| {
-                format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
-            })?;
+            .map_err(refresh_failed)?;
         if after.pid != resolved.pid || after.bundle_id != resolved.bundle_id {
             cache.invalidate(&key);
             return Err("App changed after batch input. Inspect before retrying.".into());
         }
         drop(cache);
+        let checked = match expect {
+            Some(text) => verdict(text, &before, &after),
+            None => "This is the app's state after the input. Inspect again only if it does not \
+                     settle the result."
+                .to_string(),
+        };
+        // The caller never saw the state its input landed on.
+        let found = match generation {
+            Some(_) => String::new(),
+            None => types::format_display_before(&before),
+        };
         let body = format!(
-            "Completed {} batch steps. Check the fresh state below. Inspect again if inconclusive.\n{}",
+            "Completed {} batch steps. {checked}\n{found}{}",
             plan.len(),
             if args["observe"] == "changes" {
                 types::format_changes(&before, &after)
@@ -199,6 +275,30 @@ mod tests {
             ]}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn only_new_display_text_confirms_a_result() {
+        let showing = |role: &str, title: &str, interactive| AppSnapshot {
+            elements: vec![IndexedElement {
+                role: role.into(),
+                title: title.into(),
+                interactive,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let empty = AppSnapshot::default();
+        // macOS wraps a display value in direction marks.
+        let shown = showing("AXStaticText", "\u{200e}789", false);
+        assert!(verdict("789", &empty, &shown).starts_with("[CONFIRMED]"));
+        assert!(verdict("789", &shown, &shown).starts_with("[NOT CONFIRMED]"));
+        assert!(verdict("789", &empty, &empty).starts_with("[NOT CONFIRMED]"));
+        let longer = showing("AXStaticText", "12789", false);
+        assert!(verdict("789", &empty, &longer).starts_with("[NOT CONFIRMED]"));
+        // A control's label is not a display.
+        let button = showing("AXButton", "789", true);
+        assert!(verdict("789", &empty, &button).starts_with("[NOT CONFIRMED]"));
     }
 
     #[derive(Default)]
