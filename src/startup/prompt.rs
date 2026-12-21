@@ -229,9 +229,9 @@ pub(crate) fn build_base_system_prompt(
         Use computer_use only for native macOS apps; use browser for websites and \
         localhost dev servers. Always call get_app_state first and pass its \
         snapshot_generation to every mutating action. Prefer element_index over raw \
-        coordinates when the accessibility tree exposes the target. After each action \
-        you receive a condensed state refresh plus a screenshot — verify the result \
-        visually before the next step."
+        coordinates when the accessibility tree exposes the target. Use observe=tree \
+        for accessible controls and batch for predictable navigation in one focused window. \
+        Verify the result from fresh state or an available screenshot before reporting success."
     } else {
         ""
     };

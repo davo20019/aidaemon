@@ -167,7 +167,11 @@ pub fn format_full_tree(snapshot: &AppSnapshot) -> String {
     // Web content (browsers) often exposes no addressable AX elements. Point the
     // model at the coordinate-click fallback instead of leaving it with an empty
     // list and no path — the historical dead end that drove defection to shell.
-    if !snapshot.elements.iter().any(|el| el.interactive) {
+    if !snapshot.elements.iter().any(|el| el.interactive) && snapshot.png.is_empty() {
+        out.push_str(
+            "[No addressable controls. This observation has no image. Do not guess coordinates.]\n",
+        );
+    } else if !snapshot.elements.iter().any(|el| el.interactive) {
         out.push_str(
             "[no addressable accessibility elements — this is normal for web pages and \
              custom-drawn UIs. To interact, look at the screenshot and click by COORDINATE: \
@@ -183,6 +187,47 @@ pub fn format_full_tree(snapshot: &AppSnapshot) -> String {
         ax_tokens_est = out.len() / 4,
         "computer_use observation size"
     );
+    out
+}
+
+/// Report changes only against the exact snapshot the caller saw. Index
+/// renumbering counts as a change. Large diffs and incomplete trees fall
+/// back to the ordinary rendering so the caller can recover its bearings.
+pub(super) fn format_changes(before: &AppSnapshot, after: &AppSnapshot) -> String {
+    if before.pid != after.pid
+        || before.window_id != after.window_id
+        || before.window_title != after.window_title
+        || before.truncated
+        || after.truncated
+    {
+        return format_full_tree(after);
+    }
+    let mut out = format!(
+        "app={} changes_since={} snapshot_generation={}\n",
+        after.app_name, before.generation, after.generation
+    );
+    let mut changes = 0;
+    for i in 0..before.elements.len().max(after.elements.len()) {
+        let (old, new) = (before.elements.get(i), after.elements.get(i));
+        if old == new {
+            continue;
+        }
+        changes += 1;
+        if changes > 20 {
+            return format_full_tree(after);
+        }
+        if let Some(old) = old {
+            out.push_str("removed: ");
+            out.push_str(&format_element_line(old));
+        }
+        if let Some(new) = new {
+            out.push_str("current: ");
+            out.push_str(&format_element_line(new));
+        }
+    }
+    if changes == 0 {
+        out.push_str("No accessibility changes observed.\n");
+    }
     out
 }
 

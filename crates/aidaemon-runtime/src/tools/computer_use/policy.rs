@@ -24,6 +24,7 @@ pub enum ComputerActionKind {
     PressKey,
     Scroll,
     SetValue,
+    Batch,
 }
 
 impl ComputerActionKind {
@@ -38,9 +39,10 @@ impl ComputerActionKind {
             "type_text" => Ok(Self::TypeText),
             "press_key" => Ok(Self::PressKey),
             "scroll" => Ok(Self::Scroll),
+            "batch" => Ok(Self::Batch),
             "set_value" => Ok(Self::SetValue),
             other => Err(format!(
-                "Unknown computer_use action '{other}'. Valid: list_apps, launch_app, get_app_state, screenshot, activate_app, click, type_text, press_key, scroll, set_value"
+                "Unknown computer_use action '{other}'. Valid: list_apps, launch_app, get_app_state, screenshot, activate_app, click, type_text, press_key, scroll, set_value, batch"
             )),
         }
     }
@@ -54,7 +56,7 @@ impl ComputerActionKind {
             | Self::TypeText
             | Self::PressKey
             | Self::Scroll => ActionClass::LocalMutation,
-            Self::SetValue => ActionClass::LocalMutation,
+            Self::Batch | Self::SetValue => ActionClass::LocalMutation,
         }
     }
 }

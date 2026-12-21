@@ -86,22 +86,22 @@ impl ApprovalState {
         }
     }
 
-    pub async fn record_mutating_action(
+    pub async fn reserve_mutations(
         &self,
         task_id: &str,
         config: &ComputerUseConfig,
+        amount: u32,
     ) -> Result<MutationBudget, String> {
         let mut counts = self.mutating_actions.lock().await;
         let count = counts.entry(task_id.to_string()).or_insert(0);
-        *count = count.saturating_add(1);
-        let budget = Self::mutation_budget(config, *count);
-        if *count > config.max_mutating_actions {
+        if amount > config.max_mutating_actions.saturating_sub(*count) {
             return Err(format!(
                 "computer_use mutating action budget exceeded (max {})",
                 config.max_mutating_actions
             ));
         }
-        Ok(budget)
+        *count += amount;
+        Ok(Self::mutation_budget(config, *count))
     }
 
     /// Whether operating the app needs the owner's approval in this session.

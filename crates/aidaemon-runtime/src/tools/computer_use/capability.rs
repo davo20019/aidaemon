@@ -3,26 +3,15 @@
 use crate::settings::VisionConfig;
 use aidaemon_providers::routing::ProviderKind;
 
-/// The GUI loop speaks the OpenAI-style multimodal wire format (image_url
-/// content blocks; tool screenshots re-enter as user-role observations).
-/// Providers qualify when their adapter consumes that format: the
-/// openai_compatible adapter natively, and google_genai via its
-/// `openai_content_to_gemini_parts` translation (image_url → inlineData).
-/// Anthropic/xAI native adapters have no verified translation yet.
+/// The SDK carries typed tool-result images. All connected adapters encode
+/// these, including Anthropic tool_result blocks and xAI input_image items.
+/// The model and MIME settings still gate whether pixels can be delivered.
 pub fn provider_supports_computer_use(kind: ProviderKind) -> bool {
-    matches!(
-        kind,
-        ProviderKind::OpenaiCompatible | ProviderKind::GoogleGenai
-    )
+    !matches!(kind, ProviderKind::None)
 }
 
 pub fn model_supports_computer_use_vision(model: &str, vision: &VisionConfig) -> bool {
-    if vision.model_patterns.is_empty() {
-        let model_lower = model.to_ascii_lowercase();
-        return aidaemon_providers::models::vision_patterns()
-            .any(|pattern| model_lower.contains(pattern));
-    }
-    vision.model_supports_vision(model)
+    vision.mime_allowed("image/png") && vision.model_supports_vision(model)
 }
 
 pub fn model_meets_computer_use_floor(
@@ -41,18 +30,10 @@ pub fn pick_capable_model(
     provider_kind: ProviderKind,
 ) -> Result<String, String> {
     if !provider_supports_computer_use(provider_kind) {
-        return Err(
-            "computer_use requires a provider whose adapter speaks the OpenAI-style \
-             multimodal wire (openai_compatible or google_genai); native Anthropic/xAI \
-             adapters are not supported for GUI loops yet"
-                .to_string(),
-        );
+        return Err("No provider connected for computer use".into());
     }
     if !vision.enabled {
-        return Err(
-            "Vision is disabled in config — enable [files] vision_enabled for computer_use"
-                .to_string(),
-        );
+        return Err("Desktop images require [files] vision_enabled".to_string());
     }
     for model in chain {
         if model_meets_computer_use_floor(model, vision, provider_kind) {
@@ -60,7 +41,7 @@ pub fn pick_capable_model(
         }
     }
     Err(format!(
-        "No model in the configured chain supports computer_use (vision+tools+OpenAI wire). \
+        "No model in the configured chain can receive desktop images. \
          Chain tried: {}. Add a vision-capable model to default_model/fallback_models \
          or configure [files] vision_model_patterns.",
         chain.join(", ")
@@ -111,11 +92,32 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_provider_fails_floor() {
-        assert!(!model_meets_computer_use_floor(
-            "gpt-4o",
-            &vision(),
-            ProviderKind::Anthropic
+    fn image_support_follows_the_sdk_capabilities() {
+        let mut config = vision();
+        config.model_patterns = vec!["example-vision".into()];
+        for provider in [
+            ProviderKind::Anthropic,
+            ProviderKind::XaiNative,
+            ProviderKind::OpenaiChatgpt,
+            ProviderKind::GoogleGenai,
+            ProviderKind::OpenaiCompatible,
+        ] {
+            assert!(model_meets_computer_use_floor(
+                "example-vision",
+                &config,
+                provider
+            ));
+            assert!(!model_meets_computer_use_floor(
+                "example-text",
+                &config,
+                provider
+            ));
+        }
+        assert!(!provider_supports_computer_use(ProviderKind::None));
+        config.mime_types.clear();
+        assert!(!model_supports_computer_use_vision(
+            "example-vision",
+            &config
         ));
     }
 

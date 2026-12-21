@@ -23,7 +23,7 @@ use xcap::image::imageops::FilterType;
 use crate::settings::ComputerUseConfig;
 
 use super::cache::{SnapshotCache, SnapshotKey};
-use super::harness::{ComputerHarness, HarnessRequestContext};
+use super::harness::{BatchInput, BatchStep, ComputerHarness, HarnessRequestContext};
 use super::policy::{is_prohibited_bundle, is_text_input_element};
 use super::types::{
     AppInfo, AppSnapshot, AxWalkLimits, ElementBounds, IndexedElement, PointTarget, WindowFrame,
@@ -52,6 +52,7 @@ unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+    fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> *const std::ffi::c_void;
 }
 
 // Minimal CoreFoundation surface for reading one boolean out of the session
@@ -101,6 +102,10 @@ impl ComputerHarness for MacOsHarness {
             }
             return Err(ACCESSIBILITY_HELP.to_string());
         }
+        Ok(())
+    }
+
+    fn check_capture_permission(&self) -> Result<(), String> {
         // Screen Recording — needed for window capture. Check it explicitly so
         // the model gets an accurate, actionable error instead of a downstream
         // "no capturable window" from the capture backend.
@@ -115,6 +120,35 @@ impl ComputerHarness for MacOsHarness {
             return Err(SCREEN_RECORDING_HELP.to_string());
         }
         Ok(())
+    }
+
+    fn begin_batch(
+        &self,
+        app: &AppInfo,
+        snapshot: &AppSnapshot,
+    ) -> Result<Box<dyn BatchInput>, String> {
+        blocking(|| {
+            verify_target(app)?;
+            verify_foreground(app)?;
+            let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
+            let window = system
+                .focused_window()
+                .map_err(|e| e.to_string())?
+                .ok_or("No focused window")?;
+            if window.pid().ok() != Some(app.pid)
+                || optional_string_attr(&window, AX_TITLE_ATTRIBUTE)
+                    .as_deref()
+                    .unwrap_or(&app.name)
+                    != snapshot.window_title
+            {
+                return Err("Focused window changed. Inspect again.".into());
+            }
+            Ok(Box::new(MacBatch {
+                app: app.clone(),
+                window,
+                key_target: None,
+            }) as Box<dyn BatchInput>)
+        })
     }
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, String> {
@@ -156,7 +190,7 @@ impl ComputerHarness for MacOsHarness {
     ) -> Result<AppSnapshot, String> {
         blocking(|| {
             self.check_permissions()?;
-            let resolved = resolve_app(app)?;
+            let resolved = resolve_target(app, ctx)?;
             if is_prohibited_bundle(&resolved.bundle_id) {
                 return Err(format!(
                     "App '{}' ({}) is blocked by computer_use policy",
@@ -167,16 +201,17 @@ impl ComputerHarness for MacOsHarness {
         })
     }
 
-    async fn capture_screenshot(&self, app: &str) -> Result<AppSnapshot, String> {
+    async fn capture_screenshot(&self, app: &AppInfo) -> Result<AppSnapshot, String> {
         blocking(|| {
             self.check_permissions()?;
-            let resolved = resolve_app(app)?;
+            let resolved = verify_target(app)?;
             if is_prohibited_bundle(&resolved.bundle_id) {
                 return Err(format!(
                     "App '{}' ({}) is blocked by computer_use policy",
                     resolved.name, resolved.bundle_id
                 ));
             }
+            self.check_capture_permission()?;
             // Image only: no AX walk, no cache.store — so the element generation is
             // left untouched and a mutation issued after this screenshot is not stale.
             let png = capture_window_png(resolved.pid, &resolved.name, &self.config)?;
@@ -202,7 +237,7 @@ impl ComputerHarness for MacOsHarness {
         cache: &mut SnapshotCache,
     ) -> Result<AppSnapshot, String> {
         blocking(|| {
-            let resolved = resolve_app(app)?;
+            let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
             if let Some(generation) = generation {
                 cache.validate_generation(&key, generation)?;
@@ -248,7 +283,7 @@ impl ComputerHarness for MacOsHarness {
         cache: &mut SnapshotCache,
     ) -> Result<(AppSnapshot, Option<u32>, &'static str), String> {
         blocking(|| {
-            let resolved = resolve_app(app)?;
+            let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
 
             if let Some(index) = element_index {
@@ -322,7 +357,7 @@ impl ComputerHarness for MacOsHarness {
         cache: &mut SnapshotCache,
     ) -> Result<AppSnapshot, String> {
         blocking(|| {
-            let resolved = resolve_app(app)?;
+            let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
             cache.validate_generation(&key, generation)?;
             // If a target field was named, focus it first so the keystrokes land
@@ -361,7 +396,7 @@ impl ComputerHarness for MacOsHarness {
         cache: &mut SnapshotCache,
     ) -> Result<AppSnapshot, String> {
         blocking(|| {
-            let resolved = resolve_app(app)?;
+            let resolved = resolve_target(app, ctx)?;
             let key_id = snapshot_key(resolved.bundle_id.clone(), ctx);
             cache.validate_generation(&key_id, generation)?;
             ensure_foreground(&resolved)?;
@@ -381,7 +416,7 @@ impl ComputerHarness for MacOsHarness {
         cache: &mut SnapshotCache,
     ) -> Result<(AppSnapshot, Option<u32>), String> {
         blocking(|| {
-            let resolved = resolve_app(app)?;
+            let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
             // A named element scopes the scroll to that pane: move the cursor over it
             // so the wheel events target it. With no element, scroll the focused
@@ -417,7 +452,7 @@ impl ComputerHarness for MacOsHarness {
         cache: &mut SnapshotCache,
     ) -> Result<(AppSnapshot, u32), String> {
         blocking(|| {
-            let resolved = resolve_app(app)?;
+            let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
             let element = cache
                 .element_by_index(&key, generation, element_index)?
@@ -443,6 +478,132 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
             tokio::task::block_in_place(f)
         }
         _ => f(),
+    }
+}
+
+/// A batch never activates or reclaims a window. Keep the original AX
+/// objects alive so losing focus invalidates the sequence, even in one app.
+struct MacBatch {
+    app: AppInfo,
+    window: AXUIElement,
+    key_target: Option<AXUIElement>,
+}
+
+impl BatchInput for MacBatch {
+    fn perform(&mut self, step: &BatchStep) -> Result<bool, String> {
+        // Only the live desktop shares control with the paired owner.
+        // Check again after the AX queries, just before sending input.
+        if super::live_desktop::owner_holds() {
+            return Err("Owner took control".into());
+        }
+        blocking(|| {
+            if screen_is_locked() {
+                return Err(LOCKED_SCREEN_HELP.into());
+            }
+            verify_foreground(&self.app)?;
+            let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
+            // Calculator reports AXFocused=false on its focused window. If
+            // the control owns focus, require both the retained window and
+            // the current focused window to be this application's main one.
+            let focused = optional_bool_attr(&self.window, AX_FOCUSED_ATTRIBUTE) == Some(true)
+                || (optional_bool_attr(&self.window, AX_MAIN_ATTRIBUTE) == Some(true)
+                    && system
+                        .focused_window()
+                        .map_err(|e| e.to_string())?
+                        .is_some_and(|w| {
+                            w.pid().ok() == Some(self.app.pid)
+                                && optional_bool_attr(&w, AX_MAIN_ATTRIBUTE) == Some(true)
+                        }));
+            if !focused
+                || matches!(
+                    optional_string_attr(&self.window, AX_SUBROLE_ATTRIBUTE).as_deref(),
+                    Some("AXDialog" | "AXSystemDialog")
+                )
+                || self
+                    .window
+                    .children()
+                    .map_err(|e| e.to_string())?
+                    .iter()
+                    .any(|e| {
+                        optional_string_attr(e, AX_ROLE_ATTRIBUTE).as_deref() == Some("AXSheet")
+                    })
+            {
+                return Err("Window changed or a dialog needs attention".into());
+            }
+            let focus = system.focused_ui_element().map_err(|e| e.to_string())?;
+            let Some(focus) = focus else {
+                return if *step == BatchStep::WaitSearch {
+                    Ok(false)
+                } else {
+                    Err("Cannot verify focus".into())
+                };
+            };
+            let element = IndexedElement {
+                role: optional_string_attr(&focus, AX_ROLE_ATTRIBUTE).unwrap_or_default(),
+                subrole: optional_string_attr(&focus, AX_SUBROLE_ATTRIBUTE),
+                ..Default::default()
+            };
+            if focus.pid().ok() != Some(self.app.pid)
+                || element.role.is_empty()
+                || super::policy::is_secure_element(&element)
+            {
+                return Err("Cannot verify a non-secure target in this app".into());
+            }
+            let search = (element.role == "AXSearchField"
+                || element.subrole.as_deref() == Some("AXSearchField"))
+                && optional_bool_attr(&focus, AX_ENABLED_ATTRIBUTE) == Some(true);
+            if super::live_desktop::owner_holds() {
+                return Err("Owner took control".into());
+            }
+            match step {
+                BatchStep::WaitSearch => {
+                    if search {
+                        self.key_target = Some(focus);
+                    }
+                    return Ok(search);
+                }
+                BatchStep::TypeSearch(text) => {
+                    if !search
+                        || !self.key_target.as_ref().is_some_and(|e| {
+                            optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) == Some(true)
+                        })
+                    {
+                        return Err("Search field lost focus".into());
+                    }
+                    // Write to the verified field itself. Never type into a new
+                    // recipient if the user takes focus during this operation.
+                    let field = self.key_target.as_ref().ok_or("Search field lost focus")?;
+                    field
+                        .set_string_attribute(AX_VALUE_ATTRIBUTE, text)
+                        .map_err(|e| e.to_string())?;
+                    if field
+                        .string_attribute(AX_VALUE_ATTRIBUTE)
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        != Some(text)
+                    {
+                        return Err("Search field did not confirm its value".into());
+                    }
+                }
+                BatchStep::Find => {
+                    verify_foreground(&self.app)?;
+                    press_key_combo("Command+f")?;
+                }
+                BatchStep::Key(key) => {
+                    // Keep the original recipient even if another control in
+                    // this window acquires focus. Only a successful search
+                    // probe can establish a different target.
+                    let target = self.key_target.get_or_insert(focus);
+                    if optional_bool_attr(target, AX_FOCUSED_ATTRIBUTE) != Some(true) {
+                        return Err("Keyboard target lost focus".into());
+                    }
+                    verify_foreground(&self.app)?;
+                    press_key_combo(key)?;
+                }
+            }
+            Ok(true)
+        })
     }
 }
 
@@ -472,8 +633,21 @@ fn capture_app(
     let window_title =
         optional_string_attr(&window, AX_TITLE_ATTRIBUTE).unwrap_or_else(|| app.name.clone());
     let limits = AxWalkLimits::for_app(config, &app.bundle_id);
+    let start = Instant::now();
     let (elements, truncated) = walk_tree(&window, limits);
-    let png = capture_window_png(app.pid, &app.name, config)?;
+    let ax_us = start.elapsed().as_micros() as u64;
+    let start = Instant::now();
+    let png = if ctx.capture_image {
+        capture_window_png(app.pid, &app.name, config)?
+    } else {
+        Vec::new()
+    };
+    tracing::debug!(
+        ax_us,
+        image_us = start.elapsed().as_micros() as u64,
+        bytes = png.len(),
+        "computer_use observation"
+    );
     let snapshot = AppSnapshot {
         generation: 0,
         bundle_id: app.bundle_id,
@@ -489,101 +663,87 @@ fn capture_app(
     Ok(cache.store(key, snapshot))
 }
 
-fn list_running_apps() -> Result<Vec<AppInfo>, String> {
-    // System Events' process list can mutate while AppleScript iterates it (an
-    // app launches or quits mid-loop), which throws a transient
-    // "Invalid index" error. Snapshot the process list into a local variable
-    // first, wrap each process's property reads in `try` so one stale entry
-    // can't abort the whole enumeration, and retry the whole call a few times.
-    const SCRIPT: &str = r#"
-set output to ""
-tell application "System Events"
-  set procList to (every application process whose background only is false)
-  repeat with proc in procList
-    try
-      set procName to name of proc
-      set procPid to unix id of proc
-      set procBundle to ""
-      try
-        set procBundle to bundle identifier of proc
-      end try
-      set output to output & procName & tab & procPid & tab & procBundle & linefeed
-    end try
-  end repeat
-end tell
-return output
-"#;
-    let mut last_err = String::new();
-    let mut stdout = String::new();
-    for attempt in 0..3 {
-        let out = Command::new("/usr/bin/osascript")
-            .arg("-e")
-            .arg(SCRIPT)
-            .output()
-            .map_err(|e| format!("Failed to list apps: {e}"))?;
-        if out.status.success() {
-            stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            last_err.clear();
-            break;
+/// NSWorkspace.runningApplications only updates when the main AppKit run
+/// loop runs. A Tokio daemon has no such loop. Get fresh PIDs from libproc
+/// and ask AppKit about each one, including apps launched since startup.
+fn running_pids() -> Result<Vec<i32>, String> {
+    let mut pids = vec![0i32; 2048];
+    loop {
+        let bytes = std::mem::size_of_val(pids.as_slice());
+        let size = i32::try_from(bytes).map_err(|_| "Process list too large")?;
+        // SAFETY: the buffer is writable and sized in bytes. proc_listallpids
+        // returns a count of initialized pid_t entries, not a byte count.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        if n <= 0 {
+            return Err(format!(
+                "Cannot list apps: {}",
+                std::io::Error::last_os_error()
+            ));
         }
-        last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        // Brief backoff lets the process table settle before retrying.
-        if attempt < 2 {
-            std::thread::sleep(std::time::Duration::from_millis(150));
+        if (n as usize) < pids.len() {
+            pids.truncate(n as usize);
+            return Ok(pids);
         }
+        pids.resize(pids.len() * 2, 0);
     }
-    if !last_err.is_empty() {
-        return Err(format!("Failed to list apps: {last_err}"));
+}
+
+fn running_app(pid: i32) -> Option<AppInfo> {
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+    if pid <= 0 {
+        return None;
     }
-    let mut apps = Vec::new();
-    for line in stdout.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 2 {
-            continue;
-        }
-        let name = parts[0].trim();
-        let pid: i32 = parts[1].trim().parse().unwrap_or(-1);
-        if pid <= 0 || name.is_empty() {
-            continue;
-        }
-        let bundle_id = parts.get(2).copied().unwrap_or("").trim();
-        let bundle_id = if bundle_id.is_empty() {
-            bundle_id_for_pid(pid).unwrap_or_default()
-        } else {
-            bundle_id.to_string()
-        };
-        apps.push(AppInfo {
-            name: name.to_string(),
-            bundle_id,
-            pid,
-        });
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    if app.activationPolicy() != NSApplicationActivationPolicy::Regular || app.isTerminated() {
+        return None;
     }
-    apps.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
+    let name = app.localizedName()?.to_string();
+    let bundle_id = app.bundleIdentifier()?.to_string();
+    // Never merge anonymous applications into one approval scope.
+    if name.is_empty() || bundle_id.is_empty() {
+        return None;
+    }
+    Some(AppInfo {
+        name,
+        bundle_id,
+        pid,
+    })
+}
+
+pub(super) fn list_running_apps() -> Result<Vec<AppInfo>, String> {
+    let started = Instant::now();
+    let pids = running_pids()?;
+    let mut apps = objc2::rc::autoreleasepool(|_| {
+        pids.into_iter().filter_map(running_app).collect::<Vec<_>>()
     });
-    apps.dedup_by(|a, b| a.pid == b.pid);
+    tracing::debug!(
+        discovery_us = started.elapsed().as_micros() as u64,
+        count = apps.len(),
+        "computer_use discovery"
+    );
+    apps.sort_by_cached_key(|app| app.name.to_ascii_lowercase());
     Ok(apps)
+}
+
+/// Recheck the approved PID rather than repeating a fuzzy name lookup.
+fn verify_target(target: &AppInfo) -> Result<AppInfo, String> {
+    objc2::rc::autoreleasepool(|_| running_app(target.pid))
+        .filter(|live| live.bundle_id == target.bundle_id)
+        .ok_or_else(|| "The approved application changed. Inspect it again.".to_string())
+}
+
+fn resolve_target(app: &str, ctx: &HarnessRequestContext) -> Result<AppInfo, String> {
+    match &ctx.target {
+        Some(target) => verify_target(target),
+        None => resolve_app(app),
+    }
 }
 
 fn resolve_app(app: &str) -> Result<AppInfo, String> {
     let apps = list_running_apps()?;
-    let needle = app.trim();
-    if let Some(found) = apps
-        .iter()
-        .find(|a| a.bundle_id.eq_ignore_ascii_case(needle) || a.name.eq_ignore_ascii_case(needle))
-    {
-        return Ok(found.clone());
-    }
-    if let Some(found) = apps.iter().find(|a| {
-        a.name
-            .to_ascii_lowercase()
-            .contains(&needle.to_ascii_lowercase())
-    }) {
-        return Ok(found.clone());
-    }
-    Err(super::policy::no_running_app_message(app))
+    super::match_app(&apps, app)
+        .cloned()
+        .ok_or_else(|| super::policy::no_running_app_message(app))
 }
 
 /// Start an installed app via `/usr/bin/open`. Arguments are passed without a
@@ -713,22 +873,6 @@ where
     }
 }
 
-fn bundle_id_for_pid(pid: i32) -> Option<String> {
-    let script = format!(
-        r#"tell application "System Events" to get bundle identifier of first application process whose unix id is {pid}"#
-    );
-    let out = Command::new("/usr/bin/osascript")
-        .arg("-e")
-        .arg(script)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!value.is_empty()).then_some(value)
-}
-
 fn focused_or_main_window(app: &AXUIElement) -> Result<AXUIElement, String> {
     let windows = windows_for_app(app)?;
     for window in &windows {
@@ -822,10 +966,15 @@ fn walk_node(element: &AXUIElement, depth: u32, in_dialog: bool, state: &mut Wal
     }
 
     let role = optional_string_attr(element, AX_ROLE_ATTRIBUTE).unwrap_or_default();
-    let title = pick_label(element);
-    let enabled = optional_bool_attr(element, AX_ENABLED_ATTRIBUTE).unwrap_or(true);
-    let subrole = optional_string_attr(element, AX_SUBROLE_ATTRIBUTE);
-    let bounds = element_bounds(element);
+    // Each AX read crosses a process boundary. Layout-only wrappers do
+    // not need bounds, labels or enabled state. Keep dialog facts intact.
+    let interactive = is_interactive_role(&role);
+    let visible = interactive || is_context_role(&role);
+    let subrole = if visible || role == "AXWindow" {
+        optional_string_attr(element, AX_SUBROLE_ATTRIBUTE)
+    } else {
+        None
+    };
     // A window or sheet names its default and cancel buttons (typed AX
     // attributes); a sheet or a dialog window marks everything inside it.
     let container = role == "AXWindow" || role == "AXSheet";
@@ -850,9 +999,14 @@ fn walk_node(element: &AXUIElement, depth: u32, in_dialog: bool, state: &mut Wal
         }
     }
 
-    let interactive = is_interactive_role(&role);
-    let context = !title.is_empty() && is_context_role(&role);
-    if interactive || context {
+    let title = if visible {
+        pick_label(element)
+    } else {
+        String::new()
+    };
+    if interactive || !title.is_empty() {
+        let enabled = optional_bool_attr(element, AX_ENABLED_ATTRIBUTE).unwrap_or(true);
+        let bounds = element_bounds(element);
         // Only interactive elements get a stable number the model can target;
         // context labels/value displays carry index 0 so they never shift the
         // button numbering when they appear/disappear (e.g. a result display).
@@ -1249,6 +1403,20 @@ fn ensure_foreground(app: &AppInfo) -> Result<(), String> {
 }
 
 fn verify_foreground(app: &AppInfo) -> Result<(), String> {
+    // A headless process can read an app's AX tree but get kAXErrorCannotComplete
+    // from the system-wide focus API until it connects to WindowServer. Image
+    // capture normally does this implicitly. Query only the null window ID.
+    static CONNECT: std::sync::Once = std::sync::Once::new();
+    CONNECT.call_once(|| {
+        // SAFETY: kCGWindowListOptionIncludingWindow and kCGNullWindowID are
+        // integer constants. Release the owned array when the call succeeded.
+        unsafe {
+            let info = CGWindowListCopyWindowInfo(1 << 3, 0);
+            if !info.is_null() {
+                CFRelease(info);
+            }
+        }
+    });
     let system = axuielement::system_wide()
         .ok_or_else(|| "AX system-wide element unavailable".to_string())?;
     let focused_app = system

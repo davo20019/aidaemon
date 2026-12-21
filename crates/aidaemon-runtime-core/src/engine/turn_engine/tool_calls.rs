@@ -13,6 +13,30 @@ pub use crate::engine::tool_calls::*;
 /// after-tool hook writing what the model reads.
 const RESULT_PENDING: &str = "[tool result pending]";
 
+/// Apply the same MIME, model and actual byte limits as file-backed vision.
+fn transient_image(
+    attachment: &MessageAttachment,
+    bytes: Option<Vec<u8>>,
+    vision: &VisionConfig,
+    model: &str,
+) -> Option<sdk::Image> {
+    use base64::Engine as _;
+    let bytes = bytes?;
+    if !vision.model_supports_vision(model)
+        // MIME media type, as in encode_image_attachment.
+        || !attachment.mime_type.starts_with("image/")
+        || !vision.mime_allowed(&attachment.mime_type)
+        || bytes.len() as u64 != attachment.size_bytes
+        || attachment.size_bytes > vision.max_image_bytes
+    {
+        return None;
+    }
+    Some(sdk::Image::base64(
+        attachment.mime_type.clone(),
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+    ))
+}
+
 /// The kernel's judgment of a dispatched call, removed from `judged`:
 /// `None` when the tool's calls are not judged in canonical form
 /// (`dispatch_facts().runs_as_judged`, the terminal, whose approval ladder
@@ -970,14 +994,40 @@ impl TurnEngine<'_> {
                         .render(),
                     );
                 }
-                let observed: Vec<&MessageAttachment> = outcome
+                let vision = &self.turn_runtime().vision_config;
+                let mut images = Vec::new();
+                let mut skipped = false;
+                for attachment in outcome
                     .metadata
                     .attachments
                     .iter()
                     .filter(|a| a.provenance == AttachmentProvenance::ToolObservation)
-                    .collect();
-                let (images, skipped) =
-                    sdk_images(&observed, &self.turn_runtime().vision_config, scope.model);
+                {
+                    if attachment.local_path.is_empty() {
+                        // A transient observation has no file to reopen on replay.
+                        // Fetch only with the current task, session and opaque handle.
+                        let bytes = match (self.computer_use(), attachment.resource_id.as_deref()) {
+                            (Some(state), Some(id)) => {
+                                state.take_frame(scope.task_id, scope.session_id, id).await
+                            }
+                            _ => None,
+                        };
+                        if let Some(image) = transient_image(attachment, bytes, vision, scope.model)
+                        {
+                            images.push(image);
+                        } else {
+                            skipped = true;
+                        }
+                    } else {
+                        let (files, missing) = sdk_images(&[attachment], vision, scope.model);
+                        images.extend(files);
+                        skipped |= missing;
+                    }
+                }
+                outcome.metadata.attachments.retain(|a| {
+                    a.provenance != AttachmentProvenance::ToolObservation
+                        || !a.local_path.is_empty()
+                });
                 if skipped {
                     output.push_str(
                         "\n\n[SYSTEM] The image this tool observed could not be shown to you \
@@ -2359,5 +2409,42 @@ pub mod call_record_seam {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(session_id)
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+
+    #[test]
+    fn computer_use_frames_enforce_model_mime_and_actual_size() {
+        let mut vision = VisionConfig {
+            enabled: true,
+            max_image_bytes: 2,
+            mime_types: vec!["image/png".into()],
+            model_patterns: vec!["example-vision".into()],
+        };
+        let attachment = MessageAttachment {
+            mime_type: "image/png".into(),
+            size_bytes: 2,
+            ..Default::default()
+        };
+        let image = |v: &VisionConfig, model: &str| {
+            transient_image(&attachment, Some(vec![3, 4]), v, model)
+        };
+        assert!(image(&vision, "example-vision").is_some());
+        assert!(image(&vision, "example-text").is_none());
+        assert!(transient_image(&attachment, Some(vec![3]), &vision, "example-vision").is_none());
+        vision.max_image_bytes = 1;
+        assert!(image(&vision, "example-vision").is_none());
+        vision.max_image_bytes = 2;
+        vision.mime_types.clear();
+        assert!(image(&vision, "example-vision").is_none());
+        vision.mime_types.push("text/plain".into());
+        let text = MessageAttachment {
+            mime_type: "text/plain".into(),
+            ..attachment
+        };
+        assert!(transient_image(&text, Some(vec![3, 4]), &vision, "example-vision").is_none());
     }
 }

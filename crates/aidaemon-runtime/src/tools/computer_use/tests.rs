@@ -65,7 +65,7 @@ async fn schema_includes_action_enum() {
 
 /// The dispatcher's facts for a computer_use call on `task`: the session
 /// and the live vision-capable model.
-fn cu_facts(task: &str) -> crate::tools::traits::ToolCallContext {
+pub(super) fn cu_facts(task: &str) -> crate::tools::traits::ToolCallContext {
     crate::tools::traits::ToolCallContext {
         task_id: Some(task.to_string()),
         model: Some("gpt-4o".to_string()),
@@ -1053,4 +1053,259 @@ async fn mutation_budget_blocks_after_limit() {
         .await
         .unwrap();
     assert!(second.output.contains("budget exceeded"));
+}
+
+#[tokio::test]
+async fn accessibility_only_works_without_a_vision_provider() {
+    let dir = TempDir::new().unwrap();
+    let mut tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let mut facts = cu_facts("text-only-computer");
+    facts.provider_kind = Some("Anthropic".into());
+    facts.model = Some("example-text-model".into());
+    facts.model_chain = None;
+    for args in [
+        json!({"action":"get_app_state","app":"Calculator"}),
+        json!({"action":"click","app":"Calculator","element_title":"7","snapshot_generation":1}),
+    ] {
+        let out = tool
+            .call_with_execution_context(&args.to_string(), None, facts.clone())
+            .await
+            .unwrap();
+        assert!(
+            out.output.contains("snapshot_generation="),
+            "{}",
+            out.output
+        );
+        assert!(out.metadata.attachments.is_empty());
+    }
+    assert!(tool.pins.get("text-only-computer").await.is_none());
+    tool.vision.enabled = false;
+    for args in [
+        json!({"action":"screenshot","app":"Calculator"}),
+        json!({"action":"click","app":"Calculator","x":400,"y":400}),
+        json!({"action":"get_app_state","app":"Calculator","observe":"image"}),
+    ] {
+        let out = tool
+            .call_with_execution_context(&args.to_string(), None, facts.clone())
+            .await
+            .unwrap();
+        assert!(out.output.contains("needs image support"), "{}", out.output);
+    }
+    assert_eq!(
+        tool.approval_state
+            .mutations_used("text-only-computer")
+            .await,
+        1
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn tree_observation_cannot_verify_coordinates() {
+    let dir = TempDir::new().unwrap();
+    let tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "tree-after-coordinate";
+    tool.pins.pin(task, "gpt-4o").await;
+    tool.pins.mark_unverified_coordinate_click(task).await;
+    for mode in ["tree", "image"] {
+        let args = json!({"action":"get_app_state","app":"Calculator","observe":mode});
+        let out = tool
+            .call_with_execution_context(&args.to_string(), None, cu_facts(task))
+            .await
+            .unwrap();
+        assert_eq!(out.metadata.attachments.is_empty(), mode == "tree");
+        assert_eq!(
+            tool.pins.has_unverified_coordinate_click(task).await,
+            mode == "tree"
+        );
+    }
+    tool.pins.clear_task(task).await;
+}
+
+#[tokio::test]
+async fn batch_checks_approval_generation_budget_and_refreshes_once() {
+    let dir = TempDir::new().unwrap();
+    let mut tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            max_mutating_actions: 2,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "batch-limits";
+    let inspect = json!({"action":"get_app_state","app":"Calculator","observe":"tree"});
+    let mut batch = json!({"action":"batch","app":"Calculator","snapshot_generation":2,"actions":[
+        {"action":"press_key","key":"Command+f"},
+        {"action":"wait_for","element_role":"AXSearchField"},
+        {"action":"type_text","text":"example"}
+    ]});
+    tool.call_with_execution_context(&inspect.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    let future = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(future.output.contains("exact current app snapshot"));
+    batch["snapshot_generation"] = json!(1);
+    tool.approval_state = super::ApprovalState::new();
+    let refused = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(refused.output.starts_with("Error:"), "{}", refused.output);
+    assert_eq!(tool.approval_state.mutations_used(task).await, 0);
+    tool.approval_state
+        .approve_all_for_test("telegram:1", "com.apple.calculator")
+        .await;
+    let ok = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(ok.output.contains("snapshot_generation=2"), "{}", ok.output);
+    assert_eq!(ok.metadata.attachments.len(), 1);
+    assert_eq!(tool.approval_state.mutations_used(task).await, 2);
+    batch["snapshot_generation"] = json!(2);
+    let over = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(over.output.contains("budget exceeded"), "{}", over.output);
+    assert_eq!(tool.approval_state.mutations_used(task).await, 2);
+    tool.pins.clear_task(task).await;
+}
+
+#[tokio::test]
+async fn intermediate_image_is_one_shot_scoped_and_never_a_file() {
+    use crate::tools::traits::ToolSemantics;
+    let dir = TempDir::new().unwrap();
+    let tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "transient-image";
+    let facts = cu_facts(task);
+    let session = &facts.session_id;
+    let inspect = json!({"action":"get_app_state","app":"Calculator"}).to_string();
+    let out = tool
+        .call_with_execution_context(&inspect, None, facts.clone())
+        .await
+        .unwrap();
+    let attachment = &out.metadata.attachments[0];
+    assert!(attachment.local_path.is_empty());
+    let id = attachment.resource_id.as_deref().unwrap();
+    assert!(tool.pins.take_frame(task, "other", id).await.is_none());
+    assert!(tool.pins.take_frame("other", session, id).await.is_none());
+    assert!(tool.pins.take_frame(task, session, "stale").await.is_none());
+    let bytes = tool.pins.take_frame(task, session, id).await.unwrap();
+    assert_eq!(bytes.len() as u64, attachment.size_bytes);
+    assert!(tool.pins.take_frame(task, session, id).await.is_none());
+    let next = tool
+        .call_with_execution_context(&inspect, None, facts.clone())
+        .await
+        .unwrap();
+    let pending = next.metadata.attachments[0].resource_id.as_deref().unwrap();
+    tool.on_task_end(task, session).await.unwrap();
+    assert!(tool.pins.take_frame(task, session, pending).await.is_none());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    let capture = json!({"action":"screenshot","app":"Calculator"}).to_string();
+    let out = tool
+        .call_with_execution_context(&capture, None, facts.clone())
+        .await
+        .unwrap();
+    assert!(std::path::Path::new(&out.metadata.attachments[0].local_path).is_file());
+    tool.on_task_end(task, session).await.unwrap();
+}
+
+#[tokio::test]
+async fn changes_are_bound_to_the_latest_generation_and_skip_pixels() {
+    let dir = TempDir::new().unwrap();
+    let tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "desktop-changes";
+    let mut args = json!({"action":"get_app_state","app":"Calculator","observe":"tree"});
+    tool.call_with_execution_context(&args.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    args["observe"] = json!("changes");
+    args["snapshot_generation"] = json!(1);
+    let diff = tool
+        .call_with_execution_context(&args.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(
+        diff.output
+            .contains("changes_since=1 snapshot_generation=2")
+    );
+    assert!(diff.output.contains("No accessibility changes observed"));
+    assert!(diff.metadata.attachments.is_empty());
+    let stale = tool
+        .call_with_execution_context(&args.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(stale.output.contains("exact latest snapshot_generation"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_batch_invalidates_old_indices() {
+    let dir = TempDir::new().unwrap();
+    let tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            action_timeout_secs: 1,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "interrupted-batch";
+    let inspect = json!({"action":"get_app_state","app":"Calculator","observe":"tree"});
+    tool.call_with_execution_context(&inspect.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    let batch = json!({"action":"batch","app":"Calculator","snapshot_generation":1,"observe":"tree","actions":[
+        {"action":"press_key","key":"Down"},
+        {"action":"wait_for","element_role":"AXSearchField"}
+    ]});
+    let stopped = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(
+        stopped.output.contains("step 2 of 2 after 1 completed"),
+        "{}",
+        stopped.output
+    );
+    let replay = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(replay.output.contains("No snapshot"), "{}", replay.output);
+    assert_eq!(tool.approval_state.mutations_used(task).await, 1);
 }

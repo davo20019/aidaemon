@@ -26,7 +26,7 @@ encryption = ["aidaemon-runtime-core/encryption"]
 # The `computer_use` tool (desktop apps through accessibility and screenshots).
 computer_use = []
 # Its macOS harness (accessibility, window capture, input).
-computer_use-macos = ["computer_use", "dep:axuielement", "dep:xcap", "dep:enigo", "dep:image", "dep:aidaemon-surfaces"]
+computer_use-macos = ["computer_use", "dep:axuielement", "dep:xcap", "dep:objc2", "dep:objc2-app-kit", "dep:enigo", "dep:image", "dep:aidaemon-surfaces"]
 
 [dependencies]
 # Everything but tools/ and agent/, re-exported at this crate's root (lib.rs):
@@ -79,6 +79,8 @@ uuid = { version = "1", features = ["v4"] }
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"], optional = true }
 axuielement = { version = "0.10", optional = true }
 enigo = { version = "0.6", optional = true }
 xcap = { version = "0.9", optional = true }

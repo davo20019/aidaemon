@@ -184,6 +184,16 @@ pub trait EngineHostOps: Send + Sync {
 /// coordinate click is still unconfirmed.
 #[async_trait::async_trait]
 pub trait ComputerUseState: Send + Sync {
+    /// Consume a transient observation once, bound to its originating task and session.
+    async fn take_frame(
+        &self,
+        _task_id: &str,
+        _session_id: &str,
+        _resource_id: &str,
+    ) -> Option<Vec<u8>> {
+        None
+    }
+
     /// The model the task is pinned to, if a GUI loop pinned one.
     async fn pinned_model(&self, task_id: &str) -> Option<String>;
     /// A coordinate click of the task landed and no follow-up observation

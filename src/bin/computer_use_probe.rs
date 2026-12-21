@@ -101,9 +101,12 @@ fn run_inspect(app: &str) {
             ..Default::default()
         });
         harness.check_permissions().expect("permissions");
+        harness.check_capture_permission().expect("screen capture");
         let ctx = HarnessRequestContext {
             task_id: "probe".into(),
             session_id: "probe".into(),
+            capture_image: true,
+            target: None,
         };
         let mut cache = SnapshotCache::default();
         let snapshot = harness
@@ -132,9 +135,12 @@ fn run_click(app: &str, index: u32) {
             ..Default::default()
         });
         harness.check_permissions().expect("permissions");
+        harness.check_capture_permission().expect("screen capture");
         let ctx = HarnessRequestContext {
             task_id: "probe".into(),
             session_id: "probe".into(),
+            capture_image: true,
+            target: None,
         };
         let mut cache = SnapshotCache::default();
         let snapshot = harness

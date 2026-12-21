@@ -1,7 +1,7 @@
 # Computer Use on macOS
 
 `computer_use` lets the agent operate **native macOS apps** — it reads an app's
-accessibility tree, takes a screenshot, and clicks / types / scrolls to complete
+accessibility tree, optionally captures the window, and sends input to complete
 a task, looping until done. It complements the `browser` tool (web pages) and
 `terminal` (shell).
 
@@ -12,10 +12,9 @@ building with the feature and enabling it in config.
 
 ## Why there's a setup step (read this first)
 
-macOS requires two permissions for desktop automation — **Accessibility**
-(to read the UI and send input) and **Screen Recording** (to capture the window
-screenshot). Apple only lets a *user* grant these in System Settings; no app can
-self-grant. That one-time manual toggle is unavoidable.
+Grant **Accessibility** to read controls and send input. Grant **Screen
+Recording** to capture images. Accessibility-only requests can run without
+Screen Recording. macOS lets the user manage these grants in System Settings.
 
 The catch that makes naive setups painful: macOS keys those grants to a program's
 **code signature**. A bare binary built by `cargo` is *ad-hoc signed*, and that
@@ -68,8 +67,8 @@ scripts/package-macos-app.sh --build      # --build does the release build for y
 
 # 5. Grant permissions in System Settings → Privacy & Security:
 #      • Accessibility    → enable "aidaemon"
-#      • Screen Recording → enable "aidaemon"
-#    The first computer_use action will prompt for / register each one.
+#      • Screen Recording → enable "aidaemon" if using screenshots
+#    Image capture requests Screen Recording when needed.
 
 # 6. Screen Recording only applies after a restart, so refresh once more:
 scripts/package-macos-app.sh
@@ -125,27 +124,65 @@ always_allowed_apps = []
 mirror_screenshots_to_channel = false
 ```
 
-`computer_use` also requires a **vision-capable model** that supports tool
-calling over the OpenAI-compatible wire format. The agent pins such a model for
-the duration of a GUI task. If no model in your chain qualifies, the loop aborts
-at start with an actionable error rather than silently dropping screenshots.
+## Choosing an observation
+
+Any connected model with tool calling can use named accessibility controls.
+Use the existing `browser` tool for web pages. For native apps, choose the
+`observe` field on `computer_use` according to the task.
+
+| Mode | Result |
+| --- | --- |
+| `auto` (default) | Include the image when the active model and vision settings accept PNG. Otherwise return structured state. |
+| `tree` | Read accessibility controls without capturing the screen or requesting Screen Recording. |
+| `changes` | For `get_app_state` and `batch`, compare with the exact supplied `snapshot_generation`. Fall back to a full tree for a different window, a truncated tree or more than 20 changed rows. |
+| `image` | Require vision and include the screenshot. |
+
+Screenshot requests and coordinate clicks require image support. A tree
+refresh cannot verify a coordinate click. The daemon passes intermediate
+screenshots to the model in memory, scoped to a task and session. It saves an
+explicit `screenshot` in the inbox and delivers it to chat. Mirroring also
+sends intermediate images to chat. The model provider still receives images
+when vision is used.
+
+## Short input sequences
+
+Inspect the focused application with `get_app_state` first. The example below
+assumes the returned generation was 42 and the app exposes its Find control
+as an accessibility search field.
+
+```json
+{
+  "action": "batch",
+  "app": "Notes",
+  "snapshot_generation": 42,
+  "observe": "changes",
+  "actions": [
+    {"action": "press_key", "key": "Command+f"},
+    {"action": "wait_for", "element_role": "AXSearchField"},
+    {"action": "type_text", "text": "quarterly report"}
+  ]
+}
+```
+
+A batch takes 2–8 steps in a single foreground window. It accepts digits,
+navigation keys, an initial Find shortcut, a bounded wait for search focus
+and a single-line search value immediately after that wait. The wait polls
+the focused control locally. No model call or screenshot is needed between
+steps. Use individual calls for clicks, submission and other shortcuts.
+
+The tool reserves the input budget up front. A wait costs no input. After
+an interruption, earlier actions can have taken effect and the reservation
+remains charged. Inspect again before continuing. Verify the actual result
+before reporting success.
 
 ## Safety model
 
-Permission is layered and enforced in code, not just prompts:
-
-1. **OS permissions** — Accessibility + Screen Recording (above).
-2. **Per-session approval** — enabling computer use for a chat session.
-3. **Per-app approval** — separate *inspect* vs *control* scopes, keyed to the
-   exact bundle id.
-4. **Point-of-action confirmation** — consequential actions (send, delete,
-   purchase, publish…) require a one-use approval that can't be replayed.
-5. **Hard blocks** — secure text fields, login/authorization windows, the
-   Terminal, and aidaemon itself never receive input.
-
-Actions are bound to the snapshot generation that produced them, so a stale
-element index is rejected rather than clicking the wrong control after the UI
-changed.
+The app approval covers inspection and control. A session grant is scoped
+to the bundle identifier. Consequential clicks still require a separate
+one-use confirmation. Batches require the exact current generation and
+process, stop on an unverified target, and never activate another app.
+A paired owner's takeover interrupts local input. Keep the Mac unlocked
+and avoid moving focus while an operation is in progress.
 
 ## Troubleshooting
 
@@ -166,11 +203,68 @@ changed.
   (you or another app grabbed it) mid-action. This is the safety guard working;
   re-issue the request without competing for the cursor.
 
-## Operational expectations
+## Measuring performance
 
-GUI steps are slow (seconds each: vision prefill + a tool call) and best suited
-to short flows (5–15 steps, one app at a time). Small local models can drive
-simple UIs (Calculator, basic dialogs) but may stumble on dense professional
-apps; stronger vision+tools models complete longer sequences more reliably with
-no harness changes. Only the latest screenshot is sent to the model on each turn,
-so context stays bounded across a multi-step task.
+Run the manual benchmarks on macOS in the same build profile for both versions.
+
+```bash
+cargo test -p aidaemon-runtime --features computer_use-macos --lib computer_use::benchmarks -- --ignored --nocapture --test-threads=1
+```
+
+The first benchmark times discovery of real running applications. It prints
+only aggregate timings. The second runs a scripted Calculator through tool
+dispatch, entering three digits between an initial and a final inspection.
+Separate calls require five tool results. A batch requires three. The fake
+desktop returns a tiny image and no real input is sent. Neither benchmark
+includes model inference, real UI rendering or the time a user spends on
+approvals. Compare median and p95 separately. The discovery test discards
+one warm-up and times 21 samples. Each Calculator variant discards five
+warm-ups and times 101 samples.
+
+To diagnose a live session, debug tracing reports `discovery_us`, `ax_us`
+and `image_us` separately. The action event's `duration_ms` measures local
+dispatch. Use the whole task duration to judge improvements to model-driven
+workflows.
+
+### Local comparison
+
+Measured on Apple Silicon in the debug test profile against the pre-change
+implementation at `22087b0d` with the benchmark harness added. Each column
+shows the median of three runs' medians in milliseconds. Concurrent builds
+were running, so these numbers are indicative of this host.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Real macOS app discovery | 930.608 | 12.357 |
+| Scripted Calculator, five calls with images | 0.967 | 0.119 |
+| Scripted Calculator, three calls with images | — | 0.122 |
+| Scripted Calculator, five tree-only calls | — | 0.098 |
+| Scripted Calculator, three tree-only calls | — | 0.118 |
+
+Discovery found the same 19 app PIDs in a separate side-by-side check.
+The scripted timings stop at the tool result, before model encoding and
+delivery. Batching saves two tool results and two refreshes in this example.
+The local cost of validation and yielding between inputs is visible with a
+trivial fake desktop. No model-driven task speedup is inferred from these
+microbenchmarks.
+
+### Live application comparison
+
+These measurements include model calls. The timer covered a complete
+`Agent::handle_message` turn through its final reply, with an independent
+Accessibility check of the actual result afterward. Each app was open,
+focused and approved in a fresh test session. Launch, setup, user approval
+time and chat delivery were excluded.
+
+| Workflow | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Calculator, enter 789 and verify | 49.16 s | 18.23 s | 2.70× |
+| TextEdit, replace the scratch document text and verify | 38.64 s | 23.22 s | 1.66× |
+
+The release/0.30.3 test harness compared the desktop tool from `22087b0d`
+with the updated tool using the same GPT-6.2-Sol backend. Each cell is the
+mean of two runs with the order reversed for the second pair. Both versions
+inspected the app before and after input. The updated version also received
+guidance to prefer the accessibility tree and batch consecutive digits.
+All eight final turns returned the expected result. The sample is small
+and specific to these tasks, model, permissions and host load.

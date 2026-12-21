@@ -33,10 +33,14 @@ impl SnapshotCache {
         let generation = self.next_generation();
         snapshot.generation = generation;
         let state_hash = hash_snapshot(&snapshot);
+        // Element resolution never reads pixels. Keep one copy only, owned by
+        // the observation until it has been delivered.
+        let png = std::mem::take(&mut snapshot.png);
         let cached = CachedSnapshot {
             snapshot: snapshot.clone(),
             state_hash,
         };
+        snapshot.png = png;
         self.current.insert(key, cached);
         snapshot
     }
@@ -182,6 +186,10 @@ impl SnapshotCache {
                     snapshot.generation
                 )
             })
+    }
+
+    pub(super) fn invalidate(&mut self, key: &SnapshotKey) -> Option<AppSnapshot> {
+        self.current.remove(key).map(|entry| entry.snapshot)
     }
 
     pub fn clear_task(&mut self, task_id: &str) {

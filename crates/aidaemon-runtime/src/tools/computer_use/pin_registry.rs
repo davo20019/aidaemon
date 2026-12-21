@@ -6,9 +6,16 @@ use std::sync::{Arc, OnceLock};
 
 use tokio::sync::RwLock;
 
-#[derive(Clone)]
+struct Frame {
+    session_id: String,
+    resource_id: String,
+    png: Vec<u8>,
+}
+
 struct TaskState {
     model: String,
+    /// One pending frame for the SDK, never part of the persisted transcript.
+    frame: Option<Frame>,
     /// A coordinate click landed but has not been verified by a deliberate
     /// follow-up observation. Coordinate clicks target a raw (x, y) with no
     /// element identity, so the harness cannot auto-detect a hit vs a miss the
@@ -54,8 +61,43 @@ impl ComputerUsePinRegistry {
             .and_modify(|s| s.model = model.clone())
             .or_insert(TaskState {
                 model,
+                frame: None,
                 unverified_coordinate_click: false,
             });
+    }
+
+    /// The task-end hook drops any frame abandoned by a cancelled call.
+    pub(super) async fn stage_frame(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        png: Vec<u8>,
+    ) -> Result<String, String> {
+        let resource_id = aidaemon_events::attachments::new_resource_id();
+        let mut tasks = self.inner.write().await;
+        let task = tasks.get_mut(task_id).ok_or("Desktop session ended")?;
+        task.frame = Some(Frame {
+            session_id: session_id.into(),
+            resource_id: resource_id.clone(),
+            png,
+        });
+        Ok(resource_id)
+    }
+
+    /// An overlapping call must never receive another call's image.
+    pub async fn take_frame(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        resource_id: &str,
+    ) -> Option<Vec<u8>> {
+        let mut tasks = self.inner.write().await;
+        let task = tasks.get_mut(task_id)?;
+        let frame = task.frame.as_ref()?;
+        if frame.session_id != session_id || frame.resource_id != resource_id {
+            return None;
+        }
+        task.frame.take().map(|frame| frame.png)
     }
 
     /// Record that a coordinate click landed without verification. No-op if the

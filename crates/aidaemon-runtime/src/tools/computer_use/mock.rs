@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crate::settings::ComputerUseConfig;
 
 use super::cache::{SnapshotCache, SnapshotKey};
-use super::harness::{ComputerHarness, HarnessRequestContext};
+use super::harness::{BatchInput, BatchStep, ComputerHarness, HarnessRequestContext};
 use super::types::{AppInfo, AppSnapshot, AxWalkLimits, IndexedElement, PointTarget};
 
 /// Deterministic harness for Linux CI and unit tests.
@@ -16,7 +16,7 @@ impl MockHarness {
         Self { config }
     }
 
-    fn calculator_snapshot(&self, generation: u64) -> AppSnapshot {
+    fn calculator_snapshot(&self, generation: u64, image: bool) -> AppSnapshot {
         AppSnapshot {
             generation,
             bundle_id: "com.apple.calculator".to_string(),
@@ -52,8 +52,28 @@ impl MockHarness {
                 },
             ],
             truncated: false,
-            png: vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0],
+            png: if image {
+                vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]
+            } else {
+                Vec::new()
+            },
         }
+    }
+}
+
+#[derive(Default)]
+struct ScriptedInput {
+    searching: bool,
+}
+
+impl BatchInput for ScriptedInput {
+    fn perform(&mut self, step: &BatchStep) -> Result<bool, String> {
+        match step {
+            BatchStep::Find => self.searching = true,
+            BatchStep::WaitSearch | BatchStep::TypeSearch(_) => return Ok(self.searching),
+            BatchStep::Key(_) => (),
+        }
+        Ok(true)
     }
 }
 
@@ -61,6 +81,10 @@ impl MockHarness {
 impl ComputerHarness for MockHarness {
     fn check_permissions(&self) -> Result<(), String> {
         Ok(())
+    }
+
+    fn begin_batch(&self, _: &AppInfo, _: &AppSnapshot) -> Result<Box<dyn BatchInput>, String> {
+        Ok(Box::new(ScriptedInput::default()))
     }
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, String> {
@@ -105,11 +129,12 @@ impl ComputerHarness for MockHarness {
             session_id: ctx.session_id.clone(),
             bundle_id: "com.apple.calculator".to_string(),
         };
-        let snap = self.calculator_snapshot(0);
+        let snap = self.calculator_snapshot(0, ctx.capture_image);
         Ok(cache.store(key, snap))
     }
 
-    async fn capture_screenshot(&self, app: &str) -> Result<AppSnapshot, String> {
+    async fn capture_screenshot(&self, app: &AppInfo) -> Result<AppSnapshot, String> {
+        let app = &app.bundle_id;
         if !app.eq_ignore_ascii_case("calculator")
             && !app.eq_ignore_ascii_case("com.apple.calculator")
         {
@@ -118,7 +143,7 @@ impl ComputerHarness for MockHarness {
             ));
         }
         // Image only: no cache.store, so the element generation is not advanced.
-        let mut snap = self.calculator_snapshot(0);
+        let mut snap = self.calculator_snapshot(0, true);
         snap.elements.clear();
         Ok(snap)
     }
@@ -134,7 +159,7 @@ impl ComputerHarness for MockHarness {
         if let Some(generation) = generation {
             cache.validate_generation(&key, generation)?;
         }
-        let mut snap = self.calculator_snapshot(generation.unwrap_or(0));
+        let mut snap = self.calculator_snapshot(generation.unwrap_or(0), ctx.capture_image);
         snap.window_title = "Calculator (active)".to_string();
         Ok(cache.store(key, snap))
     }
@@ -180,7 +205,7 @@ impl ComputerHarness for MockHarness {
         if let Some(index) = element_index {
             let _el = cache.element_by_index(&key, generation, index)?;
         }
-        let mut snap = self.calculator_snapshot(generation);
+        let mut snap = self.calculator_snapshot(generation, ctx.capture_image);
         snap.window_title = "Calculator (clicked)".to_string();
         // Mirror the real harness's method tag so tests exercise the
         // coordinate-vs-element distinction (unverified-click gating).
@@ -207,7 +232,7 @@ impl ComputerHarness for MockHarness {
             // Validate the targeted element exists, mirroring the macOS focus step.
             let _ = cache.element_by_index(&key, generation, index)?;
         }
-        Ok(cache.store(key, self.calculator_snapshot(generation)))
+        Ok(cache.store(key, self.calculator_snapshot(generation, ctx.capture_image)))
     }
 
     async fn press_key(
@@ -220,7 +245,7 @@ impl ComputerHarness for MockHarness {
     ) -> Result<AppSnapshot, String> {
         let key = snapshot_key(app, ctx)?;
         cache.validate_generation(&key, generation)?;
-        Ok(cache.store(key, self.calculator_snapshot(generation)))
+        Ok(cache.store(key, self.calculator_snapshot(generation, ctx.capture_image)))
     }
 
     async fn scroll(
@@ -243,7 +268,7 @@ impl ComputerHarness for MockHarness {
             }
         }
         Ok((
-            cache.store(key, self.calculator_snapshot(generation)),
+            cache.store(key, self.calculator_snapshot(generation, ctx.capture_image)),
             element_index,
         ))
     }
@@ -260,7 +285,7 @@ impl ComputerHarness for MockHarness {
         let key = snapshot_key(app, ctx)?;
         let _el = cache.element_by_index(&key, generation, element_index)?;
         Ok((
-            cache.store(key, self.calculator_snapshot(generation)),
+            cache.store(key, self.calculator_snapshot(generation, ctx.capture_image)),
             element_index,
         ))
     }

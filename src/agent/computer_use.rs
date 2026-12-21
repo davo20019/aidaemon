@@ -15,6 +15,17 @@ pub(in crate::agent) struct ComputerUsePins;
 #[cfg(feature = "computer_use")]
 #[async_trait::async_trait]
 impl aidaemon_runtime::host::ComputerUseState for ComputerUsePins {
+    async fn take_frame(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        resource_id: &str,
+    ) -> Option<Vec<u8>> {
+        ComputerUsePinRegistry::shared()
+            .take_frame(task_id, session_id, resource_id)
+            .await
+    }
+
     async fn pinned_model(&self, task_id: &str) -> Option<String> {
         pinned_model_for_task(task_id).await
     }

@@ -19,6 +19,7 @@ use aidaemon_providers::routing::ProviderKind;
 use aidaemon_tools::semantics::ApprovalResponse;
 
 mod approvals;
+mod batch;
 pub mod cache;
 pub mod capability;
 #[allow(clippy::too_many_arguments)]
@@ -367,29 +368,6 @@ impl ComputerUseTool {
         std::mem::take(&mut *self.pending_meta.lock().await)
     }
 
-    async fn resolve_element_target(
-        &self,
-        args: &Value,
-        ctx: &HarnessRequestContext,
-        bundle_id: &str,
-    ) -> ElementTarget {
-        let generation = match args.get("snapshot_generation").and_then(|v| v.as_u64()) {
-            Some(g) => g,
-            None => return ElementTarget::default(),
-        };
-        let index = optional_u32(args, "element_index");
-        let cache = self.cache.lock().await;
-        let key = self.snapshot_key(bundle_id, ctx);
-        match index {
-            Some(index) => cache
-                .element_by_index(&key, generation, index)
-                .ok()
-                .map(|el| element_target_from(Some(el), Some(index)))
-                .unwrap_or_else(|| element_target_from(None, Some(index))),
-            None => ElementTarget::default(),
-        }
-    }
-
     fn parse_provider_kind(facts: &ToolCallContext) -> ProviderKind {
         facts
             .provider_kind
@@ -397,6 +375,8 @@ impl ComputerUseTool {
             .and_then(|raw| match raw {
                 "OpenaiCompatible" => Some(ProviderKind::OpenaiCompatible),
                 "Anthropic" => Some(ProviderKind::Anthropic),
+                "OpenaiChatgpt" => Some(ProviderKind::OpenaiChatgpt),
+                "None" => Some(ProviderKind::None),
                 "GoogleGenai" => Some(ProviderKind::GoogleGenai),
                 "XaiNative" => Some(ProviderKind::XaiNative),
                 _ => None,
@@ -404,29 +384,52 @@ impl ComputerUseTool {
             .unwrap_or(ProviderKind::OpenaiCompatible)
     }
 
-    fn parse_model_chain(facts: &ToolCallContext, current_model: &str) -> Vec<String> {
-        if let Some(chain) = facts.model_chain.as_ref()
-            && !chain.is_empty()
-        {
-            return chain.clone();
-        }
-        vec![current_model.to_string()]
-    }
-
-    async fn ensure_model_pin(
+    /// Observations are negotiated per call. Only images need a vision model.
+    /// Plain accessibility works with any provider that can issue a tool call.
+    fn image_model(
         &self,
         facts: &ToolCallContext,
-        ctx: &HarnessRequestContext,
-    ) -> Result<(), String> {
-        if self.pins.get(&ctx.task_id).await.is_some() {
-            return Ok(());
+        args: &Value,
+        action: ComputerActionKind,
+    ) -> Result<Option<String>, String> {
+        let visual = action == ComputerActionKind::Screenshot
+            || (action == ComputerActionKind::Click
+                && (args.get("x").is_some_and(Value::is_number)
+                    || args.get("y").is_some_and(Value::is_number)));
+        let requested = args
+            .get("observe")
+            .and_then(Value::as_str)
+            .unwrap_or("auto");
+        match requested {
+            "changes"
+                if matches!(
+                    action,
+                    ComputerActionKind::GetAppState | ComputerActionKind::Batch
+                ) =>
+            {
+                required_generation(args)?;
+                return Ok(None);
+            }
+            "tree" if visual => {
+                return Err(
+                    "Screenshots and coordinate clicks require a visual observation".into(),
+                );
+            }
+            "tree" => return Ok(None),
+            "auto" | "image" => (),
+            _ => {
+                return Err("Use auto, tree, image, or changes for get_app_state and batch".into());
+            }
         }
-        let current_model = facts.model.as_deref().unwrap_or("");
-        let chain = Self::parse_model_chain(facts, current_model);
-        let provider_kind = Self::parse_provider_kind(facts);
-        let capable = pick_capable_model(&chain, &self.vision, provider_kind)?;
-        self.pins.pin(ctx.task_id.clone(), capable).await;
-        Ok(())
+        // The SDK encodes the result for the model that made this call. A
+        // vision-capable fallback cannot see a text model's current frame.
+        let chain = facts.model.as_slice();
+        let model = pick_capable_model(chain, &self.vision, Self::parse_provider_kind(facts));
+        match model {
+            Ok(model) => Ok(Some(model)),
+            Err(_) if !visual && requested == "auto" => Ok(None),
+            Err(_) => Err("This action needs image support. Use get_app_state with observe=tree and target accessible elements.".into())
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -474,9 +477,14 @@ impl ComputerUseTool {
         }
 
         if !observation {
+            let amount = if action == ComputerActionKind::Batch {
+                batch::mutation_count(args)?
+            } else {
+                1
+            };
             let budget = self
                 .approval_state
-                .record_mutating_action(&ctx.task_id, &self.config)
+                .reserve_mutations(&ctx.task_id, &self.config, amount)
                 .await?;
             self.pending_meta.lock().await.mutation_budget = Some(budget);
         }
@@ -495,24 +503,9 @@ impl ComputerUseTool {
         Ok(HarnessRequestContext {
             task_id,
             session_id,
+            capture_image: false,
+            target: None,
         })
-    }
-
-    async fn ensure_session_ready(
-        &self,
-        ctx: &HarnessRequestContext,
-        facts: &ToolCallContext,
-        _action: ComputerActionKind,
-    ) -> Result<(), String> {
-        self.harness.check_permissions()?;
-        if !self.vision.enabled {
-            return Err(
-                "Vision is disabled in config — computer_use requires vision-capable models"
-                    .to_string(),
-            );
-        }
-        self.ensure_model_pin(facts, ctx).await?;
-        Ok(())
     }
 
     /// Stamp the screen-lock state onto an observation result. Reads and
@@ -536,29 +529,19 @@ impl ComputerUseTool {
     async fn build_outcome(
         &self,
         text: String,
-        snapshot: Option<&AppSnapshot>,
-        session_id: &str,
+        snapshot: AppSnapshot,
+        ctx: &HarnessRequestContext,
+        deliver: bool,
     ) -> Result<ToolCallOutcome, String> {
+        use aidaemon_events::conversation::{AttachmentProvenance, MessageAttachment};
         let text = Self::apply_lock_banner(text, self.harness.screen_is_locked());
         let mut metadata = ToolCallMetadata::default();
-        if let Some(snapshot) = snapshot
-            && !snapshot.png.is_empty()
-        {
-            let attachment = save_tool_observation_image(
-                &self.inbox_dir,
-                &snapshot.png,
-                "screenshot.png",
-                "image/png",
-                TOOL_NAME,
-            )
-            .map_err(|e| format!("Screenshot captured but failed to save: {e}"))?;
-            metadata.attachments.push(attachment);
-
-            if self.config.mirror_screenshots_to_channel {
+        if !snapshot.png.is_empty() {
+            if deliver || self.config.mirror_screenshots_to_channel {
                 let _ = self
                     .media_tx
                     .send(MediaMessage {
-                        session_id: session_id.to_string(),
+                        session_id: ctx.session_id.clone(),
                         kind: MediaKind::Photo {
                             data: snapshot.png.clone(),
                         },
@@ -567,6 +550,32 @@ impl ComputerUseTool {
                     })
                     .await;
             }
+            let attachment = if deliver || ctx.task_id == "default" {
+                save_tool_observation_image(
+                    &self.inbox_dir,
+                    &snapshot.png,
+                    "screenshot.png",
+                    "image/png",
+                    TOOL_NAME,
+                )
+                .map_err(|e| format!("Screenshot captured but failed to save: {e}"))?
+            } else {
+                let size_bytes = snapshot.png.len() as u64;
+                let resource_id = self
+                    .pins
+                    .stage_frame(&ctx.task_id, &ctx.session_id, snapshot.png)
+                    .await?;
+                MessageAttachment {
+                    resource_id: Some(resource_id),
+                    filename: "screenshot.png".into(),
+                    mime_type: "image/png".into(),
+                    provenance: AttachmentProvenance::ToolObservation,
+                    source_tool: Some(TOOL_NAME.into()),
+                    size_bytes,
+                    ..Default::default()
+                }
+            };
+            metadata.attachments.push(attachment);
         }
         Ok(ToolCallOutcome {
             output: format!("{text}{GUI_TASK_ANCHOR}"),
@@ -602,15 +611,22 @@ impl ComputerUseTool {
             )));
         }
 
-        let ctx = Self::parse_context(facts)?;
+        let mut ctx = Self::parse_context(facts)?;
         self.approval_state
             .bind_grant_session(&ctx.session_id, facts.grants_session());
-        self.ensure_session_ready(&ctx, facts, action).await?;
+        self.harness.check_permissions()?;
+        if let Some(model) = self.image_model(facts, args, action)? {
+            self.harness.check_capture_permission()?;
+            self.pins.pin(ctx.task_id.clone(), model).await;
+            ctx.capture_image = true;
+        }
 
         match action {
+            ComputerActionKind::Batch => self.dispatch_batch(args, &ctx).await,
             ComputerActionKind::GetAppState => {
                 let app = self.sticky_app(args).await?;
                 let resolved = self.resolve_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 self.ensure_action_approvals(
                     &ctx,
                     args,
@@ -623,16 +639,30 @@ impl ComputerUseTool {
                 )
                 .await?;
                 let mut cache = self.cache.lock().await;
+                let before = if args["observe"] == "changes" {
+                    let key = self.snapshot_key(&resolved.bundle_id, &ctx);
+                    let generation = required_generation(args)?;
+                    if cache.current_generation(&key) != Some(generation) {
+                        return Err("Changes require the exact latest snapshot_generation. Use observe=tree to refresh.".into());
+                    }
+                    cache.invalidate(&key)
+                } else {
+                    None
+                };
                 let snapshot = self.harness.get_app_state(&app, &ctx, &mut cache).await?;
-                let text = format_full_tree(&snapshot);
+                let text = match before {
+                    Some(before) => types::format_changes(&before, &snapshot),
+                    None => format_full_tree(&snapshot),
+                };
                 // A deliberate post-click observation: the model re-read the
                 // screen, so any outstanding unverified coordinate click is now
                 // its to confirm from this fresh state.
-                self.pins
-                    .clear_unverified_coordinate_click(&ctx.task_id)
-                    .await;
-                self.build_outcome(text, Some(&snapshot), &ctx.session_id)
-                    .await
+                if !snapshot.png.is_empty() {
+                    self.pins
+                        .clear_unverified_coordinate_click(&ctx.task_id)
+                        .await;
+                }
+                self.build_outcome(text, snapshot, &ctx, false).await
             }
             ComputerActionKind::Screenshot => {
                 // A screenshot is a pure observation: capture the image only and
@@ -643,6 +673,7 @@ impl ComputerUseTool {
                 // post-screenshot mutation fail as stale.
                 let app = self.sticky_app(args).await?;
                 let resolved = self.resolve_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 self.ensure_action_approvals(
                     &ctx,
                     args,
@@ -654,20 +685,7 @@ impl ComputerUseTool {
                     None,
                 )
                 .await?;
-                let snapshot = self.harness.capture_screenshot(&app).await?;
-                if !snapshot.png.is_empty() {
-                    let _ = self
-                        .media_tx
-                        .send(MediaMessage {
-                            session_id: ctx.session_id.clone(),
-                            kind: MediaKind::Photo {
-                                data: snapshot.png.clone(),
-                            },
-                            caption: format!("Screenshot of {}", snapshot.app_name),
-                            result_tx: None,
-                        })
-                        .await;
-                }
+                let snapshot = self.harness.capture_screenshot(&resolved).await?;
                 let generation_hint = {
                     let cache = self.cache.lock().await;
                     let key = self.snapshot_key(&resolved.bundle_id, &ctx);
@@ -689,11 +707,12 @@ impl ComputerUseTool {
                 // A deliberate re-look after a click: the model now has fresh
                 // pixels to confirm the intended change; clear the unverified
                 // coordinate-click flag.
-                self.pins
-                    .clear_unverified_coordinate_click(&ctx.task_id)
-                    .await;
-                self.build_outcome(text, Some(&snapshot), &ctx.session_id)
-                    .await
+                if !snapshot.png.is_empty() {
+                    self.pins
+                        .clear_unverified_coordinate_click(&ctx.task_id)
+                        .await;
+                }
+                self.build_outcome(text, snapshot, &ctx, true).await
             }
             ComputerActionKind::ActivateApp => {
                 let app = self.sticky_app(args).await?;
@@ -709,6 +728,7 @@ impl ComputerUseTool {
                     Ok(found) => found,
                     Err(_) => self.harness.launch_app(&app).await?,
                 };
+                ctx.target = Some(resolved.clone());
                 self.ensure_action_approvals(
                     &ctx,
                     args,
@@ -726,8 +746,7 @@ impl ComputerUseTool {
                     .activate_app(&app, generation, &ctx, &mut cache)
                     .await?;
                 let text = format_condensed_refresh(&snapshot, None);
-                self.build_outcome(text, Some(&snapshot), &ctx.session_id)
-                    .await
+                self.build_outcome(text, snapshot, &ctx, false).await
             }
             ComputerActionKind::Click => {
                 let app = self.sticky_app(args).await?;
@@ -749,6 +768,7 @@ impl ComputerUseTool {
                     required_generation(args)?
                 };
                 let resolved = self.resolve_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 let bundle_id = resolved.bundle_id.clone();
                 let mut cache = self.cache.lock().await;
                 let key = self.snapshot_key(&bundle_id, &ctx);
@@ -859,14 +879,14 @@ impl ComputerUseTool {
                         .mark_unverified_coordinate_click(&ctx.task_id)
                         .await;
                 }
-                self.build_outcome(text, Some(&snapshot), &ctx.session_id)
-                    .await
+                self.build_outcome(text, snapshot, &ctx, false).await
             }
             ComputerActionKind::TypeText => {
                 let app = self.sticky_app(args).await?;
                 let generation = required_generation(args)?;
                 let text = required_str(args, "text")?;
                 let resolved = self.resolve_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 let class = classify_target(action, None);
                 if class == ActionClass::Prohibited {
                     return Err("Typed content is prohibited".to_string());
@@ -885,19 +905,26 @@ impl ComputerUseTool {
                 let mut cache = self.cache.lock().await;
                 let key = self.snapshot_key(&resolved.bundle_id, &ctx);
                 let element_index = resolve_target_index(args, &cache, &key, generation)?;
+                if let Some(index) = element_index {
+                    let element = cache.element_by_index(&key, generation, index)?;
+                    if classify_target(action, Some(element)) == ActionClass::Prohibited {
+                        return Err("Target element is prohibited".into());
+                    }
+                    self.set_element_target(Some(element), Some(index)).await;
+                }
                 let snapshot = self
                     .harness
                     .type_text(&app, generation, element_index, &text, &ctx, &mut cache)
                     .await?;
                 let body = format_condensed_refresh(&snapshot, None);
-                self.build_outcome(body, Some(&snapshot), &ctx.session_id)
-                    .await
+                self.build_outcome(body, snapshot, &ctx, false).await
             }
             ComputerActionKind::PressKey => {
                 let app = self.sticky_app(args).await?;
                 let generation = required_generation(args)?;
                 let key = required_str(args, "key")?;
                 let resolved = self.resolve_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 self.ensure_action_approvals(
                     &ctx,
                     args,
@@ -915,8 +942,7 @@ impl ComputerUseTool {
                     .press_key(&app, generation, &key, &ctx, &mut cache)
                     .await?;
                 let body = format_condensed_refresh(&snapshot, None);
-                self.build_outcome(body, Some(&snapshot), &ctx.session_id)
-                    .await
+                self.build_outcome(body, snapshot, &ctx, false).await
             }
             ComputerActionKind::Scroll => {
                 let app = self.sticky_app(args).await?;
@@ -924,6 +950,7 @@ impl ComputerUseTool {
                 let direction = required_str(args, "direction")?;
                 let pages = args.get("pages").and_then(|v| v.as_f64()).unwrap_or(1.0);
                 let resolved = self.resolve_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 // Element target is optional: with no element, scroll the focused
                 // window/page — the common "scroll the feed" case.
                 let element = {
@@ -966,14 +993,14 @@ impl ComputerUseTool {
                     )
                     .await?;
                 let body = format_condensed_refresh(&snapshot, focus);
-                self.build_outcome(body, Some(&snapshot), &ctx.session_id)
-                    .await
+                self.build_outcome(body, snapshot, &ctx, false).await
             }
             ComputerActionKind::SetValue => {
                 let app = self.sticky_app(args).await?;
                 let generation = required_generation(args)?;
                 let value = required_str(args, "value")?;
                 let resolved = self.resolve_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 let bundle_id = resolved.bundle_id.clone();
                 let mut cache = self.cache.lock().await;
                 let key = self.snapshot_key(&bundle_id, &ctx);
@@ -1006,8 +1033,7 @@ impl ComputerUseTool {
                     .set_value(&app, generation, element_index, &value, &ctx, &mut cache)
                     .await?;
                 let body = format_condensed_refresh(&snapshot, Some(focus));
-                self.build_outcome(body, Some(&snapshot), &ctx.session_id)
-                    .await
+                self.build_outcome(body, snapshot, &ctx, false).await
             }
             ComputerActionKind::LaunchApp => {
                 let app = self.sticky_app(args).await?;
@@ -1015,6 +1041,7 @@ impl ComputerUseTool {
                 // then run the per-app approval before any get_app_state captures
                 // the window, preserving "approve before we look at it".
                 let resolved = self.harness.launch_app(&app).await?;
+                ctx.target = Some(resolved.clone());
                 self.ensure_action_approvals(
                     &ctx,
                     args,
@@ -1032,8 +1059,7 @@ impl ComputerUseTool {
                     .get_app_state(&resolved.name, &ctx, &mut cache)
                     .await?;
                 let text = format_full_tree(&snapshot);
-                self.build_outcome(text, Some(&snapshot), &ctx.session_id)
-                    .await
+                self.build_outcome(text, snapshot, &ctx, false).await
             }
             ComputerActionKind::ListApps => {
                 unreachable!("list_apps handled before match");
@@ -1059,10 +1085,6 @@ impl ComputerUseTool {
             }
             None => Err(policy::no_running_app_message(app)),
         }
-    }
-
-    async fn resolve_bundle_id(&self, app: &str) -> Result<String, String> {
-        Ok(self.resolve_app(app).await?.bundle_id)
     }
 
     /// The class of a coordinate click in `app` (a bundle id) from what lies
@@ -1207,10 +1229,16 @@ impl ComputerUseTool {
         if action == ComputerActionKind::ListApps {
             return None;
         }
+        if action == ComputerActionKind::Batch {
+            batch::mutation_count(args).ok()?;
+            required_generation(args).ok()?;
+            required_str(args, "app").ok()?;
+        }
         let ctx = Self::parse_context(facts).ok()?;
         self.approval_state
             .bind_grant_session(&ctx.session_id, facts.grants_session());
-        if !self.vision.enabled || self.harness.check_permissions().is_err() {
+        self.image_model(facts, args, action).ok()?;
+        if self.harness.check_permissions().is_err() {
             return None;
         }
         let last = self.last_app.lock().await.clone();
@@ -1536,7 +1564,7 @@ impl Tool for ComputerUseTool {
          the element you target before typing, so always pass element_title/element_index when \
          typing into a specific field (e.g. an address bar). After your final mutating action, call \
          get_app_state and confirm the visible state matches the goal before reporting success. \
-         When the accessibility tree exposes no addressable elements (common for web pages in a \
+         When a screenshot is available and the tree exposes no addressable elements (common in a \
          browser and custom-drawn UIs), click by COORDINATE instead: read the target's position \
          off the screenshot and call click with normalized x/y (0-1000 each, no snapshot_generation \
          needed). Never fall back to terminal shell/AppleScript for GUI control."
@@ -1561,9 +1589,27 @@ impl Tool for ComputerUseTool {
                             "type_text",
                             "press_key",
                             "scroll",
-                            "set_value"
+                            "set_value",
+                            "batch"
                         ],
                         "description": "The desktop action to perform. computer_use can only control apps that are already running; use launch_app to start an absent app or reopen an app whose process is listed but has no accessible window."
+                    },
+                    "actions": {
+                        "type": "array", "minItems": 2, "maxItems": 8,
+                        "description": "For batch only, in one already focused window. Use press_key for digits or navigation. To find, start with Command+f, then wait_for AXSearchField, then type_text (single line). No submission, arbitrary shortcuts or clicks. Returns one final refresh. If interrupted, inspect before retrying.",
+                        "items": {
+                            "type":"object", "additionalProperties":false, "required":["action"],
+                            "properties":{
+                                "action":{"type":"string","description":"One local input or focus check.","enum":["press_key","wait_for","type_text"]},
+                                "key":{"type":"string","description":"A navigation key, digit or initial Find shortcut.","enum":["Command+f","Up","Down","Left","Right","PageUp","PageDown","Home","End","0","1","2","3","4","5","6","7","8","9"]},
+                                "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField"]},
+                                "text":{"type":"string","description":"Only immediately after wait_for AXSearchField."}
+                            }
+                        }
+                    },
+                    "observe": {
+                        "type": "string", "enum": ["auto", "tree", "changes", "image"],
+                        "description": "Use tree for fast accessibility-only results without screenshots. With get_app_state or batch, changes compares with the exact supplied snapshot_generation and omits screenshots. Auto (default) includes an image when supported. Image requires vision. Screenshots and coordinate clicks require vision."
                     },
                     "app": {
                         "type": "string",
@@ -1638,17 +1684,6 @@ impl Tool for ComputerUseTool {
         {
             element_target.index = Some(index);
         }
-        if element_target.title.is_none()
-            && !app.is_empty()
-            && let Ok(ctx) = Self::parse_context(&facts)
-            && let Ok(bundle_id) = self.resolve_bundle_id(app).await
-        {
-            let resolved = self.resolve_element_target(&args, &ctx, &bundle_id).await;
-            if resolved.title.is_some() || resolved.role.is_some() {
-                element_target = resolved;
-            }
-        }
-
         let click_method = pending.click_method.as_deref();
         let mut budget = pending.mutation_budget;
         if is_mutation && budget.is_none() {
@@ -1668,7 +1703,8 @@ impl Tool for ComputerUseTool {
                     .metadata
                     .attachments
                     .first()
-                    .map(|a| a.local_path.as_str());
+                    .map(|a| a.local_path.as_str())
+                    .filter(|p| !p.is_empty());
                 let truncated = outcome.output.contains("TRUNCATED");
                 telemetry::log_action(&ActionLog {
                     task_id,
@@ -1880,3 +1916,6 @@ pub async fn test_tool(config: ComputerUseConfig, inbox: PathBuf) -> ComputerUse
         .await;
     tool
 }
+
+#[cfg(test)]
+mod benchmarks;

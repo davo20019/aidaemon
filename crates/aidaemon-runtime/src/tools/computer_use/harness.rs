@@ -7,11 +7,34 @@ use super::types::{AppInfo, AppSnapshot, PointTarget};
 pub struct HarnessRequestContext {
     pub task_id: String,
     pub session_id: String,
+    /// False for accessibility-only observations. Skip capture at the source.
+    pub capture_image: bool,
+    /// The resolved app the dispatcher will check against the owner grant.
+    /// A low-level probe may instead resolve its own target.
+    pub target: Option<AppInfo>,
+}
+
+/// An already validated step. No arbitrary keyboard combinations or targets.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BatchStep {
+    Find,
+    Key(String),
+    WaitSearch,
+    TypeSearch(String),
+}
+
+/// Held only for the life of a batch. False means a probe is not ready yet.
+pub trait BatchInput: Send {
+    fn perform(&mut self, step: &BatchStep) -> Result<bool, String>;
 }
 
 #[async_trait]
 pub trait ComputerHarness: Send + Sync {
     fn check_permissions(&self) -> Result<(), String>;
+
+    fn check_capture_permission(&self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// True when the OS session reports the screen as locked. Observations
     /// (screenshots, accessibility reads) still work while locked, so the
@@ -21,6 +44,12 @@ pub trait ComputerHarness: Send + Sync {
     fn screen_is_locked(&self) -> bool {
         false
     }
+
+    fn begin_batch(
+        &self,
+        app: &AppInfo,
+        snapshot: &AppSnapshot,
+    ) -> Result<Box<dyn BatchInput>, String>;
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, String>;
 
@@ -45,7 +74,7 @@ pub trait ComputerHarness: Send + Sync {
     /// number). The returned snapshot carries the PNG for delivery; its element
     /// list is empty and its generation field is unset (the dispatch reports the
     /// existing cached generation instead).
-    async fn capture_screenshot(&self, app: &str) -> Result<AppSnapshot, String>;
+    async fn capture_screenshot(&self, app: &AppInfo) -> Result<AppSnapshot, String>;
 
     /// `generation` is optional: activation has no element target, so a stale
     /// snapshot can't misdirect it, and activating is often the first action on

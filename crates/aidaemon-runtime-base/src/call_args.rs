@@ -62,6 +62,11 @@ pub fn strip_model_arguments(
 
 pub fn drop_unset_optional_arguments(map: &mut serde_json::Map<String, Value>, schema: &Value) {
     let parameters = schema.get("parameters").unwrap_or(schema);
+    for (key, value) in map.iter_mut() {
+        if let Some(items) = value.as_array_mut() {
+            strip_null_item_fields(items, &parameters["properties"][key]["items"]);
+        }
+    }
     let required: Vec<&str> = parameters
         .get("required")
         .and_then(Value::as_array)
@@ -78,4 +83,60 @@ pub fn drop_unset_optional_arguments(map: &mut serde_json::Map<String, Value>, s
             _ => true,
         }
     });
+}
+
+/// Strict tool protocols can fill missing fields in a typed list of steps
+/// with null. Review and execute the same projection. Preserve unknown or
+/// nullable fields, explicit empty values, and free-form payloads.
+fn strip_null_item_fields(items: &mut [Value], schema: &Value) {
+    if schema["type"] != "object" || schema["additionalProperties"] != false {
+        return;
+    }
+    let Some(properties) = schema["properties"].as_object() else {
+        return;
+    };
+    let required = schema["required"].as_array();
+    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+        item.retain(|name, value| {
+            if !value.is_null()
+                || required.is_some_and(|keys| keys.iter().any(|k| k == name.as_str()))
+            {
+                return true;
+            }
+            !properties.get(name).is_some_and(|property| {
+                matches!(
+                    property["type"].as_str(),
+                    Some("string" | "number" | "integer" | "boolean" | "array" | "object")
+                )
+            })
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn optional_nulls_in_typed_steps_are_absent_before_review() {
+        let schema = json!({"properties":{"actions":{"items":{
+            "type":"object","additionalProperties":false,"required":["action"],"properties":{
+                "action":{"type":"string"}, "key":{"type":"string"},
+                "text":{"type":"string"}, "nullable":{"type":["string","null"]}
+            }
+        }}}});
+        let mut args = json!({"actions":[
+            {"action":"press_key","key":"7","text":null},
+            {"action":null,"key":"","nullable":null,"unknown":null}
+        ], "data":[{"text":null}]});
+        drop_unset_optional_arguments(args.as_object_mut().unwrap(), &schema);
+        assert_eq!(
+            args,
+            json!({"actions":[
+            {"action":"press_key","key":"7"},
+            {"action":null,"key":"","nullable":null,"unknown":null}
+        ], "data":[{"text":null}]})
+        );
+    }
 }
