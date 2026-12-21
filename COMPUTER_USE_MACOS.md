@@ -177,6 +177,12 @@ waits up to two seconds for it and answers `[CONFIRMED]` only when the text was
 not there before the input, so the agent need not inspect again. Anything else
 is `[NOT CONFIRMED]`, with the state to judge by.
 
+The batch includes a fresh `get_app_state` after input. For tree observations,
+the last display check supplies that snapshot. When an image is requested,
+the tool captures it after polling and checks the resulting snapshot. Use
+the confirmed value to answer directly if it settles the request. A pending
+coordinate click still requires its own visual check.
+
 When the steps depend on what the app shows, inspect it with `get_app_state`
 first and pass its generation. The example below assumes the returned
 generation was 42 and the app exposes its Find control as an accessibility

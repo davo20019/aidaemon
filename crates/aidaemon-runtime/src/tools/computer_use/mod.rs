@@ -210,7 +210,7 @@ fn bounds_match(a: Option<ElementBounds>, b: Option<ElementBounds>) -> bool {
     }
 }
 
-/// Appended to every computer_use result to keep a weak model on-task. The
+/// Default guidance for results without a verified batch readback. The
 /// observed derailment was the model *narrating* its next click as a code
 /// comment via edit_file (and grepping saved result files) instead of emitting
 /// the actual call — this reminds it that only a computer_use call does anything.
@@ -532,8 +532,22 @@ impl ComputerUseTool {
         ctx: &HarnessRequestContext,
         deliver: bool,
     ) -> Result<ToolCallOutcome, String> {
+        self.observation_outcome(text, snapshot, ctx, deliver, GUI_TASK_ANCHOR)
+            .await
+    }
+
+    async fn observation_outcome(
+        &self,
+        text: String,
+        snapshot: AppSnapshot,
+        ctx: &HarnessRequestContext,
+        deliver: bool,
+        guidance: &'static str,
+    ) -> Result<ToolCallOutcome, String> {
         use aidaemon_events::conversation::{AttachmentProvenance, MessageAttachment};
-        let text = Self::apply_lock_banner(text, self.harness.screen_is_locked());
+        let locked = self.harness.screen_is_locked();
+        let text = Self::apply_lock_banner(text, locked);
+        let guidance = if locked { GUI_TASK_ANCHOR } else { guidance };
         let mut metadata = ToolCallMetadata::default();
         if !snapshot.png.is_empty() {
             if deliver || self.config.mirror_screenshots_to_channel {
@@ -577,7 +591,7 @@ impl ComputerUseTool {
             metadata.attachments.push(attachment);
         }
         Ok(ToolCallOutcome {
-            output: format!("{text}{GUI_TASK_ANCHOR}"),
+            output: format!("{text}{guidance}"),
             metadata,
             finish: None,
         })
@@ -1550,10 +1564,11 @@ impl Tool for ComputerUseTool {
         "Control visible native macOS apps. Never use for filesystem, processes, system info, \
          command output, or shell fallback. Use launch_app for closed or windowless apps. \
          Batch predictable inputs first. To replace a focused field, batch Command+a then type_text \
-         without snapshot_generation. The tool reads back the result. For other supported keys batch \
+         without snapshot_generation. For other supported keys batch \
          without generation to focus and inspect first. Use expect for a known display result. Otherwise \
          get_app_state with observe=tree first and copy its exact snapshot_generation for mutations. \
-         Verify returned state before reporting success. Inspect again only if unclear. For inaccessible \
+         Verify returned state before reporting success. Batch includes a fresh get_app_state AFTER input. \
+         Answer directly from a verified readback. Inspect again only if unclear or explicitly requested. For inaccessible \
          targets use observe=image and normalized x/y. Always verify coordinate clicks with a \
          separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input."
     }

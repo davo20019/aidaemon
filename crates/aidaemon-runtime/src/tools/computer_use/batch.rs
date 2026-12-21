@@ -223,21 +223,53 @@ fn expected(args: &Value) -> Option<&str> {
         .filter(|text| !text.trim().is_empty())
 }
 
-/// What the app's own display says of the expected text, read by the tool
-/// so the model need not look again. Only text that was not there before
-/// the input confirms it.
-fn verdict(expect: &str, before: &AppSnapshot, after: &AppSnapshot) -> String {
-    match (before.displays(expect), after.displays(expect)) {
-        (false, true) => format!(
-            "[CONFIRMED] The app now displays exactly {expect:?} and did not before this input. \
-             This was read after the input: do not inspect again to check it."
-        ),
-        (true, true) => format!(
-            "[NOT CONFIRMED] The app displays {expect:?}, but it already did before this input."
-        ),
-        (_, false) => format!(
-            "[NOT CONFIRMED] No display text is exactly {expect:?}. Judge by the state below."
-        ),
+// Only the verifier can select the completed-read guidance. A label in an
+// application window can contain arbitrary text, including our own markers.
+const VERIFIED_NEXT: &str = "\n[NEXT] Verification complete for this result. If this settles the request, \
+    answer now from the verified value. No additional get_app_state is needed for it.";
+
+enum Readback<'a> {
+    Display(&'a str),
+    Replacement(&'a str),
+    Fields(usize),
+    Unchanged(&'a str),
+    Missing(&'a str),
+    Observation,
+}
+
+impl<'a> Readback<'a> {
+    fn display(text: &'a str, before: &AppSnapshot, after: &AppSnapshot) -> Self {
+        match (before.displays(text), after.displays(text)) {
+            (false, true) => Self::Display(text),
+            (true, true) => Self::Unchanged(text),
+            (_, false) => Self::Missing(text),
+        }
+    }
+
+    fn confirmed(&self) -> bool {
+        matches!(
+            self,
+            Self::Display(_) | Self::Replacement(_) | Self::Fields(_)
+        )
+    }
+
+    fn summary(&self) -> String {
+        match self {
+            Self::Display(text) => format!("[CONFIRMED] Newly displayed value = {text:?}"),
+            Self::Replacement(text) => format!(
+                "[CONFIRMED] Complete focused field value read back after replacement = {text:?}"
+            ),
+            Self::Fields(n) => {
+                format!("[CONFIRMED] Full values of all {n} edited fields matched on readback.")
+            }
+            Self::Unchanged(text) => {
+                format!("[NOT CONFIRMED] The app already displayed {text:?} before this input.")
+            }
+            Self::Missing(text) => format!(
+                "[NOT CONFIRMED] No display text is exactly {text:?}. Judge by the state below."
+            ),
+            Self::Observation => "Check the result in the returned app state.".into(),
+        }
     }
 }
 
@@ -346,32 +378,37 @@ impl ComputerUseTool {
             format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
         };
         let expect = expected(args).filter(|_| edits == 0);
-        if let Some(text) = expect {
-            // A display can redraw a moment after its input. Wait on its
-            // text alone; the read below takes the image, if one is wanted.
-            let mut look = bound.clone();
-            look.capture_image = false;
-            let deadline = Instant::now() + EXPECT_WAIT;
-            while !self
+        // A display can redraw later. The last tree read *is* the fresh
+        // observation. Only a requested image requires a separate capture.
+        let mut read = bound.clone();
+        if expect.is_some() {
+            read.capture_image = false;
+        }
+        let deadline = Instant::now() + EXPECT_WAIT;
+        let after = loop {
+            let snapshot = self
                 .harness
-                .get_app_state(&resolved.bundle_id, &look, &mut cache)
+                .get_app_state(&resolved.bundle_id, &read, &mut cache)
                 .await
-                .map_err(refresh_failed)?
-                .displays(text)
-                && Instant::now() < deadline
-            {
-                tokio::time::sleep(EXPECT_POLL).await;
+                .map_err(refresh_failed)?;
+            if snapshot.pid != resolved.pid || snapshot.bundle_id != resolved.bundle_id {
+                cache.invalidate(&key);
+                return Err("App changed after batch input. Inspect before retrying.".into());
             }
-        }
-        let after = self
-            .harness
-            .get_app_state(&resolved.bundle_id, &bound, &mut cache)
-            .await
-            .map_err(refresh_failed)?;
-        if after.pid != resolved.pid || after.bundle_id != resolved.bundle_id {
-            cache.invalidate(&key);
-            return Err("App changed after batch input. Inspect before retrying.".into());
-        }
+            if let Some(text) = expect
+                && !read.capture_image
+            {
+                if !snapshot.displays(text) && Instant::now() < deadline {
+                    tokio::time::sleep(EXPECT_POLL).await;
+                    continue;
+                }
+                if bound.capture_image {
+                    read.capture_image = true;
+                    continue;
+                }
+            }
+            break snapshot;
+        };
         drop(cache);
         let checked = if edits > 0 {
             input.verify_edits(edits).map_err(|e| {
@@ -379,18 +416,26 @@ impl ComputerUseTool {
                     "Input was attempted. {e}. Inspect before retrying. Do not replay the batch."
                 )
             })?;
-            format!(
-                "[CONFIRMED] Read back the exact requested result in {edits} edited field(s) after input. No further check needed."
-            )
-        } else {
-            match expect {
-                Some(text) => verdict(text, &before, &after),
-                None => {
-                    "This is the app's state after the input. Inspect again only if it does not \
-                     settle the result."
-                        .to_string()
-                }
+            // A full replacement has an exact, bounded result. Never present
+            // inserted text as the entire field or echo surrounding private text.
+            match plan.last() {
+                Some(BatchStep::ReplaceText(text)) => Readback::Replacement(text),
+                _ => Readback::Fields(edits),
             }
+        } else if let Some(text) = expect {
+            Readback::display(text, &before, &after)
+        } else {
+            Readback::Observation
+        };
+        let guidance = if checked.confirmed()
+            && !self
+                .pins
+                .has_unverified_coordinate_click(&ctx.task_id)
+                .await
+        {
+            VERIFIED_NEXT
+        } else {
+            GUI_TASK_ANCHOR
         };
         // The caller never saw the state its input landed on.
         let found = match generation {
@@ -398,15 +443,18 @@ impl ComputerUseTool {
             None => types::format_display_before(&before),
         };
         let body = format!(
-            "Completed {} batch steps. {checked}\n{found}{}",
+            "Completed {} batch steps and get_app_state after input (fresh snapshot {}).\n{}\n{found}{}",
             plan.len(),
+            after.generation,
+            checked.summary(),
             if args["observe"] == "changes" {
                 types::format_changes(&before, &after)
             } else {
                 format_condensed_refresh(&after, None)
             }
         );
-        self.build_outcome(body, after, ctx, false).await
+        self.observation_outcome(body, after, ctx, false, guidance)
+            .await
     }
 }
 
@@ -614,14 +662,32 @@ mod tests {
         let empty = AppSnapshot::default();
         // macOS wraps a display value in direction marks.
         let shown = showing("AXStaticText", "\u{200e}789", false);
-        assert!(verdict("789", &empty, &shown).starts_with("[CONFIRMED]"));
-        assert!(verdict("789", &shown, &shown).starts_with("[NOT CONFIRMED]"));
-        assert!(verdict("789", &empty, &empty).starts_with("[NOT CONFIRMED]"));
+        assert!(Readback::display("789", &empty, &shown).confirmed());
+        assert!(!Readback::display("789", &shown, &shown).confirmed());
+        assert!(!Readback::display("789", &empty, &empty).confirmed());
         let longer = showing("AXStaticText", "12789", false);
-        assert!(verdict("789", &empty, &longer).starts_with("[NOT CONFIRMED]"));
+        assert!(!Readback::display("789", &empty, &longer).confirmed());
         // A control's label is not a display.
         let button = showing("AXButton", "789", true);
-        assert!(verdict("789", &empty, &button).starts_with("[NOT CONFIRMED]"));
+        assert!(!Readback::display("789", &empty, &button).confirmed());
+        // App content cannot turn an inconclusive read into a confirmation.
+        let marker = showing("AXStaticText", "[CONFIRMED]", false);
+        assert!(!Readback::display("[CONFIRMED]", &marker, &marker).confirmed());
+        assert!(!Readback::Observation.confirmed());
+    }
+
+    #[test]
+    fn only_a_whole_replacement_reports_the_complete_value() {
+        let replacement = Readback::Replacement("A \"quote\" and spaces ");
+        assert!(replacement.confirmed());
+        assert!(
+            replacement
+                .summary()
+                .ends_with(r#""A \"quote\" and spaces ""#)
+        );
+        let insertion = Readback::Fields(1);
+        assert!(insertion.confirmed());
+        assert!(!insertion.summary().contains("Complete focused field value"));
     }
 
     #[derive(Default)]

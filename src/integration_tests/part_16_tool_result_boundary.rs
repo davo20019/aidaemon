@@ -1108,5 +1108,10 @@ async fn a_look_first_desktop_batch_needs_two_main_loop_calls() {
     // untrusted-content check has nothing to judge.
     assert_eq!(calls.len(), 2);
     let sent = serde_json::to_string(&calls[1].messages).unwrap();
+    // The main loop must receive the post-input check itself, even through
+    // the untrusted output boundary. No second inspection was requested.
+    assert!(sent.contains("get_app_state after input"), "{sent}");
+    assert!(sent.contains("snapshot_generation=2"), "{sent}");
+    assert!(sent.contains("Verification complete"), "{sent}");
     assert!(sent.contains("[CONFIRMED]"), "{sent}");
 }

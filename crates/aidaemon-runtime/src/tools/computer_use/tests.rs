@@ -1347,6 +1347,12 @@ async fn a_batch_without_a_generation_looks_for_itself() {
         .unwrap()
         .output;
     assert!(first.contains("[CONFIRMED]"), "{first}");
+    // Generation 1 was activation. The matching tree read is generation 2,
+    // and must be reused for the receipt instead of taking a third snapshot.
+    assert!(first.contains("snapshot_generation=2"), "{first}");
+    assert!(first.contains("get_app_state after input"), "{first}");
+    assert!(first.contains("Verification complete"), "{first}");
+    assert!(!first.contains(super::GUI_TASK_ANCHOR));
     assert!(first.contains("[before this input]"), "{first}");
     assert!(first.contains("AXStaticText \"78\""), "{first}");
     // Two keys, and bringing the app forward.
@@ -1359,6 +1365,8 @@ async fn a_batch_without_a_generation_looks_for_itself() {
         .unwrap()
         .output;
     assert!(second.contains("[NOT CONFIRMED]"), "{second}");
+    assert!(second.contains(super::GUI_TASK_ANCHOR));
+    assert!(!second.contains("Verification complete"));
     assert!(second.contains("AXStaticText \"7878\""), "{second}");
     tool.pins.clear_task(task).await;
 }
@@ -1412,4 +1420,34 @@ async fn focused_replacement_is_an_approved_mutation_and_never_global_select_all
         bundle_id: "com.apple.calculator".into(),
     };
     assert!(tool.cache.lock().await.current_generation(&key).is_none());
+}
+
+#[tokio::test]
+async fn confirmed_display_preserves_requested_image_and_pending_click_check() {
+    let dir = TempDir::new().unwrap();
+    let tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let task = "batch-with-earlier-click";
+    tool.pins.pin(task, "gpt-4o").await;
+    tool.pins.mark_unverified_coordinate_click(task).await;
+    let batch = json!({"action":"batch","app":"Calculator","observe":"image","expect":"78","actions":[
+        {"action":"press_key","key":"7"},
+        {"action":"press_key","key":"8"}
+    ]});
+    let out = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(out.output.contains("[CONFIRMED]"), "{}", out.output);
+    assert_eq!(out.metadata.attachments.len(), 1);
+    assert!(out.output.contains(super::GUI_TASK_ANCHOR));
+    assert!(tool.pins.has_unverified_coordinate_click(task).await);
+    assert!(out.finish.is_none());
+    tool.pins.clear_task(task).await;
 }
