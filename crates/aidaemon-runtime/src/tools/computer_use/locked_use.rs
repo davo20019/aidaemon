@@ -1195,6 +1195,34 @@ mod tests {
         );
     }
 
+    /// Live 2026-12-22: one agent that went from a browser to an editor asked
+    /// the owner to unlock twice.
+    #[tokio::test]
+    async fn one_card_names_every_app_the_agent_plans_to_use() {
+        let mac = mac().await;
+        let desk = crate::authority::RequestDesk::default();
+        let mut facts = Mac::facts("one-agent");
+        facts.extensions.insert(desk);
+        let look = json!({"action": "get_app_state", "app": "Calculator",
+            "other_apps": ["Notes", "calculator"]});
+        let yes = Some(ApprovalResponse::AllowOnce);
+        let run = call_through_kernel(&mac.tool, &look.to_string(), facts, yes)
+            .await
+            .unwrap();
+        let Some(CardAction::Unlock { message, .. }) = action(&run) else {
+            panic!("asks the phone: {:?}", run.asked);
+        };
+        let signed = UnlockMessage::read(&URL_SAFE_NO_PAD.decode(message).unwrap()).unwrap();
+        assert_eq!(signed.text.apps, ["Calculator", "Notes"]);
+        let locked = mac.tool.locked_use.as_ref().unwrap();
+        for (app, bundle, covered) in [
+            ("Notes", "com.apple.Notes", true),
+            ("Maps", "com.apple.Maps", false),
+        ] {
+            assert_eq!(locked.covers("one-agent", bundle, app).await, Some(covered));
+        }
+    }
+
     #[tokio::test]
     async fn a_helpers_unlock_lasts_while_its_request_runs() {
         for running_command in [false, true] {

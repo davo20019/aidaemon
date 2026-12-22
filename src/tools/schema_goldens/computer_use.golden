@@ -144,6 +144,13 @@
           "description": "1-based match number when several controls match.",
           "type": "integer"
         },
+        "other_apps": {
+          "description": "On the first call of a request that uses several apps: every other app it will use, by name. If the Mac is locked, the owner is then asked once for all of them, not once for each.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "pages": {
           "description": "Scroll amount in pages (default 1)",
           "type": "number"

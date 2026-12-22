@@ -1509,6 +1509,10 @@ impl ComputerUseTool {
                     .map(|found| (found.name.clone(), found.bundle_id.clone())),
             };
             let desk = facts.extensions.get::<crate::authority::RequestDesk>();
+            // The agent's own plan, as `spawn_agent` records its helpers'.
+            if let (Some(desk), Some(others)) = (desk, args["other_apps"].as_array()) {
+                desk.plan_apps(others.iter().filter_map(Value::as_str));
+            }
             let request = Request {
                 words: facts.user_message.as_deref().unwrap_or_default(),
                 // By the names the starting agent gave, as its helpers will.
@@ -2225,6 +2229,11 @@ impl Tool for ComputerUseTool {
                     "app": {
                         "type": "string",
                         "description": "App name as the user says it, or bundle ID. Required for every action except list_apps, which is only for when a name is not found."
+                    },
+                    "other_apps": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "On the first call of a request that uses several apps: every other app it will use, by name. If the Mac is locked, the owner is then asked once for all of them, not once for each."
                     },
                     "file": {
                         "type": "string",
