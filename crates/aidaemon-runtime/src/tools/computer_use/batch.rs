@@ -499,9 +499,36 @@ impl ComputerUseTool {
         let mut cache = self.cache.lock().await;
         if generation.is_none() && needs_seen_window(&plan) {
             // The state this task saw last. Any input since has dropped it.
-            generation = Some(cache.current_generation(&key).ok_or(
-                "Typing or submitting in what is already open needs a current get_app_state first",
-            )?);
+            generation = cache.current_generation(&key);
+            if generation.is_none() {
+                // Nothing is sent to a window nobody looked at. The look comes
+                // back with the refusal, so it costs no call of its own.
+                let mut look = ctx.clone();
+                look.target = Some(resolved.clone());
+                look.capture_image = false;
+                self.ensure_action_approvals(
+                    &look,
+                    args,
+                    &app,
+                    ComputerActionKind::GetAppState,
+                    Some(&resolved.bundle_id),
+                    Some(&resolved.name),
+                    ActionClass::Observation,
+                    None,
+                )
+                .await?;
+                let seen = self
+                    .harness
+                    .get_app_state(&resolved.bundle_id, &look, &mut cache)
+                    .await?;
+                return Err(format!(
+                    "Nothing was typed or sent: this window had not been looked at yet. Its \
+                     state is below. If it is the right place, send the same batch again with \
+                     snapshot_generation={}.\n{}",
+                    seen.generation,
+                    format_full_tree(&seen)
+                ));
+            }
         }
         if let Some(generation) = generation {
             let snapshot = cache.validate_generation(&key, generation)?;

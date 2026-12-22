@@ -1264,6 +1264,41 @@ async fn batch_checks_approval_generation_budget_and_refreshes_once() {
     tool.pins.clear_task(task).await;
 }
 
+/// A submission in a window this task never looked at sends nothing and comes
+/// back with that window's state, to be sent again against it.
+#[tokio::test]
+async fn an_unseen_window_is_shown_before_anything_is_sent_to_it() {
+    use crate::tools::traits::ToolSemantics;
+    let dir = TempDir::new().unwrap();
+    let tool = test_tool(
+        ComputerUseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        dir.path().into(),
+    )
+    .await;
+    let send = json!({"action":"batch","app":"com.apple.calculator","actions":[
+        {"action":"type_text","text":"hello"},
+        {"action":"press_key","key":"Return"}
+    ]})
+    .to_string();
+    let refused = tool
+        .call_with_execution_context(&send, None, cu_facts("unseen"))
+        .await
+        .unwrap();
+    assert!(refused.output.starts_with("Error:"), "{}", refused.output);
+    assert!(refused.output.contains("Nothing was typed or sent"));
+    assert!(refused.output.contains("snapshot_generation=1"));
+    assert!(refused.output.contains("AXButton"), "{}", refused.output);
+    assert_eq!(tool.approval_state.mutations_used("unseen").await, 0);
+    // The safety check is told which app the identifier is.
+    assert_eq!(
+        tool.call_target(&send).await.as_deref(),
+        Some("the app Calculator (com.apple.calculator)")
+    );
+}
+
 #[tokio::test]
 async fn intermediate_image_is_one_shot_scoped_and_never_a_file() {
     use crate::tools::traits::ToolSemantics;

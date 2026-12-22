@@ -93,7 +93,7 @@
           "type": "array"
         },
         "app": {
-          "description": "App name or bundle ID. Required for every action except list_apps.",
+          "description": "App name as the user says it, or bundle ID. Required for every action except list_apps, which is only for when a name is not found.",
           "type": "string"
         },
         "direction": {

@@ -1731,7 +1731,7 @@ impl Tool for ComputerUseTool {
                     },
                     "app": {
                         "type": "string",
-                        "description": "App name or bundle ID. Required for every action except list_apps."
+                        "description": "App name as the user says it, or bundle ID. Required for every action except list_apps, which is only for when a name is not found."
                     },
                     "snapshot_generation": {
                         "type": "integer",
@@ -1971,6 +1971,16 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
 
     /// Operating an app not yet approved in the session, or a consequential
     /// action, asks the owner; the call that runs must match the card.
+    /// The app by the name its owner knows, with its identifier: either may
+    /// be what the call names.
+    async fn call_target(&self, arguments: &str) -> Option<String> {
+        let args = serde_json::from_str::<Value>(arguments).ok()?;
+        let last = self.last_app.lock().await.clone();
+        let app = resolve_sticky_app(&args, last.as_deref()).ok()?;
+        let apps = self.harness.list_apps().await.ok()?;
+        match_app(&apps, &app).map(|app| format!("the app {} ({})", app.name, app.bundle_id))
+    }
+
     async fn owner_approval_request(
         &self,
         call: &crate::tools::traits::ApprovalCall<'_>,

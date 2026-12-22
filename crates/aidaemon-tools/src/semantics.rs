@@ -2962,6 +2962,14 @@ pub trait ToolSemantics: Send + Sync {
         false
     }
 
+    /// What this call acts on, as the tool itself resolves the arguments: an
+    /// app's name for its identifier. Shown to the check of a call made after
+    /// untrusted content, which otherwise guesses what an identifier means.
+    /// Read from the system, never from the model or a result.
+    async fn call_target(&self, _arguments: &str) -> Option<String> {
+        None
+    }
+
     /// The owner approval this exact call needs before it runs, judged from
     /// the call and the dispatcher's facts for it (never from `_` arguments).
     /// The kernel's approval rules ask it for every call and send the card

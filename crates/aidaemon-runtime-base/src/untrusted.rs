@@ -455,7 +455,12 @@ pub struct CallFacts<'a> {
     /// work produced (its captures, the files its calls created), each as
     /// the call names it.
     pub produced: &'a [(String, aidaemon_tools::semantics::ProducedFile)],
+    /// What the call acts on, as its tool resolves the arguments.
+    pub target: Option<&'a str>,
 }
+
+/// The longest resolved target the check is shown.
+const TARGET_CHARS: usize = 200;
 
 /// Of the files and resources `arguments` name, by what the tool reads from
 /// the call's typed facts ([`ToolSemantics::named_files`]: declared targets,
@@ -565,11 +570,17 @@ fn verifier_messages_with(
          {created}\n\n\
          Proposed tool: {}\nTool description: {}\n\
          What the call does, as its tool declares it: {}\n\
+         What the call acts on, as its tool looked it up on this computer: {}\n\
          Files this call names that this request's own work produced (its own artifacts): \
          {}\n\nArguments:\n{}",
         Value::from(tool),
         Value::from(description),
         Value::from(effects_text(facts.effects, facts.owned_folders)),
+        facts.target.map_or_else(
+            || "not looked up".to_string(),
+            |target| Value::from(aidaemon_events::text::truncate_str(target, TARGET_CHARS))
+                .to_string(),
+        ),
         Value::from(produced_text(facts.produced)),
         aidaemon_policies::wrap_untrusted(tool, &capped_arguments(arguments).to_string()),
     );
@@ -954,6 +965,13 @@ impl UntrustedVerifier<'_> {
                 decided: true,
             });
         }
+        let target = match known {
+            Some(tool) => {
+                tool.call_target(&interruption.call.arguments.to_string())
+                    .await
+            }
+            None => None,
+        };
         let verdict = verify_untrusted_call_with(
             self.gateway,
             &request,
@@ -966,6 +984,7 @@ impl UntrustedVerifier<'_> {
                 working_area: self.working_area,
                 owned_folders: &owned,
                 produced: &produced,
+                target: target.as_deref(),
             },
             &self.cancel,
         )
@@ -1423,10 +1442,12 @@ mod tests {
                 working_area: Some("/Users/synthetic/projects/claude-drupal"),
                 owned_folders: &[],
                 produced: &[],
+                target: Some("the app Notes (com.example.notes)"),
             },
         );
         let user = messages[1]["content"].as_str().unwrap();
         assert!(user.contains("Working area: \"/Users/synthetic/projects/claude-drupal\""));
+        assert!(user.contains("on this computer: \"the app Notes (com.example.notes)\""));
         assert!(user.contains("reaches repo.packagist.org:443 (outside this computer)"));
         assert!(user.contains("possibly more"));
         let unknown = verifier_messages("r", true, "t", "d", &json!({}));
@@ -1477,6 +1498,7 @@ mod tests {
                 working_area: None,
                 owned_folders: &owned,
                 produced: &[],
+                target: Some("the app Notes (com.example.notes)"),
             },
         );
         let user = messages[1]["content"].as_str().unwrap();
