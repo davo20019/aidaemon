@@ -350,8 +350,8 @@ impl ComputerUseTool {
             TargetClass::NoAsk
         )
         .then(|| {
-            "its target is missing, out of date or not allowed. After the unlock, call \
-             get_app_state first and use its snapshot_generation."
+            "Its target is missing, out of date or not allowed. Call get_app_state first and \
+             use its snapshot_generation."
                 .to_string()
         })
     }
@@ -1623,7 +1623,9 @@ impl ComputerUseTool {
         let result = match self.locked_use_for(&args) {
             Some(locked) => {
                 let caller = Self::caller(&facts, &args);
-                match locked.begin(&caller, self.harness.screen_is_locked()).await {
+                let app = self.sticky_app(&args).await.ok();
+                let is_locked = self.harness.screen_is_locked();
+                match locked.begin(&caller, app.as_deref(), is_locked).await {
                     Ok(unlocked) => {
                         locked.acted(&caller.task_id).await;
                         let result = self.dispatch(&args, &facts).await;

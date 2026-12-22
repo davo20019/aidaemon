@@ -55,6 +55,17 @@ impl NamedApp {
         }
     }
 
+    /// Whether a call that says `app` means this one, for certain.
+    fn is_named(&self, app: &str) -> bool {
+        let app = app.trim();
+        match &self.running {
+            Some((name, bundle)) => {
+                name.eq_ignore_ascii_case(app) || bundle.eq_ignore_ascii_case(app)
+            }
+            None => self.requested.trim().eq_ignore_ascii_case(app),
+        }
+    }
+
     fn covers(&self, bundle_id: Option<&str>, requested: &str) -> bool {
         match (&self.running, bundle_id) {
             (Some((_, own)), Some(bundle)) => own.eq_ignore_ascii_case(bundle),
@@ -397,9 +408,15 @@ impl LockedUse {
     }
 
     /// Before `caller` runs: unlock the Mac when its card was allowed.
-    /// Returns whether it did. An error says why the call cannot run.
-    pub async fn begin(&self, caller: &Caller, locked: bool) -> Result<bool, NotRun> {
-        let fellow = self.wait_for_another_answer(caller).await;
+    /// Returns whether it did. An error says why the call cannot run. `app`:
+    /// as the call names it, when it is known.
+    pub async fn begin(
+        &self,
+        caller: &Caller,
+        app: Option<&str>,
+        locked: bool,
+    ) -> Result<bool, NotRun> {
+        let fellow = self.wait_for_another_answer(caller, app).await;
         let mut state = self.state.lock().await;
         state.sweep();
         // The answer it waited for was about its work too: no second card
@@ -561,15 +578,24 @@ impl LockedUse {
 
     /// The phone has one question at a time. A helper whose fellow's is on it
     /// waits for that answer, which may cover its own app too. Returns the
-    /// fellow's task.
-    async fn wait_for_another_answer(&self, caller: &Caller) -> Option<String> {
+    /// fellow's task. A question about one more app holds up no call for an
+    /// app already allowed.
+    async fn wait_for_another_answer(&self, caller: &Caller, app: Option<&str>) -> Option<String> {
         let mut waiting = None;
         let mut fellow = None;
         loop {
             let state = self.state.lock().await;
+            let allowed = state.open.as_ref().is_some_and(|open| {
+                open.takes(caller)
+                    && app.is_some_and(|app| open.apps.iter().any(|known| known.is_named(app)))
+            });
+            if allowed {
+                return fellow;
+            }
             let pending = state.asked.as_ref().filter(|asked| {
-                !asked.allowed
-                    && asked.caller.task_id != caller.task_id
+                // Allowed too: until its own call has unlocked, the Mac is
+                // still locked for the others.
+                asked.caller.task_id != caller.task_id
                     && asked.caller.chat == caller.chat
                     && (caller.helper || asked.caller.helper)
                     && asked.ask.expires_at_ms > now_ms()
@@ -1098,15 +1124,15 @@ mod tests {
         ));
         let wait = Duration::from_millis(50);
         assert!(
-            tokio::time::timeout(wait, locked.begin(&two, true))
+            tokio::time::timeout(wait, locked.begin(&two, None, true))
                 .await
                 .is_err()
         );
         locked
             .answered(&one, Some(&ApprovalResponse::AllowOnce))
             .await;
-        assert_eq!(locked.begin(&one, true).await, Ok(true));
-        assert_eq!(locked.begin(&two, false).await, Ok(false));
+        assert_eq!(locked.begin(&one, None, true).await, Ok(true));
+        assert_eq!(locked.begin(&two, None, false).await, Ok(false));
         let Need::Ask(request) = locked
             .need(&two, &app("Maps"), Request::of("Add"), false)
             .await
@@ -1114,6 +1140,13 @@ mod tests {
             panic!("its own app is asked about now");
         };
         assert!(request.summary.contains("Notes, Maps"));
+        // Meanwhile the other goes on in the app it was allowed.
+        assert_eq!(locked.begin(&one, Some("notes"), false).await, Ok(false));
+        assert!(
+            tokio::time::timeout(wait, locked.begin(&one, Some("Maps"), false))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1153,7 +1186,7 @@ mod tests {
             locked.need(&two, &notes, Request::of("Add"), false).await,
             Need::Covered
         ));
-        assert_eq!(locked.begin(&two, false).await, Ok(false));
+        assert_eq!(locked.begin(&two, None, false).await, Ok(false));
         assert_eq!(
             locked
                 .covers("one-card-helper-2", "com.apple.Notes", "Notes")
@@ -1195,7 +1228,7 @@ mod tests {
             locked
                 .answered(&one, Some(&ApprovalResponse::AllowOnce))
                 .await;
-            assert_eq!(locked.begin(&one, true).await, Ok(true));
+            assert_eq!(locked.begin(&one, None, true).await, Ok(true));
             locked.finish("helper-1").await;
             assert_eq!(mac.locked.load(Ordering::SeqCst), running_command);
             if !running_command {
@@ -1205,7 +1238,7 @@ mod tests {
                     locked.need(&two, &notes, Request::of("Add"), false).await,
                     Need::Covered
                 ));
-                assert_eq!(locked.begin(&two, false).await, Ok(false));
+                assert_eq!(locked.begin(&two, None, false).await, Ok(false));
                 locked.finish("helper-2").await;
                 assert!(!mac.locked.load(Ordering::SeqCst));
                 locked.finish("root").await;
@@ -1221,6 +1254,41 @@ mod tests {
         assert_eq!(desk.root_task().as_deref(), Some("root"));
         drop(runs);
         assert_eq!(desk.root_task(), None);
+    }
+
+    #[tokio::test]
+    async fn helpers_that_waited_go_on_only_once_the_mac_is_unlocked() {
+        let mac = mac().await;
+        let locked = mac.tool.locked_use.as_ref().unwrap();
+        let caller = |task: &str| Caller {
+            task_id: task.into(),
+            chat: "telegram:1".into(),
+            helper: true,
+            call: "{}".into(),
+        };
+        let notes = NamedApp {
+            requested: "Notes".into(),
+            running: None,
+        };
+        let (one, two, three) = (caller("helper-1"), caller("helper-2"), caller("helper-3"));
+        let Need::Ask(_) = locked.need(&one, &notes, Request::of("Add"), true).await else {
+            panic!("the first asks");
+        };
+        locked
+            .answered(&one, Some(&ApprovalResponse::AllowOnce))
+            .await;
+        // Allowed, and its call is still on its way.
+        let unlocking = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            locked.begin(&one, None, true).await
+        };
+        let (second, third, first) = tokio::join!(
+            locked.begin(&two, None, true),
+            locked.begin(&three, None, true),
+            unlocking
+        );
+        assert_eq!(first, Ok(true));
+        assert_eq!((second, third), (Ok(false), Ok(false)));
     }
 
     #[tokio::test]
@@ -1250,9 +1318,9 @@ mod tests {
                 // The other one waits by now.
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 locked.answered(&one, Some(&answer)).await;
-                locked.begin(&one, true).await
+                locked.begin(&one, None, true).await
             };
-            let (second, first) = tokio::join!(locked.begin(&two, true), answered);
+            let (second, first) = tokio::join!(locked.begin(&two, None, true), answered);
             assert!(matches!(first, Err(NotRun::Refused(_))), "{first:?}");
             assert!(matches!(second, Err(NotRun::Refused(_))), "{second:?}");
             assert!(matches!(
