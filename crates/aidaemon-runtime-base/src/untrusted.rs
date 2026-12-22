@@ -480,22 +480,15 @@ pub struct CallFacts<'a> {
 /// Whether `address` is a site on this computer that the work in
 /// `grant_session` brought up or is running now.
 async fn runs_site(grant_session: &str, address: &str) -> bool {
-    use aidaemon_tools::local_sites;
-    if local_sites::is_daemon_listener(address) {
-        return false;
-    }
-    let looked_up = address.to_string();
-    let key = tokio::task::spawn_blocking(move || aidaemon_tools::web::local_site_key(&looked_up))
-        .await
-        .ok()
-        .flatten();
-    match key {
-        Some(key) => {
-            local_sites::is_work_owned(grant_session, &key)
-                || local_sites::serves_own(grant_session, address).await
-        }
-        None => false,
-    }
+    let (grant, address) = (grant_session.to_string(), address.to_string());
+    // Resolving the name and asking what listens there both wait.
+    tokio::task::spawn_blocking(move || {
+        !aidaemon_tools::local_sites::is_daemon_listener(&address)
+            && aidaemon_tools::web::local_site_key(&address)
+                .is_some_and(|key| aidaemon_tools::local_sites::is_run_by_work(&grant, &key))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// The longest resolved target the check is shown.

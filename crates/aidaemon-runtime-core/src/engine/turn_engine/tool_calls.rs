@@ -804,7 +804,12 @@ impl TurnEngine<'_> {
             let grant =
                 crate::approvals::grant_session(self.approval_session_id(), scope.session_id);
             if let Some(pid) = outcome.metadata.background_pid {
-                aidaemon_tools::local_sites::note_process(&grant, pid);
+                let cwd = outcome
+                    .metadata
+                    .access_manifest
+                    .as_ref()
+                    .and_then(|access| access.execution_cwd.as_deref());
+                aidaemon_tools::local_sites::note_process(&grant, pid, cwd, &write_roots);
             }
             if sets_up_sites {
                 aidaemon_tools::local_sites::note_work_owned_sites_in(&grant, &outcome.output)

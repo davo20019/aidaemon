@@ -3280,7 +3280,8 @@ impl OwnedFolders {
         self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Where a call's declared writes land that does not exist yet, taken
+    /// Where a call's declared writes land that does not exist yet, and the
+    /// folders above that do not either (saving a file makes them), taken
     /// just before it runs: what it may create. Once it succeeded,
     /// [`Self::claim_created`] claims each that it did create as a folder.
     pub fn absent_write_targets(effects: &aidaemon_core::CallEffects) -> Vec<std::path::PathBuf> {
@@ -3289,7 +3290,13 @@ impl OwnedFolders {
             .iter()
             .filter(|key| key.class == aidaemon_core::EffectClass::Write)
             .map(|key| std::path::PathBuf::from(shellexpand::tilde(key.target.trim()).as_ref()))
-            .filter(|path| path.is_absolute() && std::fs::symlink_metadata(path).is_err())
+            .filter(|path| path.is_absolute())
+            .flat_map(|path| {
+                path.ancestors()
+                    .take_while(|part| std::fs::symlink_metadata(part).is_err())
+                    .map(std::path::Path::to_path_buf)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -3317,6 +3324,31 @@ impl OwnedFolders {
 #[cfg(test)]
 mod owned_folder_tests {
     use super::OwnedFolders;
+
+    /// Live 2026-12-22: a request's project folder came into being when it
+    /// saved the first file there, and was never known as its own.
+    #[test]
+    fn a_folder_made_by_saving_a_file_in_it_becomes_owned() {
+        let base = tempfile::tempdir().unwrap();
+        let project = base.path().join("toy-train");
+        let file = project.join("notes").join("style.md");
+        let effects = aidaemon_core::CallEffects {
+            keys: vec![aidaemon_core::EffectKey {
+                class: aidaemon_core::EffectClass::Write,
+                target: file.display().to_string(),
+            }],
+            ..aidaemon_core::CallEffects::unknown()
+        };
+        let absent = OwnedFolders::absent_write_targets(&effects);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        let owned = OwnedFolders::default();
+        owned.claim_created(&absent);
+        let owned = owned.list();
+        assert!(owned.contains(&project.display().to_string()));
+        assert!(!owned.contains(&base.path().display().to_string()));
+        assert!(!owned.contains(&file.display().to_string()));
+    }
 
     /// A folder a succeeded call created joins the request's own; one that
     /// existed before it does not, and neither does a file it wrote.

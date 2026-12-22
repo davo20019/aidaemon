@@ -48,6 +48,10 @@ pub enum SiteProvenance {
     /// The owner's own request, or a trusted output, named it: it may be
     /// opened, but it is not the work's own.
     OwnerNamed,
+    /// A command the work left running answers there, from a folder that is
+    /// not the work's own: it may be opened, and the clean check is told,
+    /// but acting on it is the owner's call.
+    RunByWork,
     /// The work brought it up itself (a call that set something up on this
     /// computer within the run's authority, or one run inside the run's own
     /// write scope, or a folder the request owns serves it).
@@ -100,68 +104,114 @@ pub fn is_daemon_listener(site: &str) -> bool {
 /// request's own.
 static FOLDERS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Mutex::default);
 
-/// The commands each grant session's work left running, by the process group
-/// each leads ([`note_process`]).
-static PROCESSES: LazyLock<Mutex<HashMap<String, HashSet<u32>>>> = LazyLock::new(Mutex::default);
+/// A command the work left running ([`note_process`]).
+#[derive(Debug, Clone)]
+struct LeftRunning {
+    at: Instant,
+    /// The folder it ran in, when known.
+    cwd: Option<String>,
+    /// It ran inside the run's own write scope.
+    in_scope: bool,
+}
 
-/// Record a command the work in `grant_session` left running. What it
-/// serves on this computer may be opened by that work ([`serves_own`]),
-/// though it printed no address (live 2026-12-22: a file server started to
-/// look at renders says nothing when its output is not a terminal).
-pub fn note_process(grant_session: &str, pid: u32) {
+/// The commands each grant session's work left running, by the process group
+/// each leads.
+static PROCESSES: LazyLock<Mutex<HashMap<String, HashMap<u32, LeftRunning>>>> =
+    LazyLock::new(Mutex::default);
+
+/// Record a command the work in `grant_session` left running, the folder it
+/// ran in and the run's `write_roots`. What listens on this computer in its
+/// process group is then known as the work's, though it printed no address
+/// (live 2026-12-22: a file server started to look at renders says nothing
+/// when its output is not a terminal).
+pub fn note_process(grant_session: &str, pid: u32, cwd: Option<&str>, write_roots: &[String]) {
     if grant_session.trim().is_empty() || pid <= 1 {
         return;
     }
     if let Ok(mut processes) = PROCESSES.lock() {
-        processes
-            .entry(grant_session.to_string())
-            .or_default()
-            .insert(pid);
+        let kept = processes.entry(grant_session.to_string()).or_default();
+        kept.retain(|_, left| left.at.elapsed() < KEEP_FOR);
+        kept.insert(
+            pid,
+            LeftRunning {
+                at: Instant::now(),
+                cwd: cwd.map(str::to_string),
+                in_scope: cwd.is_some_and(|cwd| served_within(cwd, write_roots)),
+            },
+        );
     }
 }
 
-/// Whether `url` is on this computer and a program the work in
-/// `grant_session` left running is what answers there, as the system
-/// reports it now. No answer from the system is no. It lets the work open
-/// the site; it is not [`SiteProvenance::WorkOwned`], since a program can
-/// pass on what another place serves.
-pub async fn serves_own(grant_session: &str, url: &str) -> bool {
-    let own = PROCESSES
+/// How the work in `grant_session` stands to the site `key` by what listens
+/// there now, as the system reports it. Only a key with a port names a
+/// listener. No answer from the system is `None`.
+fn run_by_work(grant_session: &str, key: &str) -> Option<SiteProvenance> {
+    let left: HashMap<u32, LeftRunning> = PROCESSES
+        .lock()
+        .ok()?
+        .get(grant_session)?
+        .iter()
+        .filter(|(_, left)| left.at.elapsed() < KEEP_FOR)
+        .map(|(pid, left)| (*pid, left.clone()))
+        .collect();
+    if left.is_empty() {
+        return None;
+    }
+    let port: u16 = key.rsplit_once(':')?.1.parse().ok()?;
+    let folders = FOLDERS
         .lock()
         .ok()
-        .and_then(|processes| processes.get(grant_session).cloned())
+        .and_then(|known| known.get(grant_session).cloned())
         .unwrap_or_default();
-    if own.is_empty() || is_daemon_listener(url) {
-        return false;
-    }
-    let looked_up = url.to_string();
-    let local = tokio::task::spawn_blocking(move || crate::web::local_site_key(&looked_up));
-    if local.await.ok().flatten().is_none() {
-        return false;
-    }
-    let Some(port) = reqwest::Url::parse(url)
-        .ok()
-        .and_then(|url| url.port_or_known_default())
-    else {
-        return false;
-    };
-    let groups = listening_groups(port).await;
-    !groups.is_empty() && groups.iter().all(|group| own.contains(group))
+    standing(&listening_groups(port), &left, &folders)
+}
+
+/// What the `groups` listening at a site make it: the work's own when each
+/// is a command it left running in a folder it made or may change; only run
+/// by it when one ran elsewhere (a program can pass on what another place
+/// serves); nothing when any is not the work's.
+fn standing(
+    groups: &[u32],
+    left: &HashMap<u32, LeftRunning>,
+    folders: &[String],
+) -> Option<SiteProvenance> {
+    groups
+        .iter()
+        .map(|group| {
+            left.get(group).map(|command| {
+                let own = command.in_scope
+                    || command
+                        .cwd
+                        .as_deref()
+                        .is_some_and(|cwd| served_within(cwd, folders));
+                if own {
+                    SiteProvenance::WorkOwned
+                } else {
+                    SiteProvenance::RunByWork
+                }
+            })
+        })
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .min()
 }
 
 /// The process groups listening on TCP `port`.
-async fn listening_groups(port: u16) -> Vec<u32> {
+fn listening_groups(port: u16) -> Vec<u32> {
     // A daemon started at login may not have it on its PATH.
     let program = ["/usr/sbin/lsof", "/usr/bin/lsof"]
         .into_iter()
         .find(|path| std::path::Path::new(path).exists())
         .unwrap_or("lsof");
-    let asked = tokio::process::Command::new(program)
-        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fg"])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(Duration::from_secs(3), asked).await {
+    let (answer, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let output = std::process::Command::new(program)
+            .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fg"])
+            .stdin(std::process::Stdio::null())
+            .output();
+        let _ = answer.send(output);
+    });
+    match asked.recv_timeout(Duration::from_secs(3)) {
         Ok(Ok(output)) => groups_in(&String::from_utf8_lossy(&output.stdout)),
         _ => Vec::new(),
     }
@@ -355,6 +405,8 @@ async fn note_sites_in_as(grant_session: &str, text: &str, provenance: SiteProve
         .unwrap_or_default();
     match provenance {
         SiteProvenance::WorkOwned => note_work_owned(grant_session, &keys),
+        // Known from what listens now, never noted.
+        SiteProvenance::RunByWork => {}
         SiteProvenance::OwnerNamed => note(grant_session, &keys),
     }
 }
@@ -362,7 +414,9 @@ async fn note_sites_in_as(grant_session: &str, text: &str, provenance: SiteProve
 /// Where the local site `key` the work in `grant_session` may open came
 /// from, if it may: the strongest provenance noted for it, or
 /// [`SiteProvenance::WorkOwned`] when one of the folders its request owns
-/// serves it ([`note_folders`], [`project_hosts`]).
+/// serves it ([`note_folders`], [`project_hosts`]), or a command it left
+/// running answers there ([`note_process`]). The one answer every rule about
+/// local sites reads: opening one, acting on one, and the clean check.
 pub fn provenance(grant_session: &str, key: &str) -> Option<SiteProvenance> {
     let noted = SITES.lock().ok().and_then(|sites| {
         sites
@@ -377,7 +431,13 @@ pub fn provenance(grant_session: &str, key: &str) -> Option<SiteProvenance> {
     if served_from_owned(grant_session, key) {
         return Some(SiteProvenance::WorkOwned);
     }
-    noted
+    noted.max(run_by_work(grant_session, key))
+}
+
+/// Whether the work in `grant_session` brought up or runs the local site
+/// `key`, from whatever folder; never one of the daemon's own listeners.
+pub fn is_run_by_work(grant_session: &str, key: &str) -> bool {
+    !is_daemon_listener(key) && provenance(grant_session, key) >= Some(SiteProvenance::RunByWork)
 }
 
 /// Whether the work in `grant_session` set up the local site `key`, or the
@@ -935,6 +995,28 @@ mod tests {
         assert!(groups_in("").is_empty());
     }
 
+    #[test]
+    fn a_site_is_owned_only_when_every_listener_runs_from_an_own_folder() {
+        let left = |cwd: &str, in_scope| LeftRunning {
+            at: Instant::now(),
+            cwd: Some(cwd.to_string()),
+            in_scope,
+        };
+        let running = HashMap::from([
+            (11, left("/synthetic/made/site", false)),
+            (12, left("/synthetic/elsewhere", false)),
+            (13, left("/synthetic/scope", true)),
+        ]);
+        let folders = ["/synthetic/made".to_string()];
+        let of = |groups: &[u32]| standing(groups, &running, &folders);
+        assert_eq!(of(&[11]), Some(SiteProvenance::WorkOwned));
+        assert_eq!(of(&[11, 11, 13]), Some(SiteProvenance::WorkOwned));
+        assert_eq!(of(&[12]), Some(SiteProvenance::RunByWork));
+        assert_eq!(of(&[11, 12]), Some(SiteProvenance::RunByWork));
+        assert_eq!(of(&[11, 99]), None, "someone else listens there too");
+        assert_eq!(of(&[]), None);
+    }
+
     /// Needs lsof and python3: a real server that prints nothing.
     #[cfg(unix)]
     #[ignore]
@@ -945,31 +1027,38 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().display().to_string();
         let mut command = tokio::process::Command::new("sh");
         command
             .arg("-c")
             .arg(format!(
                 "python3 -m http.server {port} --bind 127.0.0.1; true"
             ))
+            .current_dir(&cwd)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .process_group(0)
             .kill_on_drop(true);
         let mut child = command.spawn().unwrap();
         let pid = child.id().unwrap();
-        let url = format!("http://127.0.0.1:{port}/review.html");
+        let key = format!("127.0.0.1:{port}");
         for _ in 0..100 {
-            if !listening_groups(port).await.is_empty() {
+            if !listening_groups(port).is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(!serves_own("silent-server", &url).await, "not noted yet");
-        note_process("silent-server", pid);
-        assert!(serves_own("silent-server", &url).await);
-        assert!(!serves_own("silent-other", &url).await);
+        let grant = "silent-server";
+        assert!(!is_noted(grant, &key), "not known yet");
+        note_process(grant, pid, Some(&cwd), &[]);
+        assert!(is_run_by_work(grant, &key));
+        assert!(!is_work_owned(grant, &key), "not from an own folder");
+        note_folders(grant, std::slice::from_ref(&cwd));
+        assert!(is_work_owned(grant, &key));
+        assert!(!is_noted("silent-other", &key));
         crate::process_control::terminate_process_tree(pid, &mut child, Duration::from_secs(2))
             .await;
-        assert!(!serves_own("silent-server", &url).await, "it has ended");
+        assert!(!is_noted(grant, &key), "it has ended");
     }
 }
