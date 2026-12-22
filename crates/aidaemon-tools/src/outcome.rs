@@ -336,8 +336,9 @@ impl<T: OutcomeTool + ?Sized> KernelAdapter<T> {
     }
 }
 
-/// How many sub-agents one batch may run at once.
-pub const MAX_CONCURRENT_CHILDREN: usize = 3;
+/// How many `spawn_agent` calls of one reply may run at once, and the
+/// children of one batch where no request limit applies.
+pub const MAX_CONCURRENT_CHILDREN: usize = 8;
 
 #[async_trait]
 impl<T: OutcomeTool + ?Sized + 'static> aidaemon_core::Tool for KernelAdapter<T> {

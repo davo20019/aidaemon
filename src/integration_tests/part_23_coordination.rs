@@ -36,7 +36,7 @@ mod coordination_tests {
     /// A tree that has a child, and the permit keeping that child counted.
     fn tree() -> (SpawnFamily, SpawnPermit) {
         let family = SpawnFamily::new(Default::default());
-        let permit = family.try_admit().unwrap();
+        let permit = family.admit().unwrap();
         (family, permit)
     }
 
@@ -1012,7 +1012,7 @@ mod coordination_tests {
             max_escalations_per_request: 0,
             ..Default::default()
         });
-        let _permit = family.try_admit().unwrap();
+        let _permit = family.admit().unwrap();
         family.coordination().bind_root(
             ROOT_SESSION,
             "Update the synthetic notes.",
@@ -1171,7 +1171,7 @@ mod coordination_tests {
             coordination: false,
             ..Default::default()
         });
-        let _permit = family.try_admit().unwrap();
+        let _permit = family.admit().unwrap();
         let mut harness = harness(vec![
             read_call(&p),
             MockProvider::text_response("Read."),

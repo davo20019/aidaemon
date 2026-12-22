@@ -749,9 +749,9 @@ async fn a_scope_overlap_and_the_childs_log_reach_the_spawn_result() {
     );
 }
 
-/// Children past the request's running limit are refused, not queued.
+/// Children past the request's running limit wait their turn.
 #[tokio::test]
-async fn a_request_cannot_run_more_children_than_its_limit() {
+async fn children_past_the_running_limit_are_queued() {
     let child = ScriptedChild::new("done", Duration::from_millis(300));
     let tool = tool_for(&child);
     let family = crate::authority::SpawnFamily::new(crate::authority::SpawnFamilyLimits {
@@ -785,14 +785,74 @@ async fn a_request_cannot_run_more_children_than_its_limit() {
         });
     let args = json!({"mission": "m", "task": "t"}).to_string();
 
+    let began = std::time::Instant::now();
     let (first, second) = tokio::join!(
         tool.call_with_execution_context(&args, None, call_facts.clone()),
         tool.call_with_execution_context(&args, None, call_facts.clone()),
     );
 
-    let refused = usize::from(first.is_err()) + usize::from(second.is_err());
-    assert_eq!(refused, 1);
-    assert_eq!(child.tasks.lock().unwrap().len(), 1);
+    assert!(first.is_ok() && second.is_ok());
+    assert!(began.elapsed() >= Duration::from_millis(600));
+    assert_eq!(child.tasks.lock().unwrap().len(), 2);
+}
+
+/// A job split among hundreds: all run, a few at a time, in one call, and
+/// the results come in the order of the items.
+#[tokio::test]
+async fn one_call_splits_a_job_among_hundreds() {
+    let child = ScriptedChild::new("done", Duration::from_millis(5));
+    let tool = tool_for(&child);
+    let rows: Vec<String> = (1..=250).map(|row| format!("row-{row}.txt")).collect();
+    let call = json!({"title": "Check {item}", "task": "Read {item}.", "for_each": rows});
+    let run = |call: Value, facts| {
+        let tool = &tool;
+        async move {
+            tool.call_with_execution_context(&call.to_string(), None, facts)
+                .await
+        }
+    };
+    let output = run(call.clone(), family_facts(300)).await.unwrap().output;
+    assert!(output.contains("250 of 250 sub-agents finished"));
+    let place = |row: usize| {
+        output
+            .find(&format!("### Check row-{row}.txt\n"))
+            .unwrap_or_else(|| panic!("row {row} is missing"))
+    };
+    assert!((1..250).all(|row| place(row) < place(row + 1)));
+    let mut tasks = child.tasks.lock().unwrap().clone();
+    tasks.sort();
+    tasks.dedup();
+    assert_eq!(tasks.len(), 250);
+
+    // More than the request may start: none starts.
+    let error = run(call, family_facts(100)).await.unwrap_err();
+    assert!(error.to_string().contains("100 more"), "{error}");
+    assert_eq!(child.tasks.lock().unwrap().len(), 250);
+}
+
+#[test]
+fn for_each_writes_the_work_once() {
+    let batch = |call: Value| batch_tasks(&call.to_string());
+    let tasks = batch(
+        json!({"title": "Check", "task": "Read {item}", "scope": ["/w/{item}"],
+        "background": true, "for_each": ["a.txt", "{item}"]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        tasks[0],
+        json!({"title": "Check: a.txt", "task": "Read a.txt", "scope": ["/w/a.txt"],
+            "background": true})
+    );
+    assert_eq!(tasks[1]["task"], "Read {item}");
+    for invalid in [
+        json!({"task": "Read it", "for_each": ["a"]}),
+        json!({"task": "Read {item}", "for_each": []}),
+        json!({"task": "Read {item}", "for_each": [1]}),
+        json!({"task": "Read {item}", "for_each": ["a"], "tasks": [{"task": "t"}]}),
+    ] {
+        assert!(batch(invalid.clone()).is_err(), "{invalid}");
+    }
 }
 
 fn family_facts(max_total: usize) -> ToolCallContext {

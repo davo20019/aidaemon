@@ -1266,7 +1266,7 @@ async fn only_a_child_that_reached_its_run_counts_toward_the_requests_total() {
         max_total: 1,
         ..Default::default()
     });
-    let permit = family.try_admit().unwrap();
+    let permit = family.admit().unwrap();
     within_permit(
         Some(&permit),
         agent.spawn_child(
@@ -1286,7 +1286,7 @@ async fn only_a_child_that_reached_its_run_counts_toward_the_requests_total() {
     .expect_err("a task lead with no goal stops during setup");
     drop(permit);
 
-    let permit = family.try_admit().expect("the failed setup used no place");
+    let permit = family.admit().expect("the failed setup used no place");
     within_permit(
         Some(&permit),
         agent.spawn_child(
@@ -1306,7 +1306,68 @@ async fn only_a_child_that_reached_its_run_counts_toward_the_requests_total() {
     .unwrap();
     drop(permit);
 
-    assert!(family.try_admit().is_err(), "the child that ran kept it");
+    assert!(family.admit().is_err(), "the child that ran kept it");
+}
+
+/// A job split among hundreds of real agents in one call: every one runs and
+/// reports, on one store and within one request.
+#[tokio::test]
+async fn a_job_is_split_among_two_hundred_agents() {
+    use crate::agent::authority::{InheritedAuthority, SpawnFamily};
+    let harness = setup_full_stack_test_agent_with_extra_tools(
+        MockProvider::with_responses(
+            (0..200)
+                .map(|_| MockProvider::text_response("All rows add up."))
+                .collect(),
+        ),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let agent = Arc::new(harness.agent);
+    let runtime: Arc<dyn crate::runtime_ports::ChildAgentRuntime> = agent.clone();
+    let spawn_tool = crate::tools::spawn::SpawnAgentTool::new(Arc::downgrade(&runtime), 4000, 60)
+        .with_state(harness.state.clone() as Arc<dyn crate::traits::StateStore>);
+    let family = SpawnFamily::new(Default::default());
+    let mut facts = crate::testing::call_facts("telegram:synthetic-chat-1");
+    facts.extensions.insert(InheritedAuthority {
+        authority: aidaemon_core::Authority::full(),
+        owner_level: None,
+        task_access: None,
+        mode_session: None,
+        untrusted_context: false,
+        origin_request: None,
+        origin_trusted: true,
+        trusted_roots: Vec::new(),
+        declined: Vec::new(),
+        shared_declines: None,
+        learning: None,
+        spawn_family: Some(family.clone()),
+        child_declaration: None,
+        parent_run: None,
+        known_resources: Default::default(),
+        card_title: None,
+        card_steps: Vec::new(),
+        lineage: Vec::new(),
+        parent_task: None,
+    });
+    let parts: Vec<String> = (1..=200).map(|part| format!("part {part}")).collect();
+    let began = std::time::Instant::now();
+    let output = crate::testing::call_with_facts(
+        &spawn_tool,
+        &json!({"task": "Check {item} of the table.", "for_each": parts}).to_string(),
+        facts,
+    )
+    .await
+    .unwrap();
+    println!("200 agents: {:?}", began.elapsed());
+    assert!(
+        output.starts_with("200 of 200 sub-agents finished"),
+        "{}",
+        output.chars().take(1500).collect::<String>()
+    );
+    assert_eq!(output.matches("All rows add up.").count(), 200);
+    assert_eq!(family.places_left(), 100);
 }
 
 /// What a chat receives once a background helper with `script` as its

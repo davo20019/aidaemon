@@ -15,10 +15,11 @@ use aidaemon_tools::services::SettingsStore;
 
 pub use crate::owner_level::OwnerLevel;
 
-/// Plain sub-agents one request may run at the same time, by default.
-pub const DEFAULT_SUBAGENTS_MAX_CONCURRENT: usize = 4;
+/// Plain sub-agents one request may run at the same time, by default. More
+/// than that wait their turn ([`SpawnPermit::turn`]).
+pub const DEFAULT_SUBAGENTS_MAX_CONCURRENT: usize = 8;
 /// Plain sub-agents one request may start in total, by default.
-pub const DEFAULT_SUBAGENTS_MAX_PER_REQUEST: usize = 12;
+pub const DEFAULT_SUBAGENTS_MAX_PER_REQUEST: usize = 300;
 /// Questions one child may put to the top-level agent, by default.
 pub const DEFAULT_SUBAGENTS_MAX_ESCALATIONS_PER_CHILD: usize = 3;
 /// Escalations of any kind in one request's tree, by default.
@@ -236,6 +237,8 @@ struct SpawnCounts {
 struct SpawnFamilyState {
     limits: SpawnFamilyLimits,
     counts: std::sync::Mutex<SpawnCounts>,
+    /// A running place was given back.
+    freed: tokio::sync::Notify,
     /// Delegated CLI agent runs registered in this family's coordination
     /// ledger (never counted against sub-agent spawn limits).
     cli_members: std::sync::atomic::AtomicUsize,
@@ -315,7 +318,45 @@ impl RequestDesk {
 /// used, its limit and its extensions). Clones share all of
 /// it. A runtime handle, never serialized.
 #[derive(Debug, Clone)]
-pub struct SpawnFamily(std::sync::Arc<SpawnFamilyState>);
+pub struct SpawnFamily(
+    std::sync::Arc<SpawnFamilyState>,
+    /// The running place of the child that holds this handle. `None` for the
+    /// request's own turn, which takes none.
+    Option<std::sync::Arc<Place>>,
+);
+
+/// One child's place among those that run at the same time. A child that
+/// waits for children of its own gives it up meanwhile: else a tree whose
+/// every place is held by a waiting parent would never go on.
+#[derive(Debug, Default)]
+struct Place(std::sync::Mutex<PlaceState>);
+
+#[derive(Debug, Default)]
+struct PlaceState {
+    /// Its turn came, and its run has not ended.
+    taken: bool,
+    /// The spawn calls of its own it waits for.
+    waits: usize,
+}
+
+/// The child that made a spawn call is waiting for it until this drops.
+#[derive(Debug)]
+pub struct WaitsForChildren(Option<(SpawnFamily, std::sync::Arc<Place>)>);
+
+impl Drop for WaitsForChildren {
+    fn drop(&mut self) {
+        let Some((family, place)) = self.0.take() else {
+            return;
+        };
+        let mut place = place.0.lock().unwrap_or_else(|e| e.into_inner());
+        place.waits -= 1;
+        // Back at once, not in line: it has the results in hand, and at
+        // worst one more runs than the limit until the next one ends.
+        if place.taken && place.waits == 0 {
+            family.counts().active += 1;
+        }
+    }
+}
 
 impl crate::coordination::CoordinatedTree for SpawnFamily {
     fn active_coordination(&self) -> Option<&crate::coordination::Coordination> {
@@ -333,16 +374,41 @@ tokio::task_local! {
     static SPAWN_BEGAN: std::sync::Arc<std::sync::atomic::AtomicBool>;
 }
 
-/// Holds one running slot in a family until dropped. Its place in the
+/// One child's part of a family's limits until dropped: a running place
+/// once [`Self::turn`] came. Its place in the
 /// family's total is kept only once the child began running: a spawn that
 /// fails during setup gives it back.
 #[derive(Debug)]
 pub struct SpawnPermit {
     family: SpawnFamily,
+    place: std::sync::Arc<Place>,
     began: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SpawnPermit {
+    /// Wait until one more may run, first come first served. Nothing of the
+    /// child runs before.
+    pub async fn turn(&self) {
+        while !self.take_place() {
+            self.family.0.freed.notified().await;
+        }
+    }
+
+    fn take_place(&self) -> bool {
+        let mut place = self.place.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut counts = self.family.counts();
+        if !place.taken && counts.active < self.family.0.limits.max_concurrent.max(1) {
+            counts.active += 1;
+            place.taken = true;
+        }
+        place.taken
+    }
+
+    /// The family as this permit's child has it.
+    pub fn family(&self) -> SpawnFamily {
+        SpawnFamily(self.family.0.clone(), Some(self.place.clone()))
+    }
+
     /// Run `future` (the child's setup and run) so that a
     /// [`mark_child_began`] inside it marks this permit's child as begun.
     pub async fn scope<F: std::future::Future>(&self, future: F) -> F::Output {
@@ -361,6 +427,14 @@ pub async fn within_permit<F: std::future::Future>(
     }
 }
 
+/// [`within_permit`], once the permit's turn has come.
+pub async fn in_turn<F: std::future::Future>(permit: Option<&SpawnPermit>, future: F) -> F::Output {
+    if let Some(permit) = permit {
+        permit.turn().await;
+    }
+    within_permit(permit, future).await
+}
+
 /// The child of the enclosing [`SpawnPermit::scope`] has finished setup and
 /// begun running. Outside any scope it does nothing.
 pub fn mark_child_began() {
@@ -369,13 +443,12 @@ pub fn mark_child_began() {
 
 impl Drop for SpawnPermit {
     fn drop(&mut self) {
-        let mut counts = self
-            .family
-            .0
-            .counts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        counts.active = counts.active.saturating_sub(1);
+        let mut place = self.place.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut counts = self.family.counts();
+        if std::mem::take(&mut place.taken) && place.waits == 0 {
+            counts.active = counts.active.saturating_sub(1);
+            self.family.0.freed.notify_one();
+        }
         if !self.began.load(std::sync::atomic::Ordering::SeqCst) {
             counts.started = counts.started.saturating_sub(1);
         }
@@ -384,9 +457,10 @@ impl Drop for SpawnPermit {
 
 impl SpawnFamily {
     pub fn new(limits: SpawnFamilyLimits) -> Self {
-        Self(std::sync::Arc::new(SpawnFamilyState {
+        let state = std::sync::Arc::new(SpawnFamilyState {
             limits,
             counts: std::sync::Mutex::default(),
+            freed: tokio::sync::Notify::new(),
             cli_members: std::sync::atomic::AtomicUsize::new(0),
             budget: std::sync::Arc::default(),
             coordination: crate::coordination::Coordination::new(
@@ -397,7 +471,39 @@ impl SpawnFamily {
             device_cap: Default::default(),
             origin: Default::default(),
             desk: Default::default(),
-        }))
+        });
+        Self(state, None)
+    }
+
+    fn counts(&self) -> std::sync::MutexGuard<'_, SpawnCounts> {
+        self.0.counts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The holder of this handle waits for children it starts, until the
+    /// result drops: its own place goes to others meanwhile.
+    pub fn wait_for_children(&self) -> WaitsForChildren {
+        let Some(place) = &self.1 else {
+            return WaitsForChildren(None);
+        };
+        let mut state = place.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.waits += 1;
+        if state.taken && state.waits == 1 {
+            let mut counts = self.counts();
+            counts.active = counts.active.saturating_sub(1);
+            self.0.freed.notify_one();
+        }
+        WaitsForChildren(Some((self.clone(), place.clone())))
+    }
+
+    /// How many children may run at the same time.
+    pub fn max_concurrent(&self) -> usize {
+        self.0.limits.max_concurrent.max(1)
+    }
+
+    /// How many more children this request may start.
+    pub fn places_left(&self) -> usize {
+        let started = self.counts().started;
+        self.0.limits.max_total.saturating_sub(started)
     }
 
     /// The request's use of this computer's apps.
@@ -496,10 +602,11 @@ impl SpawnFamily {
         &self.0.budget
     }
 
-    /// Admit one more child, or say why not.
-    pub fn try_admit(&self) -> Result<SpawnPermit, String> {
+    /// Admit one more child to the request, or say why not. It runs once its
+    /// [`SpawnPermit::turn`] comes.
+    pub fn admit(&self) -> Result<SpawnPermit, String> {
         let limits = self.0.limits;
-        let mut counts = self.0.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut counts = self.counts();
         if counts.started >= limits.max_total {
             return Err(format!(
                 "This request has already started {} sub-agents, which is the limit. \
@@ -507,17 +614,10 @@ impl SpawnFamily {
                 limits.max_total
             ));
         }
-        if counts.active >= limits.max_concurrent {
-            return Err(format!(
-                "{} sub-agents are already running for this request, which is the limit. \
-                 Wait for one to finish, or do this work directly.",
-                limits.max_concurrent
-            ));
-        }
-        counts.active += 1;
         counts.started += 1;
         Ok(SpawnPermit {
             family: self.clone(),
+            place: std::sync::Arc::default(),
             began: std::sync::Arc::default(),
         })
     }
@@ -846,23 +946,40 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_family_refuses_past_its_running_limit_until_one_finishes() {
+    /// Past the running limit a child waits, and a parent that waits for its
+    /// own children holds nobody up.
+    #[tokio::test]
+    async fn children_past_the_running_limit_wait_their_turn() {
+        use futures::FutureExt as _;
         let family = family(1, 10);
-        let first = family.try_admit().unwrap();
-        assert!(family.try_admit().unwrap_err().contains("already running"));
+        let first = family.admit().unwrap();
+        first.turn().await;
+        let second = family.admit().unwrap();
+        assert!(second.turn().now_or_never().is_none());
+
+        let waits = first.family().wait_for_children();
+        let also = first.family().wait_for_children();
+        let child = first.family().admit().unwrap();
+        child.turn().now_or_never().expect("its parent only waits");
+        assert!(second.turn().now_or_never().is_none());
+        drop(child);
+        drop((waits, also));
+        assert!(second.turn().now_or_never().is_none());
+
         drop(first);
-        assert!(family.try_admit().is_ok());
+        second.turn().now_or_never().expect("the first one ended");
+        drop(second);
+        assert_eq!(family.counts().active, 0);
     }
 
     #[tokio::test]
     async fn a_family_refuses_past_its_total_even_when_nothing_is_running() {
         let family = family(5, 2);
         for _ in 0..2 {
-            let permit = family.try_admit().unwrap();
+            let permit = family.admit().unwrap();
             permit.scope(async { mark_child_began() }).await;
         }
-        assert!(family.try_admit().unwrap_err().contains("already started"));
+        assert!(family.admit().unwrap_err().contains("already started"));
     }
 
     /// A child that never began running gives its place in the total back;
@@ -870,13 +987,13 @@ mod tests {
     #[tokio::test]
     async fn only_a_child_that_began_counts_toward_the_total() {
         let family = family(5, 1);
-        let failed_setup = family.try_admit().unwrap();
+        let failed_setup = family.admit().unwrap();
         failed_setup.scope(async {}).await;
         drop(failed_setup);
-        let ran = family.try_admit().expect("a failed setup used no place");
+        let ran = family.admit().expect("a failed setup used no place");
         ran.scope(async { mark_child_began() }).await;
         drop(ran);
-        assert!(family.try_admit().unwrap_err().contains("already started"));
+        assert!(family.admit().unwrap_err().contains("already started"));
     }
 
     /// Marking outside any permit's scope changes nothing.

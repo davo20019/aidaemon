@@ -251,7 +251,9 @@ pub const BACKGROUND_MISSION_CHARS: usize = 200;
 
 /// The most sub-agents one `spawn_agent` call may start; at most
 /// [`MAX_CONCURRENT_CHILDREN`] of them run at once.
-pub const MAX_BATCH_TASKS: usize = 6;
+pub const MAX_BATCH_TASKS: usize = crate::authority::DEFAULT_SUBAGENTS_MAX_PER_REQUEST;
+/// Stands for the entry of `for_each` in a task written once for all of them.
+const ITEM: &str = "{item}";
 use aidaemon_tools::outcome::MAX_CONCURRENT_CHILDREN;
 
 /// The children a batch call (`tasks`) asks for, each as a full single-spawn
@@ -261,6 +263,13 @@ pub fn batch_tasks(arguments: &str) -> anyhow::Result<Option<Vec<Value>>> {
     let Ok(Value::Object(mut call)) = serde_json::from_str::<Value>(arguments) else {
         return Ok(None);
     };
+    if let Some(items) = call.remove("for_each") {
+        anyhow::ensure!(
+            !call.contains_key("tasks"),
+            "Give either `for_each` or `tasks`, not both"
+        );
+        return one_for_each(&call, &items).map(Some);
+    }
     let Some(tasks) = call.remove("tasks") else {
         return Ok(None);
     };
@@ -298,6 +307,58 @@ pub fn batch_tasks(arguments: &str) -> anyhow::Result<Option<Vec<Value>>> {
     Ok(Some(merged))
 }
 
+/// The same work for each item: `call`'s texts with the item in place of
+/// [`ITEM`].
+fn one_for_each(
+    call: &serde_json::Map<String, Value>,
+    items: &Value,
+) -> anyhow::Result<Vec<Value>> {
+    let items = items
+        .as_array()
+        .filter(|items| (1..=MAX_BATCH_TASKS).contains(&items.len()))
+        .and_then(|items| items.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        .ok_or_else(|| {
+            anyhow::anyhow!("`for_each` must list 1 to {MAX_BATCH_TASKS} items, each a text")
+        })?;
+    let names = |field: &str| {
+        call.get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains(ITEM))
+    };
+    anyhow::ensure!(
+        names("task"),
+        "With `for_each`, write {ITEM} in `task` where each item goes"
+    );
+    fn filled(value: &Value, item: &str) -> Value {
+        match value {
+            Value::String(text) => Value::String(text.replace(ITEM, item)),
+            Value::Array(values) => values.iter().map(|value| filled(value, item)).collect(),
+            other => other.clone(),
+        }
+    }
+    Ok(items
+        .into_iter()
+        .map(|item| {
+            let mut task: serde_json::Map<_, _> = call
+                .iter()
+                .map(|(field, value)| (field.clone(), filled(value, item)))
+                .collect();
+            // Each needs a name of its own on its card.
+            if !names("title") {
+                let title = match call.get("title").and_then(Value::as_str) {
+                    Some(title) => format!("{title}: {item}"),
+                    None => item.to_string(),
+                };
+                task.insert("title".into(), title.into());
+            }
+            Value::Object(task)
+        })
+        .collect())
+}
+
+/// Above this many children, their joined results start with how they went.
+const COUNTED_FROM: usize = 7;
+
 /// One result for a batch call: each child's result under its mission, in
 /// the order given. It succeeded only if every child did, and it fails only
 /// if every child failed.
@@ -321,6 +382,8 @@ pub fn combine_batch(
     // Each child started is its own run: a batch of two launches two.
     let mut launched_runs = 0;
     let mut truncation: Option<aidaemon_tools::semantics::TruncationInfo> = None;
+    // Those the reader of a long result must not miss.
+    let mut unfinished: Vec<String> = Vec::new();
     for (mission, run) in runs {
         // Its own name, in words the parent can repeat to the owner. A
         // background start already names its helper in one line, which the
@@ -346,6 +409,7 @@ pub fn combine_batch(
                     != Some(aidaemon_tools::semantics::ToolOutcomeStatus::Succeeded)
                 {
                     all_succeeded = false;
+                    unfinished.push(mission.clone());
                 }
                 if let Some(cut) = outcome.metadata.truncation {
                     let sum = truncation.get_or_insert(aidaemon_tools::semantics::TruncationInfo {
@@ -361,6 +425,7 @@ pub fn combine_batch(
             Err(error) => {
                 failures += 1;
                 all_succeeded = false;
+                unfinished.push(mission.clone());
                 // An error may quote what the child wrote.
                 trust = SourceTrust::Untrusted;
                 sections.push(if background {
@@ -371,7 +436,17 @@ pub fn combine_batch(
             }
         }
     }
-    let output = sections.join(if background { "\n" } else { "\n\n" });
+    let mut output = sections.join(if background { "\n" } else { "\n\n" });
+    if count >= COUNTED_FROM && !background {
+        let mut lead = format!(
+            "{} of {count} sub-agents finished their task.",
+            count - unfinished.len()
+        );
+        if !unfinished.is_empty() {
+            lead.push_str(&format!(" Not finished: {}.", unfinished.join("; ")));
+        }
+        output = format!("{lead}\n\n{output}");
+    }
     if failures == count {
         anyhow::bail!("{output}");
     }
@@ -632,7 +707,7 @@ impl Tool for SpawnAgentTool {
         "Delegate a focused task to a fresh sub-agent. PREFER delegation when the work is multi-step \
          (research → synthesize, code → test, fetch → analyze), matches a named specialist (see the \
          `specialist` enum: code, browser_verifier, research, review, artifact_writer, comms_draft, ...), \
-         benefits from a fresh context window, or is long work the user need not wait for (background=true: starting it ends your turn, and its result goes to the user's chat when it finishes, not back to you, so never use it for work you need to combine or act on in this turn). To run several sub-agents at the same time, give them all in one call as `tasks` (up to 6, 3 running at once); in the foreground you receive every result, each with when it ran, and in the background one call starts them all, since the first start ends your turn. Do NOT delegate \
+         benefits from a fresh context window, or is long work the user need not wait for (background=true: starting it ends your turn, and its result goes to the user's chat when it finishes, not back to you, so never use it for work you need to combine or act on in this turn). To run several sub-agents at the same time, give them all in one call as `tasks`, or as `for_each` when each does the same for another item (hundreds work: some run at once, the rest wait their turn). For a lot of small items, give each sub-agent a group of them. Then, in the foreground you receive every result, each with when it ran, and in the background one call starts them all, since the first start ends your turn. Do NOT delegate \
          trivial one-shot reads (a single read_file, a single web_search) — handle those directly. \
          The sub-agent starts with a fresh context and the same tools unless its specialist narrows them (a named specialist delegates further only when its `tools` include spawn_agent), so reference files by path and \
          do not paste prior tool output. A sub-agent works with your own access on this computer: it can run \
@@ -756,7 +831,14 @@ impl Tool for SpawnAgentTool {
                         "minItems": 1,
                         "maxItems": MAX_BATCH_TASKS,
                         "items": { "type": "object" },
-                        "description": "Several independent sub-agents to run in parallel, instead of mission and task. Each entry is an object with its own mission and task and any of the other fields above; fields given beside tasks apply to every entry unless it sets its own. All entries share background."
+                        "description": "Several independent sub-agents to run in parallel, each with different work, instead of mission and task. Each entry is an object with its own mission and task and any of the other fields above; fields given beside tasks apply to every entry unless it sets its own. All entries share background."
+                    },
+                    "for_each": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_BATCH_TASKS,
+                        "items": { "type": "string" },
+                        "description": "One sub-agent per entry, all with the same work: write title and task once, with {item} where the entry goes (it works in every other text field too). An entry can be one thing or a group (a file, a URL, rows 1 to 50). Not together with tasks."
                     }
                 },
                 "additionalProperties": false
@@ -776,10 +858,7 @@ impl Tool for SpawnAgentTool {
         if let Ok(task) = serde_json::from_str(arguments) {
             plan_apps(&[task], facts);
         }
-        match self.execute_one(arguments, facts).await {
-            Ok(outcome) => Ok(outcome),
-            Err(error) => Err(self.steps_not_started(arguments, facts, error).await),
-        }
+        self.execute_single(arguments, facts, false).await
     }
 }
 
@@ -964,12 +1043,15 @@ impl SpawnAgentTool {
     pub async fn execute_one(
         &self,
         arguments: &str,
+        in_batch: bool,
         facts: &aidaemon_tools::semantics::ToolCallContext,
     ) -> anyhow::Result<aidaemon_tools::semantics::ToolCallOutcome> {
         let mut args = SpawnArgs::parse(arguments)?;
         let new_folders = claim_request_folders(&args.new_folders, facts)?;
         args.task.push_str(&new_folders_note(&new_folders));
-        let result = self.start_child(args, new_folders.clone(), facts).await;
+        let result = self
+            .start_child(args, new_folders.clone(), in_batch, facts)
+            .await;
         if result.is_err() {
             release_request_folders(&new_folders, facts);
         }
@@ -981,6 +1063,7 @@ impl SpawnAgentTool {
         &self,
         mut args: SpawnArgs,
         new_folders: Vec<String>,
+        in_batch: bool,
         facts: &aidaemon_tools::semantics::ToolCallContext,
     ) -> anyhow::Result<aidaemon_tools::semantics::ToolCallOutcome> {
         let status_tx = aidaemon_tools::status::status_sender(facts);
@@ -1026,8 +1109,12 @@ impl SpawnAgentTool {
             "spawn_agent tool invoked"
         );
         args.checklist_items = self.launch_steps(&args, &facts).await;
-        self.refuse_steps_a_running_helper_does(&args, &facts, agent.as_ref())
-            .await?;
+        // One call may split a step among several: the batch was checked
+        // before any of them started.
+        if !in_batch {
+            self.refuse_steps_a_running_helper_does(&args, &facts, agent.as_ref())
+                .await?;
+        }
 
         // Preserve the parent call's execution context.
         let mut channel_ctx = build_child_channel_context(&facts);
@@ -1073,10 +1160,13 @@ impl SpawnAgentTool {
                 .as_ref()
                 .and_then(|parent| parent.spawn_family.as_ref())
             {
-                Some(family) => Some(family.try_admit().map_err(|why| anyhow::anyhow!(why))?),
+                Some(family) => Some(family.admit().map_err(|why| anyhow::anyhow!(why))?),
                 None => None,
             }
         };
+        if let (Some(permit), Some(parent)) = (family_permit.as_ref(), parent_authority.as_mut()) {
+            parent.spawn_family = Some(permit.family());
+        }
 
         // A plain child in a tree joins its roster, saying what it will change.
         let mut scope_overlap_note = String::new();
@@ -1216,6 +1306,13 @@ impl SpawnAgentTool {
             None
         };
         let Some(session_id) = background_session else {
+            let caller = crate::authority::parent_authority(&facts)
+                .and_then(|caller| caller.spawn_family.as_ref())
+                .filter(|_| family_permit.is_some());
+            let _waits = caller.map(|family| family.wait_for_children());
+            if let Some(permit) = &family_permit {
+                permit.turn().await;
+            }
             let result = crate::authority::within_permit(
                 family_permit.as_ref(),
                 self.run_sync(
@@ -1389,7 +1486,7 @@ impl SpawnAgentTool {
                 // Scoped so that leaving it drops the child's future, which stops
                 // the child.
                 let result: anyhow::Result<ChildAgentRun> = {
-                    let mut result_fut = std::pin::pin!(crate::authority::within_permit(
+                    let mut result_fut = std::pin::pin!(crate::authority::in_turn(
                         family_permit.as_ref(),
                         aidaemon_channels::owner_wait::OwnerWaitClock::within(
                             Some(waits.clone()),
@@ -1705,8 +1802,33 @@ pub fn reported(output: String, trust: SourceTrust) -> ToolCallOutcome {
 }
 
 impl SpawnAgentTool {
-    /// Start every child of a batch call, at most [`MAX_CONCURRENT_CHILDREN`]
-    /// at a time, each exactly as its own single spawn would run.
+    async fn execute_single(
+        &self,
+        arguments: &str,
+        facts: &aidaemon_tools::semantics::ToolCallContext,
+        in_batch: bool,
+    ) -> anyhow::Result<ToolCallOutcome> {
+        match self.execute_one(arguments, in_batch, facts).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => Err(self.steps_not_started(arguments, facts, error).await),
+        }
+    }
+
+    /// Whether helpers that run already do the steps of `task`.
+    async fn steps_taken(
+        &self,
+        task: &Value,
+        facts: &aidaemon_tools::semantics::ToolCallContext,
+    ) -> anyhow::Result<()> {
+        let mut args = SpawnArgs::parse(&task.to_string())?;
+        args.checklist_items = self.launch_steps(&args, facts).await;
+        let agent = self.get_agent()?;
+        self.refuse_steps_a_running_helper_does(&args, facts, agent.as_ref())
+            .await
+    }
+
+    /// Start every child of a batch call, as many at a time as the request
+    /// may run, each exactly as its own single spawn would run.
     pub async fn execute_batch(
         &self,
         tasks: Vec<Value>,
@@ -1721,7 +1843,27 @@ impl SpawnAgentTool {
             .and_then(Value::as_bool)
             .unwrap_or(false)
             && !awaited_through_its_reply(facts);
-        let runs = futures::stream::iter(tasks.into_iter().map(|task| async move {
+        let family = crate::authority::parent_authority(facts)
+            .and_then(|caller| caller.spawn_family.as_ref());
+        // All of it or none: half of a split job is no use to its caller.
+        if let Some(left) = family.map(|family| family.places_left()) {
+            anyhow::ensure!(
+                tasks.len() <= left,
+                "This request may start {left} more sub-agents, and this call asks for {}. \
+                 None started. Give each a larger part of the work.",
+                tasks.len()
+            );
+        }
+        let at_once = family.map_or(MAX_CONCURRENT_CHILDREN, |family| family.max_concurrent());
+        // Before any starts: the steps of the call's own children are no
+        // reason to refuse one of them.
+        let mut refused = Vec::with_capacity(tasks.len());
+        for task in &tasks {
+            refused.push(self.steps_taken(task, facts).await.err());
+        }
+        let count = tasks.len();
+        let jobs = tasks.into_iter().zip(refused).enumerate();
+        let mut runs = futures::stream::iter(jobs.map(|(at, (task, refused))| async move {
             let mission = ["title", "mission"]
                 .iter()
                 .filter_map(|key| task.get(key).and_then(Value::as_str))
@@ -1729,11 +1871,23 @@ impl SpawnAgentTool {
                 .find(|name| !name.is_empty())
                 .unwrap_or_default()
                 .to_string();
-            (mission, self.execute(&task.to_string(), facts).await)
+            let run = match refused {
+                Some(error) => Err(self
+                    .steps_not_started(&task.to_string(), facts, error)
+                    .await),
+                None => self.execute_single(&task.to_string(), facts, true).await,
+            };
+            (at, mission, run)
         }))
-        .buffered(MAX_CONCURRENT_CHILDREN)
+        // Not in order: one slow child must not hold up those after it.
+        .buffer_unordered(at_once.min(count))
         .collect::<Vec<_>>()
         .await;
+        runs.sort_by_key(|(at, ..)| *at);
+        let runs = runs
+            .into_iter()
+            .map(|(_, mission, run)| (mission, run))
+            .collect();
         combine_batch(runs, background)
     }
 
