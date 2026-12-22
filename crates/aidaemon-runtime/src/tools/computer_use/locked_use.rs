@@ -547,6 +547,7 @@ impl CoverScreen {
                         let _ = now.send(CoverState::Ended(Ended::LocalInput));
                     }
                     "lock: nothing happened for a while" => {
+                        tracing::info!(line, "The cover");
                         let _ = now.send(CoverState::Ended(Ended::Idle));
                     }
                     line => {

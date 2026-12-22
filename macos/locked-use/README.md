@@ -56,5 +56,5 @@ finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
 4. The task may use only the apps on its cards; another one asks again. The
    Mac locks when the task ends, or when the cover sees anything unexpected.
 
-Not seen yet: a whole unlock, from the phone's yes to a finished task. The
-phone, the cover and filling the lock screen each work on a real Mac.
+A whole run has been seen on a real Mac with two displays: the phone's yes,
+the unlock behind the cover, clicks in the app, and the lock again.
