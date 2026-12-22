@@ -105,6 +105,8 @@ pub struct AppSnapshot {
     pub pid: i32,
     pub window_id: u64,
     pub window_title: String,
+    /// The file the window shows, as the app reports it.
+    pub document: Option<std::path::PathBuf>,
     /// The address of the web page the window shows, as the app reports it.
     pub page: Option<String>,
     pub elements: Vec<IndexedElement>,
@@ -519,6 +521,7 @@ mod tests {
             pid: 123,
             window_id: 1,
             window_title: "Calculator".to_string(),
+            document: None,
             page: None,
             elements: vec![
                 IndexedElement {

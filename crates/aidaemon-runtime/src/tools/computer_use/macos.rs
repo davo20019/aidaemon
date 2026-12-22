@@ -232,12 +232,12 @@ impl ComputerHarness for MacOsHarness {
                     app.name, app.bundle_id
                 ));
             }
-            let title = || {
-                let element = AXUIElement::from_pid(app.pid)?;
-                let window = focused_or_main_window(&element).ok()?;
-                optional_string_attr(&window, AX_TITLE_ATTRIBUTE)
+            let shown = || {
+                let window = working_window(app)?;
+                let title = optional_string_attr(&window, AX_TITLE_ATTRIBUTE)?;
+                Some((title, document_of(&window)))
             };
-            let before = title();
+            let before = shown();
             let _front = front::hold();
             let status = Command::new("/usr/bin/open")
                 .args(["-b", &app.bundle_id])
@@ -255,9 +255,13 @@ impl ComputerHarness for MacOsHarness {
             let mut nudges = 0;
             while began.elapsed() < Duration::from_secs(5) {
                 std::thread::sleep(Duration::from_millis(100));
-                let now = title();
+                let now = shown();
                 let settled = now != before && began.elapsed() > Duration::from_millis(1500);
-                if settled || now.is_some_and(|now| super::title_names(&now, file)) {
+                if settled
+                    || now.is_some_and(|(title, document)| {
+                        super::shows_file(&title, document.as_deref(), file)
+                    })
+                {
                     break;
                 }
                 if began.elapsed() > Duration::from_millis(400) * (nudges + 1) {
@@ -303,14 +307,19 @@ impl ComputerHarness for MacOsHarness {
             // Image only: no AX walk, no cache.store — so the element generation is
             // left untouched and a mutation issued after this screenshot is not stale.
             let _front = show_page(&resolved, true)?;
-            let png = capture_window_png(resolved.pid, &resolved.name, &self.config)?;
+            let window = working_window(&resolved);
+            let png = capture_window_png(&resolved, window.as_ref(), &self.config)?;
             Ok(AppSnapshot {
                 generation: 0,
                 bundle_id: resolved.bundle_id,
                 app_name: resolved.name,
                 pid: resolved.pid,
-                window_id: 1,
-                window_title: String::new(),
+                window_id: window.as_ref().and_then(window_number).unwrap_or(1).into(),
+                window_title: window
+                    .as_ref()
+                    .and_then(|window| optional_string_attr(window, AX_TITLE_ATTRIBUTE))
+                    .unwrap_or_default(),
+                document: window.as_ref().and_then(document_of),
                 page: None,
                 elements: Vec::new(),
                 truncated: false,
@@ -354,7 +363,7 @@ impl ComputerHarness for MacOsHarness {
             let Ok(resolved) = resolve_app(app) else {
                 return PointTarget::Unidentified;
             };
-            let Some(frame) = window_frame(resolved.pid, &resolved.name) else {
+            let Ok(frame) = window_frame(&resolved) else {
                 return PointTarget::Unidentified;
             };
             let (px, py) = normalized_to_global_point(x, y, frame);
@@ -424,8 +433,7 @@ impl ComputerHarness for MacOsHarness {
                     );
                 }
             };
-            let frame = window_frame(resolved.pid, &resolved.name)
-                .ok_or_else(|| no_capturable_window_message(resolved.pid, &resolved.name))?;
+            let frame = window_frame(&resolved)?;
             let (px, py) = normalized_to_global_point(nx, ny, frame);
             cursors::show(px, py, true);
             if front::works_behind(&resolved, Some(ctx)) && front::press_at(&resolved, px, py) {
@@ -1006,7 +1014,7 @@ fn capture_app(
     let start = Instant::now();
     // No picture is better than the one from before.
     let png = if ctx.capture_image && (ctx.image_required || !front::picture_is_old(&app)) {
-        capture_window_png(app.pid, &app.name, config)?
+        capture_window_png(&app, Some(&window), config)?
     } else {
         Vec::new()
     };
@@ -1021,8 +1029,9 @@ fn capture_app(
         bundle_id: app.bundle_id,
         app_name: app.name,
         pid: app.pid,
-        window_id: 1,
+        window_id: window_number(&window).unwrap_or(1).into(),
         window_title,
+        document: document_of(&window),
         page,
         elements,
         truncated,
@@ -1712,66 +1721,127 @@ fn element_bounds(element: &AXUIElement) -> Option<ElementBounds> {
     })
 }
 
-/// The on-screen frame (global points) of the app's primary window — the same
-/// window `capture_window_png` picks, so a normalized coordinate the model read
-/// off the screenshot maps back through the identical frame. Looked up fresh at
-/// click time (not cached) so a moved/resized window can't misdirect the click.
-fn window_frame(pid: i32, app_name: &str) -> Option<WindowFrame> {
-    let windows = Window::all().ok()?;
-    let mut candidates: Vec<Window> = windows
-        .into_iter()
-        .filter(|w| {
-            w.pid().ok() == Some(pid as u32)
-                || w.app_name()
-                    .ok()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(app_name))
-        })
-        .collect();
-    candidates.sort_by_key(|w| {
-        let minimized = w.is_minimized().unwrap_or(false);
-        let area = (w.width().unwrap_or(0) as u64) * (w.height().unwrap_or(0) as u64);
-        (minimized, std::cmp::Reverse(area))
-    });
-    let w = candidates.into_iter().next()?;
+/// The on-screen frame (global points) of the window the app works in: the
+/// one pictures show, so a normalized coordinate the model read off a
+/// screenshot maps back through the identical frame. Looked up fresh at click
+/// time (not cached) so a moved/resized window can't misdirect the click.
+fn window_frame(app: &AppInfo) -> Result<WindowFrame, String> {
+    let window = shown_window(app, working_window(app).as_ref())?;
+    frame_of(&window).ok_or_else(|| no_capturable_window_message(app.pid, &app.name))
+}
+
+fn working_window(app: &AppInfo) -> Option<AXUIElement> {
+    focused_or_main_window(&AXUIElement::from_pid(app.pid)?).ok()
+}
+
+fn frame_of(window: &Window) -> Option<WindowFrame> {
     Some(WindowFrame {
-        origin_x: w.x().ok()? as f64,
-        origin_y: w.y().ok()? as f64,
-        width: w.width().ok()? as f64,
-        height: w.height().ok()? as f64,
+        origin_x: window.x().ok()? as f64,
+        origin_y: window.y().ok()? as f64,
+        width: window.width().ok()? as f64,
+        height: window.height().ok()? as f64,
     })
 }
 
+/// The picture of `window`, the one that was read. An app can have several:
+/// the largest was taken before, so agents that opened their own picture were
+/// shown (and sent the owner) another one left open (live 2026-12-22).
 fn capture_window_png(
-    pid: i32,
-    app_name: &str,
+    app: &AppInfo,
+    window: Option<&AXUIElement>,
     config: &ComputerUseConfig,
 ) -> Result<Vec<u8>, String> {
-    let windows = Window::all().map_err(|e| e.to_string())?;
-    // Match by pid or app name (case-insensitive); an app can run more than one
-    // process, and the on-screen window may be owned by a sibling pid. Among the
-    // matches, prefer a non-minimized window and the largest one — that is the
-    // real document window rather than a menubar/popover/utility sliver.
-    let mut candidates: Vec<Window> = windows
-        .into_iter()
-        .filter(|w| {
-            w.pid().ok() == Some(pid as u32)
+    let image = shown_window(app, window)?
+        .capture_image()
+        .map_err(|e| e.to_string())?;
+    encode_png(resize_image(image, config)?, config)
+}
+
+/// `window` as the screen has it. Never another one in its place.
+fn shown_window(app: &AppInfo, window: Option<&AXUIElement>) -> Result<Window, String> {
+    let number = window.and_then(window_number);
+    let mut shown = Window::all().map_err(|e| e.to_string())?;
+    if number.is_none() {
+        // An app can run more than one process, and a sibling may own the
+        // window.
+        shown.retain(|w| {
+            w.pid().ok() == Some(app.pid as u32)
                 || w.app_name()
-                    .ok()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(app_name))
+                    .is_ok_and(|name| name.eq_ignore_ascii_case(&app.name))
+        });
+    }
+    let facts: Vec<_> = shown
+        .iter()
+        .map(|w| (w.id().unwrap_or_default(), frame_of(w)))
+        .collect();
+    match pick_window(number, window.map(element_bounds), &facts) {
+        Ok(at) => Ok(shown.swap_remove(at)),
+        Err(0) => Err(no_capturable_window_message(app.pid, &app.name)),
+        Err(_) => Err(format!(
+            "{} has several windows and does not say which one it works in, so no picture was \
+             taken. Read it with get_app_state observe=tree.",
+            app.name
+        )),
+    }
+}
+
+/// Which of `shown` is the wanted window: by its number, else by its place
+/// (`bounds`, `None` when the app names no window at all), else the only one.
+/// The error is how many it could be.
+fn pick_window(
+    number: Option<u32>,
+    bounds: Option<Option<ElementBounds>>,
+    shown: &[(u32, Option<WindowFrame>)],
+) -> Result<usize, usize> {
+    if let Some(number) = number {
+        return shown.iter().position(|(id, _)| *id == number).ok_or(0);
+    }
+    let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
+    let fits: Vec<usize> = (0..shown.len())
+        .filter(|&at| match (&bounds, shown[at].1) {
+            (_, None) => false,
+            (Some(Some(b)), Some(f)) => {
+                near(b.x, f.origin_x)
+                    && near(b.y, f.origin_y)
+                    && near(b.width, f.width)
+                    && near(b.height, f.height)
+            }
+            // Slivers (menu bar items, popovers) are not what it works in.
+            (_, Some(f)) => f.width >= 100.0 && f.height >= 100.0,
         })
         .collect();
-    candidates.sort_by_key(|w| {
-        let minimized = w.is_minimized().unwrap_or(false);
-        let area = (w.width().unwrap_or(0) as u64) * (w.height().unwrap_or(0) as u64);
-        // Non-minimized first, then largest area first.
-        (minimized, std::cmp::Reverse(area))
-    });
-    let window = candidates
-        .into_iter()
-        .next()
-        .ok_or_else(|| no_capturable_window_message(pid, app_name))?;
-    let image = window.capture_image().map_err(|e| e.to_string())?;
-    encode_png(resize_image(image, config)?, config)
+    match fits[..] {
+        [at] => Ok(at),
+        _ => Err(fits.len()),
+    }
+}
+
+/// The window server's number for an accessibility window. macOS has no
+/// public call for it, so it is looked up, and may be missing.
+fn window_number(window: &AXUIElement) -> Option<u32> {
+    type GetWindow = unsafe extern "C" fn(*const std::ffi::c_void, *mut u32) -> i32;
+    static GET: std::sync::OnceLock<Option<GetWindow>> = std::sync::OnceLock::new();
+    let get = (*GET.get_or_init(|| {
+        // SAFETY: the name is a C string; the symbol has this signature.
+        unsafe {
+            let found = libc::dlsym(libc::RTLD_DEFAULT, c"_AXUIElementGetWindow".as_ptr());
+            (!found.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, GetWindow>(found))
+        }
+    }))?;
+    let mut number = 0;
+    // SAFETY: AXUIElement is a transparent owner of an AXUIElementRef, which
+    // is borrowed while `window` lives.
+    let status = unsafe {
+        let element: *const std::ffi::c_void = std::mem::transmute_copy(window);
+        get(element, &mut number)
+    };
+    (status == 0 && number != 0).then_some(number)
+}
+
+/// The file a window shows, as its app reports it.
+fn document_of(window: &AXUIElement) -> Option<std::path::PathBuf> {
+    let address = optional_string_attr(window, "AXDocument")?;
+    reqwest::Url::parse(&address).ok()?.to_file_path().ok()
 }
 
 /// Build an actionable error for when no on-screen window can be captured for an
@@ -2291,6 +2361,36 @@ mod tests {
             .filter(|s| !s.is_empty())
             .map(|p| parse_key_token(p).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_picture_is_of_the_window_that_was_read_or_of_none() {
+        let frame = |x: f64, width: f64| {
+            Some(WindowFrame {
+                origin_x: x,
+                origin_y: 30.0,
+                width,
+                height: 400.0,
+            })
+        };
+        let bounds = |x: f64, width: f64| {
+            Some(Some(ElementBounds {
+                x,
+                y: 30.0,
+                width,
+                height: 400.0,
+            }))
+        };
+        // The larger window is another one left open.
+        let shown = [(7, frame(0.0, 900.0)), (8, frame(50.0, 320.0))];
+        assert_eq!(pick_window(Some(8), bounds(50.0, 320.0), &shown), Ok(1));
+        assert_eq!(pick_window(Some(9), bounds(50.0, 320.0), &shown), Err(0));
+        assert_eq!(pick_window(None, bounds(50.0, 320.0), &shown), Ok(1));
+        assert_eq!(pick_window(None, bounds(300.0, 320.0), &shown), Err(0));
+        assert_eq!(pick_window(None, Some(None), &shown), Err(2));
+        assert_eq!(pick_window(None, None, &shown), Err(2));
+        let with_a_sliver = [(7, frame(0.0, 900.0)), (8, frame(50.0, 20.0))];
+        assert_eq!(pick_window(None, None, &with_a_sliver), Ok(0));
     }
 
     #[test]

@@ -263,6 +263,16 @@ async fn model_pin_is_set_on_first_gui_action() {
 }
 
 #[test]
+fn another_file_of_the_same_name_is_not_the_one_opened() {
+    use std::path::Path;
+    let ours = Path::new("/work/pond/test.png");
+    let shows = |document| super::shows_file("test.png", document, ours);
+    assert!(shows(Some(ours)));
+    assert!(shows(None));
+    assert!(!shows(Some(Path::new("/work/cars/test.png"))));
+}
+
+#[test]
 fn consequential_subject_binds_the_exact_action() {
     let one = super::consequential_subject(
         "com.example.App",
@@ -327,6 +337,7 @@ async fn a_confirming_click_is_asked_with_the_approval_steps_facts() {
                 pid: 4242,
                 window_id: 99,
                 window_title: String::new(),
+                document: None,
                 page: None,
                 elements: vec![super::types::IndexedElement {
                     index: 17,

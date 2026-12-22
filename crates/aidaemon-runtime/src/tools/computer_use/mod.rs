@@ -868,9 +868,10 @@ impl ComputerUseTool {
                     }
                 };
                 let text = format!(
-                    "Screenshot of {} ({}) captured and sent to the chat.{}{}",
+                    "Screenshot of {} ({}), window \"{}\", captured and sent to the chat.{}{}",
                     snapshot.app_name,
                     snapshot.bundle_id,
+                    snapshot.window_title,
                     if ctx.capture_image {
                         ""
                     } else {
@@ -1262,7 +1263,7 @@ impl ComputerUseTool {
                     .await?;
                 let mut text = format_full_tree(&snapshot);
                 if let Some(file) = &file
-                    && !title_names(&snapshot.window_title, file)
+                    && !shows_file(&snapshot.window_title, snapshot.document.as_deref(), file)
                 {
                     text.push_str(&format!(
                         "\n[NOT CONFIRMED] The app was given {}, but its window's title does not \
@@ -1932,6 +1933,15 @@ mod sticky_app_tests {
     }
 }
 
+/// Whether a window shows `file`: its title names it, and it is not another
+/// file of the same name.
+fn shows_file(title: &str, document: Option<&std::path::Path>, file: &std::path::Path) -> bool {
+    let real = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+    let namesake = document
+        .is_some_and(|open| open.file_name() == file.file_name() && real(open) != real(file));
+    title_names(title, file) && !namesake
+}
+
 /// Whether a window's title names this file, with its ending or without (an
 /// app or the Finder's settings may hide it).
 fn title_names(title: &str, file: &std::path::Path) -> bool {
@@ -2237,7 +2247,7 @@ impl Tool for ComputerUseTool {
                     },
                     "file": {
                         "type": "string",
-                        "description": "launch_app only. Absolute path of a file or folder to open in the app."
+                        "description": "launch_app only. Absolute path of a file or folder to open in the app, for the owner to see or to work on there. To look at a picture yourself use read_file: it needs no app and no approval."
                     },
                     "snapshot_generation": {
                         "type": "integer",

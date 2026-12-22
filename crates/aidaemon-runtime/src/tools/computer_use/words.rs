@@ -363,6 +363,7 @@ mod tests {
             pid: 7,
             window_id: 1,
             window_title: "family - Acme Corp".into(),
+            document: None,
             page: None,
             elements: fields
                 .iter()

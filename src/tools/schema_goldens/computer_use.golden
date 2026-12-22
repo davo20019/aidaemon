@@ -123,7 +123,7 @@
           "type": "string"
         },
         "file": {
-          "description": "launch_app only. Absolute path of a file or folder to open in the app.",
+          "description": "launch_app only. Absolute path of a file or folder to open in the app, for the owner to see or to work on there. To look at a picture yourself use read_file: it needs no app and no approval.",
           "type": "string"
         },
         "key": {

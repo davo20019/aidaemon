@@ -61,7 +61,7 @@ impl ReadFileTool {
     ) -> aidaemon_tools::ReadFile {
         aidaemon_tools::ReadFile::on_backend(backend, daemon_file_policy(paths)).with_text(ToolText {
                 short: "Read file contents with line numbers and metadata. Read a fitting file in full once; for large files, search first and then read one exact non-overlapping range.".to_string(),
-                schema: "Read file contents with line numbers and metadata. Use this instead of terminal cat/head/tail. Read a file in full once when it fits the limit; oversized reads return the first page plus an exact continuation call to follow. For a large file with a known target, use search_files first, then read one exact surrounding range. Sequential ranges must not overlap; previously covered content is replayed from the task-local artifact.".to_string(),
+                schema: "Read file contents with line numbers and metadata. Use this instead of terminal cat/head/tail. An image file is shown to you: check a picture you made this way, not in an app. Read a file in full once when it fits the limit; oversized reads return the first page plus an exact continuation call to follow. For a large file with a known target, use search_files first, then read one exact surrounding range. Sequential ranges must not overlap; previously covered content is replayed from the task-local artifact.".to_string(),
             })
     }
 }

@@ -40,6 +40,7 @@ impl MockHarness {
             pid: 4242,
             window_id: 99,
             window_title: "Calculator".to_string(),
+            document: None,
             page: self.page.lock().unwrap().clone(),
             elements: vec![
                 IndexedElement {

@@ -1,7 +1,7 @@
 # tool chars est_tokens
 browser 3678 920
 check_environment 430 108
-computer_use 6335 1584
+computer_use 6455 1614
 edit_file 1363 341
 escalate_to_parent 614 154
 generate_image 921 231
@@ -25,7 +25,7 @@ mandate_review 4697 1175
 node_restart 766 192
 policy_metrics 452 113
 read_channel_history 944 236
-read_file 1015 254
+read_file 1096 274
 read_node_health 670 168
 read_node_sensors 473 119
 remember_fact 1659 415
@@ -47,5 +47,5 @@ use_skill 483 121
 web_fetch 647 162
 web_search 1564 391
 write_file 1084 271
-TOTAL 87824 21956 (48 tools)
-PER_CALL 44318 11080 (16 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files computer_use spawn_agent track_requirements; 28 deferred)
+TOTAL 88025 22007 (48 tools)
+PER_CALL 44519 11130 (16 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files computer_use spawn_agent track_requirements; 28 deferred)
