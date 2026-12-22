@@ -385,6 +385,126 @@ fn run_quiet(program: &str, args: &[&str]) -> anyhow::Result<std::process::Outpu
         .map_err(|e| anyhow::anyhow!("could not run {program}: {e}"))
 }
 
+/// This user's launchd domain, where the agent is loaded.
+#[cfg(target_os = "macos")]
+fn gui_domain() -> anyhow::Result<String> {
+    let uid = run_quiet("id", &["-u"])?;
+    Ok(format!(
+        "gui/{}",
+        String::from_utf8_lossy(&uid.stdout).trim()
+    ))
+}
+
+/// Load the agent from `plist` in place of the one that is loaded, in a
+/// process of its own group: launchd stops the daemon's group with the old
+/// agent, and the reload has to outlive a daemon that asked for it. `bootout`
+/// returns before the agent is gone, and a `bootstrap` until then fails.
+#[cfg(target_os = "macos")]
+fn spawn_agent_reload(
+    domain: &str,
+    plist: &std::path::Path,
+) -> anyhow::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    const RELOAD: &str = r#"
+launchctl bootout "$1/$3" >/dev/null 2>&1
+for _ in $(seq 1 60); do
+  launchctl print "$1/$3" >/dev/null 2>&1 || break
+  sleep 0.5
+done
+for wait in 1 2 3 4 5 10 10 10 0; do
+  why=$(launchctl bootstrap "$1" "$2" 2>&1) && exit 0
+  sleep "$wait"
+done
+echo "$why" >&2
+exit 1
+"#;
+    Ok(std::process::Command::new("/bin/sh")
+        .args(["-c", RELOAD, "sh", domain])
+        .arg(plist)
+        .arg(MACOS_BUNDLE_ID)
+        .env_remove("XPC_SERVICE_NAME")
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?)
+}
+
+/// Give an agent written before `ProcessType` was set the one
+/// `write_launch_agent` writes, keeping everything else in it. Returns
+/// whether it changed: a type that is there already, the owner's own
+/// included, stays.
+#[cfg(target_os = "macos")]
+fn add_process_type(plist: &std::path::Path) -> anyhow::Result<bool> {
+    let path = plist.to_string_lossy();
+    let current = run_quiet(
+        "plutil",
+        &["-extract", "ProcessType", "raw", "-o", "-", &path],
+    )?;
+    if current.status.success() {
+        return Ok(false);
+    }
+    let edited = plist.with_extension("plist.new");
+    let added = run_quiet(
+        "plutil",
+        &[
+            "-insert",
+            "ProcessType",
+            "-string",
+            "Interactive",
+            "-o",
+            &edited.to_string_lossy(),
+            &path,
+        ],
+    )?;
+    if !added.status.success() {
+        let _ = std::fs::remove_file(&edited);
+        anyhow::bail!("{path} could not be changed");
+    }
+    std::fs::rename(&edited, plist)?;
+    Ok(true)
+}
+
+/// Bring the launch agent this daemon runs from up to date, so an update
+/// brings its fixes too: an update replaces the binary, and launchd starts
+/// that with the agent it loaded from the old file. When the agent changes,
+/// launchd stops this process here and starts it again from the new one.
+/// Called before anything is opened. It happens once, as the file is then up
+/// to date; on any failure the daemon goes on under the agent it has.
+#[cfg(target_os = "macos")]
+pub fn refresh_launch_agent() {
+    // Started by launchd itself, as this agent: what the daemon starts
+    // inherits the name, not the parent.
+    let ours = std::env::var("XPC_SERVICE_NAME").is_ok_and(|name| name == MACOS_BUNDLE_ID)
+        && std::os::unix::process::parent_id() == 1;
+    if !ours {
+        return;
+    }
+    let refresh = || -> anyhow::Result<()> {
+        let plist = dirs::home_dir()
+            .ok_or_else(|| anyhow::anyhow!("no home directory"))?
+            .join("Library/LaunchAgents/ai.aidaemon.plist");
+        let domain = gui_domain()?;
+        // Loaded elsewhere (not in the login session): left alone.
+        let loaded = run_quiet(
+            "launchctl",
+            &["print", &format!("{domain}/{MACOS_BUNDLE_ID}")],
+        )?;
+        if !loaded.status.success() || !add_process_type(&plist)? {
+            return Ok(());
+        }
+        eprintln!("The launch agent was updated; restarting under it");
+        let reload = spawn_agent_reload(&domain, &plist)?.wait_with_output()?;
+        anyhow::bail!(
+            "still running after the reload: {}",
+            String::from_utf8_lossy(&reload.stderr).trim()
+        )
+    };
+    if let Err(e) = refresh() {
+        eprintln!("The launch agent was not refreshed: {e}");
+    }
+}
+
 /// Run the daemon at login for this user, in `dir`, and start it now. No
 /// administrator rights: a launchd agent (macOS), a systemd user unit
 /// (Linux) or a logon task (Windows). Running it again replaces it.
@@ -393,18 +513,12 @@ pub fn install_user_service(dir: &std::path::Path) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let plist = install_macos_agent(dir)?;
-        let uid = run_quiet("id", &["-u"])?;
-        let target = format!("gui/{}", String::from_utf8_lossy(&uid.stdout).trim());
-        // A loaded agent is replaced.
-        let _ = run_quiet(
-            "launchctl",
-            &["bootout", &format!("{target}/{MACOS_BUNDLE_ID}")],
-        );
-        let started = run_quiet("launchctl", &["bootstrap", &target, &plist])?;
+        let reloaded =
+            spawn_agent_reload(&gui_domain()?, std::path::Path::new(&plist))?.wait_with_output()?;
         anyhow::ensure!(
-            started.status.success(),
+            reloaded.status.success(),
             "launchctl bootstrap failed: {}",
-            String::from_utf8_lossy(&started.stderr).trim()
+            String::from_utf8_lossy(&reloaded.stderr).trim()
         );
     }
     #[cfg(target_os = "linux")]
@@ -464,11 +578,9 @@ pub fn install_user_service(dir: &std::path::Path) -> anyhow::Result<()> {
 pub fn uninstall_user_service() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let uid = run_quiet("id", &["-u"])?;
-        let target = format!("gui/{}", String::from_utf8_lossy(&uid.stdout).trim());
         let _ = run_quiet(
             "launchctl",
-            &["bootout", &format!("{target}/{MACOS_BUNDLE_ID}")],
+            &["bootout", &format!("{}/{MACOS_BUNDLE_ID}", gui_domain()?)],
         );
         if let Some(home) = dirs::home_dir() {
             let _ = std::fs::remove_file(home.join("Library/LaunchAgents/ai.aidaemon.plist"));
@@ -516,6 +628,52 @@ pub fn spawn_macos_keep_awake() {
 mod tests {
     use super::*;
     use crate::events::EventStoreForTests as _;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_older_launch_agent_gets_the_process_type_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("ai.aidaemon.plist");
+        let read = |key: &str| {
+            let out = run_quiet(
+                "plutil",
+                &["-extract", key, "raw", "-o", "-", &plist.to_string_lossy()],
+            )
+            .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let agent = |extra: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>ai.aidaemon</string>
+<key>WorkingDirectory</key><string>/Users/synthetic/.aidaemon</string>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>/synthetic/bin</string></dict>
+{extra}</dict></plist>"#
+            )
+        };
+        std::fs::write(&plist, agent("")).unwrap();
+        assert!(add_process_type(&plist).unwrap());
+        assert_eq!(read("ProcessType"), "Interactive");
+        assert_eq!(read("WorkingDirectory"), "/Users/synthetic/.aidaemon");
+        assert_eq!(read("EnvironmentVariables.PATH"), "/synthetic/bin");
+        assert!(!add_process_type(&plist).unwrap());
+
+        // The owner's own choice stays.
+        std::fs::write(
+            &plist,
+            agent("<key>ProcessType</key><string>Background</string>"),
+        )
+        .unwrap();
+        assert!(!add_process_type(&plist).unwrap());
+        assert_eq!(read("ProcessType"), "Background");
+
+        // A file that is not a plist is left as it is.
+        std::fs::write(&plist, "not a plist <").unwrap();
+        assert!(add_process_type(&plist).is_err());
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), "not a plist <");
+    }
 
     #[test]
     fn the_legacy_system_unit_never_runs_as_root() {
