@@ -35,4 +35,8 @@ impl aidaemon_runtime::host::ComputerUseState for ComputerUsePins {
             .has_unverified_coordinate_click(task_id)
             .await
     }
+
+    fn screen_unlocked(&self) -> bool {
+        crate::tools::unlocked_screen::UnlockedScreen::of_this_mac().is_unlocked()
+    }
 }

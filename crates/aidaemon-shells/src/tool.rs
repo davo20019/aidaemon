@@ -302,6 +302,7 @@ impl ToolSemantics for SharedTerminalTool {
     fn dispatch_facts(&self) -> aidaemon_tools::semantics::ToolDispatchFacts {
         aidaemon_tools::semantics::ToolDispatchFacts {
             keeps_own_grants: true,
+            drives_running_programs: true,
             ..Default::default()
         }
     }

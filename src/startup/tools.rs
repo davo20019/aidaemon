@@ -1361,6 +1361,7 @@ async fn build_base_tool(
                 )
                 .await
                 .with_confinement(config.terminal.confinement)
+                .with_unlocked_screen(crate::tools::unlocked_screen::UnlockedScreen::of_this_mac())
                 .with_max_call_wait(std::time::Duration::from_secs(
                     config.terminal.max_wait_secs,
                 ))

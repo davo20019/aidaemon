@@ -28,6 +28,8 @@ pub enum HookSlot {
     Memory,
     ProtectedPaths,
     Network,
+    /// While the Mac is unlocked for one task ([`UnlockedMac`]).
+    UnlockedMac,
     Egress,
     Untrusted,
     Approval,
@@ -64,6 +66,7 @@ pub struct TurnHooks {
     pub memory: Vec<Arc<dyn sdk::Hook>>,
     pub protected_paths: aidaemon_tools::ProtectedPathGuard,
     pub network: aidaemon_tools::NetworkGuard,
+    pub unlocked_mac: UnlockedMac,
     pub egress: aidaemon_policies::EgressGuard,
     pub untrusted: sdk::UntrustedHook,
     pub approval: aidaemon_policies::ApprovalPolicy,
@@ -96,6 +99,7 @@ impl TurnHooks {
         chain.extend(self.memory.into_iter().map(|hook| (HookSlot::Memory, hook)));
         chain.push((HookSlot::ProtectedPaths, Arc::new(self.protected_paths)));
         chain.push((HookSlot::Network, Arc::new(self.network)));
+        chain.push((HookSlot::UnlockedMac, Arc::new(self.unlocked_mac)));
         chain.push((HookSlot::Egress, Arc::new(self.egress)));
         chain.push((HookSlot::Untrusted, Arc::new(self.untrusted)));
         chain.push((HookSlot::Approval, Arc::new(self.approval)));
@@ -128,6 +132,66 @@ pub fn with_device_ceiling(
         .map_or(chain.len(), |approval| approval + 1);
     chain.insert(at, (HookSlot::DeviceCeiling, hook));
     chain
+}
+
+/// The owner's phone unlocked the Mac for one task and the apps on its card.
+/// Until it locks again no run may start or drive programs that the rule on
+/// new commands (`tools::unlocked_screen`) does not hold: a coding agent
+/// sandboxes its own commands, and the owner's shared shell was there before.
+pub struct UnlockedMac {
+    pub computer_use: Option<Arc<dyn crate::host::ComputerUseState>>,
+    /// The tools that do either, by their own dispatch facts.
+    pub tools: std::collections::HashSet<String>,
+}
+
+impl UnlockedMac {
+    pub fn new<'a>(
+        computer_use: Option<Arc<dyn crate::host::ComputerUseState>>,
+        tools: impl IntoIterator<Item = &'a Arc<dyn aidaemon_tools::OutcomeTool>>,
+    ) -> Self {
+        let tools = tools
+            .into_iter()
+            .filter(|tool| {
+                let facts = tool.dispatch_facts();
+                facts.spawns_child_agents || facts.drives_running_programs
+            })
+            .map(|tool| tool.name().to_string())
+            .collect();
+        Self {
+            computer_use,
+            tools,
+        }
+    }
+
+    /// Why `call` may not run now, if it may not.
+    pub fn refusal(&self, call: &sdk::ToolCall) -> Option<&'static str> {
+        let unlocked = self
+            .computer_use
+            .as_ref()
+            .is_some_and(|state| state.screen_unlocked());
+        (unlocked && self.tools.contains(&call.name)).then_some(
+            "The Mac is unlocked for one task and its approved apps only, and this tool's \
+             programs could use the rest of the screen. Use the terminal, or try again once the \
+             Mac has locked.",
+        )
+    }
+}
+
+#[async_trait]
+impl sdk::Hook for UnlockedMac {
+    async fn before_tool(
+        &self,
+        _ctx: &sdk::HookContext<'_>,
+        call: &sdk::ToolCall,
+        _info: &sdk::ToolInfo,
+    ) -> sdk::ToolDecision {
+        match self.refusal(call) {
+            Some(reason) => sdk::ToolDecision::Deny {
+                reason: reason.into(),
+            },
+            None => sdk::ToolDecision::Allow,
+        }
+    }
 }
 
 /// A computer_use GUI loop pins a vision-capable model for its task; every

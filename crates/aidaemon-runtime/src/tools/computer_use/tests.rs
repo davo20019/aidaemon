@@ -1161,7 +1161,7 @@ async fn accessibility_only_works_without_a_vision_provider() {
     assert!(tool.pins.get("text-only-computer").await.is_none());
     tool.vision.enabled = false;
     for args in [
-        json!({"action":"screenshot","app":"Calculator"}),
+        json!({"action":"screenshot","app":"Calculator","observe":"image"}),
         json!({"action":"click","app":"Calculator","x":400,"y":400}),
         json!({"action":"get_app_state","app":"Calculator","observe":"image"}),
     ] {
@@ -1178,6 +1178,19 @@ async fn accessibility_only_works_without_a_vision_provider() {
         1
     );
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    // The owner can have a picture this model cannot see, and it is told so.
+    let out = tool
+        .call_with_execution_context(
+            &json!({"action":"screenshot","app":"Calculator"}).to_string(),
+            None,
+            facts,
+        )
+        .await
+        .unwrap();
+    assert!(out.output.contains("sent to the chat"), "{}", out.output);
+    assert!(out.output.contains("cannot see images"), "{}", out.output);
+    assert_eq!(out.metadata.attachments.len(), 1);
+    assert!(tool.pins.get("text-only-computer").await.is_none());
 }
 
 #[tokio::test]

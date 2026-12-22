@@ -475,7 +475,13 @@ impl ComputerUseTool {
         let model = pick_capable_model(chain, &self.vision, Self::parse_provider_kind(facts));
         match model {
             Ok(model) => Ok(Some(model)),
-            Err(_) if !visual && requested == "auto" => Ok(None),
+            // A screenshot still goes to the owner.
+            Err(_)
+                if requested == "auto"
+                    && (!visual || action == ComputerActionKind::Screenshot) =>
+            {
+                Ok(None)
+            }
             Err(_) => Err("This action needs image support. Use get_app_state with observe=tree and target accessible elements.".into())
         }
     }
@@ -712,6 +718,8 @@ impl ComputerUseTool {
             self.harness.check_capture_permission()?;
             self.pins.pin(ctx.task_id.clone(), model).await;
             ctx.capture_image = true;
+        } else if action == ComputerActionKind::Screenshot {
+            self.harness.check_capture_permission()?;
         }
 
         match action {
@@ -794,13 +802,21 @@ impl ComputerUseTool {
                     }
                 };
                 let text = format!(
-                    "Screenshot of {} ({}) captured and sent to the chat.{}",
-                    snapshot.app_name, snapshot.bundle_id, generation_hint
+                    "Screenshot of {} ({}) captured and sent to the chat.{}{}",
+                    snapshot.app_name,
+                    snapshot.bundle_id,
+                    if ctx.capture_image {
+                        ""
+                    } else {
+                        " The owner has it; this model cannot see images, so read the app with \
+                         get_app_state before you say what it shows."
+                    },
+                    generation_hint
                 );
                 // A deliberate re-look after a click: the model now has fresh
                 // pixels to confirm the intended change; clear the unverified
                 // coordinate-click flag.
-                if !snapshot.png.is_empty() {
+                if ctx.capture_image && !snapshot.png.is_empty() {
                     self.pins
                         .clear_unverified_coordinate_click(&ctx.task_id)
                         .await;

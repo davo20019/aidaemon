@@ -26,6 +26,7 @@ pub use semantic_command_risk::command_clear_request;
 pub mod set_reminder;
 pub mod terminal;
 mod terminal_confined;
+pub mod unlocked_screen;
 pub use crate::terminal_grants;
 
 /// The domain types and tool vocabulary these tools name.

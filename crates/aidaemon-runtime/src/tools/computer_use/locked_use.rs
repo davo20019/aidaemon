@@ -22,9 +22,16 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use super::policy::is_prohibited_while_locked;
+use crate::tools::unlocked_screen::{Unlocked, UnlockedScreen};
 
 /// The most of the owner's words a phone is shown.
 const TASK_CHARS: usize = 400;
+
+/// Why a task that left a command running gets no unlock.
+const RUNNING_COMMAND: &str = "The Mac is locked and nothing was done. A terminal command this task \
+    started is still running and could use the screen past the apps the owner allows. Stop it, or \
+    wait until it ends, then make the call again to ask the owner's phone. If it was started \
+    detached (nohup, &), this task cannot unlock the Mac: tell the owner.";
 
 /// An app a call names: as the owner reads it, and as calls name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +99,9 @@ struct Asked {
 struct Open {
     task_id: String,
     apps: Vec<NamedApp>,
+    /// Locks the Mac when dropped, before commands get the screen back.
     screen: Box<dyn OpenScreen>,
+    _commands: Unlocked,
 }
 
 #[derive(Default)]
@@ -165,6 +174,7 @@ pub trait OpenScreen: Send {
 pub struct LockedUse {
     guard: Arc<dyn UnlockGuard>,
     screen: Arc<dyn UnlockScreen>,
+    commands: UnlockedScreen,
     state: Mutex<State>,
 }
 
@@ -180,8 +190,15 @@ impl LockedUse {
         Self {
             guard,
             screen,
+            commands: UnlockedScreen::default(),
             state: Mutex::default(),
         }
+    }
+
+    /// Commands started while the Mac is unlocked run without its screen.
+    pub fn with_commands(mut self, commands: UnlockedScreen) -> Self {
+        self.commands = commands;
+        self
     }
 
     /// With the cover and the unlock rule of this Mac.
@@ -196,7 +213,7 @@ impl LockedUse {
             submit: super::macos::lock_screen::submit,
             is_locked: super::macos::screen_is_locked,
         };
-        Self::new(guard, Arc::new(screen))
+        Self::new(guard, Arc::new(screen)).with_commands(UnlockedScreen::of_this_mac())
     }
 
     /// Whether a call of `task_id` that finds the Mac locked can ask the
@@ -229,6 +246,8 @@ impl LockedUse {
         }
         if state.refused.contains_key(&caller.task_id)
             || bundle.is_some_and(is_prohibited_while_locked)
+            // It would use the screen past the apps on the card.
+            || (state.open.is_none() && self.commands.has_free_command(&caller.task_id))
         {
             return Need::Blocked;
         }
@@ -334,6 +353,11 @@ impl LockedUse {
                     self.guard.revoke().await;
                     return Ok(false);
                 }
+                // Taken first: nothing starts with the screen in reach from here on.
+                let Some(commands) = self.commands.unlock_for(&caller.task_id) else {
+                    self.guard.revoke().await;
+                    return Err(RUNNING_COMMAND.into());
+                };
                 let screen = match self.screen.open(self.guard.as_ref()).await {
                     Ok(screen) => screen,
                     Err(why) => {
@@ -350,6 +374,7 @@ impl LockedUse {
                     task_id: caller.task_id.clone(),
                     apps,
                     screen,
+                    _commands: commands,
                 });
                 Ok(true)
             }
@@ -374,6 +399,7 @@ impl LockedUse {
                 }
             }
             .into()),
+            _ if self.commands.has_free_command(&caller.task_id) => Err(RUNNING_COMMAND.into()),
             _ => Err(
                 "The Mac is locked and nothing was done. If it locked during this task, \
                 make the call again to ask the owner's phone. Otherwise another unlock request \
@@ -418,6 +444,7 @@ impl LockedUse {
     pub async fn finish(&self, task_id: &str) {
         let mut state = self.state.lock().await;
         state.refused.remove(task_id);
+        self.commands.forget(task_id);
         if state
             .asked
             .as_ref()
@@ -846,6 +873,33 @@ mod tests {
         mac.tool.on_task_end("task-1", "telegram:1").await.unwrap();
         assert_eq!(mac.log(), ["revoke", "lock"]);
         assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn commands_do_not_reach_the_unlocked_screen() {
+        let mut mac = mac().await;
+        let commands = UnlockedScreen::default();
+        mac.tool.locked_use = mac
+            .tool
+            .locked_use
+            .take()
+            .map(|locked| locked.with_commands(commands.clone()));
+        let sleep = || aidaemon_tools::ExecutionRequest::shell("sleep 9".to_string());
+
+        // One the task started before could use any app: no card meanwhile.
+        let (_, running) = commands.start("task-1", sleep());
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert!(run.asked.is_none());
+        assert!(run.output.contains("still running"), "{}", run.output);
+        drop(running);
+
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert!(run.output.contains("AXButton"), "{}", run.output);
+        assert!(commands.is_unlocked());
+        assert!(commands.start("task-2", sleep()).1.is_none());
+
+        mac.tool.on_task_end("task-1", "telegram:1").await.unwrap();
+        assert!(!commands.is_unlocked());
     }
 
     #[tokio::test]

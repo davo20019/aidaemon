@@ -299,6 +299,43 @@ async fn a_task_without_a_pinned_model_keeps_its_model() {
     assert_eq!(provider.requests()[0].model, "m");
 }
 
+struct Unlocked(bool);
+
+#[async_trait::async_trait]
+impl aidaemon_runtime::host::ComputerUseState for Unlocked {
+    async fn pinned_model(&self, _: &str) -> Option<String> {
+        None
+    }
+    async fn has_unverified_coordinate_click(&self, _: &str) -> bool {
+        false
+    }
+    fn screen_unlocked(&self) -> bool {
+        self.0
+    }
+}
+
+#[tokio::test]
+async fn while_the_mac_is_unlocked_no_run_starts_a_coding_agent() {
+    use aidaemon_runtime::engine::turn_engine::turn_hooks::UnlockedMac;
+    for (unlocked, tool, allowed) in [
+        (true, "cli_agent", false),
+        (true, "terminal", true),
+        (false, "cli_agent", true),
+    ] {
+        let hook = UnlockedMac {
+            computer_use: Some(Arc::new(Unlocked(unlocked))),
+            tools: ["cli_agent".to_string()].into(),
+        };
+        let call = sdk::ToolCall {
+            id: "c1".into(),
+            name: tool.into(),
+            arguments: serde_json::json!({}),
+            provider_data: None,
+        };
+        assert_eq!(hook.refusal(&call).is_none(), allowed, "{unlocked} {tool}");
+    }
+}
+
 #[cfg(feature = "computer_use")]
 #[tokio::test]
 async fn a_pinned_task_uses_its_pinned_model() {

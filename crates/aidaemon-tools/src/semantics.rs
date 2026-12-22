@@ -118,6 +118,10 @@ pub struct ToolDispatchFacts {
     /// The tool spawns child agents, which inherit the turn's authority as
     /// it is when the call runs.
     pub spawns_child_agents: bool,
+    /// The tool drives programs that were already running and keep their
+    /// own reach (the owner's shared shell), so no limit on what it starts
+    /// holds them.
+    pub drives_running_programs: bool,
     /// The tool is the executor's requirement checklist: the status line
     /// shows the checklist, and its items become ledger expectations.
     pub requirement_checklist: bool,

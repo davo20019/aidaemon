@@ -27,6 +27,7 @@ mod send_file;
 mod set_reminder;
 pub mod spawn;
 pub use aidaemon_runtime::tools::terminal;
+pub use aidaemon_runtime::tools::unlocked_screen;
 pub mod track_requirements;
 pub mod web_fetch;
 mod web_search;

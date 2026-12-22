@@ -3850,6 +3850,7 @@ async fn hook_order_is_pinned() {
         stuck: StuckNotice {
             notices: mpsc::unbounded_channel().0,
         },
+        unlocked_mac: UnlockedMac::new(None, []),
         model_pin: ModelPin {
             task_id: "synthetic-task".into(),
             computer_use: None,
@@ -3897,6 +3898,7 @@ async fn hook_order_is_pinned() {
             HookSlot::Memory,
             HookSlot::ProtectedPaths,
             HookSlot::Network,
+            HookSlot::UnlockedMac,
             HookSlot::Egress,
             HookSlot::Untrusted,
             HookSlot::Approval,

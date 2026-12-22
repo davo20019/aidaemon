@@ -199,6 +199,11 @@ pub trait ComputerUseState: Send + Sync {
     /// A coordinate click of the task landed and no follow-up observation
     /// has confirmed it yet.
     async fn has_unverified_coordinate_click(&self, task_id: &str) -> bool;
+    /// The owner's phone unlocked this Mac for a task, for the apps on its
+    /// card only.
+    fn screen_unlocked(&self) -> bool {
+        false
+    }
 }
 
 /// The host a turn runs on: its stores, workspace and decision record, the

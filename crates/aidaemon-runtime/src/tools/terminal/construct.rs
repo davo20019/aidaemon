@@ -102,6 +102,7 @@ impl TerminalTool {
             delivered_deliverables: Arc::new(Mutex::new(HashMap::new())),
             plan_store: OnceLock::new(),
             runs: OnceLock::new(),
+            unlocked_screen: Default::default(),
             inbox_dir: std::env::temp_dir(),
             outbox_dirs: Vec::new(),
             side_calls: OnceLock::new(),
@@ -134,6 +135,15 @@ impl TerminalTool {
             Some(secs) => Duration::from_secs(secs).min(self.max_call_wait),
             None => self.initial_timeout,
         }
+    }
+
+    /// Share whether the Mac is unlocked for one task with `computer_use`.
+    pub fn with_unlocked_screen(
+        mut self,
+        screen: crate::tools::unlocked_screen::UnlockedScreen,
+    ) -> Self {
+        self.unlocked_screen = screen;
+        self
     }
 
     /// Choose host or sandbox execution (see `[terminal] confinement`).

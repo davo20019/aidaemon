@@ -121,6 +121,23 @@ impl TerminalTool {
             )
             .await?
         };
+        // A confined command's own rules already leave out the screen.
+        let reaches_screen = !confined && self.backend.kind() == BackendKind::Local;
+        let (execution_request, free_command) = if reaches_screen {
+            self.unlocked_screen
+                .start(task_id.unwrap_or("default"), execution_request)
+        } else {
+            (execution_request, None)
+        };
+        let without_screen = reaches_screen && free_command.is_none();
+        let free_command = match free_command {
+            // What it leaves running is not seen to end.
+            Some(free) if !detect_daemonization_primitives(command).is_empty() => {
+                free.outlives_its_shell();
+                None
+            }
+            free => free,
+        };
         let mut spawned = self.backend.spawn(execution_request).await?;
         let process_handle = spawned.handle().clone();
         // The process moves into the reader task below, so dropping this call
@@ -150,6 +167,7 @@ impl TerminalTool {
 
         // Spawn a task that drains both streams and then waits for the child to exit.
         let reader_handle = tokio::spawn(async move {
+            let _free_command = free_command;
             let stdout_drain = drain_to_buffer(stdout_pipe, stdout_buf_c);
             let stderr_drain = drain_to_buffer(stderr_pipe, stderr_buf_c);
             tokio::join!(stdout_drain, stderr_drain);
@@ -298,6 +316,9 @@ impl TerminalTool {
                     self.spill_session(request.notify_session_id),
                 );
                 push_exit_status(&mut output, exit_code);
+                if without_screen && exit_code != Some(0) {
+                    output.push_str(crate::tools::unlocked_screen::NOTE);
+                }
                 if !self_heal_note.is_empty() {
                     output.push_str(&self_heal_note);
                 }

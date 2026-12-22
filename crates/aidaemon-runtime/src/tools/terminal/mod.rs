@@ -97,6 +97,9 @@ pub struct TerminalTool {
     permission_mode: PermissionMode,
     /// Host vs sandbox execution.
     confinement: aidaemon_tools::TerminalConfinement,
+    /// Whether the Mac is unlocked for one task, which commands then run
+    /// without the screen of.
+    unlocked_screen: crate::tools::unlocked_screen::UnlockedScreen,
     running: Arc<Mutex<HashMap<u32, RunningProcess>>>,
     running_by_dedupe_key: Arc<Mutex<HashMap<String, u32>>>,
     task_processes: Arc<Mutex<HashMap<String, HashSet<u32>>>>,

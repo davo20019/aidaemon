@@ -1347,6 +1347,7 @@ impl TurnEngine<'_> {
             stuck: StuckNotice {
                 notices: refusals_tx.clone(),
             },
+            unlocked_mac: turn_hooks::UnlockedMac::new(self.computer_use(), self.tools().iter()),
             model_pin: ModelPin {
                 task_id: task_id.clone(),
                 computer_use: self.computer_use(),
@@ -1383,6 +1384,7 @@ impl TurnEngine<'_> {
                         | HookSlot::Authority
                         | HookSlot::ProtectedPaths
                         | HookSlot::Network
+                        | HookSlot::UnlockedMac
                         | HookSlot::Egress
                         | HookSlot::Untrusted
                         | HookSlot::Approval

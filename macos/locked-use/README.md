@@ -56,5 +56,14 @@ finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
 4. The task may use only the apps on its cards; another one asks again. The
    Mac locks when the task ends, or when the cover sees anything unexpected.
 
+While the Mac is unlocked, every terminal command AIDaemon starts, for any
+task, runs without the screen (`tools/unlocked_screen.rs`): it cannot capture
+it, open or script apps, or use AIDaemon's Accessibility grant. Files, network
+and builds work; a command that uses `sandbox-exec` itself fails. No run may
+start a coding agent or type in the owner's shared shell meanwhile, and a task
+with a command of its own still running gets no unlock. These rules do not
+hold what was already running: another conversation's coding agent or commands,
+MCP servers, and programs AIDaemon did not start.
+
 A whole run has been seen on a real Mac with two displays: the phone's yes,
 the unlock behind the cover, clicks in the app, and the lock again.
