@@ -7,7 +7,7 @@
 //! phone was shown and no others. The end of the task locks the Mac again,
 //! and so does the cover by itself when anything is not as expected.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -101,9 +101,17 @@ struct State {
     asked: Option<Asked>,
     /// The one task the Mac is unlocked for.
     open: Option<Open>,
-    /// Tasks that get no other question: the owner said no, or touched the
-    /// Mac.
-    refused: HashSet<String>,
+    /// Tasks that get no other question, and why.
+    refused: HashMap<String, Refused>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// The owner said no, or touched the Mac.
+    ByOwner,
+    /// The owner said yes and the Mac did not unlock: asking again would
+    /// only end the same way.
+    DidNotUnlock,
 }
 
 impl State {
@@ -114,7 +122,7 @@ impl State {
         {
             tracing::info!(?ended, "The Mac was locked again during a task");
             if ended == Ended::LocalInput {
-                self.refused.insert(open.task_id.clone());
+                self.refused.insert(open.task_id.clone(), Refused::ByOwner);
             }
             self.open = None;
         }
@@ -200,7 +208,8 @@ impl LockedUse {
         if status == GuardStatus::NotInstalled {
             return Need::Nothing;
         }
-        if state.refused.contains(&caller.task_id) || bundle.is_some_and(is_prohibited_while_locked)
+        if state.refused.contains_key(&caller.task_id)
+            || bundle.is_some_and(is_prohibited_while_locked)
         {
             return Need::Blocked;
         }
@@ -265,7 +274,9 @@ impl LockedUse {
             Some(ApprovalResponse::Deny) | None => {
                 state.asked = None;
                 if response.is_some() {
-                    state.refused.insert(caller.task_id.clone());
+                    state
+                        .refused
+                        .insert(caller.task_id.clone(), Refused::ByOwner);
                 }
                 self.guard.revoke().await;
             }
@@ -304,7 +315,18 @@ impl LockedUse {
                     self.guard.revoke().await;
                     return Ok(false);
                 }
-                let screen = self.screen.open(self.guard.as_ref()).await?;
+                let screen = match self.screen.open(self.guard.as_ref()).await {
+                    Ok(screen) => screen,
+                    Err(why) => {
+                        state
+                            .refused
+                            .insert(caller.task_id.clone(), Refused::DidNotUnlock);
+                        return Err(format!(
+                            "{why} Do not ask again or try another way in this task: tell the \
+                             owner."
+                        ));
+                    }
+                };
                 state.open = Some(Open {
                     task_id: caller.task_id.clone(),
                     apps,
@@ -317,10 +339,17 @@ impl LockedUse {
                 .into()),
             _ if state.open.is_some() || !locked => Ok(false),
             _ if self.guard.status().await == GuardStatus::NotInstalled => Ok(false),
-            _ if state.refused.contains(&caller.task_id) => Err("The Mac is locked, and the \
-                owner said no to unlocking it or is using it. Do not ask again or try another \
-                way in this task: tell the owner."
-                .into()),
+            _ if let Some(refused) = state.refused.get(&caller.task_id) => Err(match refused {
+                Refused::ByOwner => {
+                    "The Mac is locked, and the owner said no to unlocking it or is using it. Do \
+                     not ask again or try another way in this task: tell the owner."
+                }
+                Refused::DidNotUnlock => {
+                    "The Mac is locked: the owner approved unlocking it, but that failed. Do not \
+                     ask again or try another way in this task: tell the owner."
+                }
+            }
+            .into()),
             _ => Err(
                 "The Mac is locked and nothing was done. If it locked during this task, \
                 make the call again to ask the owner's phone. Otherwise another unlock request \
@@ -461,9 +490,9 @@ impl CoverScreen {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
-            .map_err(|error| format!("The cover for the screen could not start: {error}"))?;
+            .map_err(|error| format!("The cover for the screen could not start: {error}."))?;
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err("The cover for the screen could not start".into());
+            return Err("The cover for the screen could not start.".into());
         };
         let (tell, mut told) = mpsc::unbounded_channel::<u8>();
         tokio::spawn(async move {
@@ -525,7 +554,7 @@ impl UnlockScreen for CoverScreen {
             if !up {
                 return Err((
                     Some(covered),
-                    "The Mac stays locked: the screen could not be covered".to_string(),
+                    "The Mac stays locked: the screen could not be covered.".to_string(),
                 ));
             }
             let woken = tokio::process::Command::new(&self.wake.0)
@@ -538,7 +567,7 @@ impl UnlockScreen for CoverScreen {
                     tracing::warn!(?woken, "macOS did not unlock after the phone's approval");
                     return Err((
                         Some(covered),
-                        "The phone approved, but macOS did not unlock. Tell the owner.".into(),
+                        "The phone approved, but macOS did not unlock.".into(),
                     ));
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -607,6 +636,7 @@ mod tests {
     struct FakeScreen {
         locked: Arc<AtomicBool>,
         touched: Arc<AtomicBool>,
+        stuck: Arc<AtomicBool>,
         log: Log,
     }
 
@@ -620,6 +650,9 @@ mod tests {
     impl UnlockScreen for FakeScreen {
         async fn open(&self, _: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String> {
             self.log.lock().unwrap().push("unlock".into());
+            if self.stuck.load(Ordering::SeqCst) {
+                return Err("macOS did not unlock.".into());
+            }
             self.locked.store(false, Ordering::SeqCst);
             Ok(Box::new(FakeOpen {
                 locked: self.locked.clone(),
@@ -650,6 +683,8 @@ mod tests {
         guard: Arc<FakeGuard>,
         locked: Arc<AtomicBool>,
         touched: Arc<AtomicBool>,
+        /// macOS does not unlock.
+        stuck: Arc<AtomicBool>,
         log: Log,
         _dir: tempfile::TempDir,
     }
@@ -675,7 +710,9 @@ mod tests {
             status: std::sync::Mutex::new(GuardStatus::Ready),
         });
         let touched = Arc::new(AtomicBool::new(false));
+        let stuck = Arc::new(AtomicBool::new(false));
         let screen = FakeScreen {
+            stuck: stuck.clone(),
             locked: locked.clone(),
             touched: touched.clone(),
             log: log.clone(),
@@ -685,6 +722,7 @@ mod tests {
             guard,
             locked,
             touched,
+            stuck,
             log,
             _dir: dir,
         }
@@ -795,6 +833,20 @@ mod tests {
         }
         assert!(!mac.log().contains(&"unlock".to_string()));
         assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn an_unlock_that_failed_is_not_asked_about_again_in_its_task() {
+        let mac = mac().await;
+        mac.stuck.store(true, Ordering::SeqCst);
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert!(run.asked.is_some());
+        assert!(run.output.contains("did not unlock"), "{}", run.output);
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert!(run.asked.is_none(), "one card per task");
+        assert!(run.output.contains("but that failed"), "{}", run.output);
+        // The owner's next message is another task.
+        assert!(mac.look("task-2", None).await.asked.is_some());
     }
 
     #[tokio::test]

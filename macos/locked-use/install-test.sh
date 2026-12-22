@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
 TEAM=${1:-}; [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "usage: sudo $0 <10-character Apple team id>" >&2; exit 1; }
 GUARD=/Library/PrivilegedHelperTools/aidaemon-unlock-guard
-[ ! -e "/Library/Application Support/AIDaemonUnlock/phone" ] || { echo "a phone is already enrolled; run uninstall.sh first" >&2; exit 1; }
+# With a phone enrolled this is an update: the phone stays, and nothing plays it.
+ENROLLED=no; [ ! -e "/Library/Application Support/AIDaemonUnlock/phone" ] || ENROLLED=yes
 . ./phone-sim.sh
 . ./ask-right.sh
 RIGHT=ai.aidaemon.unlock.test
@@ -57,6 +58,11 @@ check() { # name, wanted
   [ "$got" = "$2" ] || FAILED=1
 }
 check "without an approval:" no
+if [ $ENROLLED = yes ]; then
+  [ $FAILED = 0 ] || { echo "FAILED: remove it with: sudo $PWD/uninstall.sh" >&2; exit 1; }
+  echo "Updated. The enrolled phone was kept, and the unlock rule is unchanged."
+  exit 0
+fi
 # A key made here plays the phone, for this test only, in root's own folder.
 trap '"$GUARD" unenroll >/dev/null; rm -rf "$STAGE"' EXIT
 phone_new "$STAGE/phone"

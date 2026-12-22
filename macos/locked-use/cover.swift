@@ -45,9 +45,11 @@ let lockNow: (@convention(c) () -> Int32)? = {
 
 /// Whether a window of `pid` at or above the shielding level covers each
 /// display whole, as the window server has it, not as this process meant it.
+/// Every connected display counts, asleep or not: a locked Mac's are asleep
+/// when the cover goes up, and none is "active" then.
 func everyDisplayCovered() -> Bool {
     var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
-    guard CGGetActiveDisplayList(16, &ids, &n) == .success, n > 0 else { return false }
+    guard CGGetOnlineDisplayList(16, &ids, &n) == .success, n > 0 else { return false }
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     let mine = windows.filter {
         $0[kCGWindowOwnerPID as String] as? Int32 == getpid()
