@@ -1436,7 +1436,7 @@ async fn confirmed_display_preserves_requested_image_and_pending_click_check() {
     let task = "batch-with-earlier-click";
     tool.pins.pin(task, "gpt-4o").await;
     tool.pins.mark_unverified_coordinate_click(task).await;
-    let batch = json!({"action":"batch","app":"Calculator","observe":"image","expect":"78","actions":[
+    let batch = json!({"action":"batch","app":"Calculator","observe":"image","expect":"78","reply":"78","actions":[
         {"action":"press_key","key":"7"},
         {"action":"press_key","key":"8"}
     ]});
@@ -1449,5 +1449,15 @@ async fn confirmed_display_preserves_requested_image_and_pending_click_check() {
     assert!(out.output.contains(super::GUI_TASK_ANCHOR));
     assert!(tool.pins.has_unverified_coordinate_click(task).await);
     assert!(out.finish.is_none());
+    assert!(out.metadata.ready_reply.is_none());
+    let next = json!({"action":"batch","app":"Calculator","observe":"tree","expect":"7878","reply":"7878",
+        "actions":[{"action":"press_key","key":"78"}]});
+    let out = tool
+        .call_with_execution_context(&next.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(out.output.contains("[CONFIRMED]"), "{}", out.output);
+    assert!(out.metadata.ready_reply.is_none());
+    assert!(tool.pins.has_unverified_coordinate_click(task).await);
     tool.pins.clear_task(task).await;
 }

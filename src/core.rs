@@ -1217,6 +1217,33 @@ primary = "gpt-4o"
         sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
     }
 
+    #[cfg(feature = "computer_use")]
+    #[test]
+    fn desktop_prompt_explains_compact_batches_and_when_to_inspect() {
+        let mut config = minimal_config();
+        config.computer_use.enabled = true;
+        let prompt = build_base_system_prompt(
+            &config,
+            &[],
+            None,
+            &crate::startup::prompt::MemoryPrompt::DaemonsOwn,
+        )
+        .unwrap();
+        let desktop = prompt.split_once("## Desktop Computer Use").unwrap().1;
+        let instructions = desktop.split("\n## ").next().unwrap();
+        // Keep the tool protocol names and the order of the two paths in sync.
+        for parameter in [
+            "press_key",
+            "replace_text",
+            "reply",
+            "expect",
+            "snapshot_generation",
+        ] {
+            assert!(instructions.contains(parameter), "missing {parameter}");
+        }
+        assert!(instructions.find("batch").unwrap() < instructions.find("get_app_state").unwrap());
+    }
+
     #[test]
     fn the_base_prompt_says_only_what_the_memory_system_says() {
         use crate::startup::prompt::MemoryPrompt;

@@ -227,13 +227,15 @@ pub(crate) fn build_base_system_prompt(
     let computer_use_guidance = if cfg!(feature = "computer_use") && config.computer_use.enabled {
         "\n\n## Desktop Computer Use\n\
         Use computer_use only for native macOS apps; use browser for websites and \
-        localhost dev servers. Call get_app_state first and pass its \
-        snapshot_generation to every mutating action, except that a batch may look for itself. Prefer element_index over raw \
-        coordinates when the accessibility tree exposes the target. Use observe=tree \
-        for accessible controls. Batch predictable keys, focused text replacement (Command+a then type_text), \
-        selection edits, same-pane scrolling or indexed form fields in a single window. \
-        Use a current generation for indexed fields. Never batch submissions. \
-        Check the fresh state returned with the action. Inspect again if the result is unclear, \
+        localhost dev servers. For predictable inputs in one running app, start with a single \
+        batch without snapshot_generation. It reads fresh state before and after input. \
+        Use one press_key step for a digit run or replace_text for the entire focused field. \
+        If that completes the request with a known answer, supply reply in the same batch. \
+        Include expect for a known display result. Edits verify their own values. \
+        For actions that depend on the current UI, inspect with get_app_state first and \
+        pass its latest snapshot_generation, including for indexed form batches. Prefer \
+        observe=tree and element_index over coordinates. Never batch submissions. \
+        Verify against the returned state. Inspect again if unclear or explicitly requested, \
         and always visually verify coordinate clicks with a separate observation."
     } else {
         ""

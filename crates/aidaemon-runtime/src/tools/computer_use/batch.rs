@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 const MAX_STEPS: usize = 8;
 /// The longest plan once runs of digits are spelled out.
-const MAX_DIGIT_STEPS: usize = 16;
+const MAX_EXPANDED_STEPS: usize = 16;
 
 fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     let steps = args["actions"]
@@ -64,7 +64,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                                 "Command+f must be followed by wait_for AXSearchField".into()
                             );
                         }
-                        if plan.len() + key.len() > MAX_DIGIT_STEPS {
+                        if plan.len() + key.len() > MAX_EXPANDED_STEPS {
                             return Err("Too many digits for one batch".into());
                         }
                         plan.extend(key.chars().map(|digit| BatchStep::Key(digit.to_string())));
@@ -135,6 +135,10 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         };
         if matches!(plan.last(), Some(BatchStep::Find)) && step != BatchStep::WaitSearch {
             return Err("Command+f must be followed by wait_for AXSearchField".into());
+        }
+        // A navigation key after a digit run must respect the same bound.
+        if plan.len() >= MAX_EXPANDED_STEPS {
+            return Err("Too many inputs for one batch".into());
         }
         plan.push(step);
     }
@@ -252,8 +256,7 @@ fn expected(args: &Value) -> Option<&str> {
 fn prepared_reply(args: &Value) -> Option<String> {
     args["reply"]
         .as_str()
-        .map(str::trim)
-        .filter(|reply| !reply.is_empty() && args["observe"] != "image")
+        .filter(|reply| !reply.trim().is_empty() && args["observe"] != "image")
         .map(str::to_owned)
 }
 
@@ -523,6 +526,9 @@ mod tests {
             ["7", "8", "9"].map(|digit| BatchStep::Key(digit.into()))
         );
         assert_eq!(mutation_count(&digits("789")), Ok(4));
+        let mut mixed = digits("1234567890123456");
+        mixed["actions"].as_array_mut().unwrap().push(key.clone());
+        assert!(parse(&mixed).is_err());
         for invalid in ["7", "", "7a", "+7", "12345678901234567"] {
             assert!(parse(&digits(invalid)).is_err(), "{invalid}");
         }
@@ -536,6 +542,18 @@ mod tests {
             ]}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn prepared_answers_preserve_the_requested_text_and_require_no_visual_review() {
+        let exact = "  value with spaces  ";
+        assert_eq!(
+            prepared_reply(&json!({"reply":exact,"observe":"tree"})).as_deref(),
+            Some(exact)
+        );
+        assert!(prepared_reply(&json!({"reply":exact,"observe":"image"})).is_none());
+        assert!(prepared_reply(&json!({"reply":"   "})).is_none());
+        assert!(prepared_reply(&json!({"expect":"789"})).is_none());
     }
 
     #[test]
