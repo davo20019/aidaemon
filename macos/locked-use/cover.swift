@@ -98,10 +98,83 @@ final class Black: NSView {
     override func draw(_: NSRect) { NSColor.black.setFill(); bounds.fill(); painted = true }
 }
 
+/// The brand's mascot at work: its mittens tap while the agent acts, and it
+/// blinks and looks around while the agent thinks. Only a picture; nothing
+/// that decides to lock depends on it.
+final class Mascot: NSView {
+    static let ears = path("M 18.6 21.4 C 17.2 17.6 17.4 13 19.6 10.9 C 21.2 9.4 23.8 10 24.8 11.9 C 25.6 13.3 26.7 13.8 28.2 13.7 Z M 45.4 21.4 C 46.8 17.6 46.6 13 44.4 10.9 C 42.8 9.4 40.2 10 39.2 11.9 C 38.4 13.3 37.3 13.8 35.8 13.7 Z")
+    static let head = path("M 18.08 31.54 C 15.86 25.4 17.93 18.53 23.17 14.63 C 28.41 10.74 35.59 10.74 40.83 14.63 C 46.07 18.53 48.14 25.4 45.92 31.54 C 43.14 36.64 37.8 39.81 32 39.81 C 26.2 39.81 20.86 36.64 18.08 31.54 Z")
+    static let headShade = path("M 14 18 Q 17 37 39 39 Q 44 42.5 49 46 Q 30 46 12 46 Z")
+    static let smile = path("M 28.5 32.3 Q 32 35.2 35.5 32.3 Q 36.2 32.1 35.8 33 Q 32 36.6 28.2 33 Q 27.8 32.1 28.5 32.3 Z")
+    static let cradle = path("M 7 30.5 C 7 44.31 18.19 55.5 32 55.5 C 45.81 55.5 57 44.31 57 30.5 C 57 28.68 55.52 27.2 53.7 27.2 C 51.88 27.2 50.4 28.68 50.4 30.5 C 47.97 38.64 40.49 44.22 32 44.22 C 23.51 44.22 16.03 38.64 13.6 30.5 C 13.6 28.68 12.12 27.2 10.3 27.2 C 8.48 27.2 7 28.68 7 30.5 Z")
+    static let cradleShade = path("M 5 37 Q 32 62 59 37 Q 59 50 59 64 Q 32 64 5 64 Z")
+    static let leftHand = path("M 19.3 41 C 19.2 38.6 21.6 38.4 22.8 39.4 C 24.2 38.6 26 39.4 26.1 41.4 Q 26.05 42.75 26 44.1 C 25.8 48.6 19.6 48.6 19.4 44.1 Z")
+    static let rightHand = path("M 44.7 41 C 44.8 38.6 42.4 38.4 41.2 39.4 C 39.8 38.6 38 39.4 37.9 41.4 Q 37.95 42.75 38 44.1 C 38.2 48.6 44.4 48.6 44.6 44.1 Z")
+    static let handShade = path("M 17.5 43 Q 22.7 49.5 28 43 Q 28 47 28 51 Q 22 51 17.5 51 Z M 36 43 Q 41.3 49.5 46.5 43 Q 46.5 47 46.5 51 Q 41 51 36 51 Z")
+    /// Absolute M, C, Q and Z only, as the brand's mascot-dark.svg has them
+    /// with its arcs made curves.
+    static func path(_ d: String) -> CGPath {
+        let p = CGMutablePath(), scan = Scanner(string: d)
+        func at() -> CGPoint { CGPoint(x: scan.scanDouble() ?? 0, y: scan.scanDouble() ?? 0) }
+        while let op = scan.scanCharacter() {
+            switch op {
+            case "M": p.move(to: at())
+            case "C": let a = at(), b = at(); p.addCurve(to: at(), control1: a, control2: b)
+            case "Q": let a = at(); p.addQuadCurve(to: at(), control: a)
+            default: p.closeSubpath()
+            }
+        }
+        return p
+    }
+    static func color(_ hex: Int) -> CGColor {
+        CGColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+    static let ivory = color(0xf3f1ea), shade = color(0xdedad0), ink = color(0x16171a)
+    static let teal = color(0x45d2bf), deepTeal = color(0x32b5a4), contact = color(0x31b2a0)
+
+    var time = 0.0
+    /// 0 thinking, 1 acting; eased by the owner so that nothing jumps.
+    var busy = 0.0
+    override var isOpaque: Bool { false }
+    override var isFlipped: Bool { true }
+
+    override func draw(_: NSRect) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        func fill(_ p: CGPath, _ c: CGColor) { g.addPath(p); g.setFillColor(c); g.fillPath() }
+        func inside(_ clip: CGPath, _ body: () -> Void) { g.saveGState(); g.addPath(clip); g.clip(); body(); g.restoreGState() }
+        func moved(_ x: Double, _ y: Double, _ body: () -> Void) { g.saveGState(); g.translateBy(x: x, y: y); body(); g.restoreGState() }
+        g.scaleBy(x: bounds.width / 64, y: bounds.height / 64)
+        let beat = time * 2 * .pi
+        // Where it looks: down at its hands, or slowly from side to side.
+        let look = (1 - busy) * 1.5 * max(-1, min(1, 1.8 * sin(beat / 5))), down = busy * 1.0 - (1 - busy) * 0.7
+        moved(0, 0.5 * sin(beat / 3) + busy * 0.35 * sin(beat * 2.2)) {
+            fill(Self.ears, Self.ivory); fill(Self.head, Self.ivory)
+            inside(Self.head) { fill(Self.headShade, Self.shade) }
+            // A blink every few seconds, now and then twice.
+            let t = time.truncatingRemainder(dividingBy: 7.3)
+            let shut = [2.0, 5.6, 5.95].contains { t > $0 && t < $0 + 0.14 }
+            moved(look, down) {
+                for x in [25.9, 38.1] {
+                    fill(CGPath(ellipseIn: CGRect(x: x - 1.8, y: 26.8 - (shut ? 0.3 : 2.35), width: 3.6, height: shut ? 0.6 : 4.7), transform: nil), Self.ink)
+                }
+            }
+            moved(look * 0.5, down * 0.5) { fill(Self.smile, Self.ink) }
+        }
+        fill(Self.cradle, Self.teal)
+        inside(Self.cradle) { fill(Self.cradleShade, Self.deepTeal) }
+        for (hand, phase) in [(Self.leftHand, 0.0), (Self.rightHand, Double.pi)] {
+            // Up for half of the beat, then down on the cradle.
+            let lift = busy * 3.2 * max(0, sin(beat * 2.2 + phase))
+            inside(Self.cradle) { moved(0, 1.05 - lift * 0.2) { fill(hand, Self.contact) } }
+            moved(0, -lift) { fill(hand, Self.ivory); inside(hand) { fill(Self.handShade, Self.shade) } }
+        }
+    }
+}
+
 final class Cover: NSObject, NSApplicationDelegate {
     let dryRun: Bool, agent: Int64, seconds: Double
     var watch: Watch
-    var windows: [NSWindow] = [], tap: CFMachPort?, timer: Timer?, done = false, started = 0.0
+    var windows: [NSWindow] = [], mascots: [Mascot] = [], tap: CFMachPort?, timer: Timer?, animation: Timer?, done = false, started = 0.0
     init(dryRun: Bool, agent: Int64, seconds: Double) {
         self.dryRun = dryRun; self.agent = agent; self.seconds = seconds
         let now = ProcessInfo.processInfo.systemUptime
@@ -128,13 +201,7 @@ final class Cover: NSObject, NSApplicationDelegate {
             // The agent's own clicks go through to its app. Local ones are
             // stopped by the tap before any window sees them.
             w.ignoresMouseEvents = true
-            let text = NSTextField(labelWithString: "AIDaemon is using this Mac.\nTouch any key to lock it.")
-            text.font = .systemFont(ofSize: 28, weight: .medium)
-            text.textColor = .white
-            text.alignment = .center
-            text.sizeToFit()
-            text.setFrameOrigin(NSPoint(x: (screen.frame.width - text.frame.width) / 2, y: (screen.frame.height - text.frame.height) / 2))
-            black.addSubview(text)
+            show(on: black)
             w.setFrame(screen.frame, display: true)
             w.orderFrontRegardless()
             w.display()
@@ -147,7 +214,36 @@ final class Cover: NSObject, NSApplicationDelegate {
         blockLocalInput()
         listen()
         started = now
+        animate()
         waitUntilCovered(tries: 40)
+    }
+
+    func show(on black: NSView) {
+        let size = 320.0, middle = black.bounds.width / 2, base = black.bounds.height / 2 - 60
+        let mascot = Mascot(frame: NSRect(x: middle - size / 2, y: base, width: size, height: size))
+        black.addSubview(mascot); mascots.append(mascot)
+        for (line, below, points, white) in [("AIDaemon is using this Mac", 36.0, 28.0, 1.0), ("Touch any key to lock it", 70.0, 18.0, 0.6)] {
+            let text = NSTextField(labelWithString: line)
+            text.font = .systemFont(ofSize: points, weight: .medium)
+            text.textColor = NSColor(white: white, alpha: 1)
+            text.sizeToFit()
+            text.setFrameOrigin(NSPoint(x: middle - text.frame.width / 2, y: base - below))
+            black.addSubview(text)
+        }
+    }
+
+    /// Still for an owner who asked macOS for less motion.
+    func animate() {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return }
+        let began = now
+        animation = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+            let busy = self.now - self.watch.acted < 2 ? 1.0 : 0.0
+            for mascot in self.mascots {
+                mascot.time = self.now - began
+                mascot.busy += (busy - mascot.busy) * 0.12
+                mascot.needsDisplay = true
+            }
+        }
     }
 
     func waitUntilCovered(tries: Int) {
