@@ -182,6 +182,7 @@ impl LockedUse {
                 "/usr/bin/caffeinate".into(),
                 vec!["-u".into(), "-t".into(), "1".into()],
             ),
+            submit: super::macos::lock_screen::submit,
             is_locked: super::macos::screen_is_locked,
         };
         Self::new(guard, Arc::new(screen))
@@ -448,12 +449,15 @@ fn request_for(ask: &Ask) -> OwnerApprovalRequest {
     }
 }
 
-/// The real screen: the cover process, and macOS asked to look at its unlock
-/// rule by waking the display.
+/// The real screen: the cover process, and macOS made to look at its unlock
+/// rule by waking the display and submitting the lock screen.
 pub struct CoverScreen {
     pub cover: PathBuf,
     /// Wakes the display, as a touched key would.
     pub wake: (PathBuf, Vec<String>),
+    /// Submits the lock screen, which is when macOS reads the rule. Never
+    /// called before the cover is up.
+    pub submit: fn() -> Result<(), String>,
     pub is_locked: fn() -> bool,
 }
 
@@ -568,10 +572,27 @@ impl UnlockScreen for CoverScreen {
                 .args(&self.wake.1)
                 .status()
                 .await;
-            let give_up = tokio::time::Instant::now() + UNLOCKS_WITHIN;
+            // Once: without a waiting yes it counts as a wrong password.
+            let submitted = if covered.ended().is_none() && (self.is_locked)() {
+                tokio::task::spawn_blocking(self.submit)
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            } else {
+                Ok(())
+            };
+            let give_up = tokio::time::Instant::now()
+                + if submitted.is_ok() {
+                    UNLOCKS_WITHIN
+                } else {
+                    Duration::ZERO
+                };
             while (self.is_locked)() {
                 if covered.ended().is_some() || tokio::time::Instant::now() >= give_up {
-                    tracing::warn!(?woken, "macOS did not unlock after the phone's approval");
+                    tracing::warn!(
+                        ?woken,
+                        ?submitted,
+                        "macOS did not unlock after the phone's approval"
+                    );
                     return Err((
                         Some(covered),
                         "The phone approved, but macOS did not unlock.".into(),
@@ -936,6 +957,7 @@ mod tests {
     async fn nothing_unlocks_without_the_cover() {
         use std::os::unix::fs::PermissionsExt;
         static LOCKED: AtomicBool = AtomicBool::new(true);
+        static SUBMITTED: AtomicBool = AtomicBool::new(false);
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
@@ -956,11 +978,17 @@ mod tests {
                 script("wake", "touch \"$1\""),
                 vec![woke.display().to_string()],
             ),
+            submit: || {
+                SUBMITTED.store(true, Ordering::SeqCst);
+                LOCKED.store(false, Ordering::SeqCst);
+                Ok(())
+            },
             is_locked: || LOCKED.load(Ordering::SeqCst),
         };
         let why = screen.open(&guard).await.err().unwrap();
         assert!(why.contains("could not be covered"), "{why}");
         assert!(!woke.exists(), "macOS is never asked");
+        assert!(!SUBMITTED.load(Ordering::SeqCst));
         assert_eq!(*log.lock().unwrap(), ["revoke"]);
 
         // Up, then its pipe closes with the task's end.
@@ -968,9 +996,8 @@ mod tests {
             "cover",
             &format!("echo covered\ncat > '{}'", ended.display()),
         );
-        LOCKED.store(false, Ordering::SeqCst);
         let open = screen.open(&guard).await.unwrap();
-        assert!(woke.exists());
+        assert!(woke.exists() && SUBMITTED.load(Ordering::SeqCst));
         assert_eq!(open.ended(), None);
         open.acted();
         drop(open);

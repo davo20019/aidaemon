@@ -48,11 +48,13 @@ finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
    in `~/.aidaemon/unlock-phone-key`, and the owner enrolls it in Terminal:
    `sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll "$(id -u)" "$(cat ~/.aidaemon/unlock-phone-key)" <code from the phone>`
 2. The card shows the owner's own words and the app. Chats can only deny it.
-3. After the phone's yes the cover goes up first, then the display wakes so
-   macOS asks the add-on. No cover, no unlock.
+3. After the phone's yes the cover goes up first. Then the display wakes and
+   the lock screen is submitted once with a fixed word (never a password),
+   because macOS reads the unlock rule only on a submit
+   (`tools/computer_use/macos/lock_screen.rs`). No cover, no submit. If the
+   add-on says no, it counts as one wrong password.
 4. The task may use only the apps on its cards; another one asks again. The
    Mac locks when the task ends, or when the cover sees anything unexpected.
 
-Not tried yet: a real phone, and macOS asking the add-on when the display
-wakes. The first can be tried before the unlock rule is changed (the task
-then ends with "macOS did not unlock"); the second only after.
+Not seen yet: a whole unlock, from the phone's yes to a finished task. The
+phone, the cover and filling the lock screen each work on a real Mac.

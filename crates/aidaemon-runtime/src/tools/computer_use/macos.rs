@@ -489,6 +489,7 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 /// A batch never activates or reclaims a window. Keep the original AX
 /// objects alive so losing focus invalidates the sequence, even in one app.
 mod batch_targets;
+pub(super) mod lock_screen;
 mod web_content;
 
 struct MacBatch {
