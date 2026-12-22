@@ -208,6 +208,11 @@ impl Field {
             Some(_) => return Err("Selection moved before input".into()),
             None => (AX_VALUE_ATTRIBUTE, text.to_owned()),
         };
+        if text.contains('\n')
+            && optional_string_attr(e, AX_ROLE_ATTRIBUTE).as_deref() != Some("AXTextArea")
+        {
+            return Err("This field holds one line. Nothing was typed".into());
+        }
         ready(app, hands)?;
         // An exact value already present needs no write.
         if expected != self.original {

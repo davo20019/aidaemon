@@ -203,6 +203,9 @@ impl ComputerHarness for MacOsHarness {
             // launch_app a no-op and the following get_app_state failed with
             // "No accessible window found for app".
             let timeout = self.config.action_timeout().max(Duration::from_secs(5));
+            // It comes to the front: not in the middle of another agent's
+            // input there.
+            let _front = front::hold();
             let resolved = open_and_wait_for_running_app(app, timeout)?;
             if is_prohibited_bundle(&resolved.bundle_id) {
                 return Err(format!(
@@ -233,6 +236,7 @@ impl ComputerHarness for MacOsHarness {
                 optional_string_attr(&window, AX_TITLE_ATTRIBUTE)
             };
             let before = title();
+            let _front = front::hold();
             let status = Command::new("/usr/bin/open")
                 .args(["-b", &app.bundle_id])
                 .arg(file)
@@ -783,8 +787,19 @@ impl BatchInput for MacBatch {
                     self.hands.check(&self.app)?;
                     self.hands.press(&self.app, "Command+l")?;
                 }
-                BatchStep::WaitAddress => {
-                    if !batch_targets::address_ready(&focus, &element) {
+                BatchStep::NewTab => {
+                    self.hands.check(&self.app)?;
+                    self.hands.press(&self.app, "Command+t")?;
+                }
+                BatchStep::WaitAddress | BatchStep::WaitNewTab => {
+                    let empty = || {
+                        batch_targets::blank(
+                            optional_string_attr(&focus, AX_VALUE_ATTRIBUTE).as_deref(),
+                        )
+                    };
+                    if !batch_targets::address_ready(&focus, &element)
+                        || (*step == BatchStep::WaitNewTab && !empty())
+                    {
                         return Ok(false);
                     }
                     self.key_target = Some(focus);

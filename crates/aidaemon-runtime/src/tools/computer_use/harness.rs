@@ -30,6 +30,11 @@ pub enum BatchStep {
     Address,
     /// The browser's own address field has the focus, all of it selected.
     WaitAddress,
+    /// Command+t, in a web browser. Always followed by `WaitNewTab`.
+    NewTab,
+    /// The address field has the focus and is empty, as a new tab's is: the
+    /// tab from before must not be sent elsewhere.
+    WaitNewTab,
     /// The new item is in front, with an empty text field in focus. The old
     /// item's field keeps the focus for a moment after the key.
     WaitNew,
@@ -73,6 +78,7 @@ impl BatchStep {
                 | Self::WaitNew
                 | Self::WaitMoved
                 | Self::WaitAddress
+                | Self::WaitNewTab
                 | Self::WaitEmpty
         )
     }

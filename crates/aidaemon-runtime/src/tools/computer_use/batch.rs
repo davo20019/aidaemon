@@ -134,6 +134,12 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                         plan.push(BatchStep::Address);
                         BatchStep::WaitAddress
                     }
+                    "Command+t" if plan.is_empty() => {
+                        plan.push(BatchStep::NewTab);
+                        BatchStep::WaitNewTab
+                    }
+                    // A new tab has its address field in focus already.
+                    "Command+l" if matches!(plan.last(), Some(BatchStep::WaitNewTab)) => continue,
                     "Command+a" => BatchStep::SelectAll,
                     "Return" => BatchStep::Submit,
                     "Tab"
@@ -209,7 +215,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
             "wait_for"
                 if matches!(
                     plan.last(),
-                    Some(BatchStep::WaitNew | BatchStep::WaitAddress)
+                    Some(BatchStep::WaitNew | BatchStep::WaitAddress | BatchStep::WaitNewTab)
                 ) && matches!(
                     item["element_role"].as_str(),
                     Some("AXTextField" | "AXTextArea")
@@ -224,19 +230,27 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                 _ => return Err("Expected a text or search field role".into()),
             },
             // All of the address is selected.
-            "replace_text" | "type_text" if matches!(plan.last(), Some(BatchStep::WaitAddress)) => {
+            "replace_text" | "type_text"
+                if matches!(
+                    plan.last(),
+                    Some(BatchStep::WaitAddress | BatchStep::WaitNewTab)
+                ) =>
+            {
                 BatchStep::InsertText(single_line(&item["text"])?)
             }
             "replace_text" => {
                 if matches!(plan.last(), Some(BatchStep::Find)) {
                     return Err("Command+f must be followed by wait_for AXSearchField".into());
                 }
-                let text = single_line(&item["text"])?;
+                let text = written(&item["text"])?;
                 plan.push(BatchStep::SelectAll);
                 BatchStep::ReplaceText(text)
             }
             "type_text" => {
-                let text = single_line(&item["text"])?;
+                let text = match plan.last() {
+                    Some(BatchStep::WaitSearch) => single_line(&item["text"])?,
+                    _ => written(&item["text"])?,
+                };
                 match plan.last() {
                     Some(BatchStep::SelectAll) => BatchStep::ReplaceText(text),
                     // The new field is empty, so its whole value is this text.
@@ -267,6 +281,15 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
             }
             _ => return Err("Unsupported batch step".into()),
         };
+        // A search that Return sends goes in as an edit, which says what the
+        // field holds before the key.
+        if step == BatchStep::Submit
+            && let Some(BatchStep::TypeSearch(text)) = plan.last()
+        {
+            let text = text.clone();
+            plan.pop();
+            plan.extend([BatchStep::SelectAll, BatchStep::ReplaceText(text)]);
+        }
         if matches!(plan.last(), Some(BatchStep::Find)) && step != BatchStep::WaitSearch {
             return Err("Command+f must be followed by wait_for AXSearchField".into());
         }
@@ -282,16 +305,17 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     use BatchStep::*;
     // Keep whole-field replacement, insertion and indexed edits distinct.
     // Mixed plans must not redirect a write with navigation or a shortcut.
-    if let [Address, rest @ ..] = plan.as_slice()
+    if let [Address | NewTab, rest @ ..] = plan.as_slice()
         && !matches!(
             rest,
-            [WaitAddress, InsertText(_)] | [WaitAddress, InsertText(_), Submit]
+            [WaitAddress | WaitNewTab, InsertText(_)]
+                | [WaitAddress | WaitNewTab, InsertText(_), Submit]
         )
     {
-        return Err("After Command+l, batch only the address and then Return".into());
+        return Err("After Command+l or Command+t, batch only the address and then Return".into());
     }
     let (new, rest) = match plan.as_slice() {
-        [Address, WaitAddress, rest @ ..] => (false, rest),
+        [Address | NewTab, WaitAddress | WaitNewTab, rest @ ..] => (false, rest),
         [New | Open(_), WaitNew, rest @ ..] => (true, rest),
         rest => (false, rest),
     };
@@ -352,6 +376,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     }
     if plan.iter().any(BatchStep::writes_text)
         && !plan.contains(&Tab)
+        && !goes_to_page(&plan)
         && let Some(expect) = expected(args)
         && edit_text(&plan).or(submitted_text(&plan)) != Some(expect)
     {
@@ -360,6 +385,19 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         );
     }
     Ok(plan)
+}
+
+/// Whether the plan opens an address: what it expects is on the page then,
+/// not in the field.
+fn goes_to_page(plan: &[BatchStep]) -> bool {
+    matches!(
+        plan,
+        [
+            BatchStep::Address | BatchStep::NewTab,
+            ..,
+            BatchStep::Submit
+        ]
+    )
 }
 
 /// The whole value a focused edit leaves in its field.
@@ -388,15 +426,29 @@ fn submitted_text(plan: &[BatchStep]) -> Option<&str> {
 /// nobody looked at.
 fn needs_seen_window(plan: &[BatchStep]) -> bool {
     use BatchStep::*;
-    !matches!(plan.first(), Some(New)) && (plan.contains(&WaitText(None)) || plan.contains(&Submit))
+    !matches!(plan.first(), Some(New | NewTab))
+        && (plan.contains(&WaitText(None)) || plan.contains(&Submit))
 }
 
 /// The separate changes a finished plan made: opening an item is one, and so
 /// is each text written, Return included. Keys and scrolls together are one.
 fn changes(plan: &[BatchStep]) -> usize {
-    let opened = matches!(plan.first(), Some(BatchStep::New | BatchStep::Open(_)));
+    let opened = matches!(
+        plan.first(),
+        Some(BatchStep::New | BatchStep::NewTab | BatchStep::Open(_))
+    );
     let written = plan.iter().filter(|s| s.writes_text()).count();
     (usize::from(opened) + written).max(1)
+}
+
+/// Text for a field, which may have several lines: it is set as the field's
+/// value, so a line break is never a Return key that sends half of it.
+fn written(value: &Value) -> Result<String, String> {
+    let text = value.as_str().unwrap_or_default().replace("\r\n", "\n");
+    single_line(&text.replace('\n', " ").into()).map_err(|_| {
+        "Expected text up to 1024 bytes. Write longer text with type_text".to_string()
+    })?;
+    Ok(text)
 }
 
 fn single_line(value: &Value) -> Result<String, String> {
@@ -416,6 +468,7 @@ fn single_line(value: &Value) -> Result<String, String> {
 fn needs_activation(plan: &[BatchStep], args: &Value) -> bool {
     optional_generation(args).is_none()
         && (plan.contains(&BatchStep::New)
+            || plan.contains(&BatchStep::NewTab)
             || !plan
                 .iter()
                 .any(|s| s.writes_text() || matches!(s, BatchStep::Scroll { .. })))
@@ -463,6 +516,8 @@ fn form_targets<'a>(
 
 /// How long a batch waits for the text it was told to expect.
 const EXPECT_WAIT: Duration = Duration::from_secs(2);
+/// The same for a page that has to load first.
+const PAGE_WAIT: Duration = Duration::from_secs(6);
 const EXPECT_POLL: Duration = Duration::from_millis(50);
 
 /// The display text the call says its result must show, if it names one.
@@ -609,8 +664,10 @@ impl ComputerUseTool {
         }
         let resolved = self.resolve_app(&app).await?;
         let key = self.snapshot_key(&resolved.bundle_id, ctx);
-        if plan.contains(&BatchStep::Address) && !types::is_browser_bundle(&resolved.bundle_id) {
-            return Err("Only a web browser takes Command+l in a batch".into());
+        if matches!(plan.first(), Some(BatchStep::Address | BatchStep::NewTab))
+            && !types::is_browser_bundle(&resolved.bundle_id)
+        {
+            return Err("Only a web browser takes Command+l or Command+t in a batch".into());
         }
         let seat = self.seats.of(&ctx.session_id);
         let _turn = self.app_turn(&seat, &resolved, ctx).await?;
@@ -743,7 +800,8 @@ impl ComputerUseTool {
         let refresh_failed = |e: String| {
             format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
         };
-        let expect = expected(args).filter(|_| edits == 0);
+        let page = goes_to_page(&plan);
+        let expect = expected(args).filter(|_| edits == 0 || page);
         let submitted = submitted_text(&plan);
         let awaited = expect.is_some() || submitted.is_some();
         // A display can redraw later. The last tree read *is* the fresh
@@ -752,7 +810,11 @@ impl ComputerUseTool {
         if awaited {
             read.capture_image = false;
         }
-        let deadline = Instant::now() + EXPECT_WAIT;
+        let deadline = Instant::now()
+            + match page && expect.is_some() {
+                true => PAGE_WAIT,
+                false => EXPECT_WAIT,
+            };
         let after = loop {
             let snapshot = self
                 .harness
@@ -780,7 +842,9 @@ impl ComputerUseTool {
             break snapshot;
         };
         drop(cache);
-        let checked = if let Some(text) = submitted {
+        let checked = if let Some(text) = expect.filter(|_| page) {
+            Readback::display(text, &before, &after)
+        } else if let Some(text) = submitted {
             Readback::Submitted(text, input.submission(&after))
         } else if edits > 0 {
             input.verify_edits(edits).map_err(|e| {
@@ -939,7 +1003,6 @@ mod tests {
         }
         for invalid in [
             "",
-            "a\nb",
             "a\rb",
             "a\tb",
             "a\u{2028}b",
@@ -1266,6 +1329,48 @@ mod tests {
             json!([url, go]),
             json!([go, url, {"action":"press_key","key":"Tab"}, url]),
             json!([go, {"action":"press_key","key":"78"}]),
+        ] {
+            assert!(parse(&json!({"actions":invalid})).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_new_tab_a_search_and_several_lines_each_take_one_call() {
+        use BatchStep::*;
+        let key = |key: &str| json!({"action":"press_key","key":key});
+        let text = |text: &str| json!({"action":"type_text","text":text});
+        let url = "https://example.invalid/";
+        let tab =
+            json!({"expect":"Example","actions":[key("Command+t"), text(url), key("Return")]});
+        let plan = parse(&tab).unwrap();
+        assert_eq!(plan, [NewTab, WaitNewTab, InsertText(url.into()), Submit]);
+        // A tab of its own: no page somebody has to have seen is left.
+        assert!(!needs_seen_window(&plan) && needs_activation(&plan, &tab));
+        let twice = json!([key("Command+t"), key("Command+l"), text(url), key("Return")]);
+        assert_eq!(parse(&json!({"actions":twice})).unwrap(), plan);
+
+        let field = json!({"action":"wait_for","element_role":"AXSearchField"});
+        let search = json!([key("Command+f"), field, text("Alice Rivera"), key("Return")]);
+        assert_eq!(
+            parse(&json!({"actions":search})).unwrap(),
+            [
+                Find,
+                WaitSearch,
+                SelectAll,
+                ReplaceText("Alice Rivera".into()),
+                Submit
+            ]
+        );
+
+        let list = json!([key("Command+n"), text("1. Apple\r\n2. Pear")]);
+        assert_eq!(
+            edit_text(&parse(&json!({"actions":list})).unwrap()),
+            Some("1. Apple\n2. Pear")
+        );
+        for invalid in [
+            json!([key("Command+t"), text("https://example.invalid/\nx")]),
+            json!([key("Command+t"), key("Command+t")]),
+            json!([key("Command+n"), text("a\u{1b}b")]),
         ] {
             assert!(parse(&json!({"actions":invalid})).is_err(), "{invalid}");
         }

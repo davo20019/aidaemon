@@ -1502,7 +1502,7 @@ mod tests {
             .unwrap()
         };
         let run = through(json!({"action": "batch", "app": "Calculator", "actions": [
-            {"action": "press_key", "key": "Command+t"},
+            {"action": "press_key", "key": "Command+w"},
             {"action": "type_text", "text": "https://example.invalid/"},
         ]}))
         .await;

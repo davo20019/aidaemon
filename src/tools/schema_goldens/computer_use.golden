@@ -25,7 +25,7 @@
           "type": "string"
         },
         "actions": {
-          "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, type_text, Return; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
+          "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField, type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -71,11 +71,11 @@
                 "type": "string"
               },
               "key": {
-                "description": "Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+l (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End.",
+                "description": "Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+l or Command+t (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End.",
                 "type": "string"
               },
               "text": {
-                "description": "type_text or replace_text. One line, 1–1024 bytes.",
+                "description": "type_text or replace_text. 1–1024 bytes; several lines only in a text area.",
                 "type": "string"
               },
               "value": {
@@ -119,7 +119,7 @@
           "type": "string"
         },
         "expect": {
-          "description": "Exact display expected after keys. Omit for edits, which verify their own values.",
+          "description": "Exact display expected after keys, or on the page an address opens. Omit for edits, which verify their own values.",
           "type": "string"
         },
         "file": {
@@ -153,7 +153,7 @@
           "type": "string"
         },
         "snapshot_generation": {
-          "description": "Latest generation for this app. Omit it for a batch that should look first; optional for activate_app. Never guess.",
+          "description": "Latest generation for this app. Omit it for a batch that should look first; optional for activate_app and for Command+n, t, f or l. Never guess.",
           "type": "integer"
         },
         "text": {

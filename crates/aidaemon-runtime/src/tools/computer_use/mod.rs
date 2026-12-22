@@ -1094,7 +1094,10 @@ impl ComputerUseTool {
             }
             ComputerActionKind::PressKey => {
                 let app = self.sticky_app(args).await?;
-                let generation = required_generation(args)?;
+                let seen = match opens_a_place(args) {
+                    true => optional_generation(args),
+                    false => Some(required_generation(args)?),
+                };
                 let key = required_str(args, "key")?;
                 let resolved = self.resolve_app(&app).await?;
                 ctx.target = Some(resolved.clone());
@@ -1111,6 +1114,18 @@ impl ComputerUseTool {
                 )
                 .await?;
                 let mut cache = seat.cache.lock().await;
+                let generation = match seen {
+                    Some(generation) => generation,
+                    None => {
+                        let mut look = ctx.clone();
+                        look.capture_image = false;
+                        look.image_required = false;
+                        self.harness
+                            .get_app_state(&app, &look, &mut cache)
+                            .await?
+                            .generation
+                    }
+                };
                 let snapshot = self
                     .harness
                     .press_key(&app, generation, &key, &ctx, &mut cache)
@@ -1391,7 +1406,9 @@ impl ComputerUseTool {
                 }
             }
             ComputerActionKind::PressKey => {
-                if required_generation(args).is_err() || required_str(args, "key").is_err() {
+                if (required_generation(args).is_err() && !opens_a_place(args))
+                    || required_str(args, "key").is_err()
+                {
                     TargetClass::NoAsk
                 } else {
                     TargetClass::Other
@@ -1964,6 +1981,17 @@ fn required_generation(args: &Value) -> Result<u64, String> {
         })
 }
 
+/// A key that only opens a place to work in (an item, a tab, a search, the
+/// address field) changes nothing that is there, so nobody has to have
+/// looked at the window first. Exact key names of the tool's own protocol.
+fn opens_a_place(args: &Value) -> bool {
+    args["key"].as_str().is_some_and(|key| {
+        ["Command+n", "Command+t", "Command+f", "Command+l"]
+            .iter()
+            .any(|opener| opener.eq_ignore_ascii_case(key.trim()))
+    })
+}
+
 fn optional_generation(args: &Value) -> Option<u64> {
     args.get("snapshot_generation")
         .and_then(|v| v.as_u64())
@@ -2160,14 +2188,14 @@ impl Tool for ComputerUseTool {
                     },
                     "actions": {
                         "type": "array", "minItems": 1, "maxItems": 8,
-                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, type_text, Return; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
+                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField, type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{
                                 "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","replace_text","set_value","scroll","click"]},
-                                "key":{"type":"string","description":"Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+l (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End."},
+                                "key":{"type":"string","description":"Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+l or Command+t (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End."},
                                 "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField","AXTextField","AXTextArea"]},
-                                "text":{"type":"string","description":"type_text or replace_text. One line, 1–1024 bytes."},
+                                "text":{"type":"string","description":"type_text or replace_text. 1–1024 bytes; several lines only in a text area."},
                                 "element_index":{"type":"integer","minimum":1,"description":"set_value or click. Requires snapshot_generation."},
                                 "element_title":{"type":"string","description":"click only. Exact label. Requires snapshot_generation."},
                                 "value":{"type":"string","description":"set_value only. Replace field with one line, 1–1024 bytes."},
@@ -2181,7 +2209,7 @@ impl Tool for ComputerUseTool {
                     },
                     "expect": {
                         "type": "string",
-                        "description": "Exact display expected after keys. Omit for edits, which verify their own values."
+                        "description": "Exact display expected after keys, or on the page an address opens. Omit for edits, which verify their own values."
                     },
                     "reply": {
                         "type": "string",
@@ -2197,7 +2225,7 @@ impl Tool for ComputerUseTool {
                     },
                     "snapshot_generation": {
                         "type": "integer",
-                        "description": "Latest generation for this app. Omit it for a batch that should look first; optional for activate_app. Never guess."
+                        "description": "Latest generation for this app. Omit it for a batch that should look first; optional for activate_app and for Command+n, t, f or l. Never guess."
                     },
                     "element_index": {
                         "type": "integer",
