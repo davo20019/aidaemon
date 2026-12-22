@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the add-on and the guard into build/. Installs nothing.
+# Builds the add-on, the guard and the cover into build/. Installs nothing.
 # SIGN_AS="Developer ID Application: …" signs them for a real Mac.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -8,6 +8,8 @@ B=build/AIDaemonUnlock.bundle/Contents
 rm -rf build; mkdir -p "$B/MacOS"
 clang "${FLAGS[@]}" -bundle -framework Security plugin.c -o "$B/MacOS/AIDaemonUnlock"
 clang "${FLAGS[@]}" guard.c -o build/aidaemon-unlock-guard
+for a in arm64 x86_64; do swiftc -O -warnings-as-errors -target $a-apple-macos13.0 cover.swift -o build/cover-$a; done
+lipo -create build/cover-arm64 build/cover-x86_64 -output build/aidaemon-cover; rm build/cover-arm64 build/cover-x86_64
 cat > "$B/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -21,6 +23,6 @@ cat > "$B/Info.plist" <<P
 </dict></plist>
 P
 if [ -n "${SIGN_AS:-}" ]; then
-  codesign -f -o runtime --timestamp -s "$SIGN_AS" build/aidaemon-unlock-guard build/AIDaemonUnlock.bundle
+  codesign -f -o runtime --timestamp -s "$SIGN_AS" build/aidaemon-unlock-guard build/aidaemon-cover build/AIDaemonUnlock.bundle
 fi
 echo "built"
