@@ -33,6 +33,7 @@ mod mock;
 pub mod pin_registry;
 mod policy;
 mod seats;
+mod sequence;
 mod telemetry;
 pub mod types;
 pub mod words;
@@ -579,6 +580,7 @@ impl ComputerUseTool {
                          phone approved, and '{app_name}' is not one of them"
                     ));
                 }
+                None if sequence::allowed(bundle_id) => {}
                 None => {
                     self.approval_state
                         .ensure_app(
@@ -588,7 +590,8 @@ impl ComputerUseTool {
                             app_name,
                             requested_app,
                         )
-                        .await?
+                        .await?;
+                    sequence::allow(bundle_id);
                 }
             }
         }
@@ -789,7 +792,10 @@ impl ComputerUseTool {
 
         let seat = self.seats.of(&ctx.session_id);
         match action {
-            ComputerActionKind::Batch => self.dispatch_batch(args, &ctx).await,
+            ComputerActionKind::Batch => match self.dispatch_sequence(args, facts).await {
+                Some(result) => result,
+                None => self.dispatch_batch(args, &ctx).await,
+            },
             ComputerActionKind::GetAppState => {
                 let app = self.sticky_app(args).await?;
                 let resolved = self.resolve_app(&app).await?;
@@ -1480,6 +1486,7 @@ impl ComputerUseTool {
                 action,
                 ComputerActionKind::LaunchApp | ComputerActionKind::ActivateApp
             )
+            && !sequence::opens_app(args)
         {
             // `dispatch` fails to resolve the app before any approval.
             return None;
@@ -2170,7 +2177,7 @@ impl Tool for ComputerUseTool {
         "Control the apps on this Mac as the owner has them, their web browser included. Never use for filesystem, processes, system info, \
          command output, or shell fallback. Use launch_app for closed or windowless apps, and with file to open a file in an app: \
          never through the app's file picker. \
-         Batch predictable inputs first. To replace a focused field, batch replace_text \
+         Batch predictable inputs first, from opening the app to the result in one call. To replace a focused field, batch replace_text \
          without snapshot_generation. To send a message, batch its text and Return together. For other supported keys batch \
          without generation to focus and inspect first. Use expect for a known display result, \
          and reply to answer without another turn. Otherwise \
@@ -2209,16 +2216,16 @@ impl Tool for ComputerUseTool {
                     },
                     "actions": {
                         "type": "array", "minItems": 1, "maxItems": 8,
-                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField (any app's find field), type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
+                        "description": "Steps in order, in one app. launch_app first opens it. A click names its control by element_title; no look is needed before it. Write every step you can foresee: the app is read again before each click, and the call stops with the state if a step does not fit. In an app you have not looked at yet it stops before typing, except in a new item. Between clicks, one of: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=), then Return if needed, or navigation keys; Command+f, wait_for AXSearchField (any app's find field), type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{
-                                "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","replace_text","set_value","scroll","click"]},
+                                "action":{"type":"string","description":"Local step.","enum":["launch_app","click","press_key","wait_for","type_text","replace_text","set_value","scroll"]},
                                 "key":{"type":"string","description":"Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+l or Command+t (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End."},
                                 "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField","AXTextField","AXTextArea"]},
                                 "text":{"type":"string","description":"type_text or replace_text. 1–1024 bytes; several lines only in a text area."},
-                                "element_index":{"type":"integer","minimum":1,"description":"set_value or click. Requires snapshot_generation."},
-                                "element_title":{"type":"string","description":"click only. Exact label. Requires snapshot_generation."},
+                                "element_index":{"type":"integer","minimum":1,"description":"set_value, or click as the first step. Requires snapshot_generation."},
+                                "element_title":{"type":"string","description":"click only. Exact label."},
                                 "value":{"type":"string","description":"set_value only. Replace field with one line, 1–1024 bytes."},
                                 "direction":{"type":"string","description":"One page in the focused scroll area.","enum":["up","down","left","right"]}
                             }

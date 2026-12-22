@@ -8,7 +8,7 @@ use harness::{BatchInput, BatchStep, Submission};
 use std::time::Duration;
 use tokio::time::Instant;
 
-const MAX_STEPS: usize = 8;
+pub(super) const MAX_STEPS: usize = 8;
 /// Keys of a calculation, which type themselves and no more.
 fn calculates(key: u8) -> bool {
     key.is_ascii_digit() || b"+-*/=.".contains(&key)
@@ -32,7 +32,7 @@ const MAX_EXPANDED_STEPS: usize = 16;
 /// A batch of one click or key that a batch does not take is that call: it is
 /// judged, asked about and run as if it had been made on its own.
 pub(super) fn alone(args: &Value) -> Option<Value> {
-    if args["action"] != "batch" || parse(args).is_ok() {
+    if args["action"] != "batch" || parses(args) || sequence::mutation_count(args).is_some() {
         return None;
     }
     let [step] = args["actions"].as_array()?.as_slice() else {
@@ -69,6 +69,11 @@ pub(super) fn alone(args: &Value) -> Option<Value> {
     }
     call.extend(step.clone());
     Some(Value::Object(call))
+}
+
+/// Whether this is a batch in one window as it stands.
+pub(super) fn parses(args: &Value) -> bool {
+    parse(args).is_ok()
 }
 
 fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
@@ -523,6 +528,9 @@ fn needs_activation(plan: &[BatchStep], args: &Value) -> bool {
 }
 
 pub(super) fn mutation_count(args: &Value) -> Result<u32, String> {
+    if let Some(sequence) = sequence::mutation_count(args) {
+        return sequence;
+    }
     let plan = parse(args)?;
     let inputs = plan.iter().filter(|s| !s.probe()).count() as u32;
     Ok(inputs + u32::from(needs_activation(&plan, args)))

@@ -19,6 +19,8 @@ pub struct MockHarness {
     pub(super) opened: Arc<Mutex<Vec<(String, std::path::PathBuf)>>>,
     /// The web page the window shows.
     pub(super) page: Arc<Mutex<Option<String>>>,
+    /// Whether the "+" button is one that confirms.
+    pub(super) confirms: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MockHarness {
@@ -29,6 +31,7 @@ impl MockHarness {
             locked: Arc::default(),
             opened: Arc::default(),
             page: Arc::default(),
+            confirms: Arc::default(),
         }
     }
 
@@ -62,6 +65,7 @@ impl MockHarness {
                     index: 2,
                     role: "AXButton".to_string(),
                     title: "+".to_string(),
+                    default_button: self.confirms.load(std::sync::atomic::Ordering::SeqCst),
                     enabled: true,
                     bounds: None,
                     subrole: None,
