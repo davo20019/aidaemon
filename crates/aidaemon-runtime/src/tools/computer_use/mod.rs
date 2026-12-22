@@ -2481,6 +2481,19 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
         ToolRole::Action
     }
 
+    /// A cancelled turn is dropped and never reaches `on_task_end`. Its unlock
+    /// question would hold the phone, and its unlock the Mac, until each runs
+    /// out. After an ordinary end there is nothing left to finish.
+    fn set_run_live(&self, task_id: &str, live: bool) {
+        if !live
+            && let Some(locked) = self.locked_use.clone()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let task_id = task_id.to_string();
+            runtime.spawn(async move { locked.finish(&task_id).await });
+        }
+    }
+
     async fn on_task_end(&self, task_id: &str, session_id: &str) -> anyhow::Result<()> {
         if let Some(summary) = self.session_telemetry.finish_task(task_id).await {
             telemetry::log_session_end(task_id, session_id, &summary);

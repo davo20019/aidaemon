@@ -243,11 +243,13 @@ pub trait OpenScreen: Send {
     fn ended(&self) -> Option<Ended>;
 }
 
+/// Clones share one state.
+#[derive(Clone)]
 pub struct LockedUse {
     guard: Arc<dyn UnlockGuard>,
     screen: Arc<dyn UnlockScreen>,
     commands: UnlockedScreen,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 fn now_ms() -> u64 {
@@ -263,7 +265,7 @@ impl LockedUse {
             guard,
             screen,
             commands: UnlockedScreen::default(),
-            state: Mutex::default(),
+            state: Arc::default(),
         }
     }
 
@@ -1045,6 +1047,37 @@ mod tests {
             .unwrap();
         assert_eq!(mac.log(), ["revoke", "lock"]);
         assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_task_leaves_the_phone_free_for_the_next() {
+        let mac = mac().await;
+        let locked = mac.tool.locked_use.as_ref().unwrap();
+        let app = NamedApp {
+            requested: "Calculator".into(),
+            running: None,
+        };
+        let call = json!({"action": "launch_app", "app": "Calculator"});
+        let first = ComputerUseTool::caller(&Mac::facts("cancelled-task-1"), &call);
+        let second = ComputerUseTool::caller(&Mac::facts("cancelled-task-2"), &call);
+        let need = locked.need(&first, &app, Request::of("Add"), true).await;
+        assert!(matches!(need, Need::Ask(_)));
+        let need = locked.need(&second, &app, Request::of("Add"), true).await;
+        assert!(matches!(need, Need::Blocked), "one question at a time");
+
+        // A cancelled turn is dropped: no answer, and no `on_task_end`.
+        mac.tool.set_run_live("cancelled-task-1", false);
+        let asks = async {
+            while !matches!(
+                locked.need(&second, &app, Request::of("Add"), true).await,
+                Need::Ask(_)
+            ) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), asks)
+            .await
+            .expect("the next task can ask the phone");
     }
 
     #[tokio::test]
