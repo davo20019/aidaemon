@@ -1,0 +1,26 @@
+#!/bin/bash
+# Builds the add-on and the guard into build/. Installs nothing.
+# SIGN_AS="Developer ID Application: …" signs them for a real Mac.
+set -euo pipefail
+cd "$(dirname "$0")"
+FLAGS=(-Wall -Wextra -Werror -O2 -fvisibility=hidden -arch arm64 -arch x86_64 -mmacosx-version-min=13.0)
+B=build/AIDaemonUnlock.bundle/Contents
+rm -rf build; mkdir -p "$B/MacOS"
+clang "${FLAGS[@]}" -bundle -framework Security plugin.c -o "$B/MacOS/AIDaemonUnlock"
+clang "${FLAGS[@]}" guard.c -o build/aidaemon-unlock-guard
+cat > "$B/Info.plist" <<P
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>ai.aidaemon.unlock</string>
+<key>CFBundleExecutable</key><string>AIDaemonUnlock</string>
+<key>CFBundleName</key><string>AIDaemonUnlock</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>1</string>
+</dict></plist>
+P
+if [ -n "${SIGN_AS:-}" ]; then
+  codesign -f -o runtime --timestamp -s "$SIGN_AS" build/aidaemon-unlock-guard build/AIDaemonUnlock.bundle
+fi
+echo "built"
