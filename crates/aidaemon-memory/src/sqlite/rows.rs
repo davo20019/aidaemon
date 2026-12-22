@@ -51,90 +51,16 @@ impl SqliteMemory {
         query: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<Episode>> {
+        if query.trim().is_empty() {
+            return self.get_recent_episodes(limit).await;
+        }
         // Search the complete retained episode set. Exact history search uses
         // these results only as a soft prior, so this must not impose a
         // newest-N semantic gate.
-        let rows = sqlx::query(
-            "SELECT id, session_id, summary, topics, emotional_tone, outcome, importance, recall_count, last_recalled_at, message_count, start_time, end_time, created_at, channel_id, embedding
-             FROM episodes ORDER BY created_at DESC"
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        if rows.is_empty() || query.trim().is_empty() {
-            // Return most recent if no query
-            return self.get_recent_episodes(limit).await;
-        }
-
-        // Embed the query
-        let query_vec = self.embedding_service.embed(query.to_string()).await.ok();
-
-        // Score by similarity with memory decay
-        // Lowered from 0.5 to 0.3 to match fact retrieval threshold — 0.5 was too
-        // aggressive and caused useful episodes to be filtered out.
-        const EPISODE_SIMILARITY_THRESHOLD: f32 = 0.25;
-        let indexed_scores = if let Some(query_vec) = query_vec.as_ref() {
-            self.episode_embedding_scores(query_vec, rows.len())
-                .await
-                .unwrap_or_default()
-        } else {
-            tracing::warn!("Episode embedding unavailable; using explicit lexical degraded mode");
-            std::collections::HashMap::new()
-        };
-
-        let mut scored: Vec<(Episode, f32)> = Vec::new();
-        for row in rows {
-            let episode_id: i64 = row.get("id");
-            let similarity = if let Some(query_vec) = query_vec.as_ref() {
-                indexed_scores
-                    .get(&episode_id)
-                    .copied()
-                    .or_else(|| {
-                        row.get::<Option<Vec<u8>>, _>("embedding")
-                            .and_then(|blob| self.embedding_service.decode(&blob).ok())
-                            .map(|vec| cosine_similarity(query_vec, &vec))
-                    })
-                    .or_else(|| {
-                        // A just-created or partially repaired legacy episode can
-                        // briefly lack both embedding projections. Keep it
-                        // discoverable in an explicit lexical degraded mode.
-                        Some(crate::word_overlap(
-                            query,
-                            row.get::<String, _>("summary").as_str(),
-                        ))
-                    })
-            } else {
-                Some(crate::word_overlap(
-                    query,
-                    row.get::<String, _>("summary").as_str(),
-                ))
-            };
-            if let Some(similarity) = similarity {
-                let episode = self.row_to_episode(&row)?;
-                let score = episode_search_score(similarity, episode.recall_count);
-                if score > EPISODE_SIMILARITY_THRESHOLD {
-                    scored.push((episode, score));
-                }
-            }
-        }
-
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-        // Log retrieved episodes to help debug cross-session contamination
-        if !scored.is_empty() {
-            tracing::debug!(
-                count = scored.len(),
-                top_score = scored.first().map(|(_, s)| *s).unwrap_or(0.0),
-                top_summary = scored
-                    .first()
-                    .map(|(e, _)| truncate_str(&e.summary, 50))
-                    .unwrap_or_default(),
-                "Retrieved relevant episodes"
-            );
-        }
-
-        let episodes: Vec<Episode> = scored.into_iter().take(limit).map(|(e, _)| e).collect();
-        Ok(episodes)
+        let candidates = sqlx::query_as(ranking::EPISODE_CANDIDATES)
+            .fetch_all(&self.pool)
+            .await?;
+        self.best_episodes(query, limit, candidates).await
     }
 
     /// Get most recent episodes.
@@ -648,78 +574,33 @@ impl SqliteMemory {
         query: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<Procedure>> {
-        let rows = sqlx::query(
-            "SELECT id, name, trigger_pattern, steps, success_count, failure_count, avg_duration_secs, last_used_at, created_at, updated_at, trigger_embedding
-             FROM procedures WHERE success_count > failure_count ORDER BY success_count DESC LIMIT 100"
+        // Ranked on the counts alone (an index holds them); only the rows
+        // that win are read whole.
+        let candidates: Vec<i64> = sqlx::query_scalar(ranking::PROCEDURE_CANDIDATES)
+            .fetch_all(&self.pool)
+            .await?;
+        let best = self
+            .best_rows(
+                query,
+                limit,
+                candidates,
+                &ranking::RankedTable {
+                    table: "procedures",
+                    vector: "trigger_embedding",
+                    text: "trigger_pattern",
+                    owner_type: "procedure",
+                    purpose: "trigger",
+                },
+            )
+            .await?;
+        self.rows_in_order(
+            "SELECT id, name, trigger_pattern, steps, success_count, failure_count, avg_duration_secs, last_used_at, created_at, updated_at FROM procedures",
+            &best,
         )
-        .fetch_all(&self.pool)
-        .await?;
-
-        if rows.is_empty() || query.trim().is_empty() {
-            let mut procedures = Vec::new();
-            for row in rows.into_iter().take(limit) {
-                procedures.push(self.row_to_procedure(&row)?);
-            }
-            return Ok(procedures);
-        }
-
-        let query_vec = match self.embedding_service.embed(query.to_string()).await {
-            Ok(v) => v,
-            Err(_) => {
-                let mut procedures = Vec::new();
-                for row in rows.into_iter().take(limit) {
-                    procedures.push(self.row_to_procedure(&row)?);
-                }
-                return Ok(procedures);
-            }
-        };
-        let indexed_scores: std::collections::HashMap<i64, f32> = self
-            .search_embedding_owners(&query_vec, "procedure", "trigger", rows.len())
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|hit| {
-                hit.owner
-                    .owner_id
-                    .parse::<i64>()
-                    .ok()
-                    .map(|id| (id, hit.score))
-            })
-            .collect();
-
-        let mut scored: Vec<(Procedure, f32)> = Vec::new();
-        for row in rows {
-            let embedding: Option<Vec<u8>> = row.get("trigger_embedding");
-            let procedure = self.row_to_procedure(&row)?;
-
-            let score = if let Some(score) = indexed_scores.get(&procedure.id) {
-                *score
-            } else if let Some(blob) = embedding {
-                if let Ok(vec) = self.embedding_service.decode(&blob) {
-                    cosine_similarity(&query_vec, &vec)
-                } else {
-                    0.0
-                }
-            } else {
-                // Fall back to text matching
-                if procedure
-                    .trigger_pattern
-                    .to_lowercase()
-                    .contains(&query.to_lowercase())
-                {
-                    0.5
-                } else {
-                    0.0
-                }
-            };
-
-            if score > 0.4 {
-                scored.push((procedure, score));
-            }
-        }
-
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        Ok(scored.into_iter().take(limit).map(|(p, _)| p).collect())
+        .await?
+        .iter()
+        .map(|row| self.row_to_procedure(row))
+        .collect()
     }
 
     /// Update procedure success/failure and optionally update steps.
@@ -994,83 +875,33 @@ impl SqliteMemory {
         error: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<ErrorSolution>> {
-        let rows = sqlx::query(
-            "SELECT id, error_pattern, domain, solution_summary, solution_steps, success_count, failure_count, last_used_at, created_at, error_embedding
-             FROM error_solutions
-             WHERE success_count > failure_count
-             ORDER BY (success_count - failure_count) DESC, COALESCE(last_used_at, created_at) DESC
-             LIMIT 1000",
+        // Ranked on the counts alone (an index holds them); only the rows
+        // that win are read whole.
+        let candidates: Vec<i64> = sqlx::query_scalar(ranking::ERROR_SOLUTION_CANDIDATES)
+            .fetch_all(&self.pool)
+            .await?;
+        let best = self
+            .best_rows(
+                error,
+                limit,
+                candidates,
+                &ranking::RankedTable {
+                    table: "error_solutions",
+                    vector: "error_embedding",
+                    text: "error_pattern",
+                    owner_type: "error_solution",
+                    purpose: "error",
+                },
+            )
+            .await?;
+        self.rows_in_order(
+            "SELECT id, error_pattern, domain, solution_summary, solution_steps, success_count, failure_count, last_used_at, created_at FROM error_solutions",
+            &best,
         )
-        .fetch_all(&self.pool)
-        .await?;
-
-        if rows.is_empty() || error.trim().is_empty() {
-            let mut solutions = Vec::new();
-            for row in rows.into_iter().take(limit) {
-                solutions.push(self.row_to_error_solution(&row)?);
-            }
-            return Ok(solutions);
-        }
-
-        let query_vec = match self.embedding_service.embed(error.to_string()).await {
-            Ok(v) => v,
-            Err(_) => {
-                let mut solutions = Vec::new();
-                for row in rows.into_iter().take(limit) {
-                    solutions.push(self.row_to_error_solution(&row)?);
-                }
-                return Ok(solutions);
-            }
-        };
-        let indexed_scores: std::collections::HashMap<i64, f32> = self
-            .search_embedding_owners(&query_vec, "error_solution", "error", rows.len())
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|hit| {
-                hit.owner
-                    .owner_id
-                    .parse::<i64>()
-                    .ok()
-                    .map(|id| (id, hit.score))
-            })
-            .collect();
-
-        let mut scored: Vec<(ErrorSolution, f32)> = Vec::new();
-        for row in rows {
-            let embedding: Option<Vec<u8>> = row.get("error_embedding");
-            let solution = self.row_to_error_solution(&row)?;
-
-            let score = if let Some(score) = indexed_scores.get(&solution.id) {
-                *score
-            } else if let Some(blob) = embedding {
-                if let Ok(vec) = self.embedding_service.decode(&blob) {
-                    cosine_similarity(&query_vec, &vec)
-                } else {
-                    0.0
-                }
-            } else {
-                // A row with no vector yet: fall back to text matching. Kept:
-                // error text is external tool output with no structured
-                // signal, and the row gets a vector on the next backfill.
-                if solution
-                    .error_pattern
-                    .to_lowercase()
-                    .contains(&error.to_lowercase())
-                {
-                    0.5
-                } else {
-                    0.0
-                }
-            };
-
-            if score > 0.4 {
-                scored.push((solution, score));
-            }
-        }
-
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        Ok(scored.into_iter().take(limit).map(|(s, _)| s).collect())
+        .await?
+        .iter()
+        .map(|row| self.row_to_error_solution(row))
+        .collect()
     }
 
     /// Update error solution success/failure.

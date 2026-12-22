@@ -17,7 +17,6 @@ use crate::LearningStore;
 use crate::embed::{Embedder, decode_embedding_with_dim, encode_embedding};
 use crate::records::*;
 use crate::stores::*;
-use crate::text::truncate_chars as truncate_str;
 use crate::{BehaviorPattern, ErrorSolution, Expertise, Procedure, UserProfile};
 use aidaemon_core::ChannelVisibility;
 
@@ -29,6 +28,7 @@ mod facts;
 mod learning;
 mod origin;
 mod people;
+mod ranking;
 mod retention;
 mod rows;
 mod schema;

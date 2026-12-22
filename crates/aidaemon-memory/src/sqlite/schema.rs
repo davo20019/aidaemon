@@ -284,6 +284,18 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await;
 
+    // What recall ranks each table by (`ranking`), so ranking never reads the
+    // rows themselves, which carry their text and vectors.
+    for index in [
+        "CREATE INDEX IF NOT EXISTS idx_episodes_rank ON episodes(recall_count, channel_id)",
+        "CREATE INDEX IF NOT EXISTS idx_procedures_rank
+         ON procedures(success_count DESC, failure_count)",
+        "CREATE INDEX IF NOT EXISTS idx_error_solutions_rank
+         ON error_solutions(success_count, failure_count, last_used_at, created_at)",
+    ] {
+        sqlx::query(index).execute(pool).await?;
+    }
+
     // --- Binary Embedding Storage Migration ---
     // Add embedding column to facts table for pre-computed embeddings
     aidaemon_tools::sqlite_schema::add_column_if_missing(
@@ -348,6 +360,15 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
         pool,
         "ALTER TABLE facts ADD COLUMN expires_at TEXT",
     )
+    .await?;
+    // A category's facts are asked for by this expression, eight categories
+    // for each recall; without the index each one reads the whole table.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_facts_active_category
+         ON facts(LOWER(TRIM(category)), updated_at)
+         WHERE superseded_at IS NULL AND archived_at IS NULL",
+    )
+    .execute(pool)
     .await?;
     let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_facts_archived ON facts(archived_at)")
         .execute(pool)

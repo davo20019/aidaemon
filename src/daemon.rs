@@ -324,6 +324,10 @@ fn write_launch_agent(
     //    caffeinate — a wrapper process muddies the TCC identity). Idle-sleep
     //    prevention is handled by the daemon itself at startup (see
     //    `spawn_macos_keep_awake`).
+    //    `Interactive`: the owner waits on the daemon as on an app. launchd's
+    //    default type runs it below every app, and on a busy Mac the memory
+    //    reads before an answer took 15 s instead of 0.45 s (2026-12-21).
+    //    `scripts/package-macos-app.sh` writes the same agent.
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -341,6 +345,8 @@ fn write_launch_agent(
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>StandardOutPath</key>
     <string>/dev/null</string>
     <key>StandardErrorPath</key>
