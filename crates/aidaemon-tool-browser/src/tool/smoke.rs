@@ -35,7 +35,7 @@ fn smoke_browser_config(user_data_dir: &str) -> BrowserSettings {
     BrowserSettings {
         headless: true,
         user_data_dir: Some(user_data_dir.to_string()),
-        session_isolation: Some(crate::settings::SessionIsolation::BrowserContext),
+        session_isolation: Some(crate::settings::SessionIsolation::Page),
         ..BrowserSettings::default()
     }
 }
@@ -179,6 +179,109 @@ async fn browser_smoke_real_chrome() {
     );
 }
 
+/// Live 2026-12-22: a page the work served itself opened without a card,
+/// but filling its form and posting it asked twice, because what a field is
+/// was never read from the real browser. A silent server started from a
+/// folder the request made, in real Chrome: no card for the form, still one
+/// for a password field, and one for the same form once the page is not the
+/// request's own.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires local Chrome, python3 and lsof; run with --ignored"]
+async fn own_page_form_needs_no_card_real_chrome() {
+    let profile = TempDir::new().expect("temp profile");
+    let site = TempDir::new().expect("temp site");
+    std::fs::write(
+        site.path().join("index.html"),
+        r#"<!DOCTYPE html><html><body><form id="f">
+<textarea id="comment" name="comment"></textarea>
+<input id="pass" type="password">
+<button id="post" type="submit">Post</button></form><div id="out"></div>
+<script>document.getElementById('f').addEventListener('submit', function (e) {
+  e.preventDefault();
+  document.getElementById('out').textContent = document.getElementById('comment').value;
+});</script></body></html>"#,
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let cwd = site.path().display().to_string();
+    let mut server = tokio::process::Command::new("python3")
+        .args([
+            "-m",
+            "http.server",
+            &port.to_string(),
+            "--bind",
+            "127.0.0.1",
+        ])
+        .current_dir(&cwd)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session = "smoke-own-form";
+    let folders = [cwd.clone()];
+    aidaemon_tools::local_sites::note_process(session, server.id().unwrap(), Some(&cwd), &[]);
+    aidaemon_tools::local_sites::note_folders(session, &folders);
+
+    let (media_tx, _media_rx) = mpsc::channel(4);
+    let tool = BrowserTool::new(
+        smoke_browser_config(profile.path().to_str().unwrap()),
+        media_tx,
+        profile.path().join("inbox"),
+        aidaemon_tools::testing::active_execution_backend(),
+    )
+    .expect("construct browser tool");
+    let url = format!("http://127.0.0.1:{port}/");
+    let asks = async |session: &str, arguments: serde_json::Value| {
+        use aidaemon_tools::semantics::{ApprovalCall, OwnerApprovalNeed, ToolSemantics};
+        let facts = aidaemon_tools::testing::call_facts(session);
+        let need = tool
+            .owner_approval_request(&ApprovalCall::as_sent(&arguments), &facts)
+            .await;
+        matches!(need, OwnerApprovalNeed::Ask(_))
+    };
+    let run = async |arguments: serde_json::Value| {
+        tool.call_with(
+            &arguments.to_string(),
+            aidaemon_tools::testing::call_facts(session),
+        )
+        .await
+        .unwrap()
+    };
+    let open = json!({"action": "navigate", "url": url});
+    let fill = json!({"action": "fill", "selector": "#comment", "value": "a clear note"});
+    let post = json!({"action": "click", "selector": "#post"});
+    let pass = json!({"action": "fill", "selector": "#pass", "value": "synthetic"});
+
+    assert!(!asks(session, open.clone()).await, "opening its own page");
+    run(open).await;
+    assert!(!asks(session, fill.clone()).await, "filling its own form");
+    run(fill.clone()).await;
+    assert!(!asks(session, post.clone()).await, "posting its own form");
+    run(post).await;
+    let out = run(json!({"action": "get_text", "selector": "#out"})).await;
+    assert!(out.contains("a clear note"), "{out}");
+    assert!(asks(session, pass).await, "a password still asks");
+
+    server.kill().await.unwrap();
+    assert!(asks(session, fill).await, "no longer the request's server");
+}
+
 #[tokio::test]
 #[ignore = "requires local Chrome; run with --ignored"]
 async fn browser_render_pdf_real_chrome() {
@@ -201,7 +304,7 @@ html, body { margin: 0; background: #08352d; color: white }
     let config = BrowserSettings {
         headless: true,
         user_data_dir: None,
-        session_isolation: Some(crate::settings::SessionIsolation::BrowserContext),
+        session_isolation: Some(crate::settings::SessionIsolation::Page),
         ..BrowserSettings::default()
     };
     let (media_tx, _media_rx) = mpsc::channel(4);

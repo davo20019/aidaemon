@@ -1409,8 +1409,19 @@ impl PageHandle for ChromiumoxidePage {
         let Ok(element) = self.page.find_element(selector).await else {
             return Ok(None);
         };
-        let ret = element
-            .call_js_fn(super::policy::ELEMENT_FACTS_FN, false)
+        // By value: `call_js_fn` hands an object back as a reference with no
+        // value, so every target read as unreadable and every click and fill
+        // asked the owner once each, on any site.
+        let ret = self
+            .page
+            .execute(
+                CallFunctionOnParams::builder()
+                    .object_id(element.remote_object_id.clone())
+                    .function_declaration(super::policy::ELEMENT_FACTS_FN.to_string())
+                    .return_by_value(true)
+                    .build()
+                    .map_err(|e| format!("Failed to build facts call for '{selector}': {e}"))?,
+            )
             .await
             .map_err(|e| {
                 self.faults.noted(
@@ -1418,7 +1429,11 @@ impl PageHandle for ChromiumoxidePage {
                     format!("Failed to read element facts of '{}': {}", selector, e),
                 )
             })?;
+        if ret.result.exception_details.is_some() {
+            return Err(format!("The page rejected reading '{selector}'"));
+        }
         let value = ret
+            .result
             .result
             .value
             .ok_or_else(|| format!("No element facts returned for '{}'", selector))?;
