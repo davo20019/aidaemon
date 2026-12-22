@@ -739,6 +739,7 @@ async fn a_tool_is_judged_with_the_facts_it_runs_with() {
             model: _,
             provider_kind: _,
             model_chain: _,
+            result_room: _,
             extensions: _,
         } = facts.clone();
         format!(

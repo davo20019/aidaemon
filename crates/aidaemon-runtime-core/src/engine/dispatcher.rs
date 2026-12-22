@@ -648,6 +648,11 @@ pub trait ToolDispatch: TurnHost {
         facts.kernel_approved = ctx.owner_approval_by_kernel.then_some(ApprovalScope::Call);
         facts.tool_call_id = ctx.tool_call_id.map(str::to_string);
         facts.lone_root_call = ctx.lone_root_call;
+        let window = &self.turn_runtime().context_window_config;
+        facts.result_room = ctx
+            .model
+            .filter(|_| window.enabled)
+            .map(|model| window.tool_result_chars_for(model));
         if let Some(produced) = ctx.produced_files.clone() {
             facts.extensions.insert(produced);
         }

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Long web pages are read by section, with nothing skipped.** `web_fetch` returns at least 25,000 characters and, when a page is longer, lists its later sections with where each starts, so the agent goes straight to the part it needs. Section titles that sat beside an "edit" link (all of Wikipedia's) no longer vanish from the text. A large request that was cut to the model's limit used to tell the agent to go on from where the request ended, passing over text it never saw; it now goes on from where it stopped.
 - **Desktop control uses your own browser.** With several copies of a browser running, one started by an automation tool could be taken for yours, signed in to nothing. Yours now comes first, and `computer_use` can also name a copy by its process id.
 - **Answers no longer stall on a busy Mac.** The background service ran below every app, so while something else kept the processor busy, loading memory could take many seconds before an answer. It now runs like an app (`ProcessType` `Interactive`). An existing install picks this up by itself: the first start after the update restarts once more.
 - **"Always allow" on a coding agent's tool covers that tool alone.** It was saved as the first word of the tool's title, so allowing one MCP tool allowed them all.

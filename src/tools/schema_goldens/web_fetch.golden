@@ -8,11 +8,11 @@
       "additionalProperties": false,
       "properties": {
         "max_chars": {
-          "description": "Maximum characters to return (default 20000, max 50000)",
+          "description": "Characters to return when more than the default 25000 is needed (max 50000); a smaller value still returns 25000",
           "type": "integer"
         },
         "offset": {
-          "description": "Characters of page text to skip, to read past a truncated reply",
+          "description": "Characters of page text to skip, to read past a truncated reply. A cut page lists the offsets of its later sections: fetch the ones you need, several in one reply",
           "type": "integer"
         },
         "url": {

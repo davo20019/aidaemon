@@ -2391,6 +2391,10 @@ pub struct ToolCallContext {
     pub provider_kind: Option<String>,
     /// The router's models in order, when a router is configured.
     pub model_chain: Option<Vec<String>>,
+    /// The characters of a result the turn's model gets to see before the
+    /// engine cuts it. A tool that pages its own output stays within it, so
+    /// the place it says to continue from is where the model stopped.
+    pub result_room: Option<usize>,
     /// Application facts whose types cannot live in the SDK (they depend on
     /// the application's configuration), read by the tool that needs them
     /// through a typed getter.
@@ -2437,6 +2441,7 @@ impl std::fmt::Debug for ToolCallContext {
             .field("model", &self.model)
             .field("provider_kind", &self.provider_kind)
             .field("model_chain", &self.model_chain)
+            .field("result_room", &self.result_room)
             .field("extensions", &self.extensions)
             .finish()
     }

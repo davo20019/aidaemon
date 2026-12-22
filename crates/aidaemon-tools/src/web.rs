@@ -31,8 +31,11 @@ use crate::semantics::{
 };
 use crate::util::{fail, parse_args, truncate_chars};
 
-const DEFAULT_MAX_CHARS: usize = 20_000;
+const DEFAULT_MAX_CHARS: usize = 25_000;
 const MAX_MAX_CHARS: usize = 50_000;
+/// Room kept beside a page's text for the line above it and the list of
+/// later sections ([`MAX_LISTED_SECTIONS`] headings at most).
+const FETCH_EXTRAS_CHARS: usize = 4_500;
 
 /// Hard cap on response-body bytes buffered from a web fetch/search. The
 /// model-facing output is already bounded (extracted-text char limit / result
@@ -748,10 +751,30 @@ impl WebFetch {
         Self::default()
     }
 
-    /// Default characters of text returned to the model.
+    /// Default characters of text returned to the model, and the least a
+    /// cut page shows.
     pub fn max_chars(mut self, chars: usize) -> Self {
         self.max_chars = chars.max(100);
         self
+    }
+
+    /// The characters one reply shows. A model asks for less before it knows
+    /// how long the page is, then pages through it, and each extra fetch is
+    /// another model reply (two weeks to 2026-12-22: first windows of about
+    /// 12,000, 150 fetches for 54 pages). So the default is the floor.
+    ///
+    /// `room` is what the model will see of the result. A window past it was
+    /// cut again by the engine while the notice still counted the whole
+    /// window, so the model went on from 50,000 having read 30,000.
+    fn window(&self, asked: Option<usize>, room: Option<usize>) -> usize {
+        let window = asked
+            .unwrap_or(self.max_chars)
+            .min(MAX_MAX_CHARS)
+            .max(self.max_chars);
+        match room {
+            Some(room) => window.min(room - FETCH_EXTRAS_CHARS.min(room / 3)).max(1),
+            None => window,
+        }
     }
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
@@ -990,11 +1013,11 @@ impl OutcomeTool for WebFetch {
                     },
                     "max_chars": {
                         "type": "integer",
-                        "description": "Maximum characters to return (default 20000, max 50000)"
+                        "description": "Characters to return when more than the default 25000 is needed (max 50000); a smaller value still returns 25000"
                     },
                     "offset": {
                         "type": "integer",
-                        "description": "Characters of page text to skip, to read past a truncated reply"
+                        "description": "Characters of page text to skip, to read past a truncated reply. A cut page lists the offsets of its later sections: fetch the ones you need, several in one reply"
                     }
                 },
                 "required": ["url"],
@@ -1012,11 +1035,8 @@ impl OutcomeTool for WebFetch {
         let url = args["url"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing required parameter: url"))?;
-        let max_chars = args["max_chars"]
-            .as_u64()
-            .map(|n| n as usize)
-            .unwrap_or(self.max_chars)
-            .clamp(1, MAX_MAX_CHARS);
+        let asked = args["max_chars"].as_u64().map(|n| n as usize);
+        let max_chars = self.window(asked, facts.result_room);
 
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
 
@@ -1108,10 +1128,7 @@ impl Tool for WebFetch {
             Ok(u) => u,
             Err(e) => return Ok(fail(e)),
         };
-        let max_chars = args
-            .max_chars
-            .unwrap_or(self.max_chars)
-            .clamp(1, MAX_MAX_CHARS.max(self.max_chars));
+        let max_chars = self.window(args.max_chars, None);
         let host = url.host_str().unwrap_or_default().to_string();
         let result = tokio::select! {
             result = self.fetch(url.as_str(), true, true) => result,
@@ -1422,7 +1439,84 @@ fn build_fetch_reply_at(
             None,
         );
     }
-    format_fetch_window(url, &text, max_chars, offset)
+    let (mut reply, truncation) = format_fetch_window(url, &text, max_chars, offset);
+    // The first cut reply says where the rest's sections are, so the model
+    // can go to the one it needs instead of reading up to it. Headings are
+    // the page's own words: they belong in the output, which is marked
+    // untrusted, never in the notice.
+    if offset == 0
+        && let Some(cut) = &truncation
+    {
+        let sections = sections_from(&text, cut.shown_chars);
+        if !sections.is_empty() {
+            reply.push_str("\n\n[Sections after this point, as offset: heading]");
+            for (at, heading) in sections {
+                reply.push_str(&format!("\n{at}: {heading}"));
+            }
+        }
+    }
+    (reply, truncation)
+}
+
+/// The most sections a cut page lists.
+const MAX_LISTED_SECTIONS: usize = 40;
+const MAX_HEADING_CHARS: usize = 80;
+
+/// The markdown headings of `text` from character `from` on, with the
+/// character offset of each. When there are too many, only the top levels
+/// that fit are listed (at least one level, cut to the limit).
+fn sections_from(text: &str, from: usize) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, usize, String)> = Vec::new();
+    let mut at = 0;
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.chars().count();
+        let line = line.trim_end();
+        // Markdown, a machine format: `#` lines in a code block are code.
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        let level = line.bytes().take_while(|b| *b == b'#').count();
+        if fenced || start < from || !(1..=6).contains(&level) || !line[level..].starts_with(' ') {
+            continue;
+        }
+        let heading = heading_text(&line[level..]);
+        if !heading.is_empty() {
+            found.push((level, start, heading));
+        }
+    }
+    let deepest = (1..=6)
+        .rev()
+        .find(|depth| {
+            found.iter().filter(|(level, ..)| level <= depth).count() <= MAX_LISTED_SECTIONS
+                && found.iter().any(|(level, ..)| level <= depth)
+        })
+        .or_else(|| found.iter().map(|(level, ..)| *level).min())
+        .unwrap_or(6);
+    found
+        .into_iter()
+        .filter(|(level, ..)| *level <= deepest)
+        .take(MAX_LISTED_SECTIONS)
+        .map(|(_, start, heading)| (start, heading))
+        .collect()
+}
+
+/// A markdown heading's words: link targets and emphasis marks dropped.
+fn heading_text(markdown: &str) -> String {
+    let mut words = String::new();
+    let mut rest = markdown;
+    while let Some(link) = rest.find("](") {
+        words.push_str(&rest[..link]);
+        rest = rest[link..]
+            .find(')')
+            .map_or("", |end| &rest[link + end + 1..]);
+    }
+    words.push_str(rest);
+    let words = words.replace(['[', ']', '*', '`', '\\'], "");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&words, MAX_HEADING_CHARS).0
 }
 
 /// Extract readable page text: readability first, raw-HTML-to-markdown
@@ -1483,7 +1577,7 @@ fn first_element_text(html: &str, tag: &str) -> Option<String> {
 
 /// [`extract_page_text`] before the page's heading is added.
 fn extract_page_body(html: &str, url: &str) -> String {
-    let cleaned = strip_nonvisible_blocks(html);
+    let cleaned = unwrap_headings(&strip_nonvisible_blocks(html));
     let parsed_url = reqwest::Url::parse(url)
         .unwrap_or_else(|_| reqwest::Url::parse("http://example.com").unwrap());
     let mut cursor = Cursor::new(cleaned.as_bytes());
@@ -1531,6 +1625,67 @@ fn strip_nonvisible_blocks(html: &str) -> String {
         out = strip_tag_blocks(&out, tag);
     }
     out
+}
+
+/// Replace each `<div>` that holds a heading and at most links beside it
+/// ("edit", "#") with the heading alone. Readability drops small link-heavy
+/// divs, heading included: a long Wikipedia article kept 3 of its 15 section
+/// titles (live 2026-12-22), so a reader could not tell where a part began.
+fn unwrap_headings(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut copied = 0;
+    let mut pos = 0;
+    while let Some(div) = find_ascii_ci(bytes, b"<div", pos) {
+        pos = div + 4;
+        if let Some((heading, end)) = heading_only_div(html, div) {
+            out.push_str(&html[copied..div]);
+            out.push_str(heading);
+            copied = end;
+            pos = end;
+        }
+    }
+    out.push_str(&html[copied..]);
+    out
+}
+
+/// The heading element of the `<div>` at `div` and the end of that div, when
+/// a heading comes first in it and only links follow.
+fn heading_only_div(html: &str, div: usize) -> Option<(&str, usize)> {
+    let bytes = html.as_bytes();
+    let inner = div + html[div..].find('>')? + 1;
+    let heading = inner + (html[inner..].len() - html[inner..].trim_start().len());
+    let level = match bytes.get(heading..heading + 3)? {
+        [b'<', b'h' | b'H', level @ b'1'..=b'6'] => *level as char,
+        _ => return None,
+    };
+    let close = format!("</h{level}>");
+    let heading_end = find_ascii_ci(bytes, close.as_bytes(), heading)? + close.len();
+    let div_end = find_ascii_ci(bytes, b"</div>", heading_end)?;
+    // What is left once links and tags are gone: words mean content, and a
+    // block element means the div is more than a heading's wrapper.
+    let mut in_link = false;
+    let mut rest = &html[heading_end..div_end];
+    while let Some(open) = rest.find('<') {
+        if !in_link && rest[..open].contains(char::is_alphanumeric) {
+            return None;
+        }
+        let tag_end = open + rest[open..].find('>')?;
+        let tag = rest[open + 1..tag_end].to_ascii_lowercase();
+        match tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .find(|name| !name.is_empty())
+        {
+            Some("a") => in_link = !tag.starts_with('/'),
+            Some("span" | "small" | "sup" | "button" | "svg" | "path" | "i" | "b") => {}
+            _ => return None,
+        }
+        rest = &rest[tag_end + 1..];
+    }
+    if rest.contains(char::is_alphanumeric) {
+        return None;
+    }
+    Some((&html[heading..heading_end], div_end + "</div>".len()))
 }
 
 fn strip_tag_blocks(html: &str, tag: &str) -> String {
@@ -1644,10 +1799,11 @@ fn format_fetch_window(
             shown_chars,
             total_chars,
             remediation_hint: Some(format!(
-                "If the answer may be in the omitted part, fetch again with offset={} (or a \
-                 larger max_chars, up to 50000), or fetch a more specific page; if the full \
-                 content is still not visible, tell the user the page was longer than you \
-                 could read.",
+                "If the answer may be in the omitted part, fetch again with offset={} (max_chars \
+                 up to 50000), or with the offset of the section you need when the output lists \
+                 sections; fetch several parts in one reply, not one after another. Or fetch a \
+                 more specific page. If the full content is still not visible, tell the user the \
+                 page was longer than you could read.",
                 offset + shown_chars
             )),
         };
@@ -2397,6 +2553,133 @@ mod format_tests {
             !text.contains("Menu entry 150"),
             "navigation leaked into an article"
         );
+    }
+
+    /// Live 2026-12-22: three fetches one after another read a long article
+    /// from its start, the first with a window below the default.
+    #[test]
+    fn a_smaller_window_than_the_default_is_not_used() {
+        let tool = WebFetch::new();
+        assert_eq!(tool.window(None, None), DEFAULT_MAX_CHARS);
+        assert_eq!(tool.window(Some(12_500), None), DEFAULT_MAX_CHARS);
+        assert_eq!(tool.window(Some(35_000), None), 35_000);
+        assert_eq!(tool.window(Some(90_000), None), MAX_MAX_CHARS);
+        assert_eq!(WebFetch::new().max_chars(500).window(Some(100), None), 500);
+    }
+
+    /// Live 2026-12-22: 50,000 characters were asked for, the model saw
+    /// 30,000 and was told to go on from 50,000.
+    #[test]
+    fn a_window_leaves_room_for_the_rest_of_the_result() {
+        let tool = WebFetch::new();
+        assert_eq!(tool.window(Some(50_000), Some(30_000)), 25_500);
+        assert_eq!(tool.window(Some(50_000), Some(64_000)), 50_000);
+        assert_eq!(tool.window(None, Some(3_000)), 2_000);
+        assert_eq!(tool.window(None, Some(0)), 1);
+        let html = format!(
+            "<html><body><article><h1>Long</h1>{}</article></body></html>",
+            (0..300)
+                .map(|n| format!(
+                    "<h2>Part {n} {}</h2><p>{}</p>",
+                    "x".repeat(90),
+                    "word ".repeat(60)
+                ))
+                .collect::<String>()
+        );
+        let (text, cut) = build_fetch_reply_at("https://example.com/long", &html, 25_500, 0);
+        assert!(cut.is_some());
+        assert!(text.contains("as offset: heading]"));
+        assert!(text.chars().count() < 29_500, "{}", text.chars().count());
+    }
+
+    #[test]
+    fn a_cut_page_lists_its_later_sections_at_their_offsets() {
+        let para = "<p>Ships steer by the light, ünïcode included. </p>".repeat(60);
+        let html = format!(
+            "<html><head><title>Lights</title></head><body><article><h1>Lights</h1>{para}\
+             <h2>History</h2>{para}<h2>The <a href=\"/lens\">Fresnel lens</a></h2>{para}\
+             </article></body></html>"
+        );
+        let url = "https://example.com/lights";
+        let (first, cut) = build_fetch_reply_at(url, &html, 1000, 0);
+        let cut = cut.expect("cut");
+        assert!(cut.remediation_hint.unwrap().contains("in one reply"));
+        let list = first.split("as offset: heading]\n").nth(1).expect("a list");
+        let sections: Vec<(usize, &str)> = list
+            .lines()
+            .map(|line| line.split_once(": ").unwrap())
+            .map(|(at, heading)| (at.parse().unwrap(), heading))
+            .collect();
+        assert_eq!(
+            sections.iter().map(|(_, h)| *h).collect::<Vec<_>>(),
+            ["History", "The Fresnel lens"]
+        );
+        // Each offset opens the page at that heading.
+        let (part, _) = build_fetch_reply_at(url, &html, 1000, sections[0].0);
+        assert!(part.contains(":\n\n## History"), "{part}");
+        assert!(!part.contains("as offset: heading"), "listed once");
+        let (whole, cut) = build_fetch_reply_at(url, &html, 50_000, 0);
+        assert!(cut.is_none() && !whole.contains("as offset: heading"));
+    }
+
+    /// Wikipedia's markup: a heading in a div with its "edit" link.
+    #[test]
+    fn a_heading_wrapped_with_links_survives_extraction() {
+        let para = "<p>Ships steer by the light, and keepers trim the lamp. </p>".repeat(20);
+        let section = |title: &str| {
+            format!(
+                "<section><div class=\"mw-heading\"><h2 id=\"x\">{title}</h2><span>[</span>\
+                 <a href=\"/edit\"><span>edit</span></a><span>]</span></div>{para}</section>"
+            )
+        };
+        let html = format!(
+            "<html><head><title>Lights</title></head><body><main>{}{}{}</main></body></html>",
+            section("History"),
+            section("Lenses"),
+            section("Keepers")
+        );
+        let text = extract_page_text(&html, "https://example.com/lights");
+        for title in ["## History", "## Lenses", "## Keepers"] {
+            assert!(text.contains(title), "{title}: {text}");
+        }
+        assert!(!text.contains("edit"), "{text}");
+    }
+
+    #[test]
+    fn only_a_wrapper_of_a_heading_and_links_is_unwrapped() {
+        for kept in [
+            "<div><h2>Title</h2><span>3 December</span></div>",
+            "<div><h2>Title</h2><p><a href=\"/a\">a</a></p></div>",
+            "<div><p>Text</p><h2>Title</h2></div>",
+            "<div><h2>Title</h2><div><a href=\"/a\">a</a></div></div>",
+            "<div><h2>Títle</h2><a href=\"/a\">unclosed",
+        ] {
+            assert_eq!(unwrap_headings(kept), kept);
+        }
+        assert_eq!(
+            unwrap_headings("é<DIV class=\"w\"> <H3>Tïtle</H3> <a href=\"#t\">¶</a></DIV>ü"),
+            "é<H3>Tïtle</H3>ü"
+        );
+    }
+
+    #[test]
+    fn too_many_sections_list_the_top_levels_and_code_is_not_a_heading() {
+        let mut text = String::from("```\n# a comment\n```\n#hashtag\n");
+        for part in 0..5 {
+            text.push_str(&format!("## Part {part}\n"));
+            for step in 0..20 {
+                text.push_str(&format!("### Step {part}.{step}\n"));
+            }
+        }
+        let sections = sections_from(&text, 0);
+        assert_eq!(sections.len(), 5);
+        assert!(
+            sections
+                .iter()
+                .all(|(_, heading)| heading.starts_with("Part"))
+        );
+        let flat = "## Same\n".repeat(100);
+        assert_eq!(sections_from(&flat, 0).len(), MAX_LISTED_SECTIONS);
     }
 
     #[test]
