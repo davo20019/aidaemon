@@ -1458,7 +1458,7 @@ fn walk_node(element: &AXUIElement, depth: u32, around: Around, state: &mut Walk
         state.nodes = state.nodes.saturating_add(1);
     }
 
-    let children = match element.children() {
+    let children = match web_content::children(element) {
         Ok(children) => collapse_passthrough(element, children),
         Err(_) => return,
     };
@@ -2033,7 +2033,7 @@ fn find_live_interactive(
             return Some(element.clone());
         }
     }
-    let children = match element.children() {
+    let children = match web_content::children(element) {
         Ok(children) => collapse_passthrough(element, children),
         Err(_) => return None,
     };
