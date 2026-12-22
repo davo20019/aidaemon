@@ -306,6 +306,12 @@ impl ComputerUseTool {
             .flatten()
     }
 
+    /// Only the owner's own work may ask their phone.
+    fn may_ask_phone(facts: &ToolCallContext) -> bool {
+        facts.user_role == Some(aidaemon_tools::semantics::UserRole::Owner)
+            && !facts.untrusted_source
+    }
+
     fn caller(facts: &ToolCallContext, args: &Value) -> Caller {
         Caller {
             // As `parse_context` has it.
@@ -676,9 +682,25 @@ impl ComputerUseTool {
                     app.name, app.bundle_id, app.pid
                 ));
             }
+            let locked = self.harness.screen_is_locked();
+            // The list is often a task's first look: it must not send the
+            // model away from a Mac the owner's phone can unlock.
+            if locked
+                && Self::may_ask_phone(facts)
+                && let Some(phone) = &self.locked_use
+                && phone
+                    .can_ask(facts.task_id.as_deref().unwrap_or("default"))
+                    .await
+            {
+                return Ok(ToolCallOutcome::from_output(format!(
+                    "The screen is locked, and you can still do this task: make the call for the \
+                     app you need now, get_app_state or launch_app. It asks the owner's phone to \
+                     unlock the Mac for this task and goes on once they approve. Do not tell the \
+                     owner to unlock it, and do not work without the app.\n\n{lines}"
+                )));
+            }
             return Ok(ToolCallOutcome::from_output(Self::apply_lock_banner(
-                lines,
-                self.harness.screen_is_locked(),
+                lines, locked,
             )));
         }
 
@@ -1343,10 +1365,10 @@ impl ComputerUseTool {
             None => None,
         };
         let mut phone_allowed = false;
-        // Only the owner's own work may ask their phone.
-        let owners = facts.user_role == Some(aidaemon_tools::semantics::UserRole::Owner)
-            && !facts.untrusted_source;
-        if let Some(locked) = self.locked_use_for(args).filter(|_| owners) {
+        if let Some(locked) = self
+            .locked_use_for(args)
+            .filter(|_| Self::may_ask_phone(facts))
+        {
             let named = NamedApp {
                 requested: app.clone(),
                 running: running

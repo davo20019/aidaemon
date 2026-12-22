@@ -187,6 +187,13 @@ impl LockedUse {
         Self::new(guard, Arc::new(screen))
     }
 
+    /// Whether a call of `task_id` that finds the Mac locked can ask the
+    /// owner's phone.
+    pub async fn can_ask(&self, task_id: &str) -> bool {
+        !self.state.lock().await.refused.contains_key(task_id)
+            && self.guard.status().await != GuardStatus::NotInstalled
+    }
+
     /// What `caller` needs to use `app` now. `task`: the owner's own words.
     /// Asking twice about one call gives the same card.
     pub async fn need(&self, caller: &Caller, app: &NamedApp, task: &str, locked: bool) -> Need {
@@ -833,6 +840,38 @@ mod tests {
         }
         assert!(!mac.log().contains(&"unlock".to_string()));
         assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn the_list_of_apps_says_to_go_on_while_the_phone_can_be_asked() {
+        let mac = mac().await;
+        let list = async |facts: ToolCallContext| {
+            let call = json!({"action": "list_apps"}).to_string();
+            call_through_kernel(&mac.tool, &call, facts, None)
+                .await
+                .unwrap()
+        };
+        let run = list(Mac::facts("task-1")).await;
+        assert!(run.asked.is_none(), "the list itself needs no unlock");
+        assert!(
+            run.output.contains("you can still do this task"),
+            "{}",
+            run.output
+        );
+
+        // Not for a guest, after the owner's no, or with nothing installed.
+        let guest = ToolCallContext {
+            user_role: Some(UserRole::Guest),
+            ..Mac::facts("task-1")
+        };
+        mac.look("task-2", Some(ApprovalResponse::Deny)).await;
+        for facts in [guest, Mac::facts("task-2")] {
+            let run = list(facts).await;
+            assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
+        }
+        *mac.guard.status.lock().unwrap() = GuardStatus::NotInstalled;
+        let run = list(Mac::facts("task-3")).await;
+        assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
     }
 
     #[tokio::test]
