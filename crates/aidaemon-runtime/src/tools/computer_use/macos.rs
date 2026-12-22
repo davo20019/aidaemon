@@ -157,6 +157,7 @@ impl ComputerHarness for MacOsHarness {
                 new_item: None,
                 opens: None,
                 waiting: None,
+                tab_from: None,
             }) as Box<dyn BatchInput>)
         })
     }
@@ -504,6 +505,8 @@ struct MacBatch {
     opens: Option<IndexedElement>,
     /// Since when a text field has been awaited.
     waiting: Option<Instant>,
+    /// Where the focus was when Tab was pressed.
+    tab_from: Option<AXUIElement>,
 }
 
 impl BatchInput for MacBatch {
@@ -607,6 +610,26 @@ impl BatchInput for MacBatch {
                                 .into());
                         }
                         return Ok(false);
+                    }
+                    self.key_target = Some(focus);
+                }
+                BatchStep::Tab => self.press_tab()?,
+                BatchStep::WaitMoved => {
+                    let from = self.tab_from.as_ref().ok_or("Tab was not pressed")?;
+                    return Ok(optional_bool_attr(from, AX_FOCUSED_ATTRIBUTE) != Some(true));
+                }
+                BatchStep::WaitEmpty => {
+                    if !super::policy::is_text_input_element(&element) {
+                        return Err("Tab did not lead to a text field. Nothing was typed in \
+                                    it"
+                        .into());
+                    }
+                    if !batch_targets::blank(
+                        optional_string_attr(&focus, AX_VALUE_ATTRIBUTE).as_deref(),
+                    ) {
+                        return Err("The next field already holds text. Nothing was typed in \
+                                    it"
+                        .into());
                     }
                     self.key_target = Some(focus);
                 }

@@ -31,6 +31,13 @@ pub enum BatchStep {
     Key(String),
     WaitSearch,
     TypeSearch(String),
+    /// Tab, out of the field this batch wrote or on from the last Tab. Always
+    /// followed by `WaitMoved`.
+    Tab,
+    /// The focus has left where it was before the Tab.
+    WaitMoved,
+    /// The focus is in an empty text field.
+    WaitEmpty,
     /// Pin the recipient. Never send a global select-all.
     SelectAll,
     ReplaceText(String),
@@ -52,7 +59,14 @@ pub enum BatchStep {
 
 impl BatchStep {
     pub(super) fn probe(&self) -> bool {
-        matches!(self, Self::WaitSearch | Self::WaitText(_) | Self::WaitNew)
+        matches!(
+            self,
+            Self::WaitSearch
+                | Self::WaitText(_)
+                | Self::WaitNew
+                | Self::WaitMoved
+                | Self::WaitEmpty
+        )
     }
 
     pub(super) fn writes_text(&self) -> bool {

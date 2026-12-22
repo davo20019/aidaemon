@@ -362,7 +362,7 @@ impl ComputerUseTool {
         Caller {
             // As `parse_context` has it.
             task_id: facts.task_id.clone().unwrap_or_else(|| "default".into()),
-            call: args.to_string(),
+            call: batch::alone(args).as_ref().unwrap_or(args).to_string(),
         }
     }
 
@@ -1380,6 +1380,8 @@ impl ComputerUseTool {
         args: &Value,
         facts: &ToolCallContext,
     ) -> Option<CuApprovalNeed> {
+        let alone = batch::alone(args);
+        let args = alone.as_ref().unwrap_or(args);
         let action = ComputerActionKind::parse(args.get("action")?.as_str()?).ok()?;
         if action == ComputerActionKind::ListApps {
             return None;
@@ -1806,12 +1808,12 @@ impl Tool for ComputerUseTool {
                     },
                     "actions": {
                         "type": "array", "minItems": 1, "maxItems": 8,
-                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
+                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{
                                 "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","replace_text","set_value","scroll","click"]},
-                                "key":{"type":"string","description":"Digits typed in order as one step, such as 789, or one of Return (last), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End."},
+                                "key":{"type":"string","description":"Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End."},
                                 "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField","AXTextField","AXTextArea"]},
                                 "text":{"type":"string","description":"type_text or replace_text. One line, 1–1024 bytes."},
                                 "element_index":{"type":"integer","minimum":1,"description":"set_value or click. Requires snapshot_generation."},
@@ -1883,6 +1885,7 @@ impl Tool for ComputerUseTool {
         let facts = facts.clone();
 
         let args: Value = serde_json::from_str(arguments)?;
+        let args = batch::alone(&args).unwrap_or(args);
         // While the owner drives the desktop from a paired app, the agent's
         // own desktop actions wait for them.
         #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]

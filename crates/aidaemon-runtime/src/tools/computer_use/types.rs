@@ -264,7 +264,9 @@ pub fn times_displayed(elements: &[IndexedElement], text: &str) -> usize {
         .count()
 }
 
-fn display_text(text: &str) -> String {
+/// `text` as it is seen: apps and web pages put direction marks and other
+/// characters nobody sees into labels and values.
+pub(super) fn display_text(text: &str) -> String {
     let visible: String = text
         .chars()
         .filter(|c| {

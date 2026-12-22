@@ -79,7 +79,7 @@ impl SnapshotCache {
 
     /// Resolve an interactive element by descriptor against the current
     /// snapshot, returning its index. The title must equal the element's
-    /// title exactly, compared case-insensitively with whitespace collapsed;
+    /// title exactly as it is seen: ignoring case, spacing and invisible marks;
     /// the role must name the element's AX role (`button` or `AXButton` for
     /// `AXButton`). Nothing is matched by substring or synonym: a request for
     /// "share" never lands on "Repost". `occurrence` (1-based) picks among
@@ -203,11 +203,7 @@ impl SnapshotCache {
 
 /// A title compared for equality: case-folded, whitespace collapsed.
 fn normalize_title(title: &str) -> String {
-    title
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    super::types::display_text(title).to_lowercase()
 }
 
 /// Whether `query` names AX role `role` (`button` or `AXButton` for
@@ -274,6 +270,17 @@ mod tests {
             truncated: false,
             png: vec![1, 2, 3],
         }
+    }
+
+    /// A web page wraps part of a label in direction marks (live 2026-12-22).
+    #[test]
+    fn a_title_matches_as_it_is_seen() {
+        let shown = "Send \u{202a}(\u{2318}Enter)\u{202c}";
+        assert_eq!(
+            normalize_title(shown),
+            normalize_title("send (\u{2318}Enter)")
+        );
+        assert_ne!(normalize_title(shown), normalize_title("Send"));
     }
 
     #[test]

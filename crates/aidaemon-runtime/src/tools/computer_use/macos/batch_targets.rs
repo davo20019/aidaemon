@@ -14,6 +14,8 @@ struct Field {
     written: Option<String>,
     /// The text of the write itself.
     text: Option<String>,
+    /// Tab has gone on from it, and the app may have changed it since.
+    left: bool,
 }
 
 #[derive(Default)]
@@ -29,7 +31,7 @@ fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
     a.map(|s| s.trim_end_matches('\n')) == b.map(|s| s.trim_end_matches('\n'))
 }
 
-fn blank(value: Option<&str>) -> bool {
+pub(super) fn blank(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim_end_matches('\n').is_empty())
 }
 
@@ -160,6 +162,7 @@ impl Field {
             selection,
             written: None,
             text: None,
+            left: false,
         })
     }
 
@@ -211,6 +214,20 @@ impl Field {
         }
         Ok(())
     }
+}
+
+fn take_focus(e: &AXUIElement) -> Result<(), String> {
+    if optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) != Some(true) {
+        e.set_bool_attribute(AX_FOCUSED_ATTRIBUTE, true)
+            .map_err(|e| e.to_string())?;
+        for _ in 0..10 {
+            if optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) == Some(true) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    Ok(())
 }
 
 impl MacBatch {
@@ -294,22 +311,38 @@ impl MacBatch {
         Ok(true)
     }
 
+    /// Tab, out of the field this batch wrote last, or on from the last Tab.
+    pub(super) fn press_tab(&mut self) -> Result<(), String> {
+        let field = self.targets.fields.last().ok_or("Nothing was written")?;
+        if !field.left {
+            take_focus(&field.element)?;
+            field.verify(&self.app)?;
+            check_recipient(&self.app, &field.element, true)?;
+        }
+        let from = axuielement::system_wide()
+            .ok_or("Accessibility unavailable")?
+            .focused_ui_element()
+            .map_err(|e| e.to_string())?
+            .ok_or("Cannot verify focus")?;
+        // It says when the focus has left it, before anything more is typed.
+        check_recipient(&self.app, &from, true)?;
+        ready(&self.app)?;
+        press_key_combo("Tab")?;
+        if let Some(field) = self.targets.fields.last_mut() {
+            field.left = true;
+        }
+        self.tab_from = Some(from);
+        self.key_target = None;
+        Ok(())
+    }
+
     /// Return, in the field this batch wrote and nowhere else.
     pub(super) fn submit(&mut self) -> Result<(), String> {
         let [field] = self.targets.fields.as_slice() else {
             return Err("No single field to submit".into());
         };
         let e = &field.element;
-        if optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) != Some(true) {
-            e.set_bool_attribute(AX_FOCUSED_ATTRIBUTE, true)
-                .map_err(|e| e.to_string())?;
-            for _ in 0..10 {
-                if optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) == Some(true) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(30));
-            }
-        }
+        take_focus(e)?;
         let text = field.text.as_deref().ok_or("Nothing was written")?;
         let (elements, _) = walk_tree(&self.window, self.limits);
         // The field holds the text too, as read-only text inside it.
@@ -429,7 +462,7 @@ impl MacBatch {
             .targets
             .fields
             .iter_mut()
-            .find(|f| f.index == index)
+            .find(|f| f.index == index && f.written.is_none())
             .ok_or("No pinned text field")?;
         field.write(&self.app, text)
     }
@@ -439,7 +472,7 @@ impl MacBatch {
         if self.targets.fields.len() != count {
             return Err("Incomplete field set".into());
         }
-        for field in &self.targets.fields {
+        for field in self.targets.fields.iter().filter(|f| !f.left) {
             field.verify(&self.app)?;
         }
         Ok(())

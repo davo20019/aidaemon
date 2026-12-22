@@ -12,6 +12,48 @@ const MAX_STEPS: usize = 8;
 /// The longest plan once runs of digits are spelled out.
 const MAX_EXPANDED_STEPS: usize = 16;
 
+/// A batch of one click or key that a batch does not take is that call: it is
+/// judged, asked about and run as if it had been made on its own.
+pub(super) fn alone(args: &Value) -> Option<Value> {
+    if args["action"] != "batch" || parse(args).is_ok() {
+        return None;
+    }
+    let [step] = args["actions"].as_array()?.as_slice() else {
+        return None;
+    };
+    let step = step.as_object()?;
+    let own: &[&str] = match step.get("action")?.as_str()? {
+        "click" => &[
+            "element_index",
+            "element_title",
+            "element_role",
+            "occurrence",
+        ],
+        "press_key" => &["key"],
+        _ => return None,
+    };
+    let mut call = args.as_object()?.clone();
+    // Named twice, or with something else besides: which one is not a guess.
+    if step.len() < 2
+        || step
+            .keys()
+            .any(|k| k != "action" && (!own.contains(&k.as_str()) || call.contains_key(k)))
+    {
+        return None;
+    }
+    for name in ["actions", "expect", "reply"] {
+        call.remove(name);
+    }
+    if call
+        .get("observe")
+        .is_some_and(|observe| observe == "changes")
+    {
+        call.insert("observe".into(), "tree".into());
+    }
+    call.extend(step.clone());
+    Some(Value::Object(call))
+}
+
 fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     let steps = args["actions"]
         .as_array()
@@ -85,6 +127,17 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     }
                     "Command+a" => BatchStep::SelectAll,
                     "Return" => BatchStep::Submit,
+                    "Tab"
+                        if plan
+                            .last()
+                            .is_some_and(|s| s.writes_text() || *s == BatchStep::WaitMoved) =>
+                    {
+                        plan.push(BatchStep::Tab);
+                        BatchStep::WaitMoved
+                    }
+                    "Tab" => {
+                        return Err("Tab in a batch goes from a field this batch wrote in".into());
+                    }
                     "Up" | "Down" | "Left" | "Right" | "PageUp" | "PageDown" | "Home" | "End" => {
                         BatchStep::Key(key)
                     }
@@ -177,6 +230,10 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                         BatchStep::ReplaceText(text)
                     }
                     Some(BatchStep::WaitText(_)) => BatchStep::InsertText(text),
+                    Some(BatchStep::WaitMoved) => {
+                        plan.push(BatchStep::WaitEmpty);
+                        BatchStep::InsertText(text)
+                    }
                     // The caller saw this window: its field in focus. Dispatch
                     // holds the batch to the state the caller saw last.
                     None => {
@@ -218,8 +275,32 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         [edit @ .., Submit] => (true, edit),
         edit => (false, edit),
     };
+    // Fields written one after another, with Tab between them.
+    let edit = match edit.iter().position(|s| *s == Tab) {
+        Some(at) => {
+            let (first, rest) = edit.split_at(at);
+            if submit {
+                return Err(
+                    "Return submits one text. After Tab, send with a call of its own".into(),
+                );
+            }
+            if first.iter().filter(|s| s.writes_text()).count() != 1
+                || !matches!(rest.last(), Some(InsertText(_)))
+                || !rest
+                    .iter()
+                    .all(|s| matches!(s, Tab | WaitMoved | WaitEmpty | InsertText(_)))
+            {
+                return Err(
+                    "With Tab, batch only type_text, Tab, type_text and so on, ending in text"
+                        .into(),
+                );
+            }
+            first
+        }
+        None => edit,
+    };
     if new && !matches!(edit, [SelectAll, ReplaceText(_)]) {
-        return Err("After Command+n or a click, batch only type_text and then Return".into());
+        return Err("After Command+n or a click, batch only type_text, then Return or Tab to the next field".into());
     }
     if submit && edit.iter().filter(|s| s.writes_text()).count() != 1 {
         return Err("Return must come last, right after the one text it submits".into());
@@ -245,6 +326,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         }
     }
     if plan.iter().any(BatchStep::writes_text)
+        && !plan.contains(&Tab)
         && let Some(expect) = expected(args)
         && edit_text(&plan).or(submitted_text(&plan)) != Some(expect)
     {
@@ -383,6 +465,7 @@ enum Readback<'a> {
     Display(&'a str),
     Replacement(&'a str),
     Fields(usize),
+    Tabbed(usize),
     Submitted(&'a str, Submission),
     Unchanged(&'a str),
     Missing(&'a str),
@@ -417,6 +500,11 @@ impl<'a> Readback<'a> {
             Self::Fields(n) => {
                 format!("[CONFIRMED] Full values of all {n} edited fields matched on readback.")
             }
+            Self::Tabbed(n) => format!(
+                "[NOT CONFIRMED] Each of the {n} texts was in its field right after it was typed. \
+                 An app may change a field when Tab leaves it (a recipient, a date): check the \
+                 fields in the state below."
+            ),
             Self::Submitted(text, Submission::Shown) => format!(
                 "[CONFIRMED] Return submitted {text:?}: its field is empty again and the app now shows it."
             ),
@@ -557,13 +645,15 @@ impl ComputerUseTool {
         // Clicking a field to write in it is writing in that field.
         if let Some(field) = opens.as_ref().filter(|e| policy::is_text_input_element(e)) {
             let text = edit_text(&plan).ok_or("Nothing to write")?.to_owned();
-            let submit = submitted_text(&plan).is_some();
-            plan = vec![BatchStep::SetField {
-                index: field.index,
-                value: text,
-                empty: true,
-            }];
-            plan.extend(submit.then_some(BatchStep::Submit));
+            // In place of the click, the wait, the selection and the text.
+            plan.splice(
+                ..4,
+                [BatchStep::SetField {
+                    index: field.index,
+                    value: text,
+                    empty: true,
+                }],
+            );
         }
         // This action can only perform local inputs covered by app approval.
         // Reserve the whole sequence before sending any input. A partial run
@@ -662,6 +752,7 @@ impl ComputerUseTool {
             // A full replacement has an exact, bounded result. Never present
             // inserted text as the entire field or echo surrounding private text.
             match plan.last() {
+                _ if plan.contains(&BatchStep::Tab) => Readback::Tabbed(edits),
                 Some(BatchStep::ReplaceText(text)) => Readback::Replacement(text),
                 _ => Readback::Fields(edits),
             }
@@ -1055,6 +1146,85 @@ mod tests {
         }
         let two = json!({"snapshot_generation":3,"actions":[field(4), field(5), send]});
         assert!(parse(&two).is_err());
+    }
+
+    #[test]
+    fn tab_goes_on_to_the_next_empty_field() {
+        use BatchStep::*;
+        let text = |t: &str| json!({"action":"type_text","text":t});
+        let tab = json!({"action":"press_key","key":"Tab"});
+        let send = json!({"action":"press_key","key":"Return"});
+        let click = json!({"action":"click","element_title":"To"});
+        let insert = |t: &str| InsertText(t.into());
+        let call = |steps: Value| json!({"snapshot_generation":3,"actions":steps});
+        let form = call(json!([
+            click,
+            text("a"),
+            tab,
+            tab,
+            text("b"),
+            tab,
+            text("c")
+        ]));
+        let plan = parse(&form).unwrap();
+        assert_eq!(
+            plan[4..],
+            [
+                Tab,
+                WaitMoved,
+                Tab,
+                WaitMoved,
+                WaitEmpty,
+                insert("b"),
+                Tab,
+                WaitMoved,
+                WaitEmpty,
+                insert("c"),
+            ]
+        );
+        assert_eq!(changes(&plan), 4);
+        assert!(!Readback::Tabbed(3).confirmed());
+        assert!(parse(&json!({"actions":[text("a"), tab, text("b")]})).is_ok());
+        for invalid in [
+            json!([tab, text("a")]),
+            json!([click, tab, text("a")]),
+            json!([text("a"), tab]),
+            json!([text("a"), tab, send]),
+            json!([text("a"), tab, text("b"), send]),
+            json!([text("a"), tab, {"action":"press_key","key":"78"}]),
+            json!([text("a"), tab, {"action":"set_value","element_index":2,"value":"b"}]),
+        ] {
+            assert!(parse(&call(invalid.clone())).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_batch_of_one_click_or_key_is_that_call() {
+        let batch = |step: Value| {
+            json!({"action":"batch","app":"Mail","snapshot_generation":3,"observe":"changes",
+                "expect":"Message sent","reply":"Done.","actions":[step]})
+        };
+        assert_eq!(
+            alone(&batch(json!({"action":"click","element_title":"Send"}))),
+            Some(
+                json!({"action":"click","app":"Mail","snapshot_generation":3,
+                "observe":"tree","element_title":"Send"})
+            )
+        );
+        let key = alone(&batch(json!({"action":"press_key","key":"Command+l"}))).unwrap();
+        assert_eq!(key["action"], "press_key");
+        assert_eq!(key["key"], "Command+l");
+        assert_eq!(alone(&key), None);
+        for same in [
+            batch(json!({"action":"press_key","key":"789"})),
+            batch(json!({"action":"click"})),
+            batch(json!({"action":"click","element_index":1,"app":"Other"})),
+            batch(json!({"action":"launch_app","app":"Other"})),
+            json!({"action":"batch","app":"Mail","element_index":2,
+                "actions":[{"action":"click","element_index":1}]}),
+        ] {
+            assert_eq!(alone(&same), None, "{same}");
+        }
     }
 
     #[test]
