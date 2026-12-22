@@ -1544,14 +1544,6 @@ fn ensure_foreground(app: &AppInfo) -> Result<(), String> {
         return Ok(());
     }
     activate_app(app)?;
-    // Activation goes through the window server asynchronously; poll briefly for
-    // focus to actually transfer before giving up.
-    for _ in 0..12 {
-        std::thread::sleep(Duration::from_millis(60));
-        if verify_foreground(app).is_ok() {
-            return Ok(());
-        }
-    }
     verify_foreground(app)
 }
 
@@ -1615,15 +1607,48 @@ fn activate_app(app: &AppInfo) -> Result<(), String> {
         .arg(script)
         .output()
         .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
+    if !out.status.success() {
+        return Err(format!(
             "Failed to activate app '{}': {}",
             app.name,
             String::from_utf8_lossy(&out.stderr)
-        ))
+        ));
     }
+    if becomes_foreground(app) {
+        return Ok(());
+    }
+    // Right after an unlock macOS can list the app as in front while nothing
+    // has the keyboard focus, and asking again changes nothing (live
+    // 2026-12-22). A change of the front app should hand the focus out, so go
+    // by way of Finder; the log line says whether it did. Input still checks
+    // the pid.
+    let front = |pid| {
+        AXUIElement::from_pid(pid)
+            .is_some_and(|element| element.set_bool_attribute("AXFrontmost", true).is_ok())
+    };
+    let finder = resolve_app("com.apple.finder").ok();
+    let left = finder.as_ref().is_some_and(|finder| front(finder.pid));
+    std::thread::sleep(Duration::from_millis(150));
+    let back = front(app.pid);
+    let focused = becomes_foreground(app);
+    let listed = Command::new("/usr/bin/lsappinfo").arg("front").output();
+    tracing::info!(
+        app = %app.name,
+        left,
+        back,
+        focused,
+        front = %listed.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).unwrap_or_default(),
+        "computer_use asked for the focus by way of Finder"
+    );
+    Ok(())
+}
+
+/// Focus moves through the window server a moment after it is asked to.
+fn becomes_foreground(app: &AppInfo) -> bool {
+    (0..12).any(|_| {
+        std::thread::sleep(Duration::from_millis(60));
+        verify_foreground(app).is_ok()
+    })
 }
 
 /// Try to activate the `target_index`-th interactive control via an AX press

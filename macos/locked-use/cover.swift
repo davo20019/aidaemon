@@ -88,6 +88,16 @@ func everyDisplayCovered() -> Bool {
     return ids[..<Int(n)].allSatisfy { id in mine.contains { $0.contains(CGDisplayBounds(id)) } }
 }
 
+/// Paints a clear window black. Under a window that macOS knows to be opaque
+/// (a black background, a black layer) an app is told it cannot be seen, and
+/// browsers then stop drawing their pages: the agent saw them blank. Paint
+/// hides as much and does not count.
+final class Black: NSView {
+    var painted = false
+    override var isOpaque: Bool { false }
+    override func draw(_: NSRect) { NSColor.black.setFill(); bounds.fill(); painted = true }
+}
+
 final class Cover: NSObject, NSApplicationDelegate {
     let dryRun: Bool, agent: Int64, seconds: Double
     var watch: Watch
@@ -110,8 +120,10 @@ final class Cover: NSObject, NSApplicationDelegate {
             let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
             w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-            w.backgroundColor = .black
-            w.isOpaque = true
+            w.backgroundColor = .clear
+            w.isOpaque = false
+            let black = Black(frame: NSRect(origin: .zero, size: screen.frame.size))
+            w.contentView = black
             w.animationBehavior = .none
             // The agent's own clicks go through to its app. Local ones are
             // stopped by the tap before any window sees them.
@@ -122,9 +134,10 @@ final class Cover: NSObject, NSApplicationDelegate {
             text.alignment = .center
             text.sizeToFit()
             text.setFrameOrigin(NSPoint(x: (screen.frame.width - text.frame.width) / 2, y: (screen.frame.height - text.frame.height) / 2))
-            w.contentView?.addSubview(text)
+            black.addSubview(text)
             w.setFrame(screen.frame, display: true)
             w.orderFrontRegardless()
+            w.display()
             windows.append(w)
         }
         above.add(windows)
@@ -138,10 +151,11 @@ final class Cover: NSObject, NSApplicationDelegate {
     }
 
     func waitUntilCovered(tries: Int) {
-        if everyDisplayCovered() {
+        // Painted only once on screen: until then the windows are clear.
+        if everyDisplayCovered() && windows.allSatisfy({ ($0.contentView as? Black)?.painted == true }) {
             say("covered")
             timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in self.check() }
-        } else if tries == 0 { fail("a window did not reach every display") } else {
+        } else if tries == 0 { fail("a black window did not reach every display") } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.waitUntilCovered(tries: tries - 1) }
         }
     }
