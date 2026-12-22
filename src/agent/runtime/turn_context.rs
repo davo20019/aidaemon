@@ -827,6 +827,36 @@ mod tests {
         }
     }
 
+    /// Nor the scope of the message that brings it (live 2026-12-22: the
+    /// helper sent to build a model from a photo was confined to the inbox).
+    #[tokio::test]
+    async fn a_received_file_path_never_becomes_its_own_message_s_scope() {
+        use crate::testing::{MockProvider, setup_test_agent_root};
+        let inbox = crate::testing::TEST_INBOX_DIR;
+        std::fs::create_dir_all(inbox).unwrap();
+        let project = tempfile::TempDir::new().unwrap();
+        let project_path = project.path().to_string_lossy().to_string();
+        let notice =
+            format!("[File received: photo.jpg (29 KB, image/jpeg)\nSaved to: {inbox}/photo.jpg]");
+        let harness = setup_test_agent_root(MockProvider::new()).await.unwrap();
+        for (request, scope) in [
+            ("Recreate this in 3D.".to_string(), None),
+            (
+                format!("Recreate this in {project_path}"),
+                Some(project_path.as_str()),
+            ),
+        ] {
+            let turn_context = harness
+                .agent
+                .build_turn_context_from_recent_history(
+                    "test-session",
+                    &format!("{notice}\n{request}"),
+                )
+                .await;
+            assert_eq!(turn_context.primary_project_scope.as_deref(), scope);
+        }
+    }
+
     #[tokio::test]
     async fn a_real_path_beside_a_received_file_still_carries_over() {
         let inbox = crate::testing::TEST_INBOX_DIR;

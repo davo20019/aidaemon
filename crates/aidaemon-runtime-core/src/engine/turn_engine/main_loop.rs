@@ -958,13 +958,24 @@ impl TurnEngine<'_> {
             chrono::Utc::now(),
         )
         .await;
+        // An executor's attempt workspace holds whatever its spawn declared.
+        let binding_is_a_guess = turn_context.bound_workspace_origin
+            == Some(crate::turn::project_scope::WorkspaceBindingOrigin::Inferred)
+            && self.role() != aidaemon_events::traits::AgentRole::Executor
+            && self
+                .inherited_authority()
+                .as_ref()
+                .is_some_and(|parent| crate::authority::spawn_declares_writes(parent));
         let mut resolved_authority =
             crate::authority::resolve_authority(&crate::authority::AuthorityFacts {
                 user_role,
                 owner_default: self.engine_settings().permissions.level(),
                 session_mode,
                 workspace_grant: channel_ctx.active_workspace_grant(user_role),
-                bound_workspace: turn_context.bound_workspace.as_deref(),
+                bound_workspace: turn_context
+                    .bound_workspace
+                    .as_deref()
+                    .filter(|_| !binding_is_a_guess),
             });
         // A spawned child is never wider than its parent's turn.
         if let Some(parent) = &self.inherited_authority() {

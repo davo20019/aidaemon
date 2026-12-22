@@ -600,6 +600,17 @@ pub fn parent_authority(facts: &ToolCallContext) -> Option<&InheritedAuthority> 
     facts.extensions.get::<InheritedAuthority>()
 }
 
+/// Whether the spawn said where its child writes. That word then confines
+/// it (within the parent's own confinement), and a folder only inferred for
+/// the child is where it starts, not a limit: the two together left it
+/// nowhere to write whenever the guess was another folder.
+pub fn spawn_declares_writes(parent: &InheritedAuthority) -> bool {
+    parent
+        .child_declaration
+        .as_ref()
+        .is_some_and(|declaration| !declaration.write_scope().is_empty())
+}
+
 /// The union of two decline lists, in order, without repeats.
 pub fn union_declines(
     first: &[aidaemon_core::EffectKey],

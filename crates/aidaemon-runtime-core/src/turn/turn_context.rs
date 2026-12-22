@@ -610,6 +610,11 @@ pub trait TurnHistory: TurnHost {
             }
         }
         drop_inbox_scopes(&mut antecedent_project_scopes, self.inbox_dir());
+        // Nor is the inbox the project of the message that brings the file:
+        // what comes with it is read, and the work goes where it is asked for
+        // (a helper handed the inbox as its project could write nowhere else).
+        let mut current_work_scopes = current_project_scopes.clone();
+        drop_inbox_scopes(&mut current_work_scopes, self.inbox_dir());
         let allow_multi_project_scope = current_project_scopes.len() > 1;
         // For current-turn scopes, unify all explicitly mentioned paths into a
         // single scope that encompasses them all.  When the user mentions paths
@@ -626,7 +631,7 @@ pub trait TurnHistory: TurnHost {
         // Under a binding the workspace is the primary scope outright.
         let primary_project_scope = bound_workspace.clone().or_else(|| {
             resolve_primary_project_scope(
-                unify_current_turn_scopes(&current_project_scopes)
+                unify_current_turn_scopes(&current_work_scopes)
                     .or_else(|| unify_current_turn_scopes(&antecedent_project_scopes))
                     .or_else(|| {
                         choose_primary_project_scope(self.execution_backend(), &project_scopes)

@@ -534,6 +534,62 @@ mod coordination_tests {
         assert!(!roster[0].running, "it finished");
     }
 
+    /// A child writes where its spawn said, though the folder inferred for it
+    /// is another one; anywhere else, that folder included, is refused.
+    #[tokio::test]
+    async fn a_declared_scope_beats_the_folder_inferred_for_the_child() {
+        use crate::runtime_ports::{ChildAgentRequest, ChildAgentRuntime};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let (guess, work) = (root.join("guess"), root.join("work"));
+        std::fs::create_dir_all(&guess).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let write = |path: &std::path::Path| {
+            MockProvider::tool_call_response(
+                "write_file",
+                &json!({"path": path, "content": "synthetic"}).to_string(),
+            )
+        };
+        let (family, _permit) = tree();
+        let harness = harness(vec![
+            write(&guess.join("a.txt")),
+            write(&work.join("a.txt")),
+            MockProvider::text_response("Child done."),
+        ])
+        .await;
+        let mut parent = inherited(&family);
+        parent.child_declaration = Some(crate::agent::authority::ChildDeclaration {
+            parent_session: "telegram:synthetic-user-1".to_string(),
+            scope: vec![work.to_string_lossy().into_owned()],
+            new_folders: Vec::new(),
+            precedence: None,
+            claim: None,
+        });
+        Arc::new(harness.agent)
+            .run_child(ChildAgentRequest {
+                bound_task_attempt: None,
+                mission: "Write the synthetic notes".to_string(),
+                task: "Write them.".to_string(),
+                status_tx: None,
+                channel_ctx: ChannelContext::private("test"),
+                user_role: UserRole::Owner,
+                child_role: None,
+                goal_id: None,
+                task_id: None,
+                project_scope: Some(guess.to_string_lossy().into_owned()),
+                specialist: None,
+                approval_session_id: None,
+                parent_authority: Some(parent),
+                time_limit: None,
+                model_tier: None,
+                untrusted_input: false,
+            })
+            .await
+            .unwrap();
+        assert!(work.join("a.txt").exists(), "the declared folder");
+        assert!(!guess.join("a.txt").exists(), "only a guess");
+    }
+
     /// The parent's next model call carries the roster, after the transcript
     /// it has already sent.
     #[tokio::test]
