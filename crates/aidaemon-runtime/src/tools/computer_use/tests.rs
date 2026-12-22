@@ -1611,6 +1611,21 @@ async fn a_button_a_calculation_and_return_answer_in_one_call() {
     assert!(out.output.contains("[CONFIRMED]"), "{}", out.output);
     assert_eq!(out.metadata.ready_reply.as_deref(), Some("78"));
     assert_eq!(tool.approval_state.mutations_used(task).await, 4);
+    // The same again: the click took the old result away, so it is new.
+    let look = tool
+        .call_with_execution_context(&look.to_string(), None, cu_facts(task))
+        .await
+        .unwrap()
+        .output;
+    assert!(look.contains("AXStaticText \"78\""), "{look}");
+    let mut again = batch;
+    again["snapshot_generation"] = json!(4);
+    let out = tool
+        .call_with_execution_context(&again.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(out.output.contains("[CONFIRMED]"), "{}", out.output);
+    assert_eq!(out.metadata.ready_reply.as_deref(), Some("78"));
     tool.pins.clear_task(task).await;
 }
 

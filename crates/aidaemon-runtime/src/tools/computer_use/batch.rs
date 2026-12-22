@@ -566,6 +566,8 @@ fn form_targets<'a>(
 const EXPECT_WAIT: Duration = Duration::from_secs(2);
 /// The same for a page that has to load first.
 const PAGE_WAIT: Duration = Duration::from_secs(6);
+/// How long a click has to take away the text the keys after it should bring.
+const CLEAR_WAIT: Duration = Duration::from_millis(500);
 const EXPECT_POLL: Duration = Duration::from_millis(50);
 
 /// The display text the call says its result must show, if it names one.
@@ -730,10 +732,12 @@ impl<'a> Readback<'a> {
 async fn run(
     input: &mut dyn BatchInput,
     plan: &[BatchStep],
+    steps: std::ops::Range<usize>,
     timeout: Duration,
 ) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
-    for (i, step) in plan.iter().enumerate() {
+    for i in steps {
+        let step = &plan[i];
         let result = loop {
             if Instant::now() >= deadline {
                 let on = input.waits_on().map(|on| format!(". {on}"));
@@ -913,7 +917,46 @@ impl ComputerUseTool {
         }
         let edits = plan.iter().filter(|s| s.writes_text()).count();
         self.input_begins();
-        run(input.as_mut(), &plan, self.config.action_timeout()).await?;
+        let timeout = self.config.action_timeout();
+        // A repeated calculation: its result shows already. Once the click
+        // has cleared it, showing it again is new.
+        let shown = expected(args).filter(|text| {
+            matches!(plan.as_slice(), [BatchStep::Open(_), BatchStep::Key(_), ..])
+                && before.displays(text)
+        });
+        let mut cleared = None;
+        let mut next = 0;
+        if let Some(text) = shown {
+            next = 1;
+            run(input.as_mut(), &plan, 0..next, timeout).await?;
+            let mut look = bound.clone();
+            look.capture_image = false;
+            look.image_required = false;
+            let deadline = Instant::now() + CLEAR_WAIT;
+            loop {
+                let now = self
+                    .harness
+                    .get_app_state(&resolved.bundle_id, &look, &mut cache)
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "The click was made and no key was pressed: {e}. Inspect before \
+                             retrying."
+                        )
+                    })?;
+                // The keys make this state old too.
+                cache.invalidate(&key);
+                if !now.displays(text) {
+                    cleared = Some(now);
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(EXPECT_POLL).await;
+            }
+        }
+        run(input.as_mut(), &plan, next..plan.len(), timeout).await?;
         let refresh_failed = |e: String| {
             format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
         };
@@ -1001,7 +1044,7 @@ impl ComputerUseTool {
                 _ => Readback::Fields(edits),
             }
         } else if let Some(text) = expect {
-            Readback::display(text, &before, &after)
+            Readback::display(text, cleared.as_ref().unwrap_or(&before), &after)
         } else {
             Readback::Observation
         };
@@ -1266,7 +1309,7 @@ mod tests {
             value: "draft".into(),
             empty: false,
         });
-        let err = run(&mut input, &steps, Duration::from_secs(1))
+        let err = run(&mut input, &steps, 0..steps.len(), Duration::from_secs(1))
             .await
             .unwrap_err();
         assert_eq!(input.0, [1, 2]);
@@ -1703,7 +1746,7 @@ mod tests {
         ]}))
         .unwrap();
         let mut input = Stuck::default();
-        let error = run(&mut input, &plan, Duration::from_secs(1))
+        let error = run(&mut input, &plan, 0..plan.len(), Duration::from_secs(1))
             .await
             .unwrap_err();
         assert!(error.contains("step 2 of 5"), "{error}");
@@ -1742,7 +1785,7 @@ mod tests {
             BatchStep::Key("Down".into()),
         ];
         let mut input = RecordingInput::default();
-        run(&mut input, &plan, Duration::from_secs(1))
+        run(&mut input, &plan, 0..plan.len(), Duration::from_secs(1))
             .await
             .unwrap();
         assert_eq!(input.inputs, ["find", "query", "Down"]);
@@ -1751,13 +1794,13 @@ mod tests {
             fail: true,
             ..Default::default()
         };
-        let err = run(&mut input, &plan, Duration::from_secs(1))
+        let err = run(&mut input, &plan, 0..plan.len(), Duration::from_secs(1))
             .await
             .unwrap_err();
         assert!(err.contains("step 3 of 4"), "{err}");
         assert_eq!(input.inputs, ["find"]);
         let mut input = RecordingInput::default();
-        let err = run(&mut input, &plan, Duration::from_millis(10))
+        let err = run(&mut input, &plan, 0..plan.len(), Duration::from_millis(10))
             .await
             .unwrap_err();
         assert!(err.contains("Timed out"), "{err}");

@@ -105,7 +105,9 @@ impl BatchInput for ScriptedInput {
             BatchStep::Key(key) if key.chars().all(|c| c.is_ascii_digit()) => {
                 self.display.lock().unwrap().push_str(key)
             }
-            BatchStep::Key(_) | BatchStep::Open(_) | BatchStep::Enter => (),
+            // Any button clears the display.
+            BatchStep::Open(_) => self.display.lock().unwrap().clear(),
+            BatchStep::Key(_) | BatchStep::Enter => (),
             _ => return Err("Scripted Calculator has no editable field or scroll pane".into()),
         }
         Ok(true)
