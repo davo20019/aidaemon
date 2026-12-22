@@ -52,6 +52,15 @@ unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+    fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn CGEventGetLocation(event: *const std::ffi::c_void) -> CgPoint;
+    fn CGEventCreateMouseEvent(
+        source: *const std::ffi::c_void,
+        kind: u32,
+        at: CgPoint,
+        button: u32,
+    ) -> *mut std::ffi::c_void;
+    fn CGEventPostToPid(pid: i32, event: *mut std::ffi::c_void);
     fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> *const std::ffi::c_void;
 }
 
@@ -232,11 +241,23 @@ impl ComputerHarness for MacOsHarness {
             if !status.success() {
                 return Err(format!("{} did not take {}", app.name, file.display()));
             }
-            // The title names the document. One already open changes nothing,
-            // and the state read next shows which it is.
-            let deadline = Instant::now() + Duration::from_secs(4);
-            while title() == before && Instant::now() < deadline {
+            // The title names the document. An app with its own event loop
+            // may leave the request waiting until it gets some input (live
+            // 2026-12-22: Blender sat on it for 8 s, and took it 0.2 s after
+            // the pointer moved), so it is given one that does nothing.
+            let began = Instant::now();
+            let mut nudges = 0;
+            while began.elapsed() < Duration::from_secs(5) {
                 std::thread::sleep(Duration::from_millis(100));
+                let now = title();
+                let settled = now != before && began.elapsed() > Duration::from_millis(1500);
+                if settled || now.is_some_and(|now| super::title_names(&now, file)) {
+                    break;
+                }
+                if began.elapsed() > Duration::from_millis(400) * (nudges + 1) {
+                    nudge(app.pid);
+                    nudges += 1;
+                }
             }
             Ok(())
         })
@@ -978,6 +999,34 @@ fn launch_app_process(app: &str) -> Result<(), String> {
 /// a running macOS process can have zero windows after the user closes its last
 /// one. `/usr/bin/open` sends the reopen event that lets the app create a new
 /// window.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgPoint {
+    x: f64,
+    y: f64,
+}
+
+/// Tell this app alone that the pointer moved to where it already is. The
+/// owner's pointer stays where it was and no other app hears of it.
+fn nudge(pid: i32) {
+    const MOUSE_MOVED: u32 = 5;
+    // SAFETY: plain CoreGraphics calls; each event is created here, checked
+    // for null and released once.
+    unsafe {
+        let here = CGEventCreate(std::ptr::null());
+        if here.is_null() {
+            return;
+        }
+        let at = CGEventGetLocation(here);
+        CFRelease(here);
+        let moved = CGEventCreateMouseEvent(std::ptr::null(), MOUSE_MOVED, at, 0);
+        if !moved.is_null() {
+            CGEventPostToPid(pid, moved);
+            CFRelease(moved);
+        }
+    }
+}
+
 fn open_and_wait_for_running_app(app: &str, timeout: Duration) -> Result<AppInfo, String> {
     open_and_wait_for_running_app_with(app, timeout, launch_app_process, wait_for_running_app)
 }

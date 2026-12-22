@@ -1457,14 +1457,13 @@ impl RunAggregate {
     /// nothing in this run attempted. Judged from typed facts only:
     ///
     /// - a unit the executing model linked to checklist items is covered
-    ///   by one of them that changes something and was attempted; linked
-    ///   only to observations, it was not (a look at what exists is
-    ///   context for new work, never the work: core rule 8);
-    /// - with no item linked to any unit, each attempted change (a call
+    ///   by one of them that changes something and was attempted;
+    /// - a unit linked to no item, or only to observations, is judged by
+    ///   what the run did: a look at what exists is context for new work,
+    ///   never the work (core rule 8), and each attempted change (a call
     ///   that changed something, was refused or declined, or a launch that
     ///   took on a change or named nothing) covers one unit at most, in
-    ///   order;
-    /// - with links, a unit no item links to was not attempted.
+    ///   order.
     ///
     /// Live 2026-11-13: "one installing Drupal and the other one
     /// WordPress": the run declared only checks and screenshots of existing
@@ -1490,11 +1489,13 @@ impl RunAggregate {
         // A unit no checklist item links is judged as when nothing links:
         // by the run's own attempts to change things (live 2026-11-15: one
         // item linked one of four units, and the other three read "didn't
-        // start" after thirteen edits).
+        // start" after thirteen edits). So is one linked only to a look (live
+        // 2026-12-22: "open and verify the file", declared as an observation,
+        // read "didn't start" after the run had opened it).
         let linked = |unit: &usize| {
             self.checklist_owner_units
-                .values()
-                .any(|units| units.contains(unit))
+                .iter()
+                .any(|(item, units)| units.contains(unit) && self.item_changes(*item))
         };
         let unlinked_uncovered: BTreeSet<usize> = change_units
             .iter()
@@ -7855,6 +7856,53 @@ mod tests {
         renumber(&mut asked);
         let aggregate = RunAggregate::replay("task-1", &asked);
         assert_eq!(aggregate.uncovered_owner_units(), vec![0, 1]);
+    }
+
+    /// Live 2026-12-22: "open that file in the app" was declared as one look
+    /// ("open and verify"). The run opened it and was told it never started.
+    #[test]
+    fn a_change_declared_as_a_look_is_judged_by_what_the_run_did() {
+        let mut events = vec![
+            owner_contract(&[("Open the synthetic file in the app", true)]),
+            declared_with_outcome(
+                vec![linked(
+                    checklist_item(0, ToolMutationEffects::NONE, true, &[], "completed"),
+                    &[0],
+                )],
+                None,
+            ),
+            call("look", "terminal"),
+            result(
+                "look",
+                "terminal",
+                ToolOutcomeStatus::Succeeded,
+                0,
+                terminal_observation_semantics(None),
+            ),
+        ];
+        renumber(&mut events);
+        // A look alone still leaves it undone.
+        let aggregate = RunAggregate::replay("task-1", &events);
+        assert_eq!(aggregate.uncovered_owner_units(), vec![0]);
+        events.push(call_declaring(
+            "open",
+            "terminal",
+            Some(crate::ToolCallDeclaredEffects {
+                read_only: false,
+                ..Default::default()
+            }),
+        ));
+        events.push(result(
+            "open",
+            "terminal",
+            ToolOutcomeStatus::Succeeded,
+            0,
+            terminal_observation_semantics(None),
+        ));
+        renumber(&mut events);
+        let aggregate = RunAggregate::replay("task-1", &events);
+        assert!(aggregate.uncovered_owner_units().is_empty());
+        assert!(!aggregate.declared_work_unattempted());
     }
 
     /// "Screenshot my existing Drupal site" asks for no change: a look is

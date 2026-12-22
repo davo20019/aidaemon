@@ -392,6 +392,19 @@ async fn a_file_opens_in_the_app_once_the_app_is_allowed() {
 
     let out = run(call(&file), "telegram:1").await.unwrap();
     assert!(out.contains("snapshot_generation="), "{out}");
+    // This window never shows it, and the result says so.
+    assert!(out.contains("[NOT CONFIRMED]"), "{out}");
+    let mascot = std::path::Path::new("/tmp/synthetic/Mascot.blend");
+    for (title, named) in [
+        ("Mascot.blend - Modeler 5", true),
+        ("Mascot", true),
+        ("* Mascot.blend", true),
+        ("Mascot-Polished.blend - Modeler 5", false),
+        ("Untitled", false),
+        ("", false),
+    ] {
+        assert_eq!(super::title_names(title, mascot), named, "{title}");
+    }
     assert_eq!(
         *opened.lock().unwrap(),
         [(

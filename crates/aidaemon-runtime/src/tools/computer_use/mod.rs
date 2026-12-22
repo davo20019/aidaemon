@@ -1220,15 +1220,26 @@ impl ComputerUseTool {
                 .await?;
                 // Only now: the app is one the owner allows, and not one that
                 // would run what it is given.
-                if let Some(file) = file {
-                    self.harness.open_file(&resolved, &file).await?;
+                if let Some(file) = &file {
+                    self.harness.open_file(&resolved, file).await?;
                 }
                 let mut cache = self.cache.lock().await;
                 let snapshot = self
                     .harness
                     .get_app_state(&resolved.name, &ctx, &mut cache)
                     .await?;
-                let text = format_full_tree(&snapshot);
+                let mut text = format_full_tree(&snapshot);
+                if let Some(file) = &file
+                    && !title_names(&snapshot.window_title, file)
+                {
+                    text.push_str(&format!(
+                        "\n[NOT CONFIRMED] The app was given {}, but its window's title does not \
+                         name it. Look with get_app_state observe=image: a question in the app \
+                         may be waiting, or it is still loading. If it did not open, make this \
+                         same launch_app call again; do not go through another app.",
+                        file.display()
+                    ));
+                }
                 self.build_outcome(text, snapshot, &ctx, false).await
             }
             ComputerActionKind::ListApps => {
@@ -1645,6 +1656,21 @@ mod sticky_app_tests {
         let err = resolve_sticky_app(&without, None).unwrap_err();
         assert!(err.contains("Missing required parameter: app"));
     }
+}
+
+/// Whether a window's title names this file, with its ending or without (an
+/// app or the Finder's settings may hide it).
+fn title_names(title: &str, file: &std::path::Path) -> bool {
+    let names = |name: Option<&std::ffi::OsStr>| {
+        name.and_then(|name| name.to_str()).is_some_and(|name| {
+            title.match_indices(name).any(|(at, _)| {
+                let edge = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '-');
+                edge(title[..at].chars().next_back())
+                    && edge(title[at + name.len()..].chars().next())
+            })
+        })
+    };
+    names(file.file_name()) || names(file.file_stem())
 }
 
 /// The file `launch_app` should open, as it lies on disk. A program or a
