@@ -1965,7 +1965,7 @@ impl BrowserTool {
         };
         if blocked.is_loopback()
             && let Some(key) = policy::local_site_key(url)
-            && self.local_site_allowed(session_id, &key).await
+            && self.local_site_allowed(session_id, &key, url).await
         {
             return Ok(());
         }
@@ -1975,9 +1975,11 @@ impl BrowserTool {
     /// Whether `session_id` may open the local site `key`: the owner let
     /// it, or the work set the site up itself or was asked for it by the
     /// owner's request ([`aidaemon_tools::local_sites`]).
-    async fn local_site_allowed(&self, session_id: &str, key: &str) -> bool {
-        aidaemon_tools::local_sites::is_noted(&self.sessions.grant_key(session_id), key)
+    async fn local_site_allowed(&self, session_id: &str, key: &str, url: &str) -> bool {
+        let grant = self.sessions.grant_key(session_id);
+        aidaemon_tools::local_sites::is_noted(&grant, key)
             || self.sessions.is_local_site_approved(session_id, key).await
+            || aidaemon_tools::local_sites::serves_own(&grant, url).await
     }
 
     /// The local site this call would open that the owner has not approved
@@ -1986,8 +1988,9 @@ impl BrowserTool {
         if !matches!(args.action, "navigate" | "new_tab") {
             return None;
         }
-        let key = policy::local_site_key(args.url?)?;
-        (!self.local_site_allowed(args.session_id, &key).await).then_some(key)
+        let url = args.url?;
+        let key = policy::local_site_key(url)?;
+        (!self.local_site_allowed(args.session_id, &key, url).await).then_some(key)
     }
 
     /// Defense-in-depth gate for observation/JS actions: read the page's LIVE
@@ -3738,6 +3741,26 @@ impl aidaemon_tools::semantics::ToolSemantics for BrowserTool {
             Some("fill" | "execute_js") => aidaemon_core::Outbound::Composed,
             _ => aidaemon_core::Outbound::Nothing,
         }
+    }
+
+    async fn call_address(&self, arguments: &str, session_id: &str) -> Option<String> {
+        let args = serde_json::from_str::<Value>(arguments).ok()?;
+        let text = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        // Only navigation goes where `url` says; anything else acts on the
+        // page that is open, whatever a stray `url` claims. Another tab, or
+        // one the owner typed into, is not vouched for.
+        if uses_url(&text("action")?.to_ascii_lowercase()) {
+            return text("url").map(str::to_string);
+        }
+        if text("tab_id").is_some() || self.owner_typed_active_tab(session_id).await {
+            return None;
+        }
+        self.active_url(session_id).await
     }
 
     fn dispatch_facts(&self) -> aidaemon_tools::semantics::ToolDispatchFacts {

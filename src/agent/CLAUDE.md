@@ -123,6 +123,9 @@ Owner level `unrestricted` records these calls instead of checking them.
 - A call that only reads one public web page (`reads_public_page`) is judged by
   what its address carries, not by which site it is, when the owner wrote the
   request.
+- A tool names the one web address its call acts on (`call_address`); when the
+  request's own work brought that local site up or runs what listens there
+  (`local_sites::is_work_owned`, `serves_own`), the verifier is told so.
 - A call the verifier does not pass goes to the owner as a one-time card when
   the owner wrote the request in a private chat
   (`refused_check_may_ask_owner`); a decline binds the run through

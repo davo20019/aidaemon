@@ -803,6 +803,9 @@ impl TurnEngine<'_> {
         if let ExecutedOutcome::Returned { outcome, .. } = &executed {
             let grant =
                 crate::approvals::grant_session(self.approval_session_id(), scope.session_id);
+            if let Some(pid) = outcome.metadata.background_pid {
+                aidaemon_tools::local_sites::note_process(&grant, pid);
+            }
             if sets_up_sites {
                 aidaemon_tools::local_sites::note_work_owned_sites_in(&grant, &outcome.output)
                     .await;

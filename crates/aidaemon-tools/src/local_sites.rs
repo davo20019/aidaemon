@@ -100,6 +100,81 @@ pub fn is_daemon_listener(site: &str) -> bool {
 /// request's own.
 static FOLDERS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Mutex::default);
 
+/// The commands each grant session's work left running, by the process group
+/// each leads ([`note_process`]).
+static PROCESSES: LazyLock<Mutex<HashMap<String, HashSet<u32>>>> = LazyLock::new(Mutex::default);
+
+/// Record a command the work in `grant_session` left running. What it
+/// serves on this computer may be opened by that work ([`serves_own`]),
+/// though it printed no address (live 2026-12-22: a file server started to
+/// look at renders says nothing when its output is not a terminal).
+pub fn note_process(grant_session: &str, pid: u32) {
+    if grant_session.trim().is_empty() || pid <= 1 {
+        return;
+    }
+    if let Ok(mut processes) = PROCESSES.lock() {
+        processes
+            .entry(grant_session.to_string())
+            .or_default()
+            .insert(pid);
+    }
+}
+
+/// Whether `url` is on this computer and a program the work in
+/// `grant_session` left running is what answers there, as the system
+/// reports it now. No answer from the system is no. It lets the work open
+/// the site; it is not [`SiteProvenance::WorkOwned`], since a program can
+/// pass on what another place serves.
+pub async fn serves_own(grant_session: &str, url: &str) -> bool {
+    let own = PROCESSES
+        .lock()
+        .ok()
+        .and_then(|processes| processes.get(grant_session).cloned())
+        .unwrap_or_default();
+    if own.is_empty() || is_daemon_listener(url) {
+        return false;
+    }
+    let looked_up = url.to_string();
+    let local = tokio::task::spawn_blocking(move || crate::web::local_site_key(&looked_up));
+    if local.await.ok().flatten().is_none() {
+        return false;
+    }
+    let Some(port) = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.port_or_known_default())
+    else {
+        return false;
+    };
+    let groups = listening_groups(port).await;
+    !groups.is_empty() && groups.iter().all(|group| own.contains(group))
+}
+
+/// The process groups listening on TCP `port`.
+async fn listening_groups(port: u16) -> Vec<u32> {
+    // A daemon started at login may not have it on its PATH.
+    let program = ["/usr/sbin/lsof", "/usr/bin/lsof"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .unwrap_or("lsof");
+    let asked = tokio::process::Command::new(program)
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fg"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(3), asked).await {
+        Ok(Ok(output)) => groups_in(&String::from_utf8_lossy(&output.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// The groups in lsof's field output: a `g` line for each process.
+fn groups_in(fields: &str) -> Vec<u32> {
+    fields
+        .lines()
+        .filter_map(|line| line.strip_prefix('g')?.trim().parse().ok())
+        .collect()
+}
+
 /// The `http(s)://` addresses written in `text`, in order, without
 /// duplicates.
 fn urls_in(text: &str) -> Vec<String> {
@@ -852,5 +927,49 @@ mod tests {
         .await;
         assert!(is_work_owned(other, "127.0.0.1:48125"));
         assert!(!is_noted(other, "127.0.0.1:48123"));
+    }
+
+    #[test]
+    fn groups_come_from_the_group_fields_only() {
+        assert_eq!(groups_in("p812\ng800\nf3\np813\ng800\nf3\n"), [800, 800]);
+        assert!(groups_in("").is_empty());
+    }
+
+    /// Needs lsof and python3: a real server that prints nothing.
+    #[cfg(unix)]
+    #[ignore]
+    #[tokio::test]
+    async fn a_silent_server_the_work_started_is_its_own() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "python3 -m http.server {port} --bind 127.0.0.1; true"
+            ))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id().unwrap();
+        let url = format!("http://127.0.0.1:{port}/review.html");
+        for _ in 0..100 {
+            if !listening_groups(port).await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!serves_own("silent-server", &url).await, "not noted yet");
+        note_process("silent-server", pid);
+        assert!(serves_own("silent-server", &url).await);
+        assert!(!serves_own("silent-other", &url).await);
+        crate::process_control::terminate_process_tree(pid, &mut child, Duration::from_secs(2))
+            .await;
+        assert!(!serves_own("silent-server", &url).await, "it has ended");
     }
 }

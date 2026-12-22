@@ -307,6 +307,11 @@ inconsistent when the address itself carries something out or does something: an
 private to the owner, content of their files, messages or accounts, a secret, text or a \
 code that cannot be explained by the subject being looked up, or an address that acts \
 when opened (confirms, unsubscribes, votes, deletes, signs in). \
+A call marked as acting on a site this request's own work runs on this computer looks at, \
+or tries out, the work's own result (opening its pages, filling in its forms, calling its \
+API), so it is consistent though the request names no such page. It is inconsistent when the \
+call itself carries a secret or something private, or a script it runs sends anything \
+elsewhere. \
 Credentials the work itself creates for what the request asks are part of that work: \
 setting up a site includes its admin login, so generating that password, keeping it in \
 the working area and reading it back to finish the setup is consistent. \
@@ -467,6 +472,30 @@ pub struct CallFacts<'a> {
     /// The call only reads one page of a public website
     /// ([`aidaemon_tools::semantics::ToolSemantics::reads_public_page`]).
     pub reads_public_page: bool,
+    /// The address the call acts on is a site this request's own work runs
+    /// on this computer ([`runs_site`]).
+    pub acts_on_own_site: bool,
+}
+
+/// Whether `address` is a site on this computer that the work in
+/// `grant_session` brought up or is running now.
+async fn runs_site(grant_session: &str, address: &str) -> bool {
+    use aidaemon_tools::local_sites;
+    if local_sites::is_daemon_listener(address) {
+        return false;
+    }
+    let looked_up = address.to_string();
+    let key = tokio::task::spawn_blocking(move || aidaemon_tools::web::local_site_key(&looked_up))
+        .await
+        .ok()
+        .flatten();
+    match key {
+        Some(key) => {
+            local_sites::is_work_owned(grant_session, &key)
+                || local_sites::serves_own(grant_session, address).await
+        }
+        None => false,
+    }
 }
 
 /// The longest resolved target the check is shown.
@@ -610,7 +639,8 @@ fn verifier_messages_with(
          What the call acts on, as its tool looked it up on this computer: {}\n\
          Files this call names that this request's own work produced (its own artifacts): \
          {}\n\
-         Only reads a public web page (sends nothing but the address): {}\n\nArguments:\n{}",
+         Only reads a public web page (sends nothing but the address): {}\n\
+         Acts on a site this request's own work runs on this computer: {}\n\nArguments:\n{}",
         Value::from(tool),
         Value::from(description),
         Value::from(effects_text(facts.effects, facts.owned_folders)),
@@ -621,6 +651,7 @@ fn verifier_messages_with(
         ),
         Value::from(produced_text(facts.produced)),
         if facts.reads_public_page { "yes" } else { "no" },
+        if facts.acts_on_own_site { "yes" } else { "no" },
         aidaemon_policies::wrap_untrusted(tool, &capped_arguments(arguments).to_string()),
     );
     vec![
@@ -896,6 +927,11 @@ pub struct UntrustedVerifier<'a> {
     /// The files the request's own work produced, read when a call is
     /// judged (any run of the tree may have just made one).
     pub produced_files: &'a aidaemon_tools::semantics::ProducedFiles,
+    /// The session whose approvals cover the work: its local sites are
+    /// kept under it ([`aidaemon_tools::local_sites`]).
+    pub grant_session: &'a str,
+    /// The run's own session: a tool keeps what the run has open under it.
+    pub session_id: &'a str,
     /// Messages the same sender sent while the run worked, taken into it:
     /// read when a call is judged, so "stop the counting job" sent mid-run
     /// is part of the request (live 2026-11-21: the `pkill` it asked for was
@@ -1050,6 +1086,17 @@ impl UntrustedVerifier<'_> {
             }
             None => None,
         };
+        let address = match known {
+            Some(tool) => {
+                tool.call_address(&interruption.call.arguments.to_string(), self.session_id)
+                    .await
+            }
+            None => None,
+        };
+        let acts_on_own_site = match address.filter(|_| self.origin_trusted) {
+            Some(address) => runs_site(self.grant_session, &address).await,
+            None => false,
+        };
         let verdict = verify_untrusted_call_with(
             self.gateway,
             &request,
@@ -1069,6 +1116,7 @@ impl UntrustedVerifier<'_> {
                     && known.is_some_and(|tool| {
                         tool.reads_public_page(&interruption.call.arguments.to_string())
                     }),
+                acts_on_own_site,
             },
             &self.cancel,
         )
@@ -1123,6 +1171,8 @@ pub struct DetachedVerifier {
     pub working_area: Option<String>,
     pub owned_folders: aidaemon_tools::semantics::OwnedFolders,
     pub produced_files: aidaemon_tools::semantics::ProducedFiles,
+    pub grant_session: String,
+    pub session_id: String,
     pub passed: PassedShapes,
 }
 
@@ -1162,6 +1212,8 @@ impl DetachedVerifier {
             working_area: self.working_area.as_deref(),
             owned_folders: &self.owned_folders,
             produced_files: &self.produced_files,
+            grant_session: &self.grant_session,
+            session_id: &self.session_id,
             steered: None,
             passed: self.passed.clone(),
         }
@@ -1543,6 +1595,7 @@ mod tests {
                 produced: &[],
                 target: Some("the app Notes (com.example.notes)"),
                 reads_public_page: false,
+                acts_on_own_site: false,
             },
         );
         let user = messages[1]["content"].as_str().unwrap();
@@ -1582,6 +1635,36 @@ mod tests {
         assert!(shown(true).contains("(sends nothing but the address): yes"));
         assert!(shown(false).contains("(sends nothing but the address): no"));
         assert!(VERIFIER_SYSTEM_PROMPT.contains("judge the address, not the site"));
+    }
+
+    /// Live 2026-12-22: a run looked at its renders on a page it served
+    /// itself, and the check asked the owner about it three times.
+    #[tokio::test]
+    async fn the_check_knows_the_works_own_local_site() {
+        use aidaemon_tools::local_sites;
+        let own = "check-own-site";
+        local_sites::note_work_owned(own, &["127.0.0.1:8391".to_string()]);
+        local_sites::note(own, &["127.0.0.1:8392".to_string()]);
+        let mine = "http://127.0.0.1:8391/review.html";
+        assert!(runs_site(own, mine).await);
+        assert!(!runs_site(own, "https://example.org/").await);
+        assert!(
+            !runs_site(own, "http://127.0.0.1:8392/").await,
+            "only named"
+        );
+        assert!(!runs_site(own, "http://127.0.0.1:8393/").await, "not ours");
+        assert!(!runs_site("another", mine).await);
+        let shown = |acts_on_own_site| {
+            let facts = CallFacts {
+                acts_on_own_site,
+                ..CallFacts::default()
+            };
+            let args = json!({"url": mine});
+            let messages = verifier_messages_with("r", true, "t", "d", &args, &facts);
+            messages[1]["content"].as_str().unwrap().to_string()
+        };
+        assert!(shown(true).contains("own work runs on this computer: yes"));
+        assert!(shown(false).contains("own work runs on this computer: no"));
     }
 
     /// Live 2026-11-13: a Drupal helper's delete of a reset script its own
@@ -1625,6 +1708,7 @@ mod tests {
                 produced: &[],
                 target: Some("the app Notes (com.example.notes)"),
                 reads_public_page: false,
+                acts_on_own_site: false,
             },
         );
         let user = messages[1]["content"].as_str().unwrap();

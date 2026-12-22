@@ -5284,6 +5284,27 @@ async fn a_local_site_the_work_set_up_opens_without_a_card() {
     assert_eq!(recorder.count().await, 1, "another chat's work asks");
 }
 
+/// The address a call acts on is where it goes or the page that is open;
+/// an unused `url` argument never stands in for the open page.
+#[tokio::test]
+async fn a_call_names_the_address_it_really_acts_on() {
+    use aidaemon_tools::semantics::ToolSemantics;
+    let (tool, _backend, _recorder) =
+        approving_tool(MockBackend::new(), ApprovalResponse::AllowSession);
+    let session = "sess-call-address";
+    let mine = "http://127.0.0.1:8182/";
+    assert_eq!(
+        tool.call_address(&local_navigate(mine), session)
+            .await
+            .as_deref(),
+        Some(mine)
+    );
+    let stray = json!({"action": "click", "selector": "#b", "url": mine}).to_string();
+    assert_eq!(tool.call_address(&stray, session).await, None);
+    let other_tab = json!({"action": "close_tab", "tab_id": "t"}).to_string();
+    assert_eq!(tool.call_address(&other_tab, session).await, None);
+}
+
 #[tokio::test]
 async fn declined_local_site_never_reaches_the_backend() {
     let (tool, backend, recorder) = approving_tool(MockBackend::new(), ApprovalResponse::Deny);

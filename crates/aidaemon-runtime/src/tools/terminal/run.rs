@@ -78,6 +78,7 @@ impl TerminalTool {
                 metadata: ToolCallMetadata {
                     outcome_status: Some(ToolOutcomeStatus::Backgrounded),
                     background_started: true,
+                    background_pid: Some(existing_pid),
                     semantics: command_semantics,
                     ..ToolCallMetadata::default()
                 },
@@ -429,6 +430,7 @@ impl TerminalTool {
                             invocation_stage: crate::tools::traits::ToolInvocationStage::Dispatched,
                             access_enforcement: confined_process_access_enforcement(),
                             background_started: true,
+                            background_pid: Some(pid),
                             detached: true,
                             timed_out: false,
                             completion_notifications_enabled: false,
@@ -1464,6 +1466,7 @@ impl TerminalTool {
                     metadata: ToolCallMetadata {
                         outcome_status: Some(ToolOutcomeStatus::Backgrounded),
                         background_started: true,
+                        background_pid: Some(pid),
                         timed_out: !detach,
                         detached: detach,
                         completion_notifications_enabled: notifier_started,

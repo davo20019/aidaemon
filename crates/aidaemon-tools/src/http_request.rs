@@ -2746,6 +2746,15 @@ impl crate::semantics::ToolSemantics for HttpRequestTool {
         }
     }
 
+    async fn call_address(&self, arguments: &str, _session_id: &str) -> Option<String> {
+        let args = Self::arguments_as_run(arguments)?;
+        // One made with a stored login is judged by where that login goes.
+        if args.get("auth_profile").is_some_and(|name| !name.is_null()) {
+            return None;
+        }
+        Some(args.get("url")?.as_str()?.to_string())
+    }
+
     /// The request's host (`host:port`, the URL's port or else the scheme's
     /// default) and the stored credential profile it uses, after the same
     /// URL canonicalization the request runs with (tool parameters embedded

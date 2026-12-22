@@ -1693,6 +1693,10 @@ pub struct ToolCallMetadata {
     /// True when execution moved to background tracking.
     #[serde(default)]
     pub background_started: bool,
+    /// The command left running, by the process group it leads, for the
+    /// runtime's own bookkeeping.
+    #[serde(skip)]
+    pub background_pid: Option<u32>,
     /// True when the process is detached and intentionally long-lived.
     #[serde(default)]
     pub detached: bool,
@@ -2992,6 +2996,16 @@ pub trait ToolSemantics: Send + Sync {
     /// untrusted content, which otherwise guesses what an identifier means.
     /// Read from the system, never from the model or a result.
     async fn call_target(&self, _arguments: &str) -> Option<String> {
+        None
+    }
+
+    /// The one web address this call acts on, when it acts on one: the
+    /// address it opens or sends to, or the page `session_id` has open and
+    /// this call works in. From the arguments and the tool's own state,
+    /// never from the model's account; the check of a call made after
+    /// untrusted content then knows whether it is a site the request's own
+    /// work runs ([`crate::local_sites`]).
+    async fn call_address(&self, _arguments: &str, _session_id: &str) -> Option<String> {
         None
     }
 
