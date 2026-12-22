@@ -111,7 +111,12 @@ impl ComputerHarness for MockHarness {
         Ok(())
     }
 
-    fn begin_batch(&self, _: &AppInfo, _: &AppSnapshot) -> Result<Box<dyn BatchInput>, String> {
+    fn begin_batch(
+        &self,
+        _: &AppInfo,
+        _: &AppSnapshot,
+        _: bool,
+    ) -> Result<Box<dyn BatchInput>, String> {
         Ok(Box::new(ScriptedInput {
             display: self.display.clone(),
             ..Default::default()

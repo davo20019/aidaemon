@@ -23,7 +23,7 @@ use xcap::image::imageops::FilterType;
 use crate::settings::ComputerUseConfig;
 
 use super::cache::{SnapshotCache, SnapshotKey};
-use super::harness::{BatchInput, BatchStep, ComputerHarness, HarnessRequestContext};
+use super::harness::{BatchInput, BatchStep, ComputerHarness, HarnessRequestContext, Submission};
 use super::policy::{is_prohibited_bundle, is_secure_element, is_text_input_element};
 use super::types::{
     AppInfo, AppSnapshot, AxWalkLimits, ElementBounds, IndexedElement, PointTarget, WindowFrame,
@@ -126,10 +126,15 @@ impl ComputerHarness for MacOsHarness {
         &self,
         app: &AppInfo,
         snapshot: &AppSnapshot,
+        bring_forward: bool,
     ) -> Result<Box<dyn BatchInput>, String> {
         blocking(|| {
             verify_target(app)?;
-            verify_foreground(app)?;
+            if bring_forward {
+                ensure_foreground(app)?;
+            } else {
+                verify_foreground(app)?;
+            }
             let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
             let window = system
                 .focused_window()
@@ -149,6 +154,7 @@ impl ComputerHarness for MacOsHarness {
                 app: app.clone(),
                 window,
                 key_target: None,
+                new_item: None,
             }) as Box<dyn BatchInput>)
         })
     }
@@ -489,6 +495,7 @@ struct MacBatch {
     app: AppInfo,
     window: AXUIElement,
     key_target: Option<AXUIElement>,
+    new_item: Option<batch_targets::NewItem>,
 }
 
 impl BatchInput for MacBatch {
@@ -497,6 +504,9 @@ impl BatchInput for MacBatch {
     }
     fn verify_edits(&self, count: usize) -> Result<(), String> {
         blocking(|| self.confirm_fields(count))
+    }
+    fn submission(&self, after: &AppSnapshot) -> Submission {
+        blocking(|| self.submitted(after))
     }
     fn perform(&mut self, step: &BatchStep) -> Result<bool, String> {
         // Only the live desktop shares control with the paired owner.
@@ -509,6 +519,10 @@ impl BatchInput for MacBatch {
                 return Err(LOCKED_SCREEN_HELP.into());
             }
             verify_foreground(&self.app)?;
+            // The new item may be a window of its own.
+            if *step == BatchStep::WaitNew {
+                return self.new_item_ready();
+            }
             let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
             // Calculator reports AXFocused=false on its focused window. If
             // the control owns focus, require both the retained window and
@@ -537,6 +551,10 @@ impl BatchInput for MacBatch {
                     })
             {
                 return Err("Window changed or a dialog needs attention".into());
+            }
+            if *step == BatchStep::New {
+                self.press_new()?;
+                return Ok(true);
             }
             let focus = system.focused_ui_element().map_err(|e| e.to_string())?;
             let Some(focus) = focus else {
@@ -614,6 +632,8 @@ impl BatchInput for MacBatch {
                         return Err("Search field did not confirm its value".into());
                     }
                 }
+                BatchStep::Submit => self.submit()?,
+                BatchStep::New | BatchStep::WaitNew => unreachable!("handled above"),
                 BatchStep::Find => {
                     verify_foreground(&self.app)?;
                     press_key_combo("Command+f")?;
@@ -1521,6 +1541,22 @@ fn verify_foreground(app: &AppInfo) -> Result<(), String> {
 }
 
 fn activate_app(app: &AppInfo) -> Result<(), String> {
+    let started = Instant::now();
+    // The attribute System Events sets, without starting a process to ask it.
+    if let Some(element) = AXUIElement::from_pid(app.pid)
+        && element.set_bool_attribute("AXFrontmost", true).is_ok()
+    {
+        while started.elapsed() < Duration::from_millis(300) {
+            if verify_foreground(app).is_ok() {
+                tracing::debug!(
+                    activate_ms = started.elapsed().as_millis() as u64,
+                    "computer_use activation"
+                );
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     // Activate by PID, not by name: the name could legitimately contain quotes
     // or other AppleScript metacharacters, so interpolating it into a script is
     // an injection risk. A PID is an integer with no escaping concerns.

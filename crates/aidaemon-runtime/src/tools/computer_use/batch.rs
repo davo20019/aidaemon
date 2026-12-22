@@ -1,7 +1,9 @@
 //! Small, same-window sequences. Only a readiness probe may be repeated.
-//! No nested tool calls, launches, arbitrary shortcuts, clicks or submissions.
+//! No nested tool calls, launches, arbitrary shortcuts or clicks. A batch may
+//! press Return once, last, in the field it just wrote: the same input, under
+//! the same app approval, as a `press_key` call of its own.
 use super::*;
-use harness::{BatchInput, BatchStep};
+use harness::{BatchInput, BatchStep, Submission};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -52,7 +54,12 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                 let key = required_str(item, "key")?;
                 match key.as_str() {
                     "Command+f" if plan.is_empty() => BatchStep::Find,
+                    "Command+n" if plan.is_empty() => {
+                        plan.push(BatchStep::New);
+                        BatchStep::WaitNew
+                    }
                     "Command+a" => BatchStep::SelectAll,
+                    "Return" => BatchStep::Submit,
                     "Up" | "Down" | "Left" | "Right" | "PageUp" | "PageDown" | "Home" | "End" => {
                         BatchStep::Key(key)
                     }
@@ -110,6 +117,16 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     value: single_line(&item["value"])?,
                 }
             }
+            // `WaitNew` already waits for the new item's text field.
+            "wait_for"
+                if matches!(plan.last(), Some(BatchStep::WaitNew))
+                    && matches!(
+                        item["element_role"].as_str(),
+                        Some("AXTextField" | "AXTextArea")
+                    ) =>
+            {
+                continue;
+            }
             "wait_for" => match item["element_role"].as_str() {
                 Some("AXSearchField") => BatchStep::WaitSearch,
                 Some("AXTextField") => BatchStep::WaitText("AXTextField"),
@@ -128,6 +145,11 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                 let text = single_line(&item["text"])?;
                 match plan.last() {
                     Some(BatchStep::SelectAll) => BatchStep::ReplaceText(text),
+                    // The new field is empty, so its whole value is this text.
+                    Some(BatchStep::WaitNew) => {
+                        plan.push(BatchStep::SelectAll);
+                        BatchStep::ReplaceText(text)
+                    }
                     Some(BatchStep::WaitText(_)) => BatchStep::InsertText(text),
                     Some(BatchStep::WaitSearch) => BatchStep::TypeSearch(text),
                     _ => return Err("Batch typing needs a guarded field or Command+a".into()),
@@ -150,20 +172,34 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     use BatchStep::*;
     // Keep whole-field replacement, insertion and indexed edits distinct.
     // Mixed plans must not redirect a write with navigation or a shortcut.
-    match plan.as_slice() {
+    let (new, rest) = match plan.as_slice() {
+        [New, WaitNew, rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    let (submit, edit) = match rest {
+        [edit @ .., Submit] => (true, edit),
+        edit => (false, edit),
+    };
+    if new && !matches!(edit, [SelectAll, ReplaceText(_)]) {
+        return Err("After Command+n, batch only type_text and then Return".into());
+    }
+    if submit && edit.iter().filter(|s| s.writes_text()).count() != 1 {
+        return Err("Return must come last, right after the one text it submits".into());
+    }
+    match edit {
         [SelectAll, ReplaceText(_)]
         | [WaitText(_) | WaitSearch, SelectAll, ReplaceText(_)]
         | [Find, WaitSearch, SelectAll, ReplaceText(_)]
         | [WaitText(_), InsertText(_)] => {}
-        _ if plan.iter().all(|s| matches!(s, SetField { .. })) => {}
+        _ if edit.iter().all(|s| matches!(s, SetField { .. })) => {}
         [Scroll { horizontal, .. }, ..]
-            if plan
+            if edit
                 .iter()
                 .all(|s| matches!(s, Scroll { horizontal: h, .. } if h == horizontal)) => {}
-        _ if plan
+        _ if edit
             .iter()
             .all(|s| matches!(s, Key(_) | Find | WaitSearch | TypeSearch(_)))
-            && !plan.iter().all(BatchStep::probe) => {}
+            && !edit.iter().all(BatchStep::probe) => {}
         _ => {
             return Err(
                 "Use a separate batch for focused editing, indexed form edits or scrolling".into(),
@@ -172,13 +208,34 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     }
     if plan.iter().any(BatchStep::writes_text)
         && let Some(expect) = expected(args)
-        && !matches!(plan.last(), Some(ReplaceText(text)) if text == expect)
+        && !edit_text(&plan).is_some_and(|text| text == expect)
     {
         return Err(
             "Only a focused replacement may specify expect, equal to the replacement".into(),
         );
     }
     Ok(plan)
+}
+
+/// The whole value a focused edit leaves in its field.
+fn edit_text(plan: &[BatchStep]) -> Option<&str> {
+    plan.iter().find_map(|s| match s {
+        BatchStep::ReplaceText(text) => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// The text a plan submits with Return.
+fn submitted_text(plan: &[BatchStep]) -> Option<&str> {
+    use BatchStep::*;
+    match plan {
+        [
+            ..,
+            ReplaceText(text) | InsertText(text) | SetField { value: text, .. },
+            Submit,
+        ] => Some(text),
+        _ => None,
+    }
 }
 
 fn single_line(value: &Value) -> Result<String, String> {
@@ -197,9 +254,10 @@ fn single_line(value: &Value) -> Result<String, String> {
 
 fn needs_activation(plan: &[BatchStep], args: &Value) -> bool {
     optional_generation(args).is_none()
-        && !plan
-            .iter()
-            .any(|s| s.writes_text() || matches!(s, BatchStep::Scroll { .. }))
+        && (plan.contains(&BatchStep::New)
+            || !plan
+                .iter()
+                .any(|s| s.writes_text() || matches!(s, BatchStep::Scroll { .. })))
 }
 
 pub(super) fn mutation_count(args: &Value) -> Result<u32, String> {
@@ -271,6 +329,7 @@ enum Readback<'a> {
     Display(&'a str),
     Replacement(&'a str),
     Fields(usize),
+    Submitted(&'a str, Submission),
     Unchanged(&'a str),
     Missing(&'a str),
     Observation,
@@ -288,7 +347,10 @@ impl<'a> Readback<'a> {
     fn confirmed(&self) -> bool {
         matches!(
             self,
-            Self::Display(_) | Self::Replacement(_) | Self::Fields(_)
+            Self::Display(_)
+                | Self::Replacement(_)
+                | Self::Fields(_)
+                | Self::Submitted(_, Submission::Shown)
         )
     }
 
@@ -300,6 +362,20 @@ impl<'a> Readback<'a> {
             ),
             Self::Fields(n) => {
                 format!("[CONFIRMED] Full values of all {n} edited fields matched on readback.")
+            }
+            Self::Submitted(text, Submission::Shown) => format!(
+                "[CONFIRMED] Return submitted {text:?}: its field is empty again and the app now shows it."
+            ),
+            Self::Submitted(_, Submission::Taken) => {
+                "[NOT CONFIRMED] Return was pressed and the field no longer holds the text, but \
+                 the app does not show it as sent. Check the state below. Do not send it again \
+                 unless it is missing there."
+                    .into()
+            }
+            Self::Submitted(_, Submission::Held) => {
+                "[NOT CONFIRMED] Return was pressed and the field still holds the text. A search \
+                 or address field keeps it; a message was not sent. Judge by the state below."
+                    .into()
             }
             Self::Unchanged(text) => {
                 format!("[NOT CONFIRMED] The app already displayed {text:?} before this input.")
@@ -410,7 +486,9 @@ impl ComputerUseTool {
         if before.pid != resolved.pid {
             return Err("App changed before batch input. Inspect before retrying.".into());
         }
-        let mut input = self.harness.begin_batch(&resolved, &before)?;
+        let mut input = self
+            .harness
+            .begin_batch(&resolved, &before, generation.is_some())?;
         let fields = form_targets(&plan, &before)?;
         if !fields.is_empty() {
             input.bind_fields(&fields)?;
@@ -421,10 +499,12 @@ impl ComputerUseTool {
             format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
         };
         let expect = expected(args).filter(|_| edits == 0);
+        let submitted = submitted_text(&plan);
+        let awaited = expect.is_some() || submitted.is_some();
         // A display can redraw later. The last tree read *is* the fresh
         // observation. Only a requested image requires a separate capture.
         let mut read = bound.clone();
-        if expect.is_some() {
+        if awaited {
             read.capture_image = false;
         }
         let deadline = Instant::now() + EXPECT_WAIT;
@@ -438,10 +518,12 @@ impl ComputerUseTool {
                 cache.invalidate(&key);
                 return Err("App changed after batch input. Inspect before retrying.".into());
             }
-            if let Some(text) = expect
-                && !read.capture_image
-            {
-                if !snapshot.displays(text) && Instant::now() < deadline {
+            if awaited && !read.capture_image {
+                let arrived = match expect {
+                    Some(text) => snapshot.displays(text),
+                    None => input.submission(&snapshot) == Submission::Shown,
+                };
+                if !arrived && Instant::now() < deadline {
                     tokio::time::sleep(EXPECT_POLL).await;
                     continue;
                 }
@@ -453,7 +535,9 @@ impl ComputerUseTool {
             break snapshot;
         };
         drop(cache);
-        let checked = if edits > 0 {
+        let checked = if let Some(text) = submitted {
+            Readback::Submitted(text, input.submission(&after))
+        } else if edits > 0 {
             input.verify_edits(edits).map_err(|e| {
                 format!(
                     "Input was attempted. {e}. Inspect before retrying. Do not replay the batch."
@@ -766,6 +850,96 @@ mod tests {
         let insertion = Readback::Fields(1);
         assert!(insertion.confirmed());
         assert!(!insertion.summary().contains("Complete focused field value"));
+    }
+
+    #[test]
+    fn return_submits_only_the_one_text_just_written() {
+        use BatchStep::*;
+        let new = json!({"action":"press_key","key":"Command+n"});
+        let wait = json!({"action":"wait_for","element_role":"AXTextArea"});
+        let text = json!({"action":"type_text","text":"hello"});
+        let replace = json!({"action":"replace_text","text":"hello"});
+        let send = json!({"action":"press_key","key":"Return"});
+        let field = |i| json!({"action":"set_value","element_index":i,"value":"hello"});
+        let sent = || vec![New, WaitNew, SelectAll, ReplaceText("hello".into()), Submit];
+        for steps in [
+            json!([new, text, send]),
+            json!([new, wait, text, send]),
+            json!([new, wait, replace, send]),
+        ] {
+            let args = json!({"actions":steps,"expect":"hello"});
+            let plan = parse(&args).unwrap();
+            assert_eq!(plan, sent());
+            assert_eq!(submitted_text(&plan), Some("hello"));
+            // Activation, Command+n, select, write and Return.
+            assert_eq!(mutation_count(&args), Ok(5));
+        }
+        // A draft, not sent.
+        let draft = parse(&json!({"actions":[new, text]})).unwrap();
+        assert_eq!(submitted_text(&draft), None);
+        let reply = json!({"actions":[wait, text, send]});
+        assert_eq!(submitted_text(&parse(&reply).unwrap()), Some("hello"));
+        assert!(!needs_activation(&parse(&reply).unwrap(), &reply));
+        let form = json!({"snapshot_generation":3,"actions":[field(4), send]});
+        assert_eq!(submitted_text(&parse(&form).unwrap()), Some("hello"));
+        for invalid in [
+            json!([new, send]),
+            json!([send, text]),
+            json!([wait, send]),
+            json!([new, text, send, send]),
+            json!([new, text, send, text]),
+            json!([text, send]),
+            json!([replace, new]),
+            json!([new, {"action":"press_key","key":"78"}]),
+            json!([new, {"action":"wait_for","element_role":"AXSearchField"}, text]),
+            json!([{"action":"press_key","key":"78"}, send]),
+        ] {
+            assert!(parse(&json!({"actions":invalid})).is_err(), "{invalid}");
+        }
+        let two = json!({"snapshot_generation":3,"actions":[field(4), field(5), send]});
+        assert!(parse(&two).is_err());
+    }
+
+    #[test]
+    fn a_submission_is_confirmed_only_when_the_app_shows_it() {
+        for (what, confirmed) in [
+            (Submission::Shown, true),
+            (Submission::Taken, false),
+            (Submission::Held, false),
+        ] {
+            let read = Readback::Submitted("hello", what);
+            assert_eq!(read.confirmed(), confirmed);
+            assert_eq!(read.summary().starts_with("[CONFIRMED]"), confirmed);
+        }
+    }
+
+    /// The new item never opens: nothing after the wait is sent.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_typed_until_the_new_item_is_ready() {
+        #[derive(Default)]
+        struct Stuck(Vec<BatchStep>);
+        impl BatchInput for Stuck {
+            fn perform(&mut self, step: &BatchStep) -> Result<bool, String> {
+                if step.probe() {
+                    return Ok(false);
+                }
+                self.0.push(BatchStep::New);
+                assert_eq!(*step, BatchStep::New);
+                Ok(true)
+            }
+        }
+        let plan = parse(&json!({"actions":[
+            {"action":"press_key","key":"Command+n"},
+            {"action":"type_text","text":"hello"},
+            {"action":"press_key","key":"Return"}
+        ]}))
+        .unwrap();
+        let mut input = Stuck::default();
+        let error = run(&mut input, &plan, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(error.contains("step 2 of 5"), "{error}");
+        assert_eq!(input.0.len(), 1);
     }
 
     #[derive(Default)]

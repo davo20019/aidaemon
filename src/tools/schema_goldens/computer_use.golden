@@ -1,8 +1,8 @@
 {
-  "description": "Control visible native macOS apps. Never use for filesystem, processes, system info, command output, or shell fallback. Use launch_app for closed or windowless apps. Batch predictable inputs first. To replace a focused field, batch replace_text without snapshot_generation. For other supported keys batch without generation to focus and inspect first. Use expect for a known display result, and reply to answer without another turn. Otherwise get_app_state with observe=tree first and copy its exact snapshot_generation for mutations. Verify returned state before reporting success. Batch includes a fresh get_app_state AFTER input. Answer directly from a verified readback. Inspect again only if unclear or explicitly requested. For inaccessible targets use observe=image and normalized x/y. Always verify coordinate clicks with a separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input.",
+  "description": "Control visible native macOS apps. Never use for filesystem, processes, system info, command output, or shell fallback. Use launch_app for closed or windowless apps. Batch predictable inputs first. To replace a focused field, batch replace_text without snapshot_generation. To send a message, batch its text and Return together. For other supported keys batch without generation to focus and inspect first. Use expect for a known display result, and reply to answer without another turn. Otherwise get_app_state with observe=tree first and copy its exact snapshot_generation for mutations. Verify returned state before reporting success. Batch includes a fresh get_app_state AFTER input. Answer directly from a verified readback. Inspect again only if unclear or explicitly requested. For inaccessible targets use observe=image and normalized x/y. Always verify coordinate clicks with a separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input.",
   "name": "computer_use",
   "schema": {
-    "description": "Control visible native macOS apps. Never use for filesystem, processes, system info, command output, or shell fallback. Use launch_app for closed or windowless apps. Batch predictable inputs first. To replace a focused field, batch replace_text without snapshot_generation. For other supported keys batch without generation to focus and inspect first. Use expect for a known display result, and reply to answer without another turn. Otherwise get_app_state with observe=tree first and copy its exact snapshot_generation for mutations. Verify returned state before reporting success. Batch includes a fresh get_app_state AFTER input. Answer directly from a verified readback. Inspect again only if unclear or explicitly requested. For inaccessible targets use observe=image and normalized x/y. Always verify coordinate clicks with a separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input.",
+    "description": "Control visible native macOS apps. Never use for filesystem, processes, system info, command output, or shell fallback. Use launch_app for closed or windowless apps. Batch predictable inputs first. To replace a focused field, batch replace_text without snapshot_generation. To send a message, batch its text and Return together. For other supported keys batch without generation to focus and inspect first. Use expect for a known display result, and reply to answer without another turn. Otherwise get_app_state with observe=tree first and copy its exact snapshot_generation for mutations. Verify returned state before reporting success. Batch includes a fresh get_app_state AFTER input. Answer directly from a verified readback. Inspect again only if unclear or explicitly requested. For inaccessible targets use observe=image and normalized x/y. Always verify coordinate clicks with a separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input.",
     "name": "computer_use",
     "parameters": {
       "additionalProperties": false,
@@ -25,7 +25,7 @@
           "type": "string"
         },
         "actions": {
-          "description": "Steps in one window. Choose one sequence: digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. No clicks or submission.",
+          "description": "Steps in one window. Choose one sequence: new item: Command+n then type_text; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. No clicks. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends; set_value, Return sends in an inspected field.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -66,7 +66,7 @@
                 "type": "string"
               },
               "key": {
-                "description": "Digits typed in order as one step, such as 789, or one of Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End.",
+                "description": "Digits typed in order as one step, such as 789, or one of Return (last), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End.",
                 "type": "string"
               },
               "text": {

@@ -234,7 +234,9 @@ pub(crate) fn build_base_system_prompt(
         Include expect for a known display result. Edits verify their own values. \
         For actions that depend on the current UI, inspect with get_app_state first and \
         pass its latest snapshot_generation, including for indexed form batches. Prefer \
-        observe=tree and element_index over coordinates. Never batch submissions. \
+        observe=tree and element_index over coordinates. When the request asks to send or submit one text, \
+        write it and press Return in the same batch (Command+n first for a new chat), with reply; \
+        never submit anything the request did not ask for. \
         Verify against the returned state. Inspect again if unclear or explicitly requested, \
         and always visually verify coordinate clicks with a separate observation."
     } else {

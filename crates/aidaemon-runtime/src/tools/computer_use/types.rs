@@ -251,11 +251,17 @@ impl AppSnapshot {
     /// direction marks and spacing (a machine format macOS adds to display
     /// values). A control's own label is not a display.
     pub fn displays(&self, text: &str) -> bool {
-        let wanted = display_text(text);
-        self.elements
-            .iter()
-            .any(|el| !el.interactive && display_text(&el.title) == wanted)
+        times_displayed(&self.elements, text) > 0
     }
+}
+
+/// How many read-only elements show exactly `text`.
+pub fn times_displayed(elements: &[IndexedElement], text: &str) -> usize {
+    let wanted = display_text(text);
+    elements
+        .iter()
+        .filter(|el| !el.interactive && display_text(&el.title) == wanted)
+        .count()
 }
 
 fn display_text(text: &str) -> String {

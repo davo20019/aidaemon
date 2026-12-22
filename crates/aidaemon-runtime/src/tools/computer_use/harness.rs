@@ -18,6 +18,13 @@ pub struct HarnessRequestContext {
 #[derive(Debug, PartialEq, Eq)]
 pub enum BatchStep {
     Find,
+    /// Command+n. Always followed by `WaitNew`.
+    New,
+    /// The new item is in front, with an empty text field in focus. The old
+    /// item's field keeps the focus for a moment after the key.
+    WaitNew,
+    /// Return in the field this batch just wrote. Always the last step.
+    Submit,
     Key(String),
     WaitSearch,
     TypeSearch(String),
@@ -38,7 +45,7 @@ pub enum BatchStep {
 
 impl BatchStep {
     pub(super) fn probe(&self) -> bool {
-        matches!(self, Self::WaitSearch | Self::WaitText(_))
+        matches!(self, Self::WaitSearch | Self::WaitText(_) | Self::WaitNew)
     }
 
     pub(super) fn writes_text(&self) -> bool {
@@ -47,6 +54,17 @@ impl BatchStep {
             Self::ReplaceText(_) | Self::InsertText(_) | Self::SetField { .. }
         )
     }
+}
+
+/// What became of the text a batch submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Submission {
+    /// The field still holds it.
+    Held,
+    /// The field let go of it, but the app does not show it.
+    Taken,
+    /// The field let go of it and the app shows it once more than before.
+    Shown,
 }
 
 /// Held only for the life of a batch. False means a probe is not ready yet.
@@ -61,6 +79,11 @@ pub trait BatchInput: Send {
     /// Read the same retained controls after refresh, never an unrelated label.
     fn verify_edits(&self, _: usize) -> Result<(), String> {
         Err("This desktop cannot verify edits".into())
+    }
+
+    /// What `after` and the submitted field say about the submitted text.
+    fn submission(&self, _after: &AppSnapshot) -> Submission {
+        Submission::Held
     }
 }
 
@@ -81,10 +104,13 @@ pub trait ComputerHarness: Send + Sync {
         false
     }
 
+    /// `bring_forward`: the caller named the exact window state it saw, so the
+    /// app may be put in front. Otherwise it must be there already.
     fn begin_batch(
         &self,
         app: &AppInfo,
         snapshot: &AppSnapshot,
+        bring_forward: bool,
     ) -> Result<Box<dyn BatchInput>, String>;
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, String>;

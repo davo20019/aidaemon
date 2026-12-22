@@ -12,12 +12,34 @@ struct Field {
     original: String,
     selection: Option<(usize, usize)>,
     written: Option<String>,
+    /// The text of the write itself.
+    text: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Targets {
     fields: Vec<Field>,
     scroll: Option<(AXUIElement, AXUIElement)>,
+    /// How often the app showed the submitted text before it was submitted.
+    shown_before: usize,
+}
+
+/// A web page's editor reports a line break after its text, even when empty.
+fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
+    a.map(|s| s.trim_end_matches('\n')) == b.map(|s| s.trim_end_matches('\n'))
+}
+
+/// A new item is trusted once its window has held still this long.
+const NEW_SETTLE: Duration = Duration::from_millis(100);
+const NEW_WAIT: Duration = Duration::from_secs(2);
+
+/// Command+n was pressed: what was in front before it, and since when
+/// something else is.
+pub(super) struct NewItem {
+    pub(super) title: Option<String>,
+    windows: usize,
+    pressed: Instant,
+    changed: Option<Instant>,
 }
 
 fn check_recipient(app: &AppInfo, element: &AXUIElement, focused: bool) -> Result<(), String> {
@@ -126,6 +148,7 @@ impl Field {
             original,
             selection,
             written: None,
+            text: None,
         })
     }
 
@@ -151,9 +174,13 @@ impl Field {
                 .map_err(|e| e.to_string())?;
         }
         self.written = Some(expected);
+        self.text = Some(text.to_owned());
         // A web page takes the value a moment after the write returns.
         for _ in 0..10 {
-            if optional_string_attr(&self.element, AX_VALUE_ATTRIBUTE) == self.written {
+            if same_text(
+                optional_string_attr(&self.element, AX_VALUE_ATTRIBUTE).as_deref(),
+                self.written.as_deref(),
+            ) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -164,7 +191,10 @@ impl Field {
     fn verify(&self, app: &AppInfo) -> Result<(), String> {
         check_field(app, &self.element, self.index.is_none())?;
         if self.written.is_none()
-            || optional_string_attr(&self.element, AX_VALUE_ATTRIBUTE) != self.written
+            || !same_text(
+                optional_string_attr(&self.element, AX_VALUE_ATTRIBUTE).as_deref(),
+                self.written.as_deref(),
+            )
         {
             return Err("The edited field did not confirm its full value".into());
         }
@@ -173,6 +203,123 @@ impl Field {
 }
 
 impl MacBatch {
+    fn window_count(&self) -> usize {
+        AXUIElement::from_pid(self.app.pid)
+            .and_then(|app| windows_for_app(&app).ok())
+            .map_or(0, |windows| windows.len())
+    }
+
+    pub(super) fn press_new(&mut self) -> Result<(), String> {
+        let item = NewItem {
+            title: optional_string_attr(&self.window, AX_TITLE_ATTRIBUTE),
+            windows: self.window_count(),
+            pressed: Instant::now(),
+            changed: None,
+        };
+        ready(&self.app)?;
+        press_key_combo("Command+n")?;
+        self.new_item = Some(item);
+        Ok(())
+    }
+
+    /// Whether the new item is in front with an empty text field in focus.
+    /// Until the app has switched, the old item's own field still has the
+    /// focus, so its role alone proves nothing: the window must have changed.
+    pub(super) fn new_item_ready(&mut self) -> Result<bool, String> {
+        verify_foreground(&self.app)?;
+        let windows = self.window_count();
+        let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
+        let item = self.new_item.as_mut().ok_or("Command+n was not pressed")?;
+        let window = system
+            .focused_window()
+            .ok()
+            .flatten()
+            .filter(|w| w.pid().ok() == Some(self.app.pid));
+        let title = window
+            .as_ref()
+            .and_then(|w| optional_string_attr(w, AX_TITLE_ATTRIBUTE));
+        let Some(window) = window.filter(|_| title != item.title || windows > item.windows) else {
+            item.changed = None;
+            return if item.pressed.elapsed() > NEW_WAIT {
+                Err(
+                    "Command+n changed nothing (a new item may already be open). Nothing was typed"
+                        .into(),
+                )
+            } else {
+                Ok(false)
+            };
+        };
+        if item.changed.get_or_insert_with(Instant::now).elapsed() < NEW_SETTLE {
+            return Ok(false);
+        }
+        let Some(focus) = system.focused_ui_element().ok().flatten() else {
+            return Ok(false);
+        };
+        if check_field(&self.app, &focus, true).is_err() {
+            return Ok(false);
+        }
+        if optional_string_attr(&focus, AX_VALUE_ATTRIBUTE).is_some_and(|v| !v.trim().is_empty()) {
+            return Err("The new item already has text in it. Nothing was typed".into());
+        }
+        item.title = title;
+        self.window = window;
+        self.key_target = Some(focus);
+        Ok(true)
+    }
+
+    /// Return, in the field this batch wrote and nowhere else.
+    pub(super) fn submit(&mut self) -> Result<(), String> {
+        let [field] = self.targets.fields.as_slice() else {
+            return Err("No single field to submit".into());
+        };
+        let e = &field.element;
+        if optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) != Some(true) {
+            e.set_bool_attribute(AX_FOCUSED_ATTRIBUTE, true)
+                .map_err(|e| e.to_string())?;
+            for _ in 0..10 {
+                if optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) == Some(true) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let text = field.text.as_deref().ok_or("Nothing was written")?;
+        let (elements, _) = walk_tree(&self.window, self.limits);
+        let shown_before = super::super::types::times_displayed(&elements, text);
+        // Last, right before the key: the same item, the same field, in focus
+        // and holding exactly what was written.
+        if let Some(item) = &self.new_item
+            && optional_string_attr(&self.window, AX_TITLE_ATTRIBUTE) != item.title
+        {
+            return Err("The new item changed before it was submitted".into());
+        }
+        field.verify(&self.app)?;
+        check_recipient(&self.app, e, true)?;
+        ready(&self.app)?;
+        press_key_combo("Return")?;
+        self.targets.shown_before = shown_before;
+        Ok(())
+    }
+
+    pub(super) fn submitted(&self, after: &AppSnapshot) -> Submission {
+        let Some(field) = self.targets.fields.first() else {
+            return Submission::Held;
+        };
+        let text = field.text.as_deref().unwrap_or_default();
+        // A field that is gone holds nothing.
+        if optional_string_attr(&field.element, AX_VALUE_ATTRIBUTE)
+            .is_some_and(|value| value.contains(text))
+        {
+            Submission::Held
+        } else if super::super::types::times_displayed(&after.elements, text)
+            > self.targets.shown_before
+        {
+            Submission::Shown
+        } else {
+            Submission::Taken
+        }
+    }
+
     pub(super) fn bind_form(&mut self, fields: &[&IndexedElement]) -> Result<(), String> {
         let start = Instant::now();
         for field in fields {
