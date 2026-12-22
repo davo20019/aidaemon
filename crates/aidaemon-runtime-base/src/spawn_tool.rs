@@ -453,7 +453,7 @@ pub struct SpawnArgs {
     #[serde(default)]
     pub new_folders: Vec<String>,
     /// The desktop apps the child will use with `computer_use`
-    /// ([`crate::authority::SpawnFamily::planned_apps`]).
+    /// ([`crate::authority::RequestDesk::plan_apps`]).
     #[serde(default)]
     pub apps: Vec<String>,
 }
@@ -464,7 +464,7 @@ fn plan_apps(tasks: &[Value], facts: &ToolCallContext) {
     let family = crate::authority::parent_authority(facts)
         .and_then(|authority| authority.spawn_family.as_ref());
     if let Some(family) = family {
-        family.planned_apps().add(
+        family.desk().plan_apps(
             tasks
                 .iter()
                 .filter_map(|task| task.get("apps")?.as_array())

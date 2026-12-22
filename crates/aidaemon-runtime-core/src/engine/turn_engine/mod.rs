@@ -928,6 +928,7 @@ impl TurnEngine<'_> {
         // continuation's own turn carries the origin it was resolved to.
         let origin = crate::device_cap::TurnOrigin::of_turn(user_role, &channel_ctx);
         spawn_family.set_origin(origin.clone());
+        let _root_runs = (self.depth() == 0).then(|| spawn_family.desk().root_runs(&task_id));
         if self.depth() == 0 {
             crate::request_files::begin(
                 self.settings(),
@@ -1215,7 +1216,7 @@ impl TurnEngine<'_> {
         // A run nobody is watching cannot answer a card: its guess still binds.
         let scopes_are_guess = scopes_are_guess && !trusted_session && !mandate_run;
         let rules = crate::approvals::AppApprovalRules {
-            planned_apps: spawn_family.planned_apps().clone(),
+            desk: spawn_family.desk().clone(),
             paths: self.daemon_paths().clone(),
             trusted_session,
             mandate_preapproved: mandate_run,

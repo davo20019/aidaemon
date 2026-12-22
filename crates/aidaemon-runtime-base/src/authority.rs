@@ -250,20 +250,40 @@ struct SpawnFamilyState {
     device_cap: crate::device_cap::DeviceCap,
     /// Who sent the request and in which chat, set by its root turn.
     origin: std::sync::Mutex<Option<crate::device_cap::TurnOrigin>>,
-    /// The desktop apps the tree's sub-agents were started to use.
-    planned_apps: PlannedApps,
+    desk: RequestDesk,
 }
 
-/// The desktop apps one request's sub-agents were started to use, as the
-/// starting agent named them, so one question to the owner can name them all.
-/// What is planned, never what is allowed. Clones share it; a tool finds it
-/// in its call's `extensions` when the owner is asked about the call.
+/// What the tools that use this computer's apps need to know of the whole
+/// request. Clones share it; a tool finds it in its call's `extensions` when
+/// the owner is asked about the call.
 #[derive(Debug, Clone, Default)]
-pub struct PlannedApps(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+pub struct RequestDesk(std::sync::Arc<std::sync::Mutex<Desk>>);
 
-impl PlannedApps {
-    pub fn add<'a>(&self, apps: impl IntoIterator<Item = &'a str>) {
-        let mut planned = self.0.lock().unwrap_or_else(|e| e.into_inner());
+#[derive(Debug, Default)]
+struct Desk {
+    planned_apps: Vec<String>,
+    root_task: Option<String>,
+}
+
+/// The request's root task runs until this is dropped.
+#[derive(Debug)]
+pub struct RootTaskRuns(RequestDesk);
+
+impl Drop for RootTaskRuns {
+    fn drop(&mut self) {
+        self.0.desk().root_task = None;
+    }
+}
+
+impl RequestDesk {
+    fn desk(&self) -> std::sync::MutexGuard<'_, Desk> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Record the apps a sub-agent is about to be started for, so that one
+    /// question to the owner can name every app of the request.
+    pub fn plan_apps<'a>(&self, apps: impl IntoIterator<Item = &'a str>) {
+        let planned = &mut self.desk().planned_apps;
         for app in apps.into_iter().map(str::trim) {
             if !app.is_empty() && !planned.iter().any(|known| known.eq_ignore_ascii_case(app)) {
                 planned.push(app.to_string());
@@ -271,8 +291,22 @@ impl PlannedApps {
         }
     }
 
-    pub fn names(&self) -> Vec<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    /// The apps the request's sub-agents were started to use, as the
+    /// starting agent named them: what is planned, never what is allowed.
+    pub fn planned_apps(&self) -> Vec<String> {
+        self.desk().planned_apps.clone()
+    }
+
+    /// `task_id` is the request's root task, and runs from now on.
+    pub fn root_runs(&self, task_id: &str) -> RootTaskRuns {
+        self.desk().root_task = Some(task_id.to_string());
+        RootTaskRuns(self.clone())
+    }
+
+    /// The request's root task while it runs. It goes on after its
+    /// foreground sub-agents end, and may start others.
+    pub fn root_task(&self) -> Option<String> {
+        self.desk().root_task.clone()
     }
 }
 
@@ -362,13 +396,13 @@ impl SpawnFamily {
             made: Default::default(),
             device_cap: Default::default(),
             origin: Default::default(),
-            planned_apps: Default::default(),
+            desk: Default::default(),
         }))
     }
 
-    /// The desktop apps this request's sub-agents were started to use.
-    pub fn planned_apps(&self) -> &PlannedApps {
-        &self.0.planned_apps
+    /// The request's use of this computer's apps.
+    pub fn desk(&self) -> &RequestDesk {
+        &self.0.desk
     }
 
     /// Record the origin of the request this tree works for: the role and

@@ -44,7 +44,7 @@ use approvals::ApprovalState;
 use cache::SnapshotCache;
 use capability::pick_capable_model;
 use harness::{ComputerHarness, HarnessRequestContext};
-use locked_use::{Caller, LockedUse, NamedApp, Need, NotRun};
+use locked_use::{Caller, LockedUse, NamedApp, Need, NotRun, Request};
 use pin_registry::ComputerUsePinRegistry;
 use policy::{ActionClass, ComputerActionKind, classify_target, is_prohibited_bundle};
 use telemetry::{ActionLog, ActionRecord, ElementTarget, MutationBudget, SessionTelemetry};
@@ -1486,25 +1486,27 @@ impl ComputerUseTool {
                     .as_ref()
                     .map(|found| (found.name.clone(), found.bundle_id.clone())),
             };
-            // By the names the starting agent gave, as its helpers will.
-            let planned: Vec<NamedApp> = facts
-                .extensions
-                .get::<crate::authority::PlannedApps>()
-                .map(|planned| planned.names())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|app| NamedApp {
-                    running: match_app(&apps, &app)
-                        .map(|found| (found.name.clone(), found.bundle_id.clone())),
-                    requested: app,
-                })
-                .collect();
+            let desk = facts.extensions.get::<crate::authority::RequestDesk>();
+            let request = Request {
+                words: facts.user_message.as_deref().unwrap_or_default(),
+                // By the names the starting agent gave, as its helpers will.
+                planned: desk
+                    .map(|desk| desk.planned_apps())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|app| NamedApp {
+                        running: match_app(&apps, &app)
+                            .map(|found| (found.name.clone(), found.bundle_id.clone())),
+                        requested: app,
+                    })
+                    .collect(),
+                desk: desk.cloned(),
+            };
             let need = locked
                 .need(
                     &Self::caller(facts, args),
                     &named,
-                    &planned,
-                    facts.user_message.as_deref().unwrap_or_default(),
+                    request,
                     self.harness.screen_is_locked(),
                 )
                 .await;
@@ -2156,7 +2158,7 @@ impl Tool for ComputerUseTool {
                     },
                     "actions": {
                         "type": "array", "minItems": 1, "maxItems": 8,
-                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, type_text, Return; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
+                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, type_text, Return; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{

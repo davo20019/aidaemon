@@ -9,7 +9,12 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 const MAX_STEPS: usize = 8;
-/// The longest plan once runs of digits are spelled out.
+/// Keys of a calculation, which type themselves and no more.
+fn calculates(key: u8) -> bool {
+    key.is_ascii_digit() || b"+-*/=.".contains(&key)
+}
+
+/// The longest plan once runs of keys are spelled out.
 const MAX_EXPANDED_STEPS: usize = 16;
 
 /// A batch of one click or key that a batch does not take is that call: it is
@@ -145,16 +150,16 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     "Up" | "Down" | "Left" | "Right" | "PageUp" | "PageDown" | "Home" | "End" => {
                         BatchStep::Key(key)
                     }
-                    // Digits typed in order: one step for the model to
-                    // write, one key press each to send.
-                    _ if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) => {
+                    // A calculation typed in order: one step for the model
+                    // to write, one key press each to send.
+                    _ if !key.is_empty() && key.bytes().all(calculates) => {
                         if matches!(plan.last(), Some(BatchStep::Find)) {
                             return Err(
                                 "Command+f must be followed by wait_for AXSearchField".into()
                             );
                         }
                         if plan.len() + key.len() > MAX_EXPANDED_STEPS {
-                            return Err("Too many digits for one batch".into());
+                            return Err("Too many keys for one batch".into());
                         }
                         plan.extend(key.chars().map(|digit| BatchStep::Key(digit.to_string())));
                         continue;
@@ -861,7 +866,11 @@ mod tests {
         let mut mixed = digits("1234567890123456");
         mixed["actions"].as_array_mut().unwrap().push(key.clone());
         assert!(parse(&mixed).is_err());
-        for invalid in ["7", "", "7a", "+7", "12345678901234567"] {
+        assert_eq!(
+            parse(&digits("2.5+7=")).unwrap(),
+            ["2", ".", "5", "+", "7", "="].map(|key| BatchStep::Key(key.into()))
+        );
+        for invalid in ["7", "", "7a", "Shift+7", "12345678901234567"] {
             assert!(parse(&digits(invalid)).is_err(), "{invalid}");
         }
         let find = json!({"action":"press_key","key":"Command+f"});

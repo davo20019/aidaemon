@@ -73,9 +73,9 @@ const COULD_NOT_REACH: &str = "could not reach the owner";
 /// policy's mode (`Never`), so it runs as before.
 #[derive(Debug, Clone, Default)]
 pub struct AppApprovalRules {
-    /// The apps the request's sub-agents were started for, so one card can
-    /// name them together.
-    pub planned_apps: crate::authority::PlannedApps,
+    /// The whole request's use of this computer's apps, so one card can name
+    /// what all its sub-agents were started for.
+    pub desk: crate::authority::RequestDesk,
     /// A trusted scheduled session (never under a mandate): the tools' own
     /// ladders skip their cards for it.
     pub trusted_session: bool,
@@ -458,7 +458,7 @@ impl AppApprovalRules {
         }
         .into_context();
         facts.mandate_preapproved = self.mandate_preapproved;
-        facts.extensions.insert(self.planned_apps.clone());
+        facts.extensions.insert(self.desk.clone());
         facts
     }
 
@@ -2242,10 +2242,10 @@ mod tests {
     #[test]
     fn approval_facts_carry_the_requests_planned_apps() {
         let rules = AppApprovalRules::default();
-        rules.planned_apps.add(["Notes"]);
+        rules.desk.plan_apps(["Notes"]);
         let facts = rules.call_facts(None);
-        let planned = facts.extensions.get::<crate::authority::PlannedApps>();
-        assert_eq!(planned.unwrap().names(), ["Notes"]);
+        let planned = facts.extensions.get::<crate::authority::RequestDesk>();
+        assert_eq!(planned.unwrap().planned_apps(), ["Notes"]);
     }
 
     /// An Allow outlives a call that never reached its tool, and no other.

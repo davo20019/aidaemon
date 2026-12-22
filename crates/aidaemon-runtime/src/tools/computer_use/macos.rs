@@ -2147,19 +2147,22 @@ fn parse_key_token(part: &str) -> Result<Key, String> {
 }
 
 fn press_key_combo(raw: &str) -> Result<(), String> {
-    let keys = raw
-        .split('+')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let (held, main) = keys::split(raw)?;
+    let mut modifiers = held
+        .into_iter()
         .map(parse_key_token)
         .collect::<Result<Vec<_>, _>>()?;
-    let Some((main, modifiers)) = keys.split_last() else {
-        return Err("empty key combo".to_string());
-    };
+    let main = &parse_key_token(main)?;
+    if let Key::Unicode(char) = main
+        && keys::needs_shift(*char)
+        && !modifiers.contains(&Key::Shift)
+    {
+        modifiers.push(Key::Shift);
+    }
     // Modifiers must stay held while the main key is pressed — clicking each
     // token independently (press+release) turns "Command+a" into a literal "a".
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-    for m in modifiers {
+    for m in &modifiers {
         enigo.key(*m, Direction::Press).map_err(|e| e.to_string())?;
     }
     let main_result = enigo.key(*main, Direction::Click);

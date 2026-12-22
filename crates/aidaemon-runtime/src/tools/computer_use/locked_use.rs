@@ -23,6 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use super::policy::is_prohibited_while_locked;
+use crate::authority::RequestDesk;
 use crate::tools::unlocked_screen::{Unlocked, UnlockedScreen};
 
 /// The most of the owner's words a phone is shown.
@@ -75,6 +76,16 @@ pub struct Caller {
     pub call: String,
 }
 
+/// The request a call works for, as its card tells it.
+#[derive(Debug, Clone, Default)]
+pub struct Request<'a> {
+    /// The owner's own words.
+    pub words: &'a str,
+    /// The apps its helpers were started for, asked about together.
+    pub planned: Vec<NamedApp>,
+    pub desk: Option<RequestDesk>,
+}
+
 /// What a call needs before the usual approvals are judged.
 pub enum Need {
     /// The Mac is not locked, or not in use while locked: judge as usual.
@@ -104,9 +115,9 @@ impl NotRun {
         match (self, why) {
             (Self::Refused(message) | Self::NotYet(message), _) => message,
             (Self::NotAsked, Some(why)) => format!(
-                "Nothing was done, and the owner's phone was not asked, because this call cannot \
-                 run as written: {why} The Mac is locked, which is no reason to stop: correct the \
-                 call and make it, and the owner's phone is asked to unlock."
+                // Not that the Mac is locked: a model that reads it gives up.
+                "Nothing was done: this call cannot run as written. {why} You can still do this \
+                 task: correct the call and make it now."
             ),
             (Self::NotAsked, None) => "The Mac is locked and nothing was done. If it locked \
                 during this task, make the call again to ask the owner's phone. Otherwise another \
@@ -120,6 +131,7 @@ struct Ask {
     message: String,
     expires_at_ms: u64,
     apps: Vec<NamedApp>,
+    desk: Option<RequestDesk>,
 }
 
 struct Asked {
@@ -272,15 +284,13 @@ impl LockedUse {
         !self.state.lock().await.refused.contains_key(task_id) && self.guard.ready().await
     }
 
-    /// What `caller` needs to use `app` now. `planned`: the apps its request's
-    /// helpers were started for, asked about together with it. `task`: the
-    /// owner's own words. Asking twice about one call gives the same card.
+    /// What `caller` needs to use `app` now, for its `request`. Asking twice
+    /// about one call gives the same card.
     pub async fn need(
         &self,
         caller: &Caller,
         app: &NamedApp,
-        planned: &[NamedApp],
-        task: &str,
+        request: Request<'_>,
         locked: bool,
     ) -> Need {
         let mut state = self.state.lock().await;
@@ -322,7 +332,7 @@ impl LockedUse {
                 return Need::Blocked;
             }
         }
-        for app in std::iter::once(app).chain(planned) {
+        for app in std::iter::once(app).chain(&request.planned) {
             let bundle = app.running.as_ref().map(|(_, bundle)| bundle.as_str());
             if !bundle.is_some_and(is_prohibited_while_locked)
                 && !apps.iter().any(|a| a.covers(bundle, &app.requested))
@@ -330,7 +340,7 @@ impl LockedUse {
                 apps.push(app.clone());
             }
         }
-        let task = UnlockText::showable(task, TASK_CHARS);
+        let task = UnlockText::showable(request.words, TASK_CHARS);
         let text = UnlockText {
             task: if task.is_empty() {
                 "A task you gave AIDaemon".into()
@@ -353,6 +363,7 @@ impl LockedUse {
             message: URL_SAFE_NO_PAD.encode(message),
             expires_at_ms: now_ms().saturating_add(lasts),
             apps,
+            desk: request.desk,
         };
         let request = request_for(&ask);
         state.asked = Some(Asked {
@@ -418,7 +429,7 @@ impl LockedUse {
             }
         }
         match asked.map(|asked| asked.ask) {
-            Some(Ask { apps, .. }) => {
+            Some(Ask { apps, desk, .. }) => {
                 if let Some(open) = &mut state.open {
                     // Still unlocked: another app joins, and the yes goes unused.
                     // One allowed meanwhile stays.
@@ -452,9 +463,18 @@ impl LockedUse {
                         )));
                     }
                 };
+                let mut tasks = HashMap::from([(caller.task_id.clone(), caller.helper)]);
+                // A helper unlocks for the whole request: its root task may
+                // start another when this one ends. Not one whose command
+                // would then have the screen in reach.
+                if let Some(root) = desk.and_then(|desk| desk.root_task())
+                    && !self.commands.has_free_command(&root)
+                {
+                    tasks.entry(root).or_insert(false);
+                }
                 state.open = Some(Open {
                     chat: caller.chat.clone(),
-                    tasks: HashMap::from([(caller.task_id.clone(), caller.helper)]),
+                    tasks,
                     apps,
                     screen,
                     _commands: commands,
@@ -791,6 +811,15 @@ mod tests {
     /// What happened, in order.
     type Log = Arc<std::sync::Mutex<Vec<String>>>;
 
+    impl Request<'static> {
+        fn of(words: &'static str) -> Self {
+            Self {
+                words,
+                ..Default::default()
+            }
+        }
+    }
+
     struct FakeGuard {
         log: Log,
         ready: AtomicBool,
@@ -973,7 +1002,7 @@ mod tests {
             requested: "Notes".into(),
             running: None,
         };
-        let Need::Ask(request) = need.need(&caller, &notes, &[], "Add", false).await else {
+        let Need::Ask(request) = need.need(&caller, &notes, Request::of("Add"), false).await else {
             panic!("another app needs the phone");
         };
         assert!(request.summary.contains("Calculator, Notes"));
@@ -1055,11 +1084,16 @@ mod tests {
             running: None,
         };
         let (one, two) = (caller("helper-1"), caller("helper-2"));
-        let Need::Ask(_) = locked.need(&one, &app("Notes"), &[], "Add", true).await else {
+        let Need::Ask(_) = locked
+            .need(&one, &app("Notes"), Request::of("Add"), true)
+            .await
+        else {
             panic!("the first asks");
         };
         assert!(matches!(
-            locked.need(&two, &app("Maps"), &[], "Add", true).await,
+            locked
+                .need(&two, &app("Maps"), Request::of("Add"), true)
+                .await,
             Need::Blocked
         ));
         let wait = Duration::from_millis(50);
@@ -1073,7 +1107,10 @@ mod tests {
             .await;
         assert_eq!(locked.begin(&one, true).await, Ok(true));
         assert_eq!(locked.begin(&two, false).await, Ok(false));
-        let Need::Ask(request) = locked.need(&two, &app("Maps"), &[], "Add", false).await else {
+        let Need::Ask(request) = locked
+            .need(&two, &app("Maps"), Request::of("Add"), false)
+            .await
+        else {
             panic!("its own app is asked about now");
         };
         assert!(request.summary.contains("Notes, Maps"));
@@ -1082,15 +1119,15 @@ mod tests {
     #[tokio::test]
     async fn one_card_unlocks_for_every_helpers_app() {
         let mac = mac().await;
-        let planned = crate::authority::PlannedApps::default();
-        planned.add(["Calculator", "Notes", "calculator", " "]);
+        let desk = crate::authority::RequestDesk::default();
+        desk.plan_apps(["Calculator", "Notes", "calculator", " "]);
         let facts = |task: &str| {
             let mut facts = ToolCallContext {
                 session_id: format!("specialist:executor:{task}"),
                 grant_session: "telegram:1".into(),
                 ..Mac::facts(task)
             };
-            facts.extensions.insert(planned.clone());
+            facts.extensions.insert(desk.clone());
             facts
         };
         let look = json!({"action": "get_app_state", "app": "Calculator"}).to_string();
@@ -1113,7 +1150,7 @@ mod tests {
             running: None,
         };
         assert!(matches!(
-            locked.need(&two, &notes, &[], "Add", false).await,
+            locked.need(&two, &notes, Request::of("Add"), false).await,
             Need::Covered
         ));
         assert_eq!(locked.begin(&two, false).await, Ok(false));
@@ -1123,6 +1160,67 @@ mod tests {
                 .await,
             Some(true)
         );
+    }
+
+    #[tokio::test]
+    async fn a_helpers_unlock_lasts_while_its_request_runs() {
+        for running_command in [false, true] {
+            let mut mac = mac().await;
+            let commands = UnlockedScreen::default();
+            let locked = mac.tool.locked_use.take().unwrap();
+            mac.tool.locked_use = Some(locked.with_commands(commands.clone()));
+            let locked = mac.tool.locked_use.as_ref().unwrap();
+            let desk = crate::authority::RequestDesk::default();
+            let _runs = desk.root_runs("root");
+            let sleep = || aidaemon_tools::ExecutionRequest::shell("sleep 9".to_string());
+            let _command = running_command.then(|| commands.start("root", sleep()));
+            let caller = |task: &str| Caller {
+                task_id: task.into(),
+                chat: "telegram:1".into(),
+                helper: true,
+                call: "{}".into(),
+            };
+            let notes = NamedApp {
+                requested: "Notes".into(),
+                running: None,
+            };
+            let one = caller("helper-1");
+            let request = Request {
+                desk: Some(desk.clone()),
+                ..Request::of("Add")
+            };
+            let Need::Ask(_) = locked.need(&one, &notes, request, true).await else {
+                panic!("the first asks");
+            };
+            locked
+                .answered(&one, Some(&ApprovalResponse::AllowOnce))
+                .await;
+            assert_eq!(locked.begin(&one, true).await, Ok(true));
+            locked.finish("helper-1").await;
+            assert_eq!(mac.locked.load(Ordering::SeqCst), running_command);
+            if !running_command {
+                // The next one needs no other card.
+                let two = caller("helper-2");
+                assert!(matches!(
+                    locked.need(&two, &notes, Request::of("Add"), false).await,
+                    Need::Covered
+                ));
+                assert_eq!(locked.begin(&two, false).await, Ok(false));
+                locked.finish("helper-2").await;
+                assert!(!mac.locked.load(Ordering::SeqCst));
+                locked.finish("root").await;
+            }
+            assert!(mac.locked.load(Ordering::SeqCst));
+        }
+    }
+
+    #[test]
+    fn the_root_task_is_known_only_while_it_runs() {
+        let desk = crate::authority::RequestDesk::default();
+        let runs = desk.root_runs("root");
+        assert_eq!(desk.root_task().as_deref(), Some("root"));
+        drop(runs);
+        assert_eq!(desk.root_task(), None);
     }
 
     #[tokio::test]
@@ -1145,7 +1243,7 @@ mod tests {
                 requested: "Notes".into(),
                 running: None,
             };
-            let Need::Ask(_) = locked.need(&one, &notes, &[], "Add", true).await else {
+            let Need::Ask(_) = locked.need(&one, &notes, Request::of("Add"), true).await else {
                 panic!("the first asks");
             };
             let answered = async {
@@ -1158,7 +1256,7 @@ mod tests {
             assert!(matches!(first, Err(NotRun::Refused(_))), "{first:?}");
             assert!(matches!(second, Err(NotRun::Refused(_))), "{second:?}");
             assert!(matches!(
-                locked.need(&two, &notes, &[], "Add", true).await,
+                locked.need(&two, &notes, Request::of("Add"), true).await,
                 Need::Blocked
             ));
             assert_eq!(mac.log().iter().any(|line| line == "unlock"), unlocks);

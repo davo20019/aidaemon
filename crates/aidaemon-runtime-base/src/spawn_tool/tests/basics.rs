@@ -308,12 +308,12 @@ async fn a_batch_plans_all_its_apps_before_it_starts() {
         {"title": "Look up", "task": "Look it up"}
     ]});
     let _ = tool.execute(&call.to_string(), &facts).await;
-    assert_eq!(family.planned_apps().names(), ["Calculator", "Notes"]);
+    assert_eq!(family.desk().planned_apps(), ["Calculator", "Notes"]);
 
     let one = serde_json::json!({"title": "Map", "task": "Find it", "apps": ["Maps"]});
     let _ = tool.execute(&one.to_string(), &facts).await;
     assert_eq!(
-        family.planned_apps().names(),
+        family.desk().planned_apps(),
         ["Calculator", "Notes", "Maps"]
     );
 }
