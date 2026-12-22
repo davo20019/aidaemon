@@ -2220,7 +2220,7 @@ impl Tool for ComputerUseTool {
                     },
                     "expect": {
                         "type": "string",
-                        "description": "Exact display expected after keys, or on the page an address opens. Omit for edits, which verify their own values."
+                        "description": "Exact display expected after keys, on the page an address opens, or in what Command+f searches (the value beside the text, if known). Omit for edits, which verify their own values."
                     },
                     "reply": {
                         "type": "string",

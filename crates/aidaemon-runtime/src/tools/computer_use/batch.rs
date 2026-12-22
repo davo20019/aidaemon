@@ -377,6 +377,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     if plan.iter().any(BatchStep::writes_text)
         && !plan.contains(&Tab)
         && !goes_to_page(&plan)
+        && searched_text(&plan).is_none()
         && let Some(expect) = expected(args)
         // Every written text is read back whole, so any part of it is proven.
         && !plan.iter().any(|s| s.text().is_some_and(|text| text.contains(expect)))
@@ -397,6 +398,18 @@ fn goes_to_page(plan: &[BatchStep]) -> bool {
             BatchStep::Submit
         ]
     )
+}
+
+/// The text a plan looks for with Command+f. What it expects is in what the
+/// app shows, not in the search field.
+fn searched_text(plan: &[BatchStep]) -> Option<&str> {
+    use BatchStep::*;
+    match plan {
+        [Find, WaitSearch, SelectAll, ReplaceText(text)]
+        | [Find, WaitSearch, SelectAll, ReplaceText(text), Submit]
+        | [Find, WaitSearch, TypeSearch(text)] => Some(text),
+        _ => None,
+    }
 }
 
 /// The whole value a focused edit leaves in its field.
@@ -544,6 +557,8 @@ enum Readback<'a> {
     /// The page an address opened.
     Opened(String),
     Display(&'a str),
+    /// The search field holds what was looked for, and the app shows this.
+    Found(&'a str),
     Replacement(&'a str),
     Fields(usize),
     Tabbed(usize),
@@ -608,10 +623,20 @@ impl<'a> Readback<'a> {
         }
     }
 
+    /// What a search led to. It adds nothing to what the app shows, so text
+    /// that was there before counts.
+    fn search(shown: &'a str, after: &AppSnapshot) -> Self {
+        match after.displays(shown) {
+            true => Self::Found(shown),
+            false => Self::Missing(shown),
+        }
+    }
+
     fn confirmed(&self) -> bool {
         matches!(
             self,
             Self::Display(_)
+                | Self::Found(_)
                 | Self::Opened(_)
                 | Self::Replacement(_)
                 | Self::Fields(_)
@@ -623,6 +648,9 @@ impl<'a> Readback<'a> {
         match self {
             Self::Opened(page) => format!("[CONFIRMED] The window shows the page {page}"),
             Self::Display(text) => format!("[CONFIRMED] Newly displayed value = {text:?}"),
+            Self::Found(text) => format!(
+                "[CONFIRMED] The search field holds what was searched for, and the app shows {text:?}"
+            ),
             Self::Replacement(text) => format!(
                 "[CONFIRMED] Complete focused field value read back after replacement = {text:?}"
             ),
@@ -853,10 +881,24 @@ impl ComputerUseTool {
         let refresh_failed = |e: String| {
             format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")
         };
+        let edit_failed = |e: &str| {
+            format!("Input was attempted. {e}. Inspect before retrying. Do not replay the batch.")
+        };
         let page = goes_to_page(&plan);
-        let expect = expected(args).filter(|_| edits == 0 || page);
         let submitted = submitted_text(&plan);
-        let awaited = expect.is_some() || submitted.is_some();
+        let searched = searched_text(&plan);
+        let expect = match searched {
+            // The text looked for, unless something beside it is expected.
+            Some(text) => expected(args)
+                .filter(|expect| !text.contains(expect))
+                .or(Some(text)),
+            None => expected(args).filter(|_| edits == 0 || page),
+        };
+        let awaited = submitted.is_some()
+            || match searched {
+                Some(_) => expect != searched,
+                None => expect.is_some(),
+            };
         // A display can redraw later. The last tree read *is* the fresh
         // observation. Only a requested image requires a separate capture.
         let mut read = bound.clone();
@@ -899,14 +941,22 @@ impl ComputerUseTool {
         drop(cache);
         let checked = if page {
             Readback::page(submitted, expect, &before, &after)
+        } else if let (Some(text), Some(_)) = (expect, searched)
+            // Return in a search may also open what it found.
+            && (submitted.is_none() || input.submission(&after) == Submission::Held)
+        {
+            if edits > 0 && submitted.is_none() {
+                input.verify_edits(edits).map_err(|e| edit_failed(&e))?;
+            }
+            match Readback::search(text, &after) {
+                // Nobody said that the app shows the text just so.
+                Readback::Missing(_) if expect == searched => Readback::Observation,
+                read => read,
+            }
         } else if let Some(text) = submitted {
             Readback::Submitted(text, input.submission(&after))
         } else if edits > 0 {
-            input.verify_edits(edits).map_err(|e| {
-                format!(
-                    "Input was attempted. {e}. Inspect before retrying. Do not replay the batch."
-                )
-            })?;
+            input.verify_edits(edits).map_err(|e| edit_failed(&e))?;
             // A full replacement has an exact, bounded result. Never present
             // inserted text as the entire field or echo surrounding private text.
             match plan.last() {
@@ -938,6 +988,7 @@ impl ComputerUseTool {
         };
         let around = match (expect, &checked) {
             (Some(text), Readback::Display(_)) if page => types::format_around(&after, text),
+            (Some(text), Readback::Found(_)) => types::format_around(&after, text),
             _ => String::new(),
         };
         let body = format!(
@@ -1460,6 +1511,44 @@ mod tests {
         assert!(!Readback::page(typed, Some("Sign in"), &other, &other).confirmed());
         let loading = window("example.com/zinc", None);
         assert!(!Readback::page(typed, Some("zinc"), &start, &loading).confirmed());
+    }
+
+    /// Live 2026-12-22: finding a label on a page took three calls. The value
+    /// expected beside it was refused, as the field would not hold it, and a
+    /// find field that kept its text read as not confirmed.
+    #[test]
+    fn a_search_is_proven_by_what_the_app_shows() {
+        let key = |key: &str| json!({"action":"press_key","key":key});
+        let batch = |write: &str, submit: bool| {
+            let mut actions = vec![
+                key("Command+f"),
+                json!({"action":"wait_for","element_role":"AXSearchField"}),
+                json!({"action":write,"text":"Boiling point"}),
+            ];
+            actions.extend(submit.then(|| key("Return")));
+            parse(&json!({"expect":"4098","actions":actions}))
+        };
+        for (write, submit) in [
+            ("type_text", false),
+            ("type_text", true),
+            ("replace_text", true),
+        ] {
+            let plan = batch(write, submit).unwrap();
+            assert_eq!(searched_text(&plan), Some("Boiling point"), "{write}");
+        }
+        let page = AppSnapshot {
+            elements: ["Boiling point", "4098"]
+                .map(|title| IndexedElement {
+                    role: "AXStaticText".into(),
+                    title: title.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let read = Readback::search("4098", &page);
+        assert!(read.confirmed() && read.summary().contains("4098"));
+        assert!(!Readback::search("4099", &page).confirmed());
     }
 
     /// Live 2026-12-22: text added at the end was refused because the result
