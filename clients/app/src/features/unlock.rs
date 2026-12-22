@@ -135,6 +135,15 @@ fn answers(
                     "Open Terminal on your Mac and run this command:".into(),
                 ))
                 .child(ui::inset().child(ui::code(ENROLL).selectable(true)))
+                .child(
+                    view().child(
+                        ui::action("Copy command", move || {
+                            drop(set_clipboard_text(ENROLL.to_string()));
+                            store.say("Copied the command");
+                        })
+                        .when(ui::touch(), |b| b.w_full()),
+                    ),
+                )
                 .child(detail_text(
                     "Type this code when it asks. If the Mac shows a code itself, stop: only \
                      this phone may show it."
