@@ -1,7 +1,7 @@
 # Locked use (prototype)
 
 Lets AIDaemon use the Mac after it locks, through an authorization plug-in.
-Not part of any release, and not connected to the daemon yet.
+Off by default (`[computer_use] locked_use`), and not part of any release.
 
 - `plugin.c`: the add-on macOS loads. Asks the guard; anything but a timely yes is a no.
 - `guard.c`: runs as root. Makes the message for one request, checks the
@@ -26,7 +26,7 @@ stays in the phone's hardware and signs only after a fingerprint, face or PIN.
 3. The phone shows what it reads in those bytes
    (`aidaemon_client_protocol::unlock`, `clients/app/src/features/unlock.rs`)
    and the passkey signs their SHA-256.
-4. `guard approve < answer`: one answer per request, within 2 minutes. The
+4. `guard approve < answer`: one answer per request, within 10 minutes. The
    guard itself checks the site, that the owner was checked, that the key is
    not one that syncs, and the signature.
 
@@ -35,6 +35,19 @@ Whoever can publish app.aidaemon.ai could show another text, and still needs
 the owner's fingerprint at that moment. Keep that deploy key off the Mac
 before the unlock rule is changed.
 
-Not built yet: the daemon carrying the cards and answers (the gateway refuses
-`answer_unlock`), and `computer_use` asking for an unlock. The unlock rule
-stays untouched until they are.
+## The daemon
+
+With `[computer_use] enabled` and `locked_use` on, a `computer_use` call that
+finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
+
+1. No phone enrolled: a card lets the phone make its key. The daemon keeps it
+   in `~/.aidaemon/unlock-phone-key`, and the owner enrolls it in Terminal:
+   `sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll "$(id -u)" "$(cat ~/.aidaemon/unlock-phone-key)"`
+2. The card shows the owner's own words and the app. Chats can only deny it.
+3. After the phone's yes the cover goes up first, then the display wakes so
+   macOS asks the add-on. No cover, no unlock.
+4. The task may use only the apps on its cards; another one asks again. The
+   Mac locks when the task ends, or when the cover sees anything unexpected.
+
+Not tried yet: a real phone, and macOS asking the add-on when the display
+wakes. The unlock rule stays untouched until both have been.

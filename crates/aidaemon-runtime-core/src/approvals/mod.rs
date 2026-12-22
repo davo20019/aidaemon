@@ -902,14 +902,19 @@ impl OwnerApprovals {
             .insert(card, abandon_tx);
         let (response_tx, response_rx) = oneshot::channel();
         // No expiry: the card waits for the owner, who may be away from the
-        // chat for a while (the turn's hang limits leave this wait out).
-        let wait = self.timeout;
-        let expires_at_ms = wait.and_then(|wait| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|now| u64::try_from((now + wait).as_millis()).ok())
-        });
+        // chat for a while (the turn's hang limits leave this wait out). A
+        // card that says when it stops being allowable ends then.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let card_ends = request
+            .card
+            .as_ref()
+            .and_then(|card| card.action.expires_at_ms());
+        let wait = self
+            .timeout
+            .or(card_ends.map(|at| Duration::from_millis(at).saturating_sub(now)));
+        let expires_at_ms = wait.and_then(|wait| u64::try_from((now + wait).as_millis()).ok());
         let sent = broker
             .send(ApprovalRequest {
                 expires_at_ms,

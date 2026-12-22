@@ -252,10 +252,10 @@ impl Prompts {
     ) -> anyhow::Result<ApprovalResponse> {
         let session_button =
             approval_render::approval_use_session_button(ask.permission_mode, ask.risk_level);
-        let takes_over = ask
-            .card
-            .is_some_and(|card| matches!(card.action, aidaemon_core::CardAction::TakeOver { .. }));
-        let choices = if takes_over {
+        let action = ask.card.map(|card| &card.action);
+        let choices = if action.is_some_and(|action| action.only_a_phone_allows()) {
+            vec![choice("deny", "Deny")]
+        } else if matches!(action, Some(aidaemon_core::CardAction::TakeOver { .. })) {
             handoff_choices()
         } else {
             approval_choices(session_button, ask.one_time_only)

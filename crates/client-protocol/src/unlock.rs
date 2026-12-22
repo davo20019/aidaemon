@@ -43,6 +43,22 @@ pub struct UnlockText {
 }
 
 impl UnlockText {
+    /// `text` as one line a phone shows: without the characters it refuses,
+    /// and cut after `most` characters.
+    pub fn showable(text: &str, most: usize) -> String {
+        let plain: String = text
+            .chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .filter(|c| !is_deceptive(*c))
+            .collect();
+        let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+        if plain.chars().count() <= most {
+            return plain;
+        }
+        let cut: String = plain.chars().take(most.saturating_sub(1)).collect();
+        format!("{}…", cut.trim_end())
+    }
+
     /// The text to hand the guard; `None` when a phone would refuse it.
     pub fn to_text(&self) -> Option<String> {
         let text = serde_json::to_string(self).ok()?;
@@ -123,6 +139,15 @@ mod tests {
         assert_eq!(message.text.apps, ["Calculator"]);
         // The daemon's side writes the text the same way.
         assert_eq!(with_text(&message.text.to_text().unwrap()), bytes);
+    }
+
+    #[test]
+    fn any_words_become_a_line_a_phone_shows() {
+        let task = UnlockText::showable("Add\n 239\u{202e} and\t139 ", 400);
+        assert_eq!(task, "Add 239 and 139");
+        assert_eq!(UnlockText::showable("Open the Notes app", 9), "Open the…");
+        let apps = vec!["Notes".into()];
+        assert!(UnlockText { task, apps }.to_text().is_some());
     }
 
     #[test]

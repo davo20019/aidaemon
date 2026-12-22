@@ -1384,7 +1384,7 @@ fn encode_png(image: RgbaImage, config: &ComputerUseConfig) -> Result<Vec<u8>, S
 /// locked, loginwindow owns the foreground and synthetic input is undeliverable,
 /// so this is a hard blocker we want to report distinctly rather than letting it
 /// masquerade as a foreground mismatch.
-fn screen_is_locked() -> bool {
+pub(super) fn screen_is_locked() -> bool {
     // SAFETY: standard CoreFoundation/CoreGraphics C calls. We own the copied
     // session dictionary and the created CFString, and release both; the value
     // fetched via CFDictionaryGetValue is not owned and is not released.

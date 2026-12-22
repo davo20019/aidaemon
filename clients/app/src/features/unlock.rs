@@ -12,6 +12,10 @@ use crate::link;
 use crate::store::{AnswerSurface, Store, UnlockStage};
 use crate::ui::{self, Tone, colors, status_message};
 
+/// Has the guard take the key the daemon kept (`macos/locked-use/README.md`).
+const ENROLL: &str = "sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll \
+                      \"$(id -u)\" \"$(cat ~/.aidaemon/unlock-phone-key)\"";
+
 /// Make this phone the one that approves unlocks.
 pub fn set_up(store: Store, approval: &Approval) -> View {
     frame(
@@ -84,6 +88,7 @@ fn answers(
     });
     let signs = message.is_some();
     let id = approval.id.clone();
+    let asked = message.clone();
     let stage = {
         let id = id.clone();
         move || store.unlock_stage(&id)
@@ -91,10 +96,11 @@ fn answers(
     let allow = dynamic(move || {
         let (id, message) = (id.clone(), message.clone());
         if supported.get()? && (!signs || link::unlock::has_key()) {
-            let done = matches!(
-                store.unlock_stage(&id),
-                Some(UnlockStage::Checking | UnlockStage::Sent | UnlockStage::TypeCode(_))
-            );
+            let done = match store.unlock_stage(&id) {
+                Some(UnlockStage::Checking | UnlockStage::TypeCode(_)) => true,
+                Some(UnlockStage::Sent(sent)) => Some(sent) == message,
+                _ => false,
+            };
             return (!done).then(|| {
                 view().child(
                     ui::submit(allow, move || store.allow_unlock(&id, message.clone()))
@@ -117,13 +123,21 @@ fn answers(
             UnlockStage::Checking => {
                 status_message("Waiting for your phone's check…", Tone::Accent)
             }
-            UnlockStage::Sent => status_message("Approval sent to your Mac", Tone::Success),
+            UnlockStage::Sent(sent) if Some(&sent) != asked.as_ref() => status_message(
+                "Your Mac did not accept that. Try again on the phone you set up for it.",
+                Tone::Danger,
+            ),
+            UnlockStage::Sent(_) => status_message("Approval sent to your Mac", Tone::Success),
             UnlockStage::Failed(why) => status_message(why, Tone::Danger),
             UnlockStage::TypeCode(code) => view()
                 .gap_1()
                 .child(detail_text(
-                    "Type this code on your Mac when it asks. If the Mac shows a code itself, \
-                     stop: only this phone may show it."
+                    "Open Terminal on your Mac and run this command:".into(),
+                ))
+                .child(ui::inset().child(ui::code(ENROLL).selectable(true)))
+                .child(detail_text(
+                    "Type this code when it asks. If the Mac shows a code itself, stop: only \
+                     this phone may show it."
                         .into(),
                 ))
                 .child(

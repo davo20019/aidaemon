@@ -780,6 +780,10 @@ pub struct ComputerUseConfig {
     pub always_allowed_apps: Vec<String>,
     #[serde(default)]
     pub mirror_screenshots_to_channel: bool,
+    /// Ask the owner's phone to unlock the Mac when a task finds it locked.
+    /// Needs `macos/locked-use` installed.
+    #[serde(default)]
+    pub locked_use: bool,
 }
 
 fn default_cu_screenshot_max_width() -> u32 {
@@ -825,6 +829,7 @@ impl Default for ComputerUseConfig {
             max_wall_clock_secs: default_cu_max_wall_clock_secs(),
             always_allowed_apps: Vec::new(),
             mirror_screenshots_to_channel: false,
+            locked_use: false,
         }
     }
 }

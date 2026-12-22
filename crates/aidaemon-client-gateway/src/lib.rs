@@ -70,6 +70,7 @@ pub mod shells;
 pub mod ssh;
 pub mod surfaces;
 pub mod token;
+pub mod unlock;
 mod util;
 pub mod views;
 pub mod voice;
@@ -855,6 +856,8 @@ pub struct ClientGateway {
     pub(crate) surfaces: std::sync::OnceLock<Arc<surfaces::SurfaceDesk>>,
     /// Conversation shells, once the daemon attaches its registry.
     pub(crate) shells: std::sync::OnceLock<Arc<shells::ShellDesk>>,
+    /// The guard that lets the owner's phone unlock this Mac, once attached.
+    unlock_guard: std::sync::OnceLock<Arc<dyn unlock::UnlockGuard>>,
     /// A client signed in with the local token since start (the owner at
     /// this computer): first-run codes stop ([`first_run`]).
     pub(crate) local_token_used: std::sync::atomic::AtomicBool,
@@ -1013,6 +1016,7 @@ impl ClientGateway {
             client_logs: ClientLogBudget::default(),
             files: deps.files,
             surfaces: std::sync::OnceLock::new(),
+            unlock_guard: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
             local_token_used: std::sync::atomic::AtomicBool::new(false),
         });
@@ -1073,6 +1077,94 @@ impl ClientGateway {
             fallback: self.config.public_url(),
         }
         .get()
+    }
+
+    /// Take phones' answers to cards about unlocking the Mac (protocol 1.95)
+    /// to `guard`. Once only.
+    pub fn attach_unlock_guard(&self, guard: Arc<dyn unlock::UnlockGuard>) {
+        let _ = self.unlock_guard.set(guard);
+    }
+
+    /// Carry what a phone's key made for card `approval_id` to the guard. A
+    /// signature it takes allows the card. A key allows nothing by itself:
+    /// the card then stays until the owner typed the key's code on the Mac.
+    async fn answer_unlock(
+        &self,
+        approval_id: String,
+        answer: aidaemon_client_protocol::unlock::UnlockAnswer,
+        device: Option<String>,
+        ceiling: Option<Risk>,
+        eink: bool,
+    ) -> Result<CommandResult, ProtocolError> {
+        use aidaemon_client_protocol::CardAction;
+        use aidaemon_client_protocol::unlock::{UnlockAnswer, UnlockMessage};
+        use base64::Engine;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let invalid = |what: &str| ProtocolError::new(ErrorCode::Invalid, what);
+        let Some(guard) = self.unlock_guard.get().cloned() else {
+            return Err(ProtocolError::new(
+                ErrorCode::NotFound,
+                "This Mac is not set up to be unlocked from a phone.",
+            ));
+        };
+        match (
+            self.approvals.unlock_asked(&approval_id, ceiling, eink)?,
+            &answer,
+        ) {
+            (CardAction::Unlock { message }, UnlockAnswer::Signature { .. }) => {
+                let proof = unlock::proof_bytes(&answer)
+                    .ok_or_else(|| invalid("The signature could not be read"))?;
+                if guard.approve(&proof).await.is_ok() {
+                    let outcome = self.approvals.unlock_allowed(&approval_id, device);
+                    if outcome.is_err() {
+                        // The task ended meanwhile: nothing may use the yes.
+                        guard.revoke().await;
+                    }
+                    return Ok(CommandResult::ApprovalResolved {
+                        approval_id,
+                        outcome: outcome?,
+                    });
+                }
+                // The guard forgot the message with that answer. The same
+                // text again, read from the message itself, can be signed.
+                let text = URL_SAFE_NO_PAD
+                    .decode(&message)
+                    .ok()
+                    .and_then(|bytes| UnlockMessage::read(&bytes))
+                    .and_then(|message| message.text.to_text());
+                if let Some(text) = text
+                    && let Ok(message) = guard.request(&text).await
+                {
+                    self.approvals
+                        .unlock_asked_again(&approval_id, URL_SAFE_NO_PAD.encode(message));
+                }
+                Err(ProtocolError::new(
+                    ErrorCode::Forbidden,
+                    "Your Mac did not accept this approval. Try again on the phone you set up \
+                     for it.",
+                ))
+            }
+            (CardAction::SetUpUnlock, UnlockAnswer::Key { public_key }) => {
+                let key = unlock::key_bytes(public_key)
+                    .ok_or_else(|| invalid("This is not a phone's key"))?;
+                guard.keep_phone_key(&key).await.map_err(|error| {
+                    warn!(%error, "Could not keep the phone's key");
+                    ProtocolError::new(ErrorCode::Internal, "Your Mac could not keep the key.")
+                })?;
+                let approvals = self.approvals.clone();
+                tokio::spawn(async move {
+                    while approvals.waits(&approval_id) {
+                        if guard.status().await == unlock::GuardStatus::Ready {
+                            let _ = approvals.unlock_allowed(&approval_id, device);
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                });
+                Ok(CommandResult::UnlockKeyKept)
+            }
+            _ => Err(invalid("This card asks for another answer")),
+        }
     }
 
     /// Offer live surfaces to the owner's apps (protocol 1.30): their
@@ -1611,12 +1703,7 @@ impl ClientGateway {
                 approval_id,
                 decision,
             } => {
-                let watch = (caller.kind == Some(ClientKind::Watch))
-                    .then_some(self.config.watch_risk_ceiling);
-                let ceiling = match (watch, caller.principal.ceiling) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
+                let ceiling = self.ceiling_of(caller);
                 let device = caller.answering_device();
                 // Who answered: a card that goes away is traceable to the
                 // client and device that answered it.
@@ -1640,12 +1727,7 @@ impl ClientGateway {
                 approval_id,
                 choice_id,
             } => {
-                let watch = (caller.kind == Some(ClientKind::Watch))
-                    .then_some(self.config.watch_risk_ceiling);
-                let ceiling = match (watch, caller.principal.ceiling) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
+                let ceiling = self.ceiling_of(caller);
                 let device = caller.answering_device();
                 tracing::info!(
                     approval_id = %approval_id,
@@ -1663,12 +1745,21 @@ impl ClientGateway {
                     caller.principal.eink,
                 )
             }
-            // No daemon makes such a card yet: the unlock guard's side comes
-            // first (`macos/locked-use`).
-            Command::AnswerUnlock { .. } => Err(ProtocolError::new(
-                ErrorCode::NotFound,
-                "This Mac is not set up to be unlocked from a phone.",
-            )),
+            Command::AnswerUnlock {
+                approval_id,
+                answer,
+            } => {
+                let ceiling = self.ceiling_of(caller);
+                let device = caller.answering_device();
+                tracing::info!(
+                    approval_id = %approval_id,
+                    client = ?caller.kind,
+                    device = device.as_deref().unwrap_or("this machine"),
+                    "A card about unlocking the Mac was answered from a client"
+                );
+                self.answer_unlock(approval_id, answer, device, ceiling, caller.principal.eink)
+                    .await
+            }
             Command::ListSessions { cursor, limit } => self.list_sessions(cursor, limit).await,
             Command::GetHistory {
                 session_id,
@@ -2921,6 +3012,16 @@ impl ClientGateway {
     pub fn settings_updated(&self, ok: bool, message: String) {
         self.publisher
             .publish(None, Event::SettingsUpdated { ok, message });
+    }
+
+    /// The highest risk `caller` may allow; `None` for no limit.
+    fn ceiling_of(&self, caller: &Caller) -> Option<Risk> {
+        let watch =
+            (caller.kind == Some(ClientKind::Watch)).then_some(self.config.watch_risk_ceiling);
+        match (watch, caller.principal.ceiling) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn resolve_approval(

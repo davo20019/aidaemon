@@ -22,7 +22,7 @@
 #define GRANT_MS 10000
 #endif
 #ifndef REQUEST_MS
-#define REQUEST_MS 120000 // how long the phone has to answer
+#define REQUEST_MS 600000 // how long the phone has to answer
 #endif
 #ifndef LOCKED_USE_ASKER_UID
 #define LOCKED_USE_ASKER_UID 92 // _securityagent

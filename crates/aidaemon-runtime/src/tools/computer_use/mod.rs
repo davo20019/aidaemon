@@ -26,6 +26,7 @@ pub mod capability;
 pub mod harness;
 #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
 pub mod live_desktop;
+pub mod locked_use;
 #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
 pub mod macos;
 mod mock;
@@ -41,6 +42,7 @@ use approvals::ApprovalState;
 use cache::SnapshotCache;
 use capability::pick_capable_model;
 use harness::{ComputerHarness, HarnessRequestContext};
+use locked_use::{Caller, LockedUse, NamedApp, Need};
 use pin_registry::ComputerUsePinRegistry;
 use policy::{ActionClass, ComputerActionKind, classify_target, is_prohibited_bundle};
 use telemetry::{ActionLog, ActionRecord, ElementTarget, MutationBudget, SessionTelemetry};
@@ -173,6 +175,8 @@ pub struct ComputerUseTool {
     /// structured event so the full trajectory (incl. click_method/outcome/
     /// timing) is auditable from the DB, not only from stdout logs.
     events: Option<Arc<EventStore>>,
+    /// Unlocking the Mac from the owner's phone, when it is on.
+    locked_use: Option<LockedUse>,
 }
 
 const DUPLICATE_MUTATION_CAUTION: &str = "\n[NOTE] This repeats your previous action on the same \
@@ -268,6 +272,31 @@ impl ComputerUseTool {
             last_mutation_sig: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             last_app: tokio::sync::Mutex::new(None),
             events,
+            locked_use: None,
+        }
+    }
+
+    /// Ask the owner's phone to unlock the Mac when a call finds it locked.
+    pub fn with_locked_use(mut self, locked_use: LockedUse) -> Self {
+        self.locked_use = Some(locked_use);
+        self
+    }
+
+    /// Locked use, for a call it can be used for: anything but the list of
+    /// apps, which can be read while the Mac is locked.
+    fn locked_use_for(&self, args: &Value) -> Option<&LockedUse> {
+        let list = ComputerActionKind::ListApps;
+        let action = args.get("action").and_then(Value::as_str)?;
+        (ComputerActionKind::parse(action).ok()? != list)
+            .then_some(self.locked_use.as_ref())
+            .flatten()
+    }
+
+    fn caller(facts: &ToolCallContext, args: &Value) -> Caller {
+        Caller {
+            // As `parse_context` has it.
+            task_id: facts.task_id.clone().unwrap_or_else(|| "default".into()),
+            call: args.to_string(),
         }
     }
 
@@ -457,15 +486,30 @@ impl ComputerUseTool {
                     "App '{app_name}' ({bundle_id}) is blocked by policy"
                 ));
             }
-            self.approval_state
-                .ensure_app(
-                    &self.config,
-                    &ctx.session_id,
-                    bundle_id,
-                    app_name,
-                    requested_app,
-                )
-                .await?;
+            let phone_allowed = match &self.locked_use {
+                Some(locked) => locked.covers(&ctx.task_id, bundle_id, requested_app).await,
+                None => None,
+            };
+            match phone_allowed {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(format!(
+                        "The Mac is unlocked for this task only to use the apps the owner's \
+                         phone approved, and '{app_name}' is not one of them"
+                    ));
+                }
+                None => {
+                    self.approval_state
+                        .ensure_app(
+                            &self.config,
+                            &ctx.session_id,
+                            bundle_id,
+                            app_name,
+                            requested_app,
+                        )
+                        .await?
+                }
+            }
         }
 
         if action_class == ActionClass::Consequential {
@@ -1280,14 +1324,47 @@ impl ComputerUseTool {
             },
             None => None,
         };
-        let app_needs = self
-            .approval_state
-            .app_needs_approval(
-                &self.config,
-                &ctx.session_id,
-                running.as_ref().map(|found| found.bundle_id.as_str()),
-            )
-            .await;
+        let mut phone_allowed = false;
+        // Only the owner's own work may ask their phone.
+        let owners = facts.user_role == Some(aidaemon_tools::semantics::UserRole::Owner)
+            && !facts.untrusted_source;
+        if let Some(locked) = self.locked_use_for(args).filter(|_| owners) {
+            let named = NamedApp {
+                requested: app.clone(),
+                running: running
+                    .as_ref()
+                    .map(|found| (found.name.clone(), found.bundle_id.clone())),
+            };
+            let need = locked
+                .need(
+                    &Self::caller(facts, args),
+                    &named,
+                    facts.user_message.as_deref().unwrap_or_default(),
+                    self.harness.screen_is_locked(),
+                )
+                .await;
+            match need {
+                Need::Nothing => {}
+                Need::Covered => phone_allowed = true,
+                Need::Blocked => return None,
+                Need::Ask(request) => {
+                    return Some(CuApprovalNeed {
+                        request,
+                        app: None,
+                        consequential: None,
+                    });
+                }
+            }
+        }
+        let app_needs = !phone_allowed
+            && self
+                .approval_state
+                .app_needs_approval(
+                    &self.config,
+                    &ctx.session_id,
+                    running.as_ref().map(|found| found.bundle_id.as_str()),
+                )
+                .await;
         let app_label = match &running {
             Some(found) => format!("'{}' ({})", found.name, found.bundle_id),
             None => format!("'{}'", app.trim()),
@@ -1526,6 +1603,13 @@ impl Tool for ComputerUseTool {
         facts: &ToolCallContext,
         response: Option<ApprovalResponse>,
     ) {
+        if let Some(locked) = &self.locked_use
+            && locked
+                .answered(&Self::caller(facts, call.arguments), response.as_ref())
+                .await
+        {
+            return;
+        }
         let Some(response) = response else {
             return;
         };
@@ -1682,7 +1766,29 @@ impl Tool for ComputerUseTool {
         live_desktop::wait_for_owner().await;
         self.clear_pending_meta().await;
         let started = std::time::Instant::now();
-        let result = self.dispatch(&args, &facts).await;
+        let result = match self.locked_use_for(&args) {
+            Some(locked) => {
+                let caller = Self::caller(&facts, &args);
+                match locked.begin(&caller, self.harness.screen_is_locked()).await {
+                    Ok(unlocked) => {
+                        locked.acted(&caller.task_id).await;
+                        let result = self.dispatch(&args, &facts).await;
+                        locked.acted(&caller.task_id).await;
+                        // The phone was asked about the unlock, and nothing
+                        // else this call may need the owner for.
+                        result.map_err(|error| match unlocked {
+                            true => format!(
+                                "The Mac is unlocked for this task now, but this call did not \
+                                 finish: {error}. Make the call again if it is still needed."
+                            ),
+                            false => error,
+                        })
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            None => self.dispatch(&args, &facts).await,
+        };
         let pending = self.take_pending_meta().await;
         let duration_ms = started.elapsed().as_millis() as u64;
 
@@ -1899,6 +2005,9 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
     async fn on_task_end(&self, task_id: &str, session_id: &str) -> anyhow::Result<()> {
         if let Some(summary) = self.session_telemetry.finish_task(task_id).await {
             telemetry::log_session_end(task_id, session_id, &summary);
+        }
+        if let Some(locked) = &self.locked_use {
+            locked.finish(task_id).await;
         }
         self.cache.lock().await.clear_task(task_id);
         self.pins.clear_task(task_id).await;

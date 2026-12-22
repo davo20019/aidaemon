@@ -1053,17 +1053,26 @@ impl ChannelHub {
         // the tap reads that answer.
         let asked = crate::prompts::ANSWERED_ELSEWHERE.scope(note.clone(), asked);
 
+        // Only the tap carries what a phone's key made. An Allow from a chat
+        // (a bot without buttons, a forged callback) ends the card unanswered.
+        let phone_only = request
+            .card
+            .as_ref()
+            .is_some_and(|card| card.action.only_a_phone_allows());
+        let from_chat = |response: ApprovalResponse, by: String| {
+            (!phone_only || matches!(response, ApprovalResponse::Deny)).then_some((response, by))
+        };
         let mut had_error = false;
         let outcome = tokio::select! {
             response = asked => match response {
-                Ok(response) => Some((response, channel_name.clone())),
+                Ok(response) => from_chat(response, channel_name.clone()),
                 Err(()) => {
                     had_error = true;
                     None
                 }
             },
             (response, by) = elsewhere => Some((response, by)),
-            (response, by) = reach => Some((response, by)),
+            (response, by) = reach => from_chat(response, by),
             _ = response_tx.closed() => {
                 info!(
                     session_id = %request.session_id,
@@ -2149,6 +2158,38 @@ mod tests {
             eventually(|| !app.closed.lock().unwrap().is_empty()).await,
             "the card where it was asked is closed too"
         );
+    }
+
+    /// Only a phone's key allows an unlock: a chat may say no, and its Allow
+    /// counts for nothing.
+    #[tokio::test]
+    async fn a_chat_can_only_deny_an_unlock() {
+        for (says, denied) in [
+            (ApprovalResponse::Deny, true),
+            (ApprovalResponse::AllowOnce, false),
+        ] {
+            let telegram = ReachChannel::new("telegram", &["telegram-owner"], Some(says));
+            let hub = reach_hub(vec![telegram.clone()], ("telegram-owner", "telegram"));
+            let (response_tx, answer) = tokio::sync::oneshot::channel();
+            let action = aidaemon_core::CardAction::Unlock {
+                message: "synthetic".into(),
+                expires_at_ms: u64::MAX,
+            };
+            hub.settle_approval(ApprovalRequest {
+                expires_at_ms: None,
+                card: Some(Box::new(aidaemon_core::ApprovalCard::new(action))),
+                command: "unlock".to_string(),
+                session_id: "telegram-owner".to_string(),
+                risk_level: RiskLevel::High,
+                warnings: Vec::new(),
+                permission_mode: PermissionMode::Default,
+                response_tx,
+                kind: ApprovalKind::Command,
+            })
+            .await;
+            assert_eq!(telegram.asked_sessions(), vec!["telegram-owner"]);
+            assert_eq!(matches!(answer.await, Ok(ApprovalResponse::Deny)), denied);
+        }
     }
 
     #[tokio::test]

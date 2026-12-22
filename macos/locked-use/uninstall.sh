@@ -9,6 +9,6 @@ fi
 security authorizationdb remove ai.aidaemon.unlock.test 2>/dev/null
 launchctl bootout system/ai.aidaemon.unlock-guard 2>/dev/null
 rm -rf /Library/Security/SecurityAgentPlugins/AIDaemonUnlock.bundle
-rm -f /Library/LaunchDaemons/ai.aidaemon.unlock-guard.plist /Library/PrivilegedHelperTools/aidaemon-unlock-guard /var/run/ai.aidaemon.unlock-guard.sock
+rm -f /Library/LaunchDaemons/ai.aidaemon.unlock-guard.plist /Library/PrivilegedHelperTools/aidaemon-unlock-guard /Library/PrivilegedHelperTools/aidaemon-cover /var/run/ai.aidaemon.unlock-guard.sock
 rm -rf "/Library/Application Support/AIDaemonUnlock"
 echo "removed"

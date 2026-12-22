@@ -546,6 +546,36 @@ pub enum CardAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         open_url: Option<String>,
     },
+    /// Let a phone of the owner's approve unlocking this computer: it makes
+    /// a key there, which the owner confirms on the computer.
+    SetUpUnlock,
+    /// Unlock this computer for one task. The owner's phone signs `message`
+    /// (base64url), which the computer's own guard made and checks: the
+    /// signature allows it, not the answer to the card.
+    Unlock {
+        message: String,
+        /// When the guard forgets the message, in milliseconds since the
+        /// Unix epoch.
+        expires_at_ms: u64,
+    },
+}
+
+impl CardAction {
+    /// Whether only a key on the owner's phone can allow it. Every other
+    /// place the card is shown offers Deny alone, and an Allow from one
+    /// counts for nothing.
+    pub fn only_a_phone_allows(&self) -> bool {
+        matches!(self, Self::SetUpUnlock | Self::Unlock { .. })
+    }
+
+    /// When the card can no longer be allowed, in milliseconds since the
+    /// Unix epoch; `None` when it waits for the owner without a limit.
+    pub fn expires_at_ms(&self) -> Option<u64> {
+        match self {
+            Self::Unlock { expires_at_ms, .. } => Some(*expires_at_ms),
+            _ => None,
+        }
+    }
 }
 
 /// Why the owner is asked.

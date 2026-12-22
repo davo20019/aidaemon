@@ -75,6 +75,42 @@ pub fn no_running_app_message(app: &str) -> String {
 /// Bundle identifiers that must never receive input events.
 pub const PROHIBITED_BUNDLE_IDS: &[&str] = &["com.apple.Terminal", "com.apple.loginwindow"];
 
+/// Never used while the Mac is unlocked from a phone: what runs commands,
+/// holds passwords, changes the system or acts as an agent of its own.
+const PROHIBITED_WHILE_LOCKED: &[&str] = &[
+    "com.googlecode.iterm2",
+    "com.mitchellh.ghostty",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "dev.warp.Warp-Stable",
+    "com.github.wez.wezterm",
+    "com.microsoft.VSCode",
+    "com.apple.dt.Xcode",
+    "com.apple.ScriptEditor2",
+    "com.apple.Automator",
+    "com.apple.shortcuts",
+    "com.apple.systempreferences",
+    "com.apple.keychainaccess",
+    "com.apple.Passwords",
+    "com.apple.SecurityAgent",
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.bitwarden.desktop",
+    "com.lastpass.LastPass",
+    "com.dashlane.Dashlane",
+    "com.openai.chat",
+    "com.openai.codex",
+    "com.anthropic.claudefordesktop",
+];
+
+pub fn is_prohibited_while_locked(bundle_id: &str) -> bool {
+    is_prohibited_bundle(bundle_id)
+        || bundle_id.to_ascii_lowercase().starts_with("ai.aidaemon.")
+        || PROHIBITED_WHILE_LOCKED
+            .iter()
+            .any(|blocked| bundle_id.eq_ignore_ascii_case(blocked))
+}
+
 pub fn is_prohibited_bundle(bundle_id: &str) -> bool {
     PROHIBITED_BUNDLE_IDS
         .iter()

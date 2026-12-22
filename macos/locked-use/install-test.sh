@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stage 1 on a real Mac: installs the add-on and the guard, and registers
+# Stage 1 on a real Mac: installs the add-on, the guard and the cover, and registers
 # them for a TEST permission only. The screen unlock rule is never changed.
 # Usage: sudo ./install-test.sh <Apple team id>
 set -euo pipefail
@@ -14,9 +14,9 @@ LABEL=ai.aidaemon.unlock-guard
 BEFORE=$(security authorizationdb read system.login.screensaver 2>/dev/null | shasum)
 # Checked after the copy, where only root can change the files.
 STAGE=$(mktemp -d /private/var/root/aidaemon-unlock.XXXXXX); trap 'rm -rf "$STAGE"' EXIT
-cp -R build/AIDaemonUnlock.bundle build/aidaemon-unlock-guard "$STAGE/"
+cp -R build/AIDaemonUnlock.bundle build/aidaemon-unlock-guard build/aidaemon-cover "$STAGE/"
 chown -R root:wheel "$STAGE"; chmod -R go-w "$STAGE"
-for item in AIDaemonUnlock.bundle aidaemon-unlock-guard; do
+for item in AIDaemonUnlock.bundle aidaemon-unlock-guard aidaemon-cover; do
   codesign --verify --strict -R="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[subject.OU] = \"$TEAM\"" "$STAGE/$item" \
     || { echo "$item is not signed with team $TEAM's Developer ID; nothing installed" >&2; exit 1; }
 done
@@ -24,7 +24,7 @@ launchctl bootout "system/$LABEL" 2>/dev/null || true
 mkdir -p /Library/PrivilegedHelperTools /Library/Security/SecurityAgentPlugins
 rm -rf /Library/Security/SecurityAgentPlugins/AIDaemonUnlock.bundle
 mv "$STAGE/AIDaemonUnlock.bundle" /Library/Security/SecurityAgentPlugins/
-mv -f "$STAGE/aidaemon-unlock-guard" /Library/PrivilegedHelperTools/
+mv -f "$STAGE/aidaemon-unlock-guard" "$STAGE/aidaemon-cover" /Library/PrivilegedHelperTools/
 cat > "/Library/LaunchDaemons/$LABEL.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

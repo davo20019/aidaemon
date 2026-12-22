@@ -193,12 +193,7 @@ impl Approvals {
         if let Some(outcome) = book.settled.get(id) {
             return Err(already(*outcome));
         }
-        let Some(open) = book.open.get_mut(id) else {
-            return Err(ProtocolError::new(
-                ErrorCode::NotFound,
-                format!("No approval {id} is open"),
-            ));
-        };
+        let open = book.open.get_mut(id).ok_or_else(|| not_open(id))?;
         if let Some((outcome, _)) = open.answered {
             return Err(already(outcome));
         }
@@ -318,12 +313,7 @@ impl Approvals {
         if let Some(outcome) = book.settled.get(id) {
             return Err(already(*outcome));
         }
-        let Some(open) = book.open.get_mut(id) else {
-            return Err(ProtocolError::new(
-                ErrorCode::NotFound,
-                format!("No approval {id} is open"),
-            ));
-        };
+        let open = book.open.get_mut(id).ok_or_else(|| not_open(id))?;
         if let Some((outcome, _)) = open.answered {
             return Err(already(outcome));
         }
@@ -391,6 +381,93 @@ impl Approvals {
         }
         open.answered = Some((outcome, device));
         Ok(outcome)
+    }
+
+    /// What open card `id` asks a phone's key for, when a phone of this
+    /// caller may allow it at all.
+    pub(crate) fn unlock_asked(
+        &self,
+        id: &str,
+        ceiling: Option<Risk>,
+        eink: bool,
+    ) -> Result<wire::CardAction, ProtocolError> {
+        let book = self.book();
+        if let Some(outcome) = book.settled.get(id) {
+            return Err(already(*outcome));
+        }
+        let open = book.open.get(id).ok_or_else(|| not_open(id))?;
+        if let Some((outcome, _)) = open.answered {
+            return Err(already(outcome));
+        }
+        if eink || ceiling.is_some_and(|ceiling| open.approval.risk > ceiling) {
+            return Err(ProtocolError::new(
+                ErrorCode::Forbidden,
+                "This device may not approve unlocking the Mac (denying it from here is fine)",
+            ));
+        }
+        match open.approval.card.as_ref().map(|card| &card.action) {
+            Some(action @ (wire::CardAction::SetUpUnlock | wire::CardAction::Unlock { .. })) => {
+                Ok(action.clone())
+            }
+            _ => Err(ProtocolError::new(
+                ErrorCode::Invalid,
+                "This approval is not about unlocking the Mac",
+            )),
+        }
+    }
+
+    /// The Mac's guard took what a phone's key made for card `id`: allow it.
+    /// The one way such a card is allowed.
+    pub(crate) fn unlock_allowed(
+        &self,
+        id: &str,
+        device: Option<String>,
+    ) -> Result<ApprovalOutcome, ProtocolError> {
+        let mut book = self.book();
+        if let Some(outcome) = book.settled.get(id) {
+            return Err(already(*outcome));
+        }
+        let open = book.open.get_mut(id).ok_or_else(|| not_open(id))?;
+        let sent = match open.answer.take() {
+            Some(PendingAnswer::Legacy(tx)) => tx
+                .send((ApprovalResponse::AllowOnce, from_label(device.as_deref())))
+                .is_ok(),
+            _ => false,
+        };
+        if !sent {
+            return Err(ProtocolError::new(
+                ErrorCode::Conflict,
+                "This approval was settled before the answer arrived",
+            ));
+        }
+        open.answered = Some((ApprovalOutcome::ApprovedOnce, device));
+        Ok(ApprovalOutcome::ApprovedOnce)
+    }
+
+    /// Show card `id` again with a new message to sign: the guard takes one
+    /// answer per message, and the last one was refused.
+    pub(crate) fn unlock_asked_again(&self, id: &str, message: String) {
+        let mut book = self.book();
+        let Some(open) = book.open.get_mut(id).filter(|open| open.answer.is_some()) else {
+            return;
+        };
+        if let Some(card) = &mut open.approval.card {
+            card.action = wire::CardAction::Unlock { message };
+        }
+        let approval = open.approval.clone();
+        drop(book);
+        self.publisher.publish(
+            Some(approval.session_id.clone()),
+            Event::ApprovalRequested { approval },
+        );
+    }
+
+    /// Whether card `id` still waits for an answer.
+    pub(crate) fn waits(&self, id: &str) -> bool {
+        self.book()
+            .open
+            .get(id)
+            .is_some_and(|open| open.answer.is_some())
     }
 
     /// Open a dynamic multi-choice elicitation card (e.g. an MCP confirmation
@@ -577,6 +654,10 @@ impl Approvals {
     }
 }
 
+fn not_open(id: &str) -> ProtocolError {
+    ProtocolError::new(ErrorCode::NotFound, format!("No approval {id} is open"))
+}
+
 fn already(outcome: ApprovalOutcome) -> ProtocolError {
     let name = serde_json::to_value(outcome)
         .ok()
@@ -629,6 +710,12 @@ pub(crate) fn risk_of(level: RiskLevel) -> Risk {
 /// The answers a card offers: the same buttons the chat shows.
 fn options(kind: ApprovalKind, ask: &ApprovalAsk<'_>) -> Vec<ApprovalDecision> {
     use ApprovalDecision::*;
+    if ask
+        .card
+        .is_some_and(|card| card.action.only_a_phone_allows())
+    {
+        return vec![Deny];
+    }
     match kind {
         ApprovalKind::GoalConfirmation | ApprovalKind::AutopilotConfirmation => {
             vec![ApproveOnce, Deny]
@@ -683,6 +770,10 @@ fn card_of(card: &aidaemon_core::ApprovalCard) -> wire::ApprovalCard {
             CardAction::ClickOnSite { site, target } => wire::CardAction::ClickOnSite {
                 site: site.clone(),
                 target: target.clone(),
+            },
+            CardAction::SetUpUnlock => wire::CardAction::SetUpUnlock,
+            CardAction::Unlock { message, .. } => wire::CardAction::Unlock {
+                message: message.clone(),
             },
             _ => wire::CardAction::Unknown,
         },

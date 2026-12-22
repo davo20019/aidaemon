@@ -1822,6 +1822,10 @@ pub async fn start(
     if config.shells.enabled {
         gateway.attach_shells(crate::startup::shells::registry(config));
     }
+    #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
+    if let Some(guard) = crate::startup::unlock::guard(config) {
+        gateway.attach_unlock_guard(guard);
+    }
     let _ = GATEWAY.set(gateway.clone());
     {
         // Every client hears when a model is connected or the last one

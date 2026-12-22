@@ -1,0 +1,895 @@
+//! Using the Mac while it is locked, one task at a time.
+//!
+//! Off unless `[computer_use] locked_use` is on and `macos/locked-use` is
+//! installed. A call that finds the Mac locked asks the owner's phone through
+//! the kernel's card; the root guard judges the phone's signature. Then the
+//! cover goes up, macOS unlocks behind it, and the task may use the apps the
+//! phone was shown and no others. The end of the task locks the Mac again,
+//! and so does the cover by itself when anything is not as expected.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aidaemon_client_gateway::unlock::{GuardStatus, REQUEST_LASTS, UnlockGuard, UnlockText};
+use aidaemon_core::{ApprovalCard, ApprovalRisk, CardAction, OwnerApprovalRequest};
+use aidaemon_tools::semantics::ApprovalResponse;
+use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, mpsc, watch};
+
+use super::policy::is_prohibited_while_locked;
+
+/// The most of the owner's words a phone is shown.
+const TASK_CHARS: usize = 400;
+
+/// An app a call names: as the owner reads it, and as calls name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedApp {
+    /// What the call said.
+    pub requested: String,
+    /// The running app it means: its name and bundle id.
+    pub running: Option<(String, String)>,
+}
+
+impl NamedApp {
+    /// As the phone shows it: an app not made by Apple with its bundle id,
+    /// since any app may carry any name.
+    fn label(&self) -> String {
+        match &self.running {
+            Some((name, bundle)) if bundle.starts_with("com.apple.") => name.clone(),
+            Some((name, bundle)) => format!("{name} ({bundle})"),
+            None => self.requested.trim().to_string(),
+        }
+    }
+
+    fn covers(&self, bundle_id: Option<&str>, requested: &str) -> bool {
+        match (&self.running, bundle_id) {
+            (Some((_, own)), Some(bundle)) => own.eq_ignore_ascii_case(bundle),
+            // Approved, or asked about, before it ran: by the name.
+            _ => self.requested.trim().eq_ignore_ascii_case(requested.trim()),
+        }
+    }
+}
+
+/// The task a call belongs to, and which call of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub task_id: String,
+    /// The call's exact arguments.
+    pub call: String,
+}
+
+/// What a call needs before the usual approvals are judged.
+pub enum Need {
+    /// The Mac is not locked, or not in use while locked: judge as usual.
+    Nothing,
+    /// The call's app is one the phone allowed for this task.
+    Covered,
+    Ask(OwnerApprovalRequest),
+    /// The call cannot run, and says why when it does.
+    Blocked,
+}
+
+enum Ask {
+    SetUp,
+    Unlock {
+        message: String,
+        expires_at_ms: u64,
+        apps: Vec<NamedApp>,
+    },
+}
+
+struct Asked {
+    caller: Caller,
+    ask: Ask,
+    allowed: bool,
+}
+
+struct Open {
+    task_id: String,
+    apps: Vec<NamedApp>,
+    screen: Box<dyn OpenScreen>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The one question a phone has now.
+    asked: Option<Asked>,
+    /// The one task the Mac is unlocked for.
+    open: Option<Open>,
+    /// Tasks that get no other question: the owner said no, or touched the
+    /// Mac.
+    refused: HashSet<String>,
+}
+
+impl State {
+    /// Drops an unlock the cover ended by itself.
+    fn sweep(&mut self) {
+        if let Some(open) = &self.open
+            && let Some(ended) = open.screen.ended()
+        {
+            tracing::info!(?ended, "The Mac was locked again during a task");
+            if ended == Ended::LocalInput {
+                self.refused.insert(open.task_id.clone());
+            }
+            self.open = None;
+        }
+    }
+}
+
+/// Why an unlock ended before its task did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// Someone touched the Mac.
+    LocalInput,
+    Other,
+}
+
+/// Unlocks the Mac behind the cover once the guard holds a yes.
+#[async_trait]
+pub trait UnlockScreen: Send + Sync {
+    /// On an error the Mac is locked and the guard holds no yes.
+    async fn open(&self, guard: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String>;
+}
+
+/// The Mac while it is unlocked behind the cover. Dropping it locks the Mac.
+pub trait OpenScreen: Send {
+    /// A desktop action happened.
+    fn acted(&self);
+    fn ended(&self) -> Option<Ended>;
+}
+
+pub struct LockedUse {
+    guard: Arc<dyn UnlockGuard>,
+    screen: Arc<dyn UnlockScreen>,
+    state: Mutex<State>,
+}
+
+fn now_ms() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(now.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl LockedUse {
+    pub fn new(guard: Arc<dyn UnlockGuard>, screen: Arc<dyn UnlockScreen>) -> Self {
+        Self {
+            guard,
+            screen,
+            state: Mutex::default(),
+        }
+    }
+
+    /// With the cover and the unlock rule of this Mac.
+    #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
+    pub fn on_this_mac(guard: Arc<dyn UnlockGuard>) -> Self {
+        let screen = CoverScreen {
+            cover: aidaemon_client_gateway::unlock::COVER.into(),
+            wake: (
+                "/usr/bin/caffeinate".into(),
+                vec!["-u".into(), "-t".into(), "1".into()],
+            ),
+            is_locked: super::macos::screen_is_locked,
+        };
+        Self::new(guard, Arc::new(screen))
+    }
+
+    /// What `caller` needs to use `app` now. `task`: the owner's own words.
+    /// Asking twice about one call gives the same card.
+    pub async fn need(&self, caller: &Caller, app: &NamedApp, task: &str, locked: bool) -> Need {
+        let mut state = self.state.lock().await;
+        state.sweep();
+        let bundle = app.running.as_ref().map(|(_, bundle)| bundle.as_str());
+        let mut apps = match &state.open {
+            Some(open) if open.task_id != caller.task_id => return Need::Blocked,
+            Some(open) => {
+                if open.apps.iter().any(|a| a.covers(bundle, &app.requested)) {
+                    return Need::Covered;
+                }
+                open.apps.clone()
+            }
+            None if !locked => return Need::Nothing,
+            None => Vec::new(),
+        };
+        let status = self.guard.status().await;
+        if status == GuardStatus::NotInstalled {
+            return Need::Nothing;
+        }
+        if state.refused.contains(&caller.task_id) || bundle.is_some_and(is_prohibited_while_locked)
+        {
+            return Need::Blocked;
+        }
+        if let Some(asked) = &state.asked {
+            let live = match &asked.ask {
+                Ask::Unlock { expires_at_ms, .. } => *expires_at_ms > now_ms(),
+                Ask::SetUp => true,
+            };
+            if live && asked.caller == *caller {
+                return Need::Ask(request_for(&asked.ask));
+            }
+            if live {
+                return Need::Blocked;
+            }
+        }
+        let ask = if status == GuardStatus::NoPhone {
+            Ask::SetUp
+        } else {
+            apps.push(app.clone());
+            let task = UnlockText::showable(task, TASK_CHARS);
+            let text = UnlockText {
+                task: if task.is_empty() {
+                    "A task you gave AIDaemon".into()
+                } else {
+                    task
+                },
+                apps: apps
+                    .iter()
+                    .map(|app| UnlockText::showable(&app.label(), 200))
+                    .collect(),
+            };
+            let Some(text) = text.to_text() else {
+                return Need::Blocked;
+            };
+            let Ok(message) = self.guard.request(&text).await else {
+                return Need::Blocked;
+            };
+            let lasts = u64::try_from(REQUEST_LASTS.as_millis()).unwrap_or(0);
+            Ask::Unlock {
+                message: URL_SAFE_NO_PAD.encode(message),
+                expires_at_ms: now_ms().saturating_add(lasts),
+                apps,
+            }
+        };
+        let request = request_for(&ask);
+        state.asked = Some(Asked {
+            caller: caller.clone(),
+            ask,
+            allowed: false,
+        });
+        Need::Ask(request)
+    }
+
+    /// Keep the owner's answer when `caller`'s card was about unlocking.
+    /// `None`: nobody answered. Returns whether it was.
+    pub async fn answered(&self, caller: &Caller, response: Option<&ApprovalResponse>) -> bool {
+        let mut state = self.state.lock().await;
+        let Some(asked) = state.asked.as_mut().filter(|asked| asked.caller == *caller) else {
+            return false;
+        };
+        match response {
+            Some(ApprovalResponse::Deny) | None => {
+                state.asked = None;
+                if response.is_some() {
+                    state.refused.insert(caller.task_id.clone());
+                }
+                self.guard.revoke().await;
+            }
+            Some(_) => asked.allowed = true,
+        }
+        true
+    }
+
+    /// Before `caller` runs: unlock the Mac when its card was allowed.
+    /// Returns whether it did. An error says why the call cannot run.
+    pub async fn begin(&self, caller: &Caller, locked: bool) -> Result<bool, String> {
+        let mut state = self.state.lock().await;
+        state.sweep();
+        let asked = match &state.asked {
+            Some(asked) if asked.allowed && asked.caller == *caller => state.asked.take(),
+            _ => None,
+        };
+        if let Some(open) = &state.open
+            && open.task_id != caller.task_id
+        {
+            return Err(
+                "The Mac is unlocked for another task only. Try again when it has \
+                        ended."
+                    .into(),
+            );
+        }
+        match asked.map(|asked| asked.ask) {
+            Some(Ask::Unlock { apps, .. }) => {
+                if let Some(open) = &mut state.open {
+                    // Still unlocked: another app joins, and the yes goes unused.
+                    open.apps = apps;
+                    self.guard.revoke().await;
+                    return Ok(false);
+                }
+                if !locked {
+                    self.guard.revoke().await;
+                    return Ok(false);
+                }
+                let screen = self.screen.open(self.guard.as_ref()).await?;
+                state.open = Some(Open {
+                    task_id: caller.task_id.clone(),
+                    apps,
+                    screen,
+                });
+                Ok(true)
+            }
+            Some(Ask::SetUp) if locked => Err("The phone may approve unlocks now, but the Mac \
+                is still locked. Make the same call again to ask the phone to unlock it."
+                .into()),
+            _ if state.open.is_some() || !locked => Ok(false),
+            _ if self.guard.status().await == GuardStatus::NotInstalled => Ok(false),
+            _ if state.refused.contains(&caller.task_id) => Err("The Mac is locked, and the \
+                owner said no to unlocking it or is using it. Do not ask again or try another \
+                way in this task: tell the owner."
+                .into()),
+            _ => Err(
+                "The Mac is locked and nothing was done. If it locked during this task, \
+                make the call again to ask the owner's phone. Otherwise another unlock request \
+                is waiting, or this app may not be used while the Mac is locked: tell the owner. \
+                Do not try another way."
+                    .into(),
+            ),
+        }
+    }
+
+    /// Whether the phone allowed the app for `task_id`; `None` when the Mac
+    /// is not unlocked for that task, so the usual approvals count.
+    pub async fn covers(&self, task_id: &str, bundle_id: &str, requested: &str) -> Option<bool> {
+        let mut state = self.state.lock().await;
+        let open = state.open.as_mut().filter(|open| open.task_id == task_id)?;
+        if is_prohibited_while_locked(bundle_id) {
+            return Some(false);
+        }
+        let app = open
+            .apps
+            .iter_mut()
+            .find(|app| app.covers(Some(bundle_id), requested));
+        // The name was allowed before the app ran: from now on it is this one.
+        if let Some(app) = app {
+            app.running
+                .get_or_insert_with(|| (requested.to_string(), bundle_id.to_string()));
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    /// A desktop action of `task_id` happened.
+    pub async fn acted(&self, task_id: &str) {
+        if let Some(open) = &self.state.lock().await.open
+            && open.task_id == task_id
+        {
+            open.screen.acted();
+        }
+    }
+
+    /// `task_id` ended: its question goes, and the Mac locks.
+    pub async fn finish(&self, task_id: &str) {
+        let mut state = self.state.lock().await;
+        state.refused.remove(task_id);
+        if state
+            .asked
+            .as_ref()
+            .is_some_and(|asked| asked.caller.task_id == task_id)
+        {
+            state.asked = None;
+            self.guard.revoke().await;
+        }
+        if state
+            .open
+            .as_ref()
+            .is_some_and(|open| open.task_id == task_id)
+        {
+            state.open = None;
+        }
+    }
+}
+
+fn request_for(ask: &Ask) -> OwnerApprovalRequest {
+    let (summary, subject, action) = match ask {
+        Ask::SetUp => (
+            "Let your phone approve unlocking this Mac?".to_string(),
+            "computer_use set up unlocking".to_string(),
+            CardAction::SetUpUnlock,
+        ),
+        Ask::Unlock {
+            message,
+            expires_at_ms,
+            apps,
+        } => {
+            let apps: Vec<String> = apps.iter().map(NamedApp::label).collect();
+            (
+                format!("Unlock this Mac for this task, to use {}?", apps.join(", ")),
+                format!("computer_use unlock {message}"),
+                CardAction::Unlock {
+                    message: message.clone(),
+                    expires_at_ms: *expires_at_ms,
+                },
+            )
+        }
+    };
+    OwnerApprovalRequest {
+        card: Some(Box::new(ApprovalCard::new(action))),
+        ..OwnerApprovalRequest::plain(summary, subject, ApprovalRisk::High, Vec::new())
+    }
+}
+
+/// The real screen: the cover process, and macOS asked to look at its unlock
+/// rule by waking the display.
+pub struct CoverScreen {
+    pub cover: PathBuf,
+    /// Wakes the display, as a touched key would.
+    pub wake: (PathBuf, Vec<String>),
+    pub is_locked: fn() -> bool,
+}
+
+/// How long the cover has to hide every display.
+const COVERS_WITHIN: Duration = Duration::from_secs(5);
+/// How long macOS has to unlock: as long as the guard's yes lasts
+/// (`GRANT_MS` in `guard.c`).
+const UNLOCKS_WITHIN: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoverState {
+    Starting,
+    Covered,
+    Ended(Ended),
+}
+
+struct Covered {
+    /// Bytes to the cover; closing it ends the task there.
+    tell: mpsc::UnboundedSender<u8>,
+    state: watch::Receiver<CoverState>,
+}
+
+impl OpenScreen for Covered {
+    fn acted(&self) {
+        let _ = self.tell.send(b'a');
+    }
+
+    fn ended(&self) -> Option<Ended> {
+        match *self.state.borrow() {
+            CoverState::Ended(ended) => Some(ended),
+            _ => None,
+        }
+    }
+}
+
+impl CoverScreen {
+    fn raise(&self) -> Result<Covered, String> {
+        let mut child = tokio::process::Command::new(&self.cover)
+            .arg("--agent-pid")
+            .arg(std::process::id().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("The cover for the screen could not start: {error}"))?;
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err("The cover for the screen could not start".into());
+        };
+        let (tell, mut told) = mpsc::unbounded_channel::<u8>();
+        tokio::spawn(async move {
+            let mut alive = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                let byte = tokio::select! {
+                    byte = told.recv() => byte.unwrap_or(b'e'),
+                    _ = alive.tick() => b'.',
+                };
+                if stdin.write_all(&[byte]).await.is_err() || byte == b'e' {
+                    return;
+                }
+            }
+        });
+        let (now, state) = watch::channel(CoverState::Starting);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                // Lines the cover itself writes (`cover.swift`).
+                match line.as_str() {
+                    "covered" => {
+                        let _ = now.send(CoverState::Covered);
+                    }
+                    "lock: local input" => {
+                        let _ = now.send(CoverState::Ended(Ended::LocalInput));
+                    }
+                    line => {
+                        tracing::info!(line, "The cover");
+                        if line.starts_with("lock: ") {
+                            let _ = now.send(CoverState::Ended(Ended::Other));
+                        }
+                    }
+                }
+            }
+            now.send_if_modified(|state| {
+                let running = !matches!(state, CoverState::Ended(_));
+                if running {
+                    *state = CoverState::Ended(Ended::Other);
+                }
+                running
+            });
+            let _ = child.wait().await;
+        });
+        Ok(Covered { tell, state })
+    }
+}
+
+#[async_trait]
+impl UnlockScreen for CoverScreen {
+    async fn open(&self, guard: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String> {
+        let opened = async {
+            let mut covered = self.raise().map_err(|why| (None, why))?;
+            let up = covered
+                .state
+                .wait_for(|state| *state != CoverState::Starting);
+            let up = tokio::time::timeout(COVERS_WITHIN, up)
+                .await
+                .is_ok_and(|state| state.is_ok_and(|state| *state == CoverState::Covered));
+            if !up {
+                return Err((
+                    Some(covered),
+                    "The Mac stays locked: the screen could not be covered".to_string(),
+                ));
+            }
+            let woken = tokio::process::Command::new(&self.wake.0)
+                .args(&self.wake.1)
+                .status()
+                .await;
+            let give_up = tokio::time::Instant::now() + UNLOCKS_WITHIN;
+            while (self.is_locked)() {
+                if covered.ended().is_some() || tokio::time::Instant::now() >= give_up {
+                    tracing::warn!(?woken, "macOS did not unlock after the phone's approval");
+                    return Err((
+                        Some(covered),
+                        "The phone approved, but macOS did not unlock. Tell the owner.".into(),
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Ok(covered)
+        };
+        match opened.await {
+            Ok(covered) => Ok(Box::new(covered)),
+            Err((covered, why)) => {
+                // First the yes, then the cover: nothing unlocks uncovered.
+                guard.revoke().await;
+                drop(covered);
+                Err(why)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use aidaemon_client_gateway::unlock::{GuardError, UnlockMessage};
+    use aidaemon_tools::semantics::{GrantOffer, UserRole};
+    use aidaemon_tools::testing::{KernelCall, call_through_kernel};
+    use serde_json::json;
+
+    use super::super::{ComputerUseTool, mock::MockHarness, test_tool};
+    use super::*;
+    use crate::settings::ComputerUseConfig;
+    use crate::tools::traits::{ToolCallContext, ToolSemantics};
+
+    /// What happened, in order.
+    type Log = Arc<std::sync::Mutex<Vec<String>>>;
+
+    struct FakeGuard {
+        log: Log,
+        status: std::sync::Mutex<GuardStatus>,
+    }
+
+    #[async_trait]
+    impl UnlockGuard for FakeGuard {
+        async fn status(&self) -> GuardStatus {
+            *self.status.lock().unwrap()
+        }
+        async fn request(&self, text: &str) -> Result<Vec<u8>, GuardError> {
+            self.log.lock().unwrap().push(format!("request {text}"));
+            let mut message = b"aidaemon-unlock-v1\0".to_vec();
+            message.extend([7; 48]);
+            message.extend(u16::try_from(text.len()).unwrap().to_be_bytes());
+            message.extend(text.as_bytes());
+            Ok(message)
+        }
+        async fn approve(&self, _: &[u8]) -> Result<(), GuardError> {
+            Ok(())
+        }
+        async fn revoke(&self) {
+            self.log.lock().unwrap().push("revoke".into());
+        }
+        async fn keep_phone_key(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Unlocks the scripted Mac; dropping what it opened locks it.
+    struct FakeScreen {
+        locked: Arc<AtomicBool>,
+        touched: Arc<AtomicBool>,
+        log: Log,
+    }
+
+    struct FakeOpen {
+        locked: Arc<AtomicBool>,
+        touched: Arc<AtomicBool>,
+        log: Log,
+    }
+
+    #[async_trait]
+    impl UnlockScreen for FakeScreen {
+        async fn open(&self, _: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String> {
+            self.log.lock().unwrap().push("unlock".into());
+            self.locked.store(false, Ordering::SeqCst);
+            Ok(Box::new(FakeOpen {
+                locked: self.locked.clone(),
+                touched: self.touched.clone(),
+                log: self.log.clone(),
+            }))
+        }
+    }
+
+    impl OpenScreen for FakeOpen {
+        fn acted(&self) {}
+        fn ended(&self) -> Option<Ended> {
+            self.touched
+                .load(Ordering::SeqCst)
+                .then_some(Ended::LocalInput)
+        }
+    }
+
+    impl Drop for FakeOpen {
+        fn drop(&mut self) {
+            self.log.lock().unwrap().push("lock".into());
+            self.locked.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct Mac {
+        tool: ComputerUseTool,
+        guard: Arc<FakeGuard>,
+        locked: Arc<AtomicBool>,
+        touched: Arc<AtomicBool>,
+        log: Log,
+        _dir: tempfile::TempDir,
+    }
+
+    /// A locked Mac whose phone may approve, with Calculator approved for
+    /// `telegram:1` as it is while the Mac is not locked.
+    async fn mac() -> Mac {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ComputerUseConfig {
+            enabled: true,
+            locked_use: true,
+            always_allowed_apps: vec!["com.apple.calculator".into()],
+            ..Default::default()
+        };
+        let mut tool = test_tool(config.clone(), dir.path().to_path_buf()).await;
+        let harness = MockHarness::new(config);
+        let locked = harness.locked.clone();
+        locked.store(true, Ordering::SeqCst);
+        tool.harness = Arc::new(harness);
+        let log = Log::default();
+        let guard = Arc::new(FakeGuard {
+            log: log.clone(),
+            status: std::sync::Mutex::new(GuardStatus::Ready),
+        });
+        let touched = Arc::new(AtomicBool::new(false));
+        let screen = FakeScreen {
+            locked: locked.clone(),
+            touched: touched.clone(),
+            log: log.clone(),
+        };
+        Mac {
+            tool: tool.with_locked_use(LockedUse::new(guard.clone(), Arc::new(screen))),
+            guard,
+            locked,
+            touched,
+            log,
+            _dir: dir,
+        }
+    }
+
+    impl Mac {
+        fn facts(task: &str) -> ToolCallContext {
+            ToolCallContext {
+                user_role: Some(UserRole::Owner),
+                user_message: Some("Add 239\nand 139".into()),
+                ..super::super::tests::cu_facts(task)
+            }
+        }
+
+        async fn look(&self, task: &str, answer: Option<ApprovalResponse>) -> KernelCall {
+            let call = json!({"action": "get_app_state", "app": "Calculator"}).to_string();
+            call_through_kernel(&self.tool, &call, Self::facts(task), answer)
+                .await
+                .unwrap()
+        }
+
+        fn log(&self) -> Vec<String> {
+            std::mem::take(&mut *self.log.lock().unwrap())
+        }
+    }
+
+    fn action(call: &KernelCall) -> Option<&CardAction> {
+        call.asked.as_ref()?.card.as_ref().map(|card| &card.action)
+    }
+
+    #[tokio::test]
+    async fn a_locked_mac_is_unlocked_for_one_task_and_its_app() {
+        let mac = mac().await;
+        // Always allowed while unlocked; locked, the phone is asked still.
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let Some(CardAction::Unlock { message, .. }) = action(&run) else {
+            panic!("asks the phone: {:?}", run.asked);
+        };
+        let signed = UnlockMessage::read(&URL_SAFE_NO_PAD.decode(message).unwrap()).unwrap();
+        assert_eq!(signed.text.task, "Add 239 and 139");
+        assert_eq!(signed.text.apps, ["Calculator"]);
+        assert_eq!(run.offer, Some(GrantOffer::exact_call_once()));
+        assert!(run.output.contains("AXButton"), "{}", run.output);
+        let log = mac.log();
+        assert!(log[0].starts_with("request "), "{log:?}");
+        assert_eq!(log[1..], ["unlock"], "asked for once, though judged twice");
+
+        // The same task goes on; another one is not let in.
+        let run = mac.look("task-1", None).await;
+        assert!(run.asked.is_none());
+        assert!(run.output.contains("AXButton"), "{}", run.output);
+        let run = mac.look("task-2", None).await;
+        assert!(run.asked.is_none());
+        assert!(run.output.contains("another task"), "{}", run.output);
+
+        // Another app is asked about again, with both on the card.
+        let call = json!({"action": "launch_app", "app": "Notes"});
+        let facts = Mac::facts("task-1");
+        let need = mac.tool.locked_use.as_ref().unwrap();
+        let caller = ComputerUseTool::caller(&facts, &call);
+        let notes = NamedApp {
+            requested: "Notes".into(),
+            running: None,
+        };
+        let Need::Ask(request) = need.need(&caller, &notes, "Add", false).await else {
+            panic!("another app needs the phone");
+        };
+        assert!(request.summary.contains("Calculator, Notes"));
+        assert_eq!(
+            need.covers("task-1", "com.apple.Notes", "Notes").await,
+            Some(false)
+        );
+        mac.log();
+
+        mac.tool.on_task_end("task-1", "telegram:1").await.unwrap();
+        assert_eq!(mac.log(), ["revoke", "lock"]);
+        assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn no_yes_leaves_the_mac_locked() {
+        let mac = mac().await;
+        let run = mac.look("task-1", Some(ApprovalResponse::Deny)).await;
+        assert!(run.asked.is_some());
+        // A no holds for the task; another task may ask.
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert!(run.asked.is_none());
+        assert!(run.output.contains("said no"), "{}", run.output);
+        assert!(mac.look("task-2", None).await.asked.is_some());
+
+        // Nobody but the owner asks the phone.
+        let call = json!({"action": "get_app_state", "app": "Calculator"}).to_string();
+        for facts in [
+            ToolCallContext {
+                user_role: Some(UserRole::Guest),
+                ..Mac::facts("task-3")
+            },
+            ToolCallContext {
+                untrusted_source: true,
+                ..Mac::facts("task-3")
+            },
+        ] {
+            let run = call_through_kernel(&mac.tool, &call, facts, None)
+                .await
+                .unwrap();
+            assert!(run.asked.is_none());
+            assert!(run.output.contains("locked"), "{}", run.output);
+        }
+        assert!(!mac.log().contains(&"unlock".to_string()));
+        assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn touching_the_mac_ends_it_for_the_task() {
+        let mac = mac().await;
+        mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        mac.touched.store(true, Ordering::SeqCst);
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert!(run.asked.is_none());
+        assert!(run.output.contains("is using it"), "{}", run.output);
+        assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn without_a_phone_the_card_sets_one_up_and_without_a_guard_nothing_changes() {
+        let mac = mac().await;
+        *mac.guard.status.lock().unwrap() = GuardStatus::NoPhone;
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert_eq!(action(&run), Some(&CardAction::SetUpUnlock));
+        assert!(
+            run.output.contains("Make the same call again"),
+            "{}",
+            run.output
+        );
+
+        *mac.guard.status.lock().unwrap() = GuardStatus::NotInstalled;
+        let run = mac.look("task-2", None).await;
+        assert!(run.asked.is_none());
+        assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
+        assert_eq!(mac.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn terminals_passwords_and_aidaemon_itself_are_never_used() {
+        for app in [
+            "com.apple.Terminal",
+            "com.apple.keychainaccess",
+            "ai.aidaemon.app",
+        ] {
+            assert!(is_prohibited_while_locked(app), "{app}");
+        }
+        assert!(!is_prohibited_while_locked("com.apple.calculator"));
+    }
+
+    /// The real cover protocol, with scripts for the cover and the wake.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_unlocks_without_the_cover() {
+        use std::os::unix::fs::PermissionsExt;
+        static LOCKED: AtomicBool = AtomicBool::new(true);
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+            path
+        };
+        let log = Log::default();
+        let guard = FakeGuard {
+            log: log.clone(),
+            status: std::sync::Mutex::new(GuardStatus::Ready),
+        };
+        let woke = dir.path().join("woke");
+        let ended = dir.path().join("ended");
+        let mut screen = CoverScreen {
+            cover: script("none", "echo 'cannot cover: no display'"),
+            wake: (
+                script("wake", "touch \"$1\""),
+                vec![woke.display().to_string()],
+            ),
+            is_locked: || LOCKED.load(Ordering::SeqCst),
+        };
+        let why = screen.open(&guard).await.err().unwrap();
+        assert!(why.contains("could not be covered"), "{why}");
+        assert!(!woke.exists(), "macOS is never asked");
+        assert_eq!(*log.lock().unwrap(), ["revoke"]);
+
+        // Up, then its pipe closes with the task's end.
+        screen.cover = script(
+            "cover",
+            &format!("echo covered\ncat > '{}'", ended.display()),
+        );
+        LOCKED.store(false, Ordering::SeqCst);
+        let open = screen.open(&guard).await.unwrap();
+        assert!(woke.exists());
+        assert_eq!(open.ended(), None);
+        open.acted();
+        drop(open);
+        for _ in 0..200 {
+            if std::fs::read(&ended).is_ok_and(|bytes| bytes.ends_with(b"e")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let told = std::fs::read(&ended).unwrap();
+        assert!(told.contains(&b'a') && told.ends_with(b"e"), "{told:?}");
+    }
+}

@@ -13,6 +13,8 @@ pub struct MockHarness {
     config: ComputerUseConfig,
     /// The digits batches pressed, shown once there are any.
     display: Arc<Mutex<String>>,
+    /// Whether the scripted Mac is locked.
+    pub(super) locked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MockHarness {
@@ -20,6 +22,7 @@ impl MockHarness {
         Self {
             config,
             display: Arc::default(),
+            locked: Arc::default(),
         }
     }
 
@@ -100,6 +103,10 @@ impl BatchInput for ScriptedInput {
 
 #[async_trait]
 impl ComputerHarness for MockHarness {
+    fn screen_is_locked(&self) -> bool {
+        self.locked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn check_permissions(&self) -> Result<(), String> {
         Ok(())
     }

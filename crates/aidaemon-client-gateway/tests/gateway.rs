@@ -6028,3 +6028,194 @@ async fn over_iroh_ssh_reaches_sshd_and_the_terminals_for_a_device_that_may_use_
     );
     listener.close().await;
 }
+
+/// A guard that takes the signature `yes`, and enrolls when told to.
+#[derive(Default)]
+struct FakeGuard {
+    asked: AtomicUsize,
+    enrolled: std::sync::atomic::AtomicBool,
+    key: std::sync::Mutex<Vec<u8>>,
+}
+
+/// A message as `guard.c` makes it, over `text`.
+fn guard_message(nonce: u8, text: &str) -> Vec<u8> {
+    let mut message = b"aidaemon-unlock-v1\0".to_vec();
+    message.extend([7; 16]);
+    message.extend([nonce; 32]);
+    message.extend(u16::try_from(text.len()).unwrap().to_be_bytes());
+    message.extend(text.as_bytes());
+    message
+}
+
+#[async_trait]
+impl aidaemon_client_gateway::unlock::UnlockGuard for FakeGuard {
+    async fn status(&self) -> aidaemon_client_gateway::unlock::GuardStatus {
+        use aidaemon_client_gateway::unlock::GuardStatus;
+        match self.enrolled.load(Ordering::SeqCst) {
+            true => GuardStatus::Ready,
+            false => GuardStatus::NoPhone,
+        }
+    }
+    async fn request(
+        &self,
+        text: &str,
+    ) -> Result<Vec<u8>, aidaemon_client_gateway::unlock::GuardError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Ok(guard_message(2, text))
+    }
+    async fn approve(
+        &self,
+        answer: &[u8],
+    ) -> Result<(), aidaemon_client_gateway::unlock::GuardError> {
+        match answer.ends_with(b"yes") {
+            true => Ok(()),
+            false => Err(aidaemon_client_gateway::unlock::GuardError::Refused),
+        }
+    }
+    async fn revoke(&self) {}
+    async fn keep_phone_key(&self, key: &[u8]) -> std::io::Result<()> {
+        *self.key.lock().unwrap() = key.to_vec();
+        Ok(())
+    }
+}
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn unlock_answer(request: &str, approval_id: &str, signature: &[u8]) -> ClientFrame {
+    command(
+        request,
+        Command::AnswerUnlock {
+            approval_id: approval_id.into(),
+            answer: aidaemon_client_protocol::unlock::UnlockAnswer::Signature {
+                authenticator_data: b64(b"auth"),
+                client_data: b64(b"data"),
+                signature: b64(signature),
+            },
+        },
+    )
+}
+
+/// Only what the guard takes allows a card about unlocking the Mac: an
+/// ordinary Allow is refused, and a refused signature leaves the card open
+/// with a new message to sign.
+#[tokio::test]
+async fn an_unlock_card_is_allowed_by_the_guard_alone() {
+    use aidaemon_client_protocol::CardAction as Wire;
+    let f = fixture(RiskLevel::High).await;
+    f.deps
+        .session_map
+        .write()
+        .await
+        .insert("app:synthetic-unlock".into(), "app".into());
+    let ask = |action| {
+        let (response_tx, response_rx) = oneshot::channel();
+        let request = ApprovalRequest {
+            command: "unlock".into(),
+            session_id: "app:synthetic-unlock".into(),
+            risk_level: RiskLevel::High,
+            warnings: Vec::new(),
+            permission_mode: PermissionMode::Default,
+            response_tx,
+            kind: CardKind::Command,
+            card: Some(Box::new(aidaemon_core::ApprovalCard::new(action))),
+            expires_at_ms: None,
+        };
+        (request, response_rx)
+    };
+    let mut since = 0;
+    let (request, answered) = ask(aidaemon_core::CardAction::Unlock {
+        message: b64(&guard_message(
+            1,
+            r#"{"task":"Add 239 and 139","apps":["Calculator"]}"#,
+        )),
+        expires_at_ms: u64::MAX,
+    });
+    f.agent.approvals.send(request).await.unwrap();
+    let is_card = |e: &Event| matches!(e, Event::ApprovalRequested { .. });
+    let events = f.poll_until(&[], &mut since, is_card).await;
+    let Event::ApprovalRequested { approval } = events.last().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(approval.options, [ApprovalDecision::Deny]);
+    let id = approval.id.clone();
+    let code = |frame: &ServerFrame| match frame {
+        ServerFrame::Error { error, .. } => Some(error.code),
+        _ => None,
+    };
+
+    // No guard: nothing can allow it.
+    let refused = f.post(&[], &unlock_answer("u-1", &id, b"yes")).await;
+    assert_eq!(code(&refused), Some(ErrorCode::NotFound), "{refused:?}");
+    let guard = Arc::new(FakeGuard::default());
+    f.gateway.attach_unlock_guard(guard.clone());
+    let allow = Command::ResolveApproval {
+        approval_id: id.clone(),
+        decision: ApprovalDecision::ApproveOnce,
+    };
+    let refused = f.post(&[], &command("u-2", allow)).await;
+    assert!(code(&refused).is_some(), "{refused:?}");
+
+    // Above a watch's ceiling.
+    let watch = [("x-aidaemon-client", "watch")];
+    let refused = f.post(&watch, &unlock_answer("u-3", &id, b"yes")).await;
+    assert_eq!(code(&refused), Some(ErrorCode::Forbidden), "{refused:?}");
+    assert_eq!(guard.asked.load(Ordering::SeqCst), 0);
+
+    let refused = f.post(&[], &unlock_answer("u-4", &id, b"no")).await;
+    assert_eq!(code(&refused), Some(ErrorCode::Forbidden), "{refused:?}");
+    let events = f.poll_until(&[], &mut since, is_card).await;
+    let Event::ApprovalRequested { approval } = events.last().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(approval.id, id);
+    let expected = b64(&guard_message(
+        2,
+        r#"{"task":"Add 239 and 139","apps":["Calculator"]}"#,
+    ));
+    assert_eq!(
+        approval.card.as_ref().map(|card| &card.action),
+        Some(&Wire::Unlock { message: expected })
+    );
+
+    let allowed = f.post(&[], &unlock_answer("u-5", &id, b"yes")).await;
+    assert_eq!(code(&allowed), None, "{allowed:?}");
+    assert!(matches!(
+        answered.await.unwrap(),
+        ApprovalResponse::AllowOnce
+    ));
+
+    // A key settles its card only once the owner enrolled it on the Mac.
+    let (request, mut answered) = ask(aidaemon_core::CardAction::SetUpUnlock);
+    f.agent.approvals.send(request).await.unwrap();
+    let events = f.poll_until(&[], &mut since, is_card).await;
+    let Event::ApprovalRequested { approval } = events.last().unwrap() else {
+        unreachable!()
+    };
+    let key = Command::AnswerUnlock {
+        approval_id: approval.id.clone(),
+        answer: aidaemon_client_protocol::unlock::UnlockAnswer::Key {
+            public_key: b64(&[4; 65]),
+        },
+    };
+    let kept = f.post(&[], &command("u-6", key)).await;
+    assert!(
+        matches!(
+            kept,
+            ServerFrame::Ack {
+                result: CommandResult::UnlockKeyKept,
+                ..
+            }
+        ),
+        "{kept:?}"
+    );
+    assert_eq!(*guard.key.lock().unwrap(), [4; 65]);
+    assert!(answered.try_recv().is_err(), "not enrolled yet");
+    guard.enrolled.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        answered.await.unwrap(),
+        ApprovalResponse::AllowOnce
+    ));
+}

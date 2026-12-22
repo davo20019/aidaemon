@@ -4925,12 +4925,14 @@ impl Store {
     /// `message`), or sign the guard's `message`. The phone checks the owner
     /// first. Held like any allowing press ([`Self::resolve_clicked`]).
     pub fn allow_unlock(&self, approval: &str, message: Option<String>) {
-        if self.unlocks.with_untracked(|stages| {
-            matches!(
-                stages.get(approval),
-                Some(UnlockStage::Checking | UnlockStage::Sent)
-            )
-        }) || !self.allowing_click_armed(AnswerSurface::Card, approval)
+        if self
+            .unlocks
+            .with_untracked(|stages| match stages.get(approval) {
+                Some(UnlockStage::Checking) => true,
+                Some(UnlockStage::Sent(sent)) => Some(sent) == message.as_ref(),
+                _ => false,
+            })
+            || !self.allowing_click_armed(AnswerSurface::Card, approval)
         {
             return;
         }
@@ -4947,7 +4949,7 @@ impl Store {
                 let made = match message {
                     Some(message) => crate::link::unlock::sign(&message)
                         .await
-                        .map(|answer| (answer, UnlockStage::Sent)),
+                        .map(|answer| (answer, UnlockStage::Sent(message))),
                     None => crate::link::unlock::make_key()
                         .await
                         .map(|(answer, code)| (answer, UnlockStage::TypeCode(code))),
@@ -5227,8 +5229,9 @@ pub enum UnlockStage {
     Checking,
     /// Its key is made and sent: the code to type on the Mac.
     TypeCode(String),
-    /// The signature is on its way.
-    Sent,
+    /// The signature of this message is on its way. A card that then asks
+    /// for another message was refused, and can be signed again.
+    Sent(String),
     Failed(String),
 }
 

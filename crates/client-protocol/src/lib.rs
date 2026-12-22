@@ -1224,6 +1224,9 @@ pub enum CommandResult {
     Stopped {
         report: String,
     },
+    /// `answer_unlock` with a key: the Mac keeps it, and the card stays
+    /// until the owner typed its code there.
+    UnlockKeyKept,
     /// `resolve_approval`: this answer settled the approval.
     ApprovalResolved {
         approval_id: String,

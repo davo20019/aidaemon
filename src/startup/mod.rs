@@ -34,4 +34,6 @@ pub(crate) mod terminal_bridge;
 pub(crate) mod tool_config;
 pub mod tools;
 pub(crate) mod trust_all;
+#[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
+pub(crate) mod unlock;
 pub mod wiring;

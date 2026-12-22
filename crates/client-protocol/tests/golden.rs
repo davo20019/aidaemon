@@ -466,6 +466,7 @@ fn result_name(result: &CommandResult) -> &'static str {
     match result {
         CommandResult::MessageAccepted { .. } => "message_accepted",
         CommandResult::Stopped { .. } => "stopped",
+        CommandResult::UnlockKeyKept => "unlock_key_kept",
         CommandResult::ApprovalResolved { .. } => "approval_resolved",
         CommandResult::Sessions { .. } => "sessions",
         CommandResult::History { .. } => "history",
@@ -1358,6 +1359,7 @@ fn server_samples() -> Vec<ServerFrame> {
             approval_id: "a-7f3e-1".into(),
             outcome: ApprovalOutcome::Denied,
         }),
+        ack(CommandResult::UnlockKeyKept),
         ack(CommandResult::Sessions {
             sessions: vec![session()],
             next_cursor: Some("1".into()),

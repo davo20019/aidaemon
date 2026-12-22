@@ -354,6 +354,8 @@ pub fn card_headline(card: &ApprovalCard) -> String {
             format!("click a button on {site} in the browser")
         }
         CardAction::Use { what, .. } => what.trim().trim_end_matches('.').to_string(),
+        CardAction::SetUpUnlock => "let your phone approve unlocking your Mac".to_string(),
+        CardAction::Unlock { .. } => "unlock your Mac for a task".to_string(),
         _ => "do something that needs your OK".to_string(),
     };
     format!("{who} wants to {what}.")
@@ -414,6 +416,12 @@ fn card_why(card: &ApprovalCard) -> Option<String> {
     }
     if let CardAction::ClickOnSite { site, .. } = &card.action {
         lines.push(click_on_site_scope(site));
+    }
+    if card.action.only_a_phone_allows() {
+        lines.push(
+            "Only your phone can allow this: open app.aidaemon.ai there. Here you can only say no."
+                .to_string(),
+        );
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -862,6 +870,18 @@ mod tests {
         assert!(text.contains("kept for later tasks"));
         assert!(text.contains("never sees what you type"));
         assert!(text.contains("#surface=srf_1"));
+    }
+
+    #[test]
+    fn an_unlock_card_sends_the_owner_to_their_phone() {
+        let card = ApprovalCard::new(CardAction::Unlock {
+            message: "synthetic".into(),
+            expires_at_ms: 5,
+        });
+        let text = build_card_markdown(&card, RiskLevel::High, &[]);
+        assert!(text.contains("unlock your Mac for a task"), "{text}");
+        assert!(text.contains("Only your phone can allow this"), "{text}");
+        assert!(!text.contains("synthetic"), "{text}");
     }
 
     #[test]

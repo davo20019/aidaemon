@@ -3431,6 +3431,19 @@
           "type": "object"
         },
         {
+          "description": "`answer_unlock` with a key: the Mac keeps it, and the card stays\nuntil the owner typed its code there.",
+          "properties": {
+            "type": {
+              "const": "unlock_key_kept",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`resolve_approval`: this answer settled the approval.",
           "properties": {
             "approval_id": {

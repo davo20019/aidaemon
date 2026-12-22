@@ -889,14 +889,22 @@ pub async fn register_optional_tools(
                 if config.surfaces.enabled && config.surfaces.desktop {
                     crate::startup::surfaces::add_desktop(config);
                 }
-                tools.push(Arc::new(ComputerUseTool::new(
+                let tool = ComputerUseTool::new(
                     config.computer_use.clone(),
                     vision,
                     std::path::PathBuf::from(&inbox_dir),
                     media_tx.clone(),
                     Some(event_store.clone()),
                     crate::tools::computer_use::Desktop::Real,
-                )));
+                );
+                #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
+                let tool = match crate::startup::unlock::guard(config) {
+                    Some(guard) => tool.with_locked_use(
+                        crate::tools::computer_use::locked_use::LockedUse::on_this_mac(guard),
+                    ),
+                    None => tool,
+                };
+                tools.push(Arc::new(tool));
             }
             OptionalToolId::SendFile => {
                 if !config.tools.is_enabled("send_file") {

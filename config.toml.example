@@ -405,6 +405,7 @@ health_port = 8080
 # max_wall_clock_secs = 600
 # always_allowed_apps = []
 # mirror_screenshots_to_channel = false
+# locked_use = false              # prototype: ask your phone to unlock the Mac for a task (macos/locked-use/README.md)
 
 # [triggers.email]
 # host = "imap.gmail.com"
