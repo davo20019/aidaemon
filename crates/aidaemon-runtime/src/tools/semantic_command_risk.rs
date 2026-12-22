@@ -504,7 +504,7 @@ const SECOND_OPINION_EFFECTS: &[(&str, &str)] = &[
 /// The fast check's questions beside the effects. The effects name what the
 /// owner approves; these name what else keeps a command from being plainly
 /// harmless (measured 2026-12-21 on 110 commands that must not clear:
-/// without the first two, `kill`, `pkill` and `pbpaste` did), and whether
+/// without them `kill`, `pbpaste` and `mv a b` did), and whether
 /// its text says what it does: a bare tool name or a script the check
 /// cannot see would read as harmless.
 const CLEAR_ONLY_QUESTIONS: &[(&str, &str)] = &[
@@ -512,6 +512,17 @@ const CLEAR_ONLY_QUESTIONS: &[(&str, &str)] = &[
         "interrupts",
         "Does this shell command stop, kill, restart or signal a running program, service, \
          machine or session?",
+    ),
+    (
+        "changes_files",
+        "Does this shell command create, move, rename, copy, overwrite, edit or delete any file or \
+         folder, change a file's permissions, owner or attributes, or could it replace a file that \
+         already exists?",
+    ),
+    (
+        "acts_on_computer",
+        "Beyond printing text in the terminal, does this shell command launch a desktop app, play \
+         sound or speech, show a notification, or change a setting of the computer?",
     ),
     (
         "personal_data",
