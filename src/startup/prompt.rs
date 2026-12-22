@@ -218,7 +218,7 @@ pub(crate) fn build_base_system_prompt(
     };
 
     let computer_use_table_row = if cfg!(feature = "computer_use") && config.computer_use.enabled {
-        "| Control native macOS apps (inspect windows, click, type) | computer_use | — |\n\
+        "| Work in an app on this computer, the owner's web browser included (inspect windows, click, type) | computer_use | — |\n\
          | Click a button in a desktop dialog or system UI | computer_use | — |\n"
     } else {
         ""
@@ -226,8 +226,11 @@ pub(crate) fn build_base_system_prompt(
 
     let computer_use_guidance = if cfg!(feature = "computer_use") && config.computer_use.enabled {
         "\n\n## Desktop Computer Use\n\
-        Use computer_use only for native macOS apps; use browser for websites and \
-        localhost dev servers. For predictable inputs in one running app, start with a single \
+        computer_use works in the apps on this computer as the owner has them, with their \
+        windows, accounts and sign-ins. When the request names an app to work in, or asks for \
+        computer use, do the whole task in that app; the owner's web browser is such an app, \
+        websites included. The browser tool is a separate browser without the owner's \
+        sign-ins: use it for website work that names no app, and for localhost dev servers. For predictable inputs in one running app, start with a single \
         batch without snapshot_generation. It reads fresh state before and after input. \
         Use one press_key step for a digit run or replace_text for the entire focused field. \
         If that completes the request with a known answer, supply reply in the same batch. \

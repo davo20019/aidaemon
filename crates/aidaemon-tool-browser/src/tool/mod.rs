@@ -3608,7 +3608,7 @@ impl Tool for BrowserTool {
     }
 
     fn description(&self) -> &str {
-        "Control a persistent browser for JavaScript/login-required pages and interactive website tasks. For readable public research, prefer web_search/web_fetch; use browser when those cannot access the content. Validated public navigation and read-only inspection do not require approval; opening a site on this computer asks the owner once per site; page mutations may require approval, and execute_js always requires one-time approval. Use only opaque tab IDs returned by the tool."
+        "Control a persistent browser of the agent's own, without the owner's sign-ins, for JavaScript/login-required pages and interactive website tasks. For readable public research, prefer web_search/web_fetch; use browser when those cannot access the content. Validated public navigation and read-only inspection do not require approval; opening a site on this computer asks the owner once per site; page mutations may require approval, and execute_js always requires one-time approval. Use only opaque tab IDs returned by the tool."
     }
 
     fn schema(&self) -> Value {

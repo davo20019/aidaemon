@@ -1,7 +1,7 @@
 # tool chars est_tokens
-browser 3628 907
+browser 3678 920
 check_environment 430 108
-computer_use 5126 1282
+computer_use 5171 1293
 edit_file 1363 341
 escalate_to_parent 614 154
 generate_image 921 231
@@ -47,5 +47,5 @@ use_skill 483 121
 web_fetch 647 162
 web_search 1564 391
 write_file 1084 271
-TOTAL 85787 21447 (48 tools)
-PER_CALL 42281 10571 (16 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files computer_use spawn_agent track_requirements; 28 deferred)
+TOTAL 85882 21471 (48 tools)
+PER_CALL 42376 10594 (16 core: terminal remember_fact manage_memories set_reminder schedule_task manage_automations search_history web_fetch web_search read_file write_file edit_file search_files computer_use spawn_agent track_requirements; 28 deferred)

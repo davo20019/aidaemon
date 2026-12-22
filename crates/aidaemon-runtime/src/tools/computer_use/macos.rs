@@ -1620,14 +1620,14 @@ fn activate_app(app: &AppInfo) -> Result<(), String> {
     // Right after an unlock macOS can list the app as in front while nothing
     // has the keyboard focus, and asking again changes nothing (live
     // 2026-12-22). A change of the front app should hand the focus out, so go
-    // by way of Finder; the log line says whether it did. Input still checks
-    // the pid.
+    // by way of another app; the log line says whether it did. Input still
+    // checks the pid.
     let front = |pid| {
         AXUIElement::from_pid(pid)
             .is_some_and(|element| element.set_bool_attribute("AXFrontmost", true).is_ok())
     };
-    let finder = resolve_app("com.apple.finder").ok();
-    let left = finder.as_ref().is_some_and(|finder| front(finder.pid));
+    let left = another_app(&list_running_apps().unwrap_or_default(), app)
+        .is_some_and(|other| front(other.pid));
     std::thread::sleep(Duration::from_millis(150));
     let back = front(app.pid);
     let focused = becomes_foreground(app);
@@ -1638,9 +1638,21 @@ fn activate_app(app: &AppInfo) -> Result<(), String> {
         back,
         focused,
         front = %listed.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).unwrap_or_default(),
-        "computer_use asked for the focus by way of Finder"
+        "computer_use asked for the focus by way of another app"
     );
     Ok(())
+}
+
+/// An app to pass the front through on the way to `app`: Finder, which always
+/// runs, or for Finder itself any other that may be used.
+fn another_app<'a>(running: &'a [AppInfo], app: &AppInfo) -> Option<&'a AppInfo> {
+    let mut others = running
+        .iter()
+        .filter(|other| other.pid != app.pid && !is_prohibited_bundle(&other.bundle_id));
+    let first = others.clone().next();
+    others
+        .find(|other| other.bundle_id == "com.apple.finder")
+        .or(first)
 }
 
 /// Focus moves through the window server a moment after it is asked to.
@@ -1897,6 +1909,22 @@ mod tests {
             .filter(|s| !s.is_empty())
             .map(|p| parse_key_token(p).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn the_front_passes_through_an_app_other_than_the_target() {
+        let app = |pid, bundle_id: &str| AppInfo {
+            name: bundle_id.into(),
+            bundle_id: bundle_id.into(),
+            pid,
+        };
+        let finder = app(1, "com.apple.finder");
+        let terminal = app(2, "com.apple.Terminal");
+        let notes = app(3, "com.example.notes");
+        let running = [terminal.clone(), notes.clone(), finder.clone()];
+        assert_eq!(another_app(&running, &notes), Some(&finder));
+        assert_eq!(another_app(&running, &finder), Some(&notes));
+        assert_eq!(another_app(&[terminal, finder.clone()], &finder), None);
     }
 
     /// The walk skips a group's lone child only when it is layout.

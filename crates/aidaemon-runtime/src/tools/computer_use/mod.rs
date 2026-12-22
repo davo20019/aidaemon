@@ -1767,7 +1767,7 @@ impl Tool for ComputerUseTool {
     }
 
     fn description(&self) -> &str {
-        "Control visible native macOS apps. Never use for filesystem, processes, system info, \
+        "Control the apps on this Mac as the owner has them, their web browser included. Never use for filesystem, processes, system info, \
          command output, or shell fallback. Use launch_app for closed or windowless apps. \
          Batch predictable inputs first. To replace a focused field, batch replace_text \
          without snapshot_generation. To send a message, batch its text and Return together. For other supported keys batch \
