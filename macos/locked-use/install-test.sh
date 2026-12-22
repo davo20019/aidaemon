@@ -9,13 +9,15 @@ TEAM=${1:-}; [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "usage: sudo $0 <10-chara
 GUARD=/Library/PrivilegedHelperTools/aidaemon-unlock-guard
 [ ! -e "/Library/Application Support/AIDaemonUnlock/phone" ] || { echo "a phone is already enrolled; run uninstall.sh first" >&2; exit 1; }
 . ./phone-sim.sh
+. ./ask-right.sh
 RIGHT=ai.aidaemon.unlock.test
 LABEL=ai.aidaemon.unlock-guard
 BEFORE=$(security authorizationdb read system.login.screensaver 2>/dev/null | shasum)
 # Checked after the copy, where only root can change the files.
 STAGE=$(mktemp -d /private/var/root/aidaemon-unlock.XXXXXX); trap 'rm -rf "$STAGE"' EXIT
 cp -R build/AIDaemonUnlock.bundle build/aidaemon-unlock-guard build/aidaemon-cover "$STAGE/"
-chown -R root:wheel "$STAGE"; chmod -R go-w "$STAGE"
+# Readable by all: macOS loads the add-on, and AIDaemon starts the cover, as other users.
+chown -R root:wheel "$STAGE"; chmod -R u=rwX,go=rX "$STAGE"/*
 for item in AIDaemonUnlock.bundle aidaemon-unlock-guard aidaemon-cover; do
   codesign --verify --strict -R="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[subject.OU] = \"$TEAM\"" "$STAGE/$item" \
     || { echo "$item is not signed with team $TEAM's Developer ID; nothing installed" >&2; exit 1; }
@@ -41,21 +43,28 @@ security authorizationdb write "$RIGHT" <<P
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>class</key><string>evaluate-mechanisms</string>
-<key>mechanisms</key><array><string>AIDaemonUnlock:allow</string></array>
+<key>mechanisms</key><array><string>AIDaemonUnlock:allow,privileged</string></array>
 <key>shared</key><false/><key>tries</key><integer>1</integer>
 </dict></plist>
 P
 [ "$BEFORE" = "$(security authorizationdb read system.login.screensaver 2>/dev/null | shasum)" ] \
   || { echo "WARNING: the screen unlock rule changed during the install (not by this script)" >&2; exit 1; }
 sleep 1
-try() { if security authorize -u "$RIGHT" >/dev/null 2>&1; then echo yes; else echo no; fi; }
-echo "without an approval: $(try) (want no)"
+FAILED=0
+check() { # name, wanted
+  local got; got=$(ask_right "$RIGHT")
+  echo "$1 $got (want $2)"
+  [ "$got" = "$2" ] || FAILED=1
+}
+check "without an approval:" no
 # A key made here plays the phone, for this test only, in root's own folder.
 trap '"$GUARD" unenroll >/dev/null; rm -rf "$STAGE"' EXIT
 phone_new "$STAGE/phone"
 phone_code "$STAGE/phone" | "$GUARD" enroll "${SUDO_UID:?run with sudo}" "$(phone_key "$STAGE/phone")" >/dev/null
 printf 'Install test' | "$GUARD" request > "$STAGE/m"
 phone_sign "$STAGE/phone" "$STAGE/m" | "$GUARD" approve >/dev/null
-echo "with an approval:    $(try) (want yes)"
-echo "approval used again: $(try) (want no)"
+check "with an approval:   " yes
+check "approval used again:" no
+[ $FAILED = 0 ] || echo "FAILED: do not go on to the unlock rule" >&2
 echo "Unlock rule unchanged. Remove everything with: sudo $PWD/uninstall.sh"
+exit $FAILED

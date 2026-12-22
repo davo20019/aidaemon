@@ -2,6 +2,7 @@
 # Builds the add-on, the guard and the cover into build/. Installs nothing.
 # SIGN_AS="Developer ID Application: …" signs them for a real Mac.
 set -euo pipefail
+umask 022
 cd "$(dirname "$0")"
 FLAGS=(-Wall -Wextra -Werror -O2 -fvisibility=hidden -arch arm64 -arch x86_64 -mmacosx-version-min=13.0)
 B=build/AIDaemonUnlock.bundle/Contents

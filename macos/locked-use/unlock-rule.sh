@@ -11,6 +11,7 @@ DIR="/Library/Application Support/AIDaemonUnlock"
 BUNDLE=/Library/Security/SecurityAgentPlugins/AIDaemonUnlock.bundle
 PB=/usr/libexec/PlistBuddy
 fail() { echo "$1" >&2; exit 1; }
+. "$(dirname "$0")/ask-right.sh"
 
 # The rule's entries, one per line.
 entries() {
@@ -49,6 +50,8 @@ if [ "$1" = add ]; then
   codesign --verify --strict "$BUNDLE" 2>/dev/null || fail "the add-on is not installed; run install-test.sh first"
   [ -f "$DIR/phone" ] || fail "no phone is enrolled yet"
   security authorizationdb read ai.aidaemon.unlock.test >/dev/null 2>&1 || fail "run install-test.sh first"
+  # An add-on that hangs here would hang the lock screen too.
+  [ "$(ask_right ai.aidaemon.unlock.test)" = no ] || fail "the add-on does not answer as it should; nothing was changed"
   # Never over an older copy: the first one is the rule without AIDaemon.
   [ -e "$DIR/unlock-rule-before.plist" ] || cp "$T/before" "$DIR/unlock-rule-before.plist"
   security authorizationdb write "$RIGHT" 2>/dev/null <<P || fail "AIDaemon's own rule could not be written; the unlock rule is unchanged"
@@ -56,7 +59,7 @@ if [ "$1" = add ]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>class</key><string>evaluate-mechanisms</string>
-<key>mechanisms</key><array><string>AIDaemonUnlock:allow</string></array>
+<key>mechanisms</key><array><string>AIDaemonUnlock:allow,privileged</string></array>
 <key>shared</key><false/><key>tries</key><integer>1</integer>
 </dict></plist>
 P
