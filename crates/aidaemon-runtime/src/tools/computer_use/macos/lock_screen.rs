@@ -42,8 +42,46 @@ fn filled() -> Result<(AXUIElement, AXUIElement), String> {
     Ok((field, button))
 }
 
-/// The password box of this session's user, brought up if hidden.
-fn password_box() -> Result<(AXUIElement, AXUIElement), String> {
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayIsAsleep(display: u32) -> u32;
+}
+
+fn display_sleeps() -> bool {
+    // SAFETY: plain calls that take no pointers.
+    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+}
+
+/// A lock screen that has been awake for a while holds nothing but the
+/// picture behind it, and waking an awake display does not change that (live
+/// 2026-12-22). Turned off first, the wake brings the password box up. It
+/// only turns the display off: the Mac stays as locked as it was.
+pub fn rest_if_blank() {
+    if !screen_is_locked() || display_sleeps() {
+        return;
+    }
+    let Ok(screen) = lock_screen() else {
+        return;
+    };
+    if field(&screen).or_else(|| users(&screen)).is_some() {
+        return;
+    }
+    let slept = Command::new("/usr/bin/pmset")
+        .arg("displaysleepnow")
+        .status();
+    let give_up = Instant::now() + SHOWS_WITHIN;
+    while !display_sleeps() && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    tracing::info!(
+        ?slept,
+        asleep = display_sleeps(),
+        "The lock screen was blank, so the display was turned off to wake it again"
+    );
+}
+
+fn lock_screen() -> Result<AXUIElement, String> {
     let screen = objc2::rc::autoreleasepool(|_| {
         running_pids()?
             .into_iter()
@@ -52,18 +90,26 @@ fn password_box() -> Result<(AXUIElement, AXUIElement), String> {
             .ok_or_else(|| "The lock screen was not found.".to_string())
     })?;
     let _ = screen.set_timeout(2.0);
-    let field = || {
-        find(&screen, &|e| {
-            optional_string_attr(e, AX_SUBROLE_ATTRIBUTE).as_deref()
-                == Some(AX_SECURE_TEXT_FIELD_SUBROLE)
-        })
-    };
-    // The tree is empty until the display is awake.
-    let users = || {
-        find(&screen, &|e| {
-            role(e).as_deref() == Some(AX_SCROLL_AREA_ROLE)
-        })
-    };
+    Ok(screen)
+}
+
+fn field(screen: &AXUIElement) -> Option<AXUIElement> {
+    find(screen, &|e| {
+        optional_string_attr(e, AX_SUBROLE_ATTRIBUTE).as_deref()
+            == Some(AX_SECURE_TEXT_FIELD_SUBROLE)
+    })
+}
+
+/// The list of users. The tree is empty until the display wakes.
+fn users(screen: &AXUIElement) -> Option<AXUIElement> {
+    find(screen, &|e| role(e).as_deref() == Some(AX_SCROLL_AREA_ROLE))
+}
+
+/// The password box of this session's user, brought up if hidden.
+fn password_box() -> Result<(AXUIElement, AXUIElement), String> {
+    let screen = lock_screen()?;
+    let field = || field(&screen);
+    let users = || users(&screen);
     appears(|| field().or_else(users)).ok_or("The lock screen did not appear.")?;
     if let Some(field) = field() {
         return Ok((screen, field));
@@ -194,5 +240,32 @@ mod tests {
         let (field, _) = filled.unwrap();
         field.set_string_attribute(AX_VALUE_ATTRIBUTE, "").unwrap();
         assert!(screen_is_locked());
+    }
+}
+#[cfg(test)]
+mod live_rest {
+    use super::*;
+    #[test]
+    #[ignore = "live"]
+    fn rest_then_wake() {
+        let screen = lock_screen().unwrap();
+        let shown = || field(&screen).or_else(|| users(&screen)).is_some();
+        println!(
+            "locked={} asleep={} shown={}",
+            screen_is_locked(),
+            display_sleeps(),
+            shown()
+        );
+        let t = Instant::now();
+        rest_if_blank();
+        println!("rest took {:?} asleep={}", t.elapsed(), display_sleeps());
+        let t = Instant::now();
+        let _ = Command::new("/usr/bin/caffeinate")
+            .args(["-u", "-t", "1"])
+            .spawn();
+        while !shown() && t.elapsed() < Duration::from_secs(6) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("shown={} after {:?}", shown(), t.elapsed());
     }
 }

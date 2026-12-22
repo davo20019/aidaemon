@@ -15,6 +15,13 @@
           ],
           "type": "string"
         },
+        "apps": {
+          "description": "Every Mac app this sub-agent will use with computer_use, by name. Always give it for such work: the owner is then asked once for all the sub-agents' apps together, not once for each.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "background": {
           "default": false,
           "description": "When true, start the sub-agent in the background: the start ends your current turn, and its result is delivered to the parent session (the user's chat) when it finishes, not back to you. Use it for long work the user need not wait for. To start several, give them all in this one call as `tasks`. A call from a delegated run (a sub-agent, a goal's run) runs in the foreground.",

@@ -271,6 +271,53 @@ fn spawn_args(extra: serde_json::Value) -> SpawnArgs {
     serde_json::from_value(args).unwrap()
 }
 
+/// The apps of every entry are known to the request before one of its
+/// sub-agents starts, so the first question can name them all.
+#[tokio::test]
+async fn a_batch_plans_all_its_apps_before_it_starts() {
+    let family = crate::authority::SpawnFamily::new(Default::default());
+    let mut facts = aidaemon_tools::testing::call_facts("app:synthetic-apps");
+    facts
+        .extensions
+        .insert(crate::authority::InheritedAuthority {
+            authority: aidaemon_core::Authority::full(),
+            owner_level: None,
+            task_access: None,
+            mode_session: None,
+            untrusted_context: false,
+            origin_request: None,
+            origin_trusted: true,
+            trusted_roots: Vec::new(),
+            declined: Vec::new(),
+            shared_declines: None,
+            learning: None,
+            spawn_family: Some(family.clone()),
+            child_declaration: None,
+            parent_run: None,
+            known_resources: Default::default(),
+            card_title: None,
+            card_steps: Vec::new(),
+            lineage: Vec::new(),
+            parent_task: None,
+        });
+    // No agent is wired: nothing starts.
+    let tool = SpawnAgentTool::new_deferred(1000, 10);
+    let call = serde_json::json!({"tasks": [
+        {"title": "Add", "task": "Add 2 and 2", "apps": ["Calculator"]},
+        {"title": "Write", "task": "Write a note", "apps": ["Notes", "calculator"]},
+        {"title": "Look up", "task": "Look it up"}
+    ]});
+    let _ = tool.execute(&call.to_string(), &facts).await;
+    assert_eq!(family.planned_apps().names(), ["Calculator", "Notes"]);
+
+    let one = serde_json::json!({"title": "Map", "task": "Find it", "apps": ["Maps"]});
+    let _ = tool.execute(&one.to_string(), &facts).await;
+    assert_eq!(
+        family.planned_apps().names(),
+        ["Calculator", "Notes", "Maps"]
+    );
+}
+
 #[test]
 fn a_child_is_narrowed_only_when_asked() {
     assert!(

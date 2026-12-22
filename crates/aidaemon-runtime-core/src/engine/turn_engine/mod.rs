@@ -1215,6 +1215,7 @@ impl TurnEngine<'_> {
         // A run nobody is watching cannot answer a card: its guess still binds.
         let scopes_are_guess = scopes_are_guess && !trusted_session && !mandate_run;
         let rules = crate::approvals::AppApprovalRules {
+            planned_apps: spawn_family.planned_apps().clone(),
             paths: self.daemon_paths().clone(),
             trusted_session,
             mandate_preapproved: mandate_run,

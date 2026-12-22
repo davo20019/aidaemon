@@ -1486,10 +1486,24 @@ impl ComputerUseTool {
                     .as_ref()
                     .map(|found| (found.name.clone(), found.bundle_id.clone())),
             };
+            // By the names the starting agent gave, as its helpers will.
+            let planned: Vec<NamedApp> = facts
+                .extensions
+                .get::<crate::authority::PlannedApps>()
+                .map(|planned| planned.names())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|app| NamedApp {
+                    running: match_app(&apps, &app)
+                        .map(|found| (found.name.clone(), found.bundle_id.clone())),
+                    requested: app,
+                })
+                .collect();
             let need = locked
                 .need(
                     &Self::caller(facts, args),
                     &named,
+                    &planned,
                     facts.user_message.as_deref().unwrap_or_default(),
                     self.harness.screen_is_locked(),
                 )

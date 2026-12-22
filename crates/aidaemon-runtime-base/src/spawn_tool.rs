@@ -452,6 +452,26 @@ pub struct SpawnArgs {
     /// must not exist yet; the spawn creates them (`claim_new_folders`).
     #[serde(default)]
     pub new_folders: Vec<String>,
+    /// The desktop apps the child will use with `computer_use`
+    /// ([`crate::authority::SpawnFamily::planned_apps`]).
+    #[serde(default)]
+    pub apps: Vec<String>,
+}
+
+/// Tell the request's tree which apps these spawns are for, before any of
+/// them starts and asks about its own.
+fn plan_apps(tasks: &[Value], facts: &ToolCallContext) {
+    let family = crate::authority::parent_authority(facts)
+        .and_then(|authority| authority.spawn_family.as_ref());
+    if let Some(family) = family {
+        family.planned_apps().add(
+            tasks
+                .iter()
+                .filter_map(|task| task.get("apps")?.as_array())
+                .flatten()
+                .filter_map(Value::as_str),
+        );
+    }
 }
 
 impl SpawnArgs {
@@ -721,6 +741,11 @@ impl Tool for SpawnAgentTool {
                         "items": { "type": "string" },
                         "description": "When the work makes something new in a folder of its own (a fresh install, a new project), that folder's absolute path. It is created empty before the child starts, and the child may write in it. The call fails if it already exists and names the next free folder, so pick that one (in title, task, scope and here) or ask the owner; never send a fresh install into a folder that holds something."
                     },
+                    "apps": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Every Mac app this sub-agent will use with computer_use, by name. Always give it for such work: the owner is then asked once for all the sub-agents' apps together, not once for each."
+                    },
                     "precedence": {
                         "type": "string",
                         "enum": ["this_child", "running_siblings", "shared"],
@@ -745,7 +770,11 @@ impl Tool for SpawnAgentTool {
         facts: &aidaemon_tools::semantics::ToolCallContext,
     ) -> anyhow::Result<aidaemon_tools::semantics::ToolCallOutcome> {
         if let Some(tasks) = batch_tasks(arguments)? {
+            plan_apps(&tasks, facts);
             return self.execute_batch(tasks, facts).await;
+        }
+        if let Ok(task) = serde_json::from_str(arguments) {
+            plan_apps(&[task], facts);
         }
         match self.execute_one(arguments, facts).await {
             Ok(outcome) => Ok(outcome),

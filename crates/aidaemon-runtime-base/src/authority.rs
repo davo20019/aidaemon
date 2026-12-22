@@ -250,6 +250,30 @@ struct SpawnFamilyState {
     device_cap: crate::device_cap::DeviceCap,
     /// Who sent the request and in which chat, set by its root turn.
     origin: std::sync::Mutex<Option<crate::device_cap::TurnOrigin>>,
+    /// The desktop apps the tree's sub-agents were started to use.
+    planned_apps: PlannedApps,
+}
+
+/// The desktop apps one request's sub-agents were started to use, as the
+/// starting agent named them, so one question to the owner can name them all.
+/// What is planned, never what is allowed. Clones share it; a tool finds it
+/// in its call's `extensions` when the owner is asked about the call.
+#[derive(Debug, Clone, Default)]
+pub struct PlannedApps(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl PlannedApps {
+    pub fn add<'a>(&self, apps: impl IntoIterator<Item = &'a str>) {
+        let mut planned = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for app in apps.into_iter().map(str::trim) {
+            if !app.is_empty() && !planned.iter().any(|known| known.eq_ignore_ascii_case(app)) {
+                planned.push(app.to_string());
+            }
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 /// One request's tree of plain sub-agents: its running count, how many it
@@ -338,7 +362,13 @@ impl SpawnFamily {
             made: Default::default(),
             device_cap: Default::default(),
             origin: Default::default(),
+            planned_apps: Default::default(),
         }))
+    }
+
+    /// The desktop apps this request's sub-agents were started to use.
+    pub fn planned_apps(&self) -> &PlannedApps {
+        &self.0.planned_apps
     }
 
     /// Record the origin of the request this tree works for: the role and

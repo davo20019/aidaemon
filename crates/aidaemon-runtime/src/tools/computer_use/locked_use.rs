@@ -4,8 +4,8 @@
 //! `macos/locked-use` with their phone's key. A call that finds the Mac locked asks the owner's phone through
 //! the kernel's card; the root guard judges the phone's signature. Then the
 //! cover goes up, macOS unlocks behind it, and the task may use the apps the
-//! phone was shown and no others. Its helpers share the unlock, each new app
-//! asked about as ever. The end of the last of them locks the Mac again,
+//! phone was shown and no others. Its helpers share the unlock: one card names
+//! the apps they were all started for, and any other is asked about as ever. The end of the last of them locks the Mac again,
 //! and so does the cover by itself when anything is not as expected.
 
 use std::collections::HashMap;
@@ -259,6 +259,7 @@ impl LockedUse {
                 "/usr/bin/caffeinate".into(),
                 vec!["-u".into(), "-t".into(), "1".into()],
             ),
+            prepare: super::macos::lock_screen::rest_if_blank,
             submit: super::macos::lock_screen::submit,
             is_locked: super::macos::screen_is_locked,
         };
@@ -271,9 +272,17 @@ impl LockedUse {
         !self.state.lock().await.refused.contains_key(task_id) && self.guard.ready().await
     }
 
-    /// What `caller` needs to use `app` now. `task`: the owner's own words.
-    /// Asking twice about one call gives the same card.
-    pub async fn need(&self, caller: &Caller, app: &NamedApp, task: &str, locked: bool) -> Need {
+    /// What `caller` needs to use `app` now. `planned`: the apps its request's
+    /// helpers were started for, asked about together with it. `task`: the
+    /// owner's own words. Asking twice about one call gives the same card.
+    pub async fn need(
+        &self,
+        caller: &Caller,
+        app: &NamedApp,
+        planned: &[NamedApp],
+        task: &str,
+        locked: bool,
+    ) -> Need {
         let mut state = self.state.lock().await;
         state.sweep();
         let bundle = app.running.as_ref().map(|(_, bundle)| bundle.as_str());
@@ -313,7 +322,14 @@ impl LockedUse {
                 return Need::Blocked;
             }
         }
-        apps.push(app.clone());
+        for app in std::iter::once(app).chain(planned) {
+            let bundle = app.running.as_ref().map(|(_, bundle)| bundle.as_str());
+            if !bundle.is_some_and(is_prohibited_while_locked)
+                && !apps.iter().any(|a| a.covers(bundle, &app.requested))
+            {
+                apps.push(app.clone());
+            }
+        }
         let task = UnlockText::showable(task, TASK_CHARS);
         let text = UnlockText {
             task: if task.is_empty() {
@@ -372,9 +388,16 @@ impl LockedUse {
     /// Before `caller` runs: unlock the Mac when its card was allowed.
     /// Returns whether it did. An error says why the call cannot run.
     pub async fn begin(&self, caller: &Caller, locked: bool) -> Result<bool, NotRun> {
-        self.wait_for_another_answer(caller).await;
+        let fellow = self.wait_for_another_answer(caller).await;
         let mut state = self.state.lock().await;
         state.sweep();
+        // The answer it waited for was about its work too: no second card
+        // after a no or an unlock that failed.
+        if state.open.is_none()
+            && let Some(refused) = fellow.and_then(|task| state.refused.get(&task).copied())
+        {
+            state.refused.insert(caller.task_id.clone(), refused);
+        }
         let asked = match &state.asked {
             Some(asked) if asked.allowed && asked.caller == *caller => state.asked.take(),
             _ => None,
@@ -517,20 +540,25 @@ impl LockedUse {
     }
 
     /// The phone has one question at a time. A helper whose fellow's is on it
-    /// waits for that answer, then its own call can be asked about.
-    async fn wait_for_another_answer(&self, caller: &Caller) {
+    /// waits for that answer, which may cover its own app too. Returns the
+    /// fellow's task.
+    async fn wait_for_another_answer(&self, caller: &Caller) -> Option<String> {
         let mut waiting = None;
+        let mut fellow = None;
         loop {
-            let pending = self.state.lock().await.asked.as_ref().is_some_and(|asked| {
+            let state = self.state.lock().await;
+            let pending = state.asked.as_ref().filter(|asked| {
                 !asked.allowed
                     && asked.caller.task_id != caller.task_id
                     && asked.caller.chat == caller.chat
                     && (caller.helper || asked.caller.helper)
                     && asked.ask.expires_at_ms > now_ms()
             });
-            if !pending {
-                return;
-            }
+            let Some(pending) = pending else {
+                return fellow;
+            };
+            fellow = Some(pending.caller.task_id.clone());
+            drop(state);
             waiting
                 .get_or_insert_with(aidaemon_channels::owner_wait::OwnerWaitClock::begin_waiting);
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -567,6 +595,9 @@ pub struct CoverScreen {
     pub cover: PathBuf,
     /// Wakes the display, as a touched key would.
     pub wake: (PathBuf, Vec<String>),
+    /// Makes sure that waking the display will bring up the password box.
+    /// Before the cover, which takes a display that goes for a change.
+    pub prepare: fn(),
     /// Submits the lock screen, which is when macOS reads the rule. Never
     /// called before the cover is up.
     pub submit: fn() -> Result<(), String>,
@@ -671,6 +702,7 @@ impl CoverScreen {
 #[async_trait]
 impl UnlockScreen for CoverScreen {
     async fn open(&self, guard: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String> {
+        let _ = tokio::task::spawn_blocking(self.prepare).await;
         let opened = async {
             let mut covered = self.raise().map_err(|why| (None, why))?;
             let up = covered
@@ -879,6 +911,8 @@ mod tests {
     }
 
     impl Mac {
+        /// `task`: unlike any other test's, since the pinned models are the
+        /// process's, and a test that ends a task would end another's.
         fn facts(task: &str) -> ToolCallContext {
             ToolCallContext {
                 user_role: Some(UserRole::Owner),
@@ -907,7 +941,9 @@ mod tests {
     async fn a_locked_mac_is_unlocked_for_one_task_and_its_app() {
         let mac = mac().await;
         // Always allowed while unlocked; locked, the phone is asked still.
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let run = mac
+            .look("locked-1-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         let Some(CardAction::Unlock { message, .. }) = action(&run) else {
             panic!("asks the phone: {:?}", run.asked);
         };
@@ -921,33 +957,37 @@ mod tests {
         assert_eq!(log[1..], ["unlock"], "asked for once, though judged twice");
 
         // The same task goes on; another one is not let in.
-        let run = mac.look("task-1", None).await;
+        let run = mac.look("locked-1-task-1", None).await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("AXButton"), "{}", run.output);
-        let run = mac.look("task-2", None).await;
+        let run = mac.look("locked-1-task-2", None).await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("another task"), "{}", run.output);
 
         // Another app is asked about again, with both on the card.
         let call = json!({"action": "launch_app", "app": "Notes"});
-        let facts = Mac::facts("task-1");
+        let facts = Mac::facts("locked-1-task-1");
         let need = mac.tool.locked_use.as_ref().unwrap();
         let caller = ComputerUseTool::caller(&facts, &call);
         let notes = NamedApp {
             requested: "Notes".into(),
             running: None,
         };
-        let Need::Ask(request) = need.need(&caller, &notes, "Add", false).await else {
+        let Need::Ask(request) = need.need(&caller, &notes, &[], "Add", false).await else {
             panic!("another app needs the phone");
         };
         assert!(request.summary.contains("Calculator, Notes"));
         assert_eq!(
-            need.covers("task-1", "com.apple.Notes", "Notes").await,
+            need.covers("locked-1-task-1", "com.apple.Notes", "Notes")
+                .await,
             Some(false)
         );
         mac.log();
 
-        mac.tool.on_task_end("task-1", "telegram:1").await.unwrap();
+        mac.tool
+            .on_task_end("locked-1-task-1", "telegram:1")
+            .await
+            .unwrap();
         assert_eq!(mac.log(), ["revoke", "lock"]);
         assert!(mac.locked.load(Ordering::SeqCst));
     }
@@ -969,9 +1009,11 @@ mod tests {
                     .unwrap()
             }
         };
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let run = mac
+            .look("sharing-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         assert!(run.output.contains("AXButton"), "{}", run.output);
-        for helper in ["helper-1", "helper-2"] {
+        for helper in ["sharing-helper-1", "sharing-helper-2"] {
             let run = look(helper, None).await;
             assert!(run.asked.is_none(), "the phone allowed this app");
             assert!(run.output.contains("AXButton"), "{}", run.output);
@@ -981,16 +1023,18 @@ mod tests {
         // Another app of a helper's is still the phone's to allow.
         let locked = mac.tool.locked_use.as_ref().unwrap();
         assert_eq!(
-            locked.covers("helper-1", "com.apple.Notes", "Notes").await,
+            locked
+                .covers("sharing-helper-1", "com.apple.Notes", "Notes")
+                .await,
             Some(false)
         );
 
-        for task in ["task-1", "helper-1"] {
+        for task in ["sharing-task-1", "sharing-helper-1"] {
             mac.tool.on_task_end(task, "telegram:1").await.unwrap();
             assert!(!mac.locked.load(Ordering::SeqCst), "one still works");
         }
         mac.tool
-            .on_task_end("helper-2", "telegram:1")
+            .on_task_end("sharing-helper-2", "telegram:1")
             .await
             .unwrap();
         assert_eq!(mac.log(), ["lock"]);
@@ -1011,11 +1055,11 @@ mod tests {
             running: None,
         };
         let (one, two) = (caller("helper-1"), caller("helper-2"));
-        let Need::Ask(_) = locked.need(&one, &app("Notes"), "Add", true).await else {
+        let Need::Ask(_) = locked.need(&one, &app("Notes"), &[], "Add", true).await else {
             panic!("the first asks");
         };
         assert!(matches!(
-            locked.need(&two, &app("Maps"), "Add", true).await,
+            locked.need(&two, &app("Maps"), &[], "Add", true).await,
             Need::Blocked
         ));
         let wait = Duration::from_millis(50);
@@ -1029,10 +1073,96 @@ mod tests {
             .await;
         assert_eq!(locked.begin(&one, true).await, Ok(true));
         assert_eq!(locked.begin(&two, false).await, Ok(false));
-        let Need::Ask(request) = locked.need(&two, &app("Maps"), "Add", false).await else {
+        let Need::Ask(request) = locked.need(&two, &app("Maps"), &[], "Add", false).await else {
             panic!("its own app is asked about now");
         };
         assert!(request.summary.contains("Notes, Maps"));
+    }
+
+    #[tokio::test]
+    async fn one_card_unlocks_for_every_helpers_app() {
+        let mac = mac().await;
+        let planned = crate::authority::PlannedApps::default();
+        planned.add(["Calculator", "Notes", "calculator", " "]);
+        let facts = |task: &str| {
+            let mut facts = ToolCallContext {
+                session_id: format!("specialist:executor:{task}"),
+                grant_session: "telegram:1".into(),
+                ..Mac::facts(task)
+            };
+            facts.extensions.insert(planned.clone());
+            facts
+        };
+        let look = json!({"action": "get_app_state", "app": "Calculator"}).to_string();
+        let yes = Some(ApprovalResponse::AllowOnce);
+        let run = call_through_kernel(&mac.tool, &look, facts("one-card-helper-1"), yes)
+            .await
+            .unwrap();
+        let Some(CardAction::Unlock { message, .. }) = action(&run) else {
+            panic!("asks the phone: {:?}", run.asked);
+        };
+        let signed = UnlockMessage::read(&URL_SAFE_NO_PAD.decode(message).unwrap()).unwrap();
+        assert_eq!(signed.text.apps, ["Calculator", "Notes"]);
+
+        // The other helper's app was on that card.
+        let locked = mac.tool.locked_use.as_ref().unwrap();
+        let open_notes = json!({"action": "launch_app", "app": "Notes"});
+        let two = ComputerUseTool::caller(&facts("one-card-helper-2"), &open_notes);
+        let notes = NamedApp {
+            requested: "Notes".into(),
+            running: None,
+        };
+        assert!(matches!(
+            locked.need(&two, &notes, &[], "Add", false).await,
+            Need::Covered
+        ));
+        assert_eq!(locked.begin(&two, false).await, Ok(false));
+        assert_eq!(
+            locked
+                .covers("one-card-helper-2", "com.apple.Notes", "Notes")
+                .await,
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_no_to_one_helper_is_a_no_to_the_one_that_waited() {
+        for (answer, unlocks) in [
+            (ApprovalResponse::Deny, false),
+            (ApprovalResponse::AllowOnce, true),
+        ] {
+            let mac = mac().await;
+            mac.stuck.store(true, Ordering::SeqCst);
+            let locked = mac.tool.locked_use.as_ref().unwrap();
+            let caller = |task: &str| Caller {
+                task_id: task.into(),
+                chat: "telegram:1".into(),
+                helper: true,
+                call: "{}".into(),
+            };
+            let (one, two) = (caller("helper-1"), caller("helper-2"));
+            let notes = NamedApp {
+                requested: "Notes".into(),
+                running: None,
+            };
+            let Need::Ask(_) = locked.need(&one, &notes, &[], "Add", true).await else {
+                panic!("the first asks");
+            };
+            let answered = async {
+                // The other one waits by now.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                locked.answered(&one, Some(&answer)).await;
+                locked.begin(&one, true).await
+            };
+            let (second, first) = tokio::join!(locked.begin(&two, true), answered);
+            assert!(matches!(first, Err(NotRun::Refused(_))), "{first:?}");
+            assert!(matches!(second, Err(NotRun::Refused(_))), "{second:?}");
+            assert!(matches!(
+                locked.need(&two, &notes, &[], "Add", true).await,
+                Need::Blocked
+            ));
+            assert_eq!(mac.log().iter().any(|line| line == "unlock"), unlocks);
+        }
     }
 
     #[tokio::test]
@@ -1047,42 +1177,53 @@ mod tests {
         let sleep = || aidaemon_tools::ExecutionRequest::shell("sleep 9".to_string());
 
         // One the task started before could use any app: no card meanwhile.
-        let (_, running) = commands.start("task-1", sleep());
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let (_, running) = commands.start("locked-6-task-1", sleep());
+        let run = mac
+            .look("locked-6-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("still running"), "{}", run.output);
         drop(running);
 
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let run = mac
+            .look("locked-6-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         assert!(run.output.contains("AXButton"), "{}", run.output);
         assert!(commands.is_unlocked());
-        assert!(commands.start("task-2", sleep()).1.is_none());
+        assert!(commands.start("locked-6-task-2", sleep()).1.is_none());
 
-        mac.tool.on_task_end("task-1", "telegram:1").await.unwrap();
+        mac.tool
+            .on_task_end("locked-6-task-1", "telegram:1")
+            .await
+            .unwrap();
         assert!(!commands.is_unlocked());
     }
 
     #[tokio::test]
     async fn no_yes_leaves_the_mac_locked() {
         let mac = mac().await;
-        let run = mac.look("task-1", Some(ApprovalResponse::Deny)).await;
+        let run = mac
+            .look("locked-7-task-1", Some(ApprovalResponse::Deny))
+            .await;
         assert!(run.asked.is_some());
         // A no holds for the task; another task may ask.
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let run = mac
+            .look("locked-7-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("said no"), "{}", run.output);
-        assert!(mac.look("task-2", None).await.asked.is_some());
+        assert!(mac.look("locked-7-task-2", None).await.asked.is_some());
 
         // Nobody but the owner asks the phone.
         let call = json!({"action": "get_app_state", "app": "Calculator"}).to_string();
         for facts in [
             ToolCallContext {
                 user_role: Some(UserRole::Guest),
-                ..Mac::facts("task-3")
+                ..Mac::facts("locked-7-task-3")
             },
             ToolCallContext {
                 untrusted_source: true,
-                ..Mac::facts("task-3")
+                ..Mac::facts("locked-7-task-3")
             },
         ] {
             let run = call_through_kernel(&mac.tool, &call, facts, None)
@@ -1104,7 +1245,7 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let run = list(Mac::facts("task-1")).await;
+        let run = list(Mac::facts("locked-8-task-1")).await;
         assert!(run.asked.is_none(), "the list itself needs no unlock");
         assert!(
             run.output.contains("you can still do this task"),
@@ -1115,15 +1256,16 @@ mod tests {
         // Not for a guest, after the owner's no, or with nothing installed.
         let guest = ToolCallContext {
             user_role: Some(UserRole::Guest),
-            ..Mac::facts("task-1")
+            ..Mac::facts("locked-8-task-1")
         };
-        mac.look("task-2", Some(ApprovalResponse::Deny)).await;
-        for facts in [guest, Mac::facts("task-2")] {
+        mac.look("locked-8-task-2", Some(ApprovalResponse::Deny))
+            .await;
+        for facts in [guest, Mac::facts("locked-8-task-2")] {
             let run = list(facts).await;
             assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
         }
         mac.guard.ready.store(false, Ordering::SeqCst);
-        let run = list(Mac::facts("task-3")).await;
+        let run = list(Mac::facts("locked-8-task-3")).await;
         assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
     }
 
@@ -1131,22 +1273,29 @@ mod tests {
     async fn an_unlock_that_failed_is_not_asked_about_again_in_its_task() {
         let mac = mac().await;
         mac.stuck.store(true, Ordering::SeqCst);
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let run = mac
+            .look("locked-9-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         assert!(run.asked.is_some());
         assert!(run.output.contains("did not unlock"), "{}", run.output);
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let run = mac
+            .look("locked-9-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         assert!(run.asked.is_none(), "one card per task");
         assert!(run.output.contains("but that failed"), "{}", run.output);
         // The owner's next message is another task.
-        assert!(mac.look("task-2", None).await.asked.is_some());
+        assert!(mac.look("locked-9-task-2", None).await.asked.is_some());
     }
 
     #[tokio::test]
     async fn touching_the_mac_ends_it_for_the_task() {
         let mac = mac().await;
-        mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        mac.look("locked-10-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         *mac.ended.lock().unwrap() = Some(Ended::LocalInput);
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        let run = mac
+            .look("locked-10-task-1", Some(ApprovalResponse::AllowOnce))
+            .await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("is using it"), "{}", run.output);
         assert!(mac.locked.load(Ordering::SeqCst));
@@ -1177,9 +1326,14 @@ mod tests {
         use aidaemon_tools::OutcomeTool as _;
         let mac = mac().await;
         let through = async |call: serde_json::Value| {
-            call_through_kernel(&mac.tool, &call.to_string(), Mac::facts("task-1"), None)
-                .await
-                .unwrap()
+            call_through_kernel(
+                &mac.tool,
+                &call.to_string(),
+                Mac::facts("locked-12-task-1"),
+                None,
+            )
+            .await
+            .unwrap()
         };
         let run = through(json!({"action": "batch", "app": "Calculator", "actions": [
             {"action": "press_key", "key": "Command+t"},
@@ -1200,7 +1354,7 @@ mod tests {
         let call = json!({"action": "batch", "app": "Calculator", "actions": []}).to_string();
         let outcome = mac
             .tool
-            .execute(&call, &Mac::facts("task-1"))
+            .execute(&call, &Mac::facts("locked-12-task-1"))
             .await
             .unwrap();
         assert_eq!(
@@ -1214,7 +1368,7 @@ mod tests {
     async fn until_it_is_turned_on_nothing_changes() {
         let mac = mac().await;
         mac.guard.ready.store(false, Ordering::SeqCst);
-        let run = mac.look("task-2", None).await;
+        let run = mac.look("locked-13-task-2", None).await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
         assert_eq!(mac.log(), Vec::<String>::new());
@@ -1239,6 +1393,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         static LOCKED: AtomicBool = AtomicBool::new(true);
         static SUBMITTED: AtomicBool = AtomicBool::new(false);
+        static PREPARED: AtomicBool = AtomicBool::new(false);
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
@@ -1259,6 +1414,10 @@ mod tests {
                 script("wake", "touch \"$1\""),
                 vec![woke.display().to_string()],
             ),
+            prepare: || {
+                assert!(!SUBMITTED.load(Ordering::SeqCst));
+                PREPARED.store(true, Ordering::SeqCst);
+            },
             submit: || {
                 SUBMITTED.store(true, Ordering::SeqCst);
                 LOCKED.store(false, Ordering::SeqCst);
@@ -1278,6 +1437,7 @@ mod tests {
             &format!("echo covered\ncat > '{}'", ended.display()),
         );
         let open = screen.open(&guard).await.unwrap();
+        assert!(PREPARED.load(Ordering::SeqCst));
         assert!(woke.exists() && SUBMITTED.load(Ordering::SeqCst));
         assert_eq!(open.ended(), None);
         open.acted();
