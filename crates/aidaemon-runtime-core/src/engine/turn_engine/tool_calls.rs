@@ -547,6 +547,12 @@ impl TurnEngine<'_> {
                 )
             })
             .unwrap_or_default();
+        // What lies where it works: a file its program makes there is the
+        // request's own too, though nothing it declares names it.
+        let files_before = match self.turn_tool(scope, &request.name) {
+            Some(tool) => list_work_folders(tool.as_ref(), arguments).await,
+            None => None,
+        };
         // The folders this request's work made are its own, and so is any
         // site one of them serves by its project's own configuration: the
         // browser opens those without a card, for every run of the request
@@ -702,6 +708,24 @@ impl TurnEngine<'_> {
                 }
             }
         }
+        // One still running in the background has not made its files yet.
+        if !failed
+            && !executed.metadata().background_started
+            && let Some(before) = files_before
+        {
+            let appeared = tokio::task::spawn_blocking(move || before.appeared())
+                .await
+                .unwrap_or_default();
+            if !appeared.is_empty() {
+                info!(
+                    tool = %request.name,
+                    files = ?appeared,
+                    "Files appeared where this request's command ran"
+                );
+                scope.spawn_family.produced_files().note_appeared(&appeared);
+            }
+        }
+        crate::request_files::save(self.settings(), scope.spawn_family.made()).await;
         let mut trust =
             self.call_output_trust(scope, &request.name, arguments, Some(executed.metadata()));
         // What the call declares it reads and writes, made absolute against
@@ -2371,6 +2395,40 @@ pub fn step_kind(
         return aidaemon_core::card::ActivityKind::Delegate;
     }
     facts.activity.kind(mutates)
+}
+
+/// The files in the folders a call declares it runs in and writes to, taken
+/// just before it runs; `None` for a call that changes nothing or names none.
+async fn list_work_folders(
+    tool: &dyn aidaemon_tools::OutcomeTool,
+    arguments: &str,
+) -> Option<aidaemon_tools::new_files::FolderFiles> {
+    let effects = tool.call_effects(arguments);
+    if effects.complete && effects.keys.is_empty() {
+        return None;
+    }
+    let access = tool.call_access_manifest(arguments);
+    let folders: Vec<std::path::PathBuf> = access
+        .execution_cwd
+        .into_iter()
+        .chain(
+            access
+                .write_targets
+                .into_iter()
+                .filter(|target| {
+                    target.kind == aidaemon_tools::semantics::ToolTargetHintKind::ProjectScope
+                })
+                .map(|target| target.value),
+        )
+        .map(|folder| std::path::PathBuf::from(shellexpand::tilde(folder.trim()).as_ref()))
+        .filter(|folder| folder.is_absolute())
+        .collect();
+    if folders.is_empty() {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || aidaemon_tools::new_files::FolderFiles::list(&folders))
+        .await
+        .ok()
 }
 
 /// `paths` made absolute against `cwd` (a relative path is the run's).

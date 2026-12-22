@@ -317,3 +317,111 @@ async fn shared_group_continuation_never_escalates_and_skips_sender_attribution(
         "continuation must not record human sender in turn_senders: {senders_after}"
     );
 }
+
+/// Live 2026-12-22: a script rendered a picture its command never names, and
+/// the owner was asked before it was sent to them. The file is the
+/// request's own from what appeared on disk, and stays so for the turn that
+/// continues the request after a restart; a new request starts with none.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_script_s_own_file_is_remembered_by_the_turn_that_continues_the_request() {
+    use crate::traits::store_prelude::*;
+    use aidaemon_runtime::spawn::ConversationRequest;
+
+    let work = tempfile::tempdir().unwrap();
+    let folder = std::fs::canonicalize(work.path()).unwrap();
+    if std::fs::metadata(&folder).unwrap().created().is_err() {
+        return;
+    }
+    std::fs::write(folder.join("render.sh"), "echo png > \"$(echo pic).png\"\n").unwrap();
+    let session = "app:synthetic-render";
+    let run = |command: &str| {
+        MockProvider::tool_call_response(
+            "terminal",
+            &serde_json::json!({
+                "action": "run",
+                "command": command,
+                "working_dir": folder,
+                "write_roots": [folder],
+            })
+            .to_string(),
+        )
+    };
+    let provider = MockProvider::with_responses(vec![
+        run("sh render.sh"),
+        MockProvider::text_response("Rendered."),
+        MockProvider::text_response("Here it is."),
+        MockProvider::text_response("Hello."),
+    ]);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let terminal = crate::tools::TerminalTool::new(
+        crate::execution::active_execution_backend(),
+        vec!["*".to_string()],
+        30,
+        8000,
+        crate::tools::command_risk::PermissionMode::Yolo,
+        pool,
+    )
+    .await;
+    // The owner's own chat: the root agent, which keeps the record.
+    let harness = crate::testing::setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        provider,
+        vec![Arc::new(terminal)],
+        None,
+    )
+    .await
+    .unwrap();
+    let ctx = || {
+        let mut ctx = ChannelContext::private("app");
+        ctx.channel_id = Some(session.to_string());
+        ctx
+    };
+    let owner_says = |text: &'static str| {
+        harness
+            .agent
+            .handle_message(session, text, None, UserRole::Owner, ctx(), None)
+    };
+    let record = || async {
+        let raw = harness
+            .state
+            .get_setting(&format!("runtime.request_files:{session}"))
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        serde_json::from_str::<Vec<serde_json::Value>>(&raw).unwrap_or_default()
+    };
+    owner_says("Run render.sh to render the picture").await.unwrap();
+    let made = record().await;
+    let picture = folder.join("pic.png").display().to_string();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0]["files"][0][0], picture.as_str());
+    assert!(!made[0].to_string().contains("render.sh"), "{made:?}");
+
+    let task = made[0]["task"].as_str().unwrap().to_string();
+    harness
+        .agent
+        .handle_internal_continuation(&ConversationRequest {
+            session_id: session.to_string(),
+            user_text: "The daemon restarted".to_string(),
+            status_tx: None,
+            user_role: UserRole::Owner,
+            channel_ctx: ChannelContext::internal(),
+            heartbeat: None,
+            parent_task_id: Some(task),
+            parent_tool_call_id: None,
+            parent_result_id: None,
+            clock: None,
+        })
+        .await
+        .unwrap();
+    let continued = record().await;
+    assert_eq!(continued.len(), 2, "{continued:?}");
+    assert_eq!(continued[1]["files"][0][0], picture.as_str());
+
+    owner_says("Hello").await.unwrap();
+    assert_eq!(record().await.len(), 2, "a new request made nothing");
+}

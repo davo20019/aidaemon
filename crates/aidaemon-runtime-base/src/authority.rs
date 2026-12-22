@@ -241,13 +241,11 @@ struct SpawnFamilyState {
     cli_members: std::sync::atomic::AtomicUsize,
     budget: std::sync::Arc<crate::budget_policy::TreeBudget>,
     coordination: crate::coordination::Coordination,
-    /// The folders the runtime made fresh for this request's work (every
-    /// spawn's claimed `new_folders`): the work's own, for every run of
-    /// the tree.
-    owned_folders: aidaemon_tools::semantics::OwnedFolders,
-    /// The files this request's own work produced (its captures and the
-    /// files its calls created), for every run of the tree.
-    produced_files: aidaemon_tools::semantics::ProducedFiles,
+    /// What this request's own work made, for every run of the tree: the
+    /// folders the runtime made fresh for it (every spawn's claimed
+    /// `new_folders`), its captures and the files its calls created.
+    /// Remembered past a restart.
+    made: crate::request_files::Made,
     /// The request's device ceiling, shared by every run of the tree.
     device_cap: crate::device_cap::DeviceCap,
     /// Who sent the request and in which chat, set by its root turn.
@@ -337,8 +335,7 @@ impl SpawnFamily {
                 limits.max_escalations_per_child,
                 limits.max_escalations_per_request,
             ),
-            owned_folders: Default::default(),
-            produced_files: Default::default(),
+            made: Default::default(),
             device_cap: Default::default(),
             origin: Default::default(),
         }))
@@ -376,14 +373,20 @@ impl SpawnFamily {
     /// by every run of the tree ([`crate::helper_run::folders::claim_new_folders`]
     /// records them here as it makes them).
     pub fn owned_folders(&self) -> &aidaemon_tools::semantics::OwnedFolders {
-        &self.0.owned_folders
+        &self.0.made.folders
     }
 
     /// The files this request's own work produced, shared by every run of
     /// the tree: a capture any run's tool saved, a file any run's call
     /// created. Kept whether or not the tree has a child.
     pub fn produced_files(&self) -> &aidaemon_tools::semantics::ProducedFiles {
-        &self.0.produced_files
+        &self.0.made.files
+    }
+
+    /// What the request's work made and the record of it
+    /// ([`crate::request_files`]).
+    pub fn made(&self) -> &crate::request_files::Made {
+        &self.0.made
     }
 
     /// Whether this tree coordinates its members at all.

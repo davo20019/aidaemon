@@ -331,6 +331,8 @@ pub struct SdkTurnSetup {
     /// (a background command's or helper's result), not with words of the
     /// owner's.
     pub internal_continuation: bool,
+    /// The task a continuation goes on with, when it is one.
+    pub continues_task: Option<String>,
 }
 
 /// What a turn's terminal canonicalizer reads (see [`terminal_canonicalizer`]).
@@ -717,6 +719,7 @@ impl TurnEngine<'_> {
             user_message_turns,
             defer_on_provider_failure,
             internal_continuation,
+            continues_task,
         } = setup;
         let user_text = user_text.as_str();
         // When this request reached the runner: a chat turn's own request
@@ -926,6 +929,14 @@ impl TurnEngine<'_> {
         let origin = crate::device_cap::TurnOrigin::of_turn(user_role, &channel_ctx);
         spawn_family.set_origin(origin.clone());
         if self.depth() == 0 {
+            crate::request_files::begin(
+                self.settings(),
+                spawn_family.made(),
+                session_id,
+                &task_id,
+                continues_task.as_deref(),
+            )
+            .await;
             if !internal_continuation
                 && channel_ctx.visibility != aidaemon_core::ChannelVisibility::Internal
             {

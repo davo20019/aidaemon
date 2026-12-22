@@ -2745,7 +2745,7 @@ pub trait FileFence: Send + Sync {
 
 /// What a deliverable is, by kind: each run delivers one of each kind (the
 /// last it declared), and each request delivers each subject once.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DeliverableKind {
     /// A page's screenshot, named by its page ("demo.ddev.site").
     Screenshot { page: String },
@@ -3340,13 +3340,17 @@ pub fn within_owned(path: &str, folders: &[String]) -> bool {
 
 /// How one of a request's files came to be, when the request's own work
 /// produced it ([`ProducedFiles`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProducedFile {
     /// A capture one of the request's calls saved, showing `kind` (a
     /// browser screenshot shows its page).
     Capture(DeliverableKind),
     /// A file one of the request's calls created where nothing was before.
     Created,
+    /// A file that began to exist in the folder one of the request's
+    /// commands worked in, while it ran ([`crate::new_files`]): its script
+    /// wrote it, though nothing the call declared names it.
+    Appeared,
 }
 
 impl ProducedFile {
@@ -3355,6 +3359,9 @@ impl ProducedFile {
         match self {
             Self::Capture(kind) => format!("this request's own capture: {}", kind.words()),
             Self::Created => "a file this request's own work created".to_string(),
+            Self::Appeared => "a new file that appeared in the work's folder while this \
+                               request's own command ran there"
+                .to_string(),
         }
     }
 }
@@ -3421,6 +3428,25 @@ impl ProducedFiles {
         created
     }
 
+    /// Files that appeared where a call of the request worked, while it
+    /// ran ([`crate::new_files::FolderFiles::appeared`]). One already noted
+    /// keeps what it is.
+    pub fn note_appeared(&self, files: &[std::path::PathBuf]) {
+        let mut produced = self.0.write().unwrap_or_else(|e| e.into_inner());
+        for file in files {
+            produced
+                .entry(produced_key(&file.display().to_string()))
+                .or_insert(ProducedFile::Appeared);
+        }
+    }
+
+    /// Note again what an earlier turn of the same request recorded, under
+    /// the handle [`Self::entries`] gave for it.
+    pub fn restore(&self, handle: &str, file: ProducedFile) {
+        let mut produced = self.0.write().unwrap_or_else(|e| e.into_inner());
+        produced.entry(handle.to_string()).or_insert(file);
+    }
+
     /// What the request's work produced at `target` (a path, or a
     /// capture's resource id), when it produced it.
     pub fn get(&self, target: &str) -> Option<ProducedFile> {
@@ -3436,7 +3462,7 @@ impl ProducedFiles {
     pub fn capture_kind(&self, path: &str) -> Option<DeliverableKind> {
         match self.get(path)? {
             ProducedFile::Capture(kind) => Some(kind),
-            ProducedFile::Created => None,
+            ProducedFile::Created | ProducedFile::Appeared => None,
         }
     }
 

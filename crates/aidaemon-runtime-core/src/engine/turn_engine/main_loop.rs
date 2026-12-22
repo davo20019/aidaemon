@@ -1383,6 +1383,7 @@ impl TurnEngine<'_> {
                 // root agent, or a queued request's own re-run. Goal
                 // workers, sub-agents, automated triggers and continuations
                 // of another task recover through their owners.
+                continues_task: continuation_parent_task_id.map(str::to_string),
                 defer_on_provider_failure: self.depth() == 0
                     && self.goal_id().is_none()
                     && if internal_continuation {

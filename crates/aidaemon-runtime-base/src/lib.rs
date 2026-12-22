@@ -42,6 +42,7 @@ pub mod permissions;
 pub mod policy;
 pub mod prompt;
 pub mod render;
+pub mod request_files;
 pub mod run_state;
 pub mod scope_check;
 pub mod session_lru;

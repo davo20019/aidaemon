@@ -68,6 +68,7 @@ pub mod http_request;
 pub mod internal_markers;
 pub mod local_backend;
 pub mod local_sites;
+pub mod new_files;
 pub mod opaque_ids;
 pub mod outcome;
 pub mod owner_answers;
