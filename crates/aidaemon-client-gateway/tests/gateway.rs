@@ -6033,8 +6033,6 @@ async fn over_iroh_ssh_reaches_sshd_and_the_terminals_for_a_device_that_may_use_
 #[derive(Default)]
 struct FakeGuard {
     asked: AtomicUsize,
-    enrolled: std::sync::atomic::AtomicBool,
-    key: std::sync::Mutex<Vec<u8>>,
 }
 
 /// A message as `guard.c` makes it, over `text`.
@@ -6049,12 +6047,8 @@ fn guard_message(nonce: u8, text: &str) -> Vec<u8> {
 
 #[async_trait]
 impl aidaemon_client_gateway::unlock::UnlockGuard for FakeGuard {
-    async fn status(&self) -> aidaemon_client_gateway::unlock::GuardStatus {
-        use aidaemon_client_gateway::unlock::GuardStatus;
-        match self.enrolled.load(Ordering::SeqCst) {
-            true => GuardStatus::Ready,
-            false => GuardStatus::NoPhone,
-        }
+    async fn ready(&self) -> bool {
+        true
     }
     async fn request(
         &self,
@@ -6073,10 +6067,6 @@ impl aidaemon_client_gateway::unlock::UnlockGuard for FakeGuard {
         }
     }
     async fn revoke(&self) {}
-    async fn keep_phone_key(&self, key: &[u8]) -> std::io::Result<()> {
-        *self.key.lock().unwrap() = key.to_vec();
-        Ok(())
-    }
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -6182,38 +6172,6 @@ async fn an_unlock_card_is_allowed_by_the_guard_alone() {
 
     let allowed = f.post(&[], &unlock_answer("u-5", &id, b"yes")).await;
     assert_eq!(code(&allowed), None, "{allowed:?}");
-    assert!(matches!(
-        answered.await.unwrap(),
-        ApprovalResponse::AllowOnce
-    ));
-
-    // A key settles its card only once the owner enrolled it on the Mac.
-    let (request, mut answered) = ask(aidaemon_core::CardAction::SetUpUnlock);
-    f.agent.approvals.send(request).await.unwrap();
-    let events = f.poll_until(&[], &mut since, is_card).await;
-    let Event::ApprovalRequested { approval } = events.last().unwrap() else {
-        unreachable!()
-    };
-    let key = Command::AnswerUnlock {
-        approval_id: approval.id.clone(),
-        answer: aidaemon_client_protocol::unlock::UnlockAnswer::Key {
-            public_key: b64(&[4; 65]),
-        },
-    };
-    let kept = f.post(&[], &command("u-6", key)).await;
-    assert!(
-        matches!(
-            kept,
-            ServerFrame::Ack {
-                result: CommandResult::UnlockKeyKept,
-                ..
-            }
-        ),
-        "{kept:?}"
-    );
-    assert_eq!(*guard.key.lock().unwrap(), [4; 65]);
-    assert!(answered.try_recv().is_err(), "not enrolled yet");
-    guard.enrolled.store(true, Ordering::SeqCst);
     assert!(matches!(
         answered.await.unwrap(),
         ApprovalResponse::AllowOnce

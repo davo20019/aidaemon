@@ -1823,9 +1823,9 @@ pub async fn start(
         gateway.attach_shells(crate::startup::shells::registry(config));
     }
     #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
-    if let Some(guard) = crate::startup::unlock::guard(config) {
-        gateway.attach_unlock_guard(guard);
-    }
+    gateway.attach_unlock_guard(Arc::new(
+        aidaemon_client_gateway::unlock::SocketGuard::installed(),
+    ));
     let _ = GATEWAY.set(gateway.clone());
     {
         // Every client hears when a model is connected or the last one

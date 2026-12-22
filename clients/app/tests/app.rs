@@ -4500,6 +4500,44 @@ fn an_unlock_card_shows_the_signed_text_and_only_a_phone_allows_it() -> Result<(
     Ok(())
 }
 
+/// Settings offers using the locked Mac where the daemon can, says that a
+/// phone turns it on, and can close the password window or turn it off.
+#[test]
+fn using_the_locked_mac_is_turned_on_from_a_phone_and_off_anywhere() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(r#"{"type":"welcome","version":{"major":1,"minor":95},"owner":{},"latest_seq":0}"#),
+    ]);
+    let before = sent("get_settings");
+    app.press_clear("Settings: change how the daemon runs")?;
+    let mut id = wait_sent_new("get_settings", before)?;
+    let settings = |id: &str, locked_use: &str| {
+        frame(&format!(
+            r#"{{"type":"ack","request_id":"{id}","result":{{"type":"settings","settings":{{"config_path":"/home/synthetic/.aidaemon/config.toml","groups":[{{"name":"computer_use","settings":[{{"key":"computer_use.enabled","value":"true","kind":"switch","applies":"restart"}}]}}],"locked_use":{locked_use}}}}}}}"#
+        ))
+    };
+    feed([settings(&id, r#"{"on":false}"#)]);
+    app.wait_for("Use this Mac while it's locked")?;
+    app.wait_for("Turn this on from your phone: open app.aidaemon.ai there, then Settings.")?;
+
+    let updated = || {
+        frame(
+            r#"{"type":"event","seq":1,"at_ms":5,"event":{"type":"settings_updated","ok":true,"message":"Synthetic change"}}"#,
+        )
+    };
+    let before = sent("get_settings");
+    feed([updated()]);
+    id = wait_sent_new("get_settings", before)?;
+    feed([settings(&id, r#"{"on":false,"waiting":true}"#)]);
+    app.wait_for("Your Mac is asking for your password there")?;
+    app.press_clear("role:switch >> nth=3")?;
+    sent_settings_change("turn_off_locked_use")?;
+    Ok(())
+}
+
 /// Settings → Connections keeps the Google Workspace Personal Mode setup card
 /// collapsed by default (zero noise for non-Google users), and when expanded
 /// surfaces the daemon's topology-matched deep-link, copyable callback URL,

@@ -1,7 +1,7 @@
 //! Using the Mac while it is locked, one task at a time.
 //!
-//! Off unless `[computer_use] locked_use` is on and `macos/locked-use` is
-//! installed. A call that finds the Mac locked asks the owner's phone through
+//! Off until the owner turns it on in Settings, which installs
+//! `macos/locked-use` with their phone's key. A call that finds the Mac locked asks the owner's phone through
 //! the kernel's card; the root guard judges the phone's signature. Then the
 //! cover goes up, macOS unlocks behind it, and the task may use the apps the
 //! phone was shown and no others. The end of the task locks the Mac again,
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aidaemon_client_gateway::unlock::{GuardStatus, REQUEST_LASTS, UnlockGuard, UnlockText};
+use aidaemon_client_gateway::unlock::{REQUEST_LASTS, UnlockGuard, UnlockText};
 use aidaemon_core::{ApprovalCard, ApprovalRisk, CardAction, OwnerApprovalRequest};
 use aidaemon_tools::semantics::ApprovalResponse;
 use async_trait::async_trait;
@@ -81,13 +81,40 @@ pub enum Need {
     Blocked,
 }
 
-enum Ask {
-    SetUp,
-    Unlock {
-        message: String,
-        expires_at_ms: u64,
-        apps: Vec<NamedApp>,
-    },
+/// Why a call that finds the Mac locked does not run. Nothing was done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotRun {
+    /// Settled for this task: making the call again changes nothing.
+    Refused(String),
+    /// The same call may run later in this task.
+    NotYet(String),
+    /// The phone was not asked about this call.
+    NotAsked,
+}
+
+impl NotRun {
+    /// What the model reads. `why`: what is wrong with a call the phone was
+    /// not asked about.
+    pub fn message(self, why: Option<String>) -> String {
+        match (self, why) {
+            (Self::Refused(message) | Self::NotYet(message), _) => message,
+            (Self::NotAsked, Some(why)) => format!(
+                "Nothing was done, and the owner's phone was not asked, because this call cannot \
+                 run as written: {why} The Mac is locked, which is no reason to stop: correct the \
+                 call and make it, and the owner's phone is asked to unlock."
+            ),
+            (Self::NotAsked, None) => "The Mac is locked and nothing was done. If it locked \
+                during this task, make the call again to ask the owner's phone. Otherwise another \
+                unlock request is waiting: tell the owner. Do not try another way."
+                .into(),
+        }
+    }
+}
+
+struct Ask {
+    message: String,
+    expires_at_ms: u64,
+    apps: Vec<NamedApp>,
 }
 
 struct Asked {
@@ -219,8 +246,7 @@ impl LockedUse {
     /// Whether a call of `task_id` that finds the Mac locked can ask the
     /// owner's phone.
     pub async fn can_ask(&self, task_id: &str) -> bool {
-        !self.state.lock().await.refused.contains_key(task_id)
-            && self.guard.status().await != GuardStatus::NotInstalled
+        !self.state.lock().await.refused.contains_key(task_id) && self.guard.ready().await
     }
 
     /// What `caller` needs to use `app` now. `task`: the owner's own words.
@@ -240,8 +266,7 @@ impl LockedUse {
             None if !locked => return Need::Nothing,
             None => Vec::new(),
         };
-        let status = self.guard.status().await;
-        if status == GuardStatus::NotInstalled {
+        if !self.guard.ready().await {
             return Need::Nothing;
         }
         if state.refused.contains_key(&caller.task_id)
@@ -252,10 +277,7 @@ impl LockedUse {
             return Need::Blocked;
         }
         if let Some(asked) = &state.asked {
-            let live = match &asked.ask {
-                Ask::Unlock { expires_at_ms, .. } => *expires_at_ms > now_ms(),
-                Ask::SetUp => true,
-            };
+            let live = asked.ask.expires_at_ms > now_ms();
             if live && asked.caller == *caller {
                 return Need::Ask(request_for(&asked.ask));
             }
@@ -263,34 +285,30 @@ impl LockedUse {
                 return Need::Blocked;
             }
         }
-        let ask = if status == GuardStatus::NoPhone {
-            Ask::SetUp
-        } else {
-            apps.push(app.clone());
-            let task = UnlockText::showable(task, TASK_CHARS);
-            let text = UnlockText {
-                task: if task.is_empty() {
-                    "A task you gave AIDaemon".into()
-                } else {
-                    task
-                },
-                apps: apps
-                    .iter()
-                    .map(|app| UnlockText::showable(&app.label(), 200))
-                    .collect(),
-            };
-            let Some(text) = text.to_text() else {
-                return Need::Blocked;
-            };
-            let Ok(message) = self.guard.request(&text).await else {
-                return Need::Blocked;
-            };
-            let lasts = u64::try_from(REQUEST_LASTS.as_millis()).unwrap_or(0);
-            Ask::Unlock {
-                message: URL_SAFE_NO_PAD.encode(message),
-                expires_at_ms: now_ms().saturating_add(lasts),
-                apps,
-            }
+        apps.push(app.clone());
+        let task = UnlockText::showable(task, TASK_CHARS);
+        let text = UnlockText {
+            task: if task.is_empty() {
+                "A task you gave AIDaemon".into()
+            } else {
+                task
+            },
+            apps: apps
+                .iter()
+                .map(|app| UnlockText::showable(&app.label(), 200))
+                .collect(),
+        };
+        let Some(text) = text.to_text() else {
+            return Need::Blocked;
+        };
+        let Ok(message) = self.guard.request(&text).await else {
+            return Need::Blocked;
+        };
+        let lasts = u64::try_from(REQUEST_LASTS.as_millis()).unwrap_or(0);
+        let ask = Ask {
+            message: URL_SAFE_NO_PAD.encode(message),
+            expires_at_ms: now_ms().saturating_add(lasts),
+            apps,
         };
         let request = request_for(&ask);
         state.asked = Some(Asked {
@@ -325,7 +343,7 @@ impl LockedUse {
 
     /// Before `caller` runs: unlock the Mac when its card was allowed.
     /// Returns whether it did. An error says why the call cannot run.
-    pub async fn begin(&self, caller: &Caller, locked: bool) -> Result<bool, String> {
+    pub async fn begin(&self, caller: &Caller, locked: bool) -> Result<bool, NotRun> {
         let mut state = self.state.lock().await;
         state.sweep();
         let asked = match &state.asked {
@@ -335,14 +353,12 @@ impl LockedUse {
         if let Some(open) = &state.open
             && open.task_id != caller.task_id
         {
-            return Err(
-                "The Mac is unlocked for another task only. Try again when it has \
-                        ended."
-                    .into(),
-            );
+            return Err(NotRun::NotYet(
+                "The Mac is unlocked for another task only. Try again when it has ended.".into(),
+            ));
         }
         match asked.map(|asked| asked.ask) {
-            Some(Ask::Unlock { apps, .. }) => {
+            Some(Ask { apps, .. }) => {
                 if let Some(open) = &mut state.open {
                     // Still unlocked: another app joins, and the yes goes unused.
                     open.apps = apps;
@@ -356,7 +372,7 @@ impl LockedUse {
                 // Taken first: nothing starts with the screen in reach from here on.
                 let Some(commands) = self.commands.unlock_for(&caller.task_id) else {
                     self.guard.revoke().await;
-                    return Err(RUNNING_COMMAND.into());
+                    return Err(NotRun::NotYet(RUNNING_COMMAND.into()));
                 };
                 let screen = match self.screen.open(self.guard.as_ref()).await {
                     Ok(screen) => screen,
@@ -364,10 +380,10 @@ impl LockedUse {
                         state
                             .refused
                             .insert(caller.task_id.clone(), Refused::DidNotUnlock);
-                        return Err(format!(
+                        return Err(NotRun::Refused(format!(
                             "{why} Do not ask again or try another way in this task: tell the \
                              owner."
-                        ));
+                        )));
                     }
                 };
                 state.open = Some(Open {
@@ -378,12 +394,9 @@ impl LockedUse {
                 });
                 Ok(true)
             }
-            Some(Ask::SetUp) if locked => Err("The phone may approve unlocks now, but the Mac \
-                is still locked. Make the same call again to ask the phone to unlock it."
-                .into()),
             _ if state.open.is_some() || !locked => Ok(false),
-            _ if self.guard.status().await == GuardStatus::NotInstalled => Ok(false),
-            _ if let Some(refused) = state.refused.get(&caller.task_id) => Err(match refused {
+            _ if !self.guard.ready().await => Ok(false),
+            _ if let Some(refused) = state.refused.get(&caller.task_id) => Err(NotRun::Refused(match refused {
                 Refused::ByOwner => {
                     "The Mac is locked, and the owner said no to unlocking it or is using it. Do \
                      not ask again or try another way in this task: tell the owner."
@@ -398,15 +411,9 @@ impl LockedUse {
                      another way in this task: tell the owner."
                 }
             }
-            .into()),
-            _ if self.commands.has_free_command(&caller.task_id) => Err(RUNNING_COMMAND.into()),
-            _ => Err(
-                "The Mac is locked and nothing was done. If it locked during this task, \
-                make the call again to ask the owner's phone. Otherwise another unlock request \
-                is waiting, or this app may not be used while the Mac is locked: tell the owner. \
-                Do not try another way."
-                    .into(),
-            ),
+            .into())),
+            _ if self.commands.has_free_command(&caller.task_id) => Err(NotRun::NotYet(RUNNING_COMMAND.into())),
+            _ => Err(NotRun::NotAsked),
         }
     }
 
@@ -464,32 +471,26 @@ impl LockedUse {
 }
 
 fn request_for(ask: &Ask) -> OwnerApprovalRequest {
-    let (summary, subject, action) = match ask {
-        Ask::SetUp => (
-            "Let your phone approve unlocking this Mac?".to_string(),
-            "computer_use set up unlocking".to_string(),
-            CardAction::SetUpUnlock,
-        ),
-        Ask::Unlock {
-            message,
-            expires_at_ms,
-            apps,
-        } => {
-            let apps: Vec<String> = apps.iter().map(NamedApp::label).collect();
-            (
-                format!("Unlock this Mac for this task, to use {}?", apps.join(", ")),
-                format!("computer_use unlock {message}"),
-                CardAction::Unlock {
-                    message: message.clone(),
-                    expires_at_ms: *expires_at_ms,
-                },
-            )
-        }
+    let apps: Vec<String> = ask.apps.iter().map(NamedApp::label).collect();
+    let action = CardAction::Unlock {
+        message: ask.message.clone(),
+        expires_at_ms: ask.expires_at_ms,
     };
     OwnerApprovalRequest {
         card: Some(Box::new(ApprovalCard::new(action))),
-        ..OwnerApprovalRequest::plain(summary, subject, ApprovalRisk::High, Vec::new())
+        ..OwnerApprovalRequest::plain(
+            format!("Unlock this Mac for this task, to use {}?", apps.join(", ")),
+            format!("computer_use unlock {}", ask.message),
+            ApprovalRisk::High,
+            Vec::new(),
+        )
     }
+}
+
+/// Whether this Mac's screen is locked now.
+#[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
+pub fn mac_is_locked() -> bool {
+    super::macos::screen_is_locked()
 }
 
 /// The real screen: the cover process, and macOS made to look at its unlock
@@ -680,13 +681,13 @@ mod tests {
 
     struct FakeGuard {
         log: Log,
-        status: std::sync::Mutex<GuardStatus>,
+        ready: AtomicBool,
     }
 
     #[async_trait]
     impl UnlockGuard for FakeGuard {
-        async fn status(&self) -> GuardStatus {
-            *self.status.lock().unwrap()
+        async fn ready(&self) -> bool {
+            self.ready.load(Ordering::SeqCst)
         }
         async fn request(&self, text: &str) -> Result<Vec<u8>, GuardError> {
             self.log.lock().unwrap().push(format!("request {text}"));
@@ -701,9 +702,6 @@ mod tests {
         }
         async fn revoke(&self) {
             self.log.lock().unwrap().push("revoke".into());
-        }
-        async fn keep_phone_key(&self, _: &[u8]) -> std::io::Result<()> {
-            Ok(())
         }
     }
 
@@ -768,7 +766,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = ComputerUseConfig {
             enabled: true,
-            locked_use: true,
             always_allowed_apps: vec!["com.apple.calculator".into()],
             ..Default::default()
         };
@@ -780,7 +777,7 @@ mod tests {
         let log = Log::default();
         let guard = Arc::new(FakeGuard {
             log: log.clone(),
-            status: std::sync::Mutex::new(GuardStatus::Ready),
+            ready: AtomicBool::new(true),
         });
         let ended: Arc<std::sync::Mutex<Option<Ended>>> = Arc::default();
         let stuck = Arc::new(AtomicBool::new(false));
@@ -962,7 +959,7 @@ mod tests {
             let run = list(facts).await;
             assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
         }
-        *mac.guard.status.lock().unwrap() = GuardStatus::NotInstalled;
+        mac.guard.ready.store(false, Ordering::SeqCst);
         let run = list(Mac::facts("task-3")).await;
         assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
     }
@@ -1009,19 +1006,51 @@ mod tests {
         }
     }
 
+    /// Live 2026-12-22: a card waited until the Mac locked itself, the next
+    /// call had a key a batch does not take, and the model heard only that
+    /// the Mac was locked. The same call again got that answer replayed.
     #[tokio::test]
-    async fn without_a_phone_the_card_sets_one_up_and_without_a_guard_nothing_changes() {
+    async fn a_call_that_cannot_run_says_why_and_may_be_made_again() {
+        use aidaemon_tools::OutcomeTool as _;
         let mac = mac().await;
-        *mac.guard.status.lock().unwrap() = GuardStatus::NoPhone;
-        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
-        assert_eq!(action(&run), Some(&CardAction::SetUpUnlock));
+        let through = async |call: serde_json::Value| {
+            call_through_kernel(&mac.tool, &call.to_string(), Mac::facts("task-1"), None)
+                .await
+                .unwrap()
+        };
+        let run = through(json!({"action": "batch", "app": "Calculator", "actions": [
+            {"action": "press_key", "key": "Command+l"},
+            {"action": "type_text", "text": "https://example.invalid/"},
+        ]}))
+        .await;
+        assert!(run.asked.is_none());
         assert!(
-            run.output.contains("Make the same call again"),
+            run.output.contains("cannot be in a batch"),
             "{}",
             run.output
         );
 
-        *mac.guard.status.lock().unwrap() = GuardStatus::NotInstalled;
+        let run = through(json!({"action": "get_app_state", "app": "Terminal"})).await;
+        assert!(run.asked.is_none());
+        assert!(run.output.contains("Terminal"), "{}", run.output);
+
+        let call = json!({"action": "batch", "app": "Calculator", "actions": []}).to_string();
+        let outcome = mac
+            .tool
+            .execute(&call, &Mac::facts("task-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.metadata.outcome_status,
+            Some(aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable)
+        );
+        assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn until_it_is_turned_on_nothing_changes() {
+        let mac = mac().await;
+        mac.guard.ready.store(false, Ordering::SeqCst);
         let run = mac.look("task-2", None).await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("SCREEN IS LOCKED"), "{}", run.output);
@@ -1057,7 +1086,7 @@ mod tests {
         let log = Log::default();
         let guard = FakeGuard {
             log: log.clone(),
-            status: std::sync::Mutex::new(GuardStatus::Ready),
+            ready: AtomicBool::new(true),
         };
         let woke = dir.path().join("woke");
         let ended = dir.path().join("ended");

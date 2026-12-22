@@ -9,7 +9,8 @@
 import AppKit
 import ApplicationServices
 
-struct Limits { var silence = 3.0, idle = 30.0 }
+// Idle covers the model's thinking and an owner reading a card in between.
+struct Limits { var silence = 3.0, idle = 120.0 }
 
 /// Why to lock, from what is known now; nil while all is well. Pure, so
 /// `--self-test` can check it.
@@ -224,7 +225,7 @@ func selfTest() -> Never {
     expect("pipe closed", "the daemon went away") { $0.closed = true }
     expect("silent daemon", "the daemon stopped answering") { $0.heard = 97 }
     expect("ended", "the task ended") { $0.ended = true }
-    expect("idle task", "nothing happened for a while") { $0.acted = 70 }
+    expect("idle task", "nothing happened for a while") { $0.acted = -20 }
     print(lockNow == nil ? "FAIL no instant lock on this macOS" : "ok   instant lock call found")
     exit(failed || lockNow == nil ? 1 : 0)
 }

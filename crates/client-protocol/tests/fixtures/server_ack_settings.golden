@@ -197,6 +197,10 @@
           ]
         }
       ],
+      "locked_use": {
+        "on": false,
+        "waiting": true
+      },
       "mcp_servers": [
         {
           "command": "synthetic-mcp --root /tmp",

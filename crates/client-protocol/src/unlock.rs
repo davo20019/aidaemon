@@ -20,9 +20,6 @@ pub const UNLOCK_TEXT_MAX: usize = 2048;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UnlockAnswer {
-    /// The key it made: an uncompressed P-256 point (65 bytes). It counts
-    /// only once the owner typed its code on the Mac.
-    Key { public_key: String },
     /// Its passkey's answer (WebAuthn) to the SHA-256 of the message.
     Signature {
         authenticator_data: String,

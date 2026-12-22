@@ -181,12 +181,8 @@ pub(super) fn frame(store: Store, approval: &Approval, heading: String) -> View 
 /// One approval, as a card.
 pub fn card(store: Store, approval: Approval) -> View {
     // Only the owner's phone can allow these: a card of their own.
-    match approval.card.as_ref().map(|c| &c.action) {
-        Some(CardAction::SetUpUnlock) => return super::unlock::set_up(store, &approval),
-        Some(CardAction::Unlock { message }) => {
-            return super::unlock::unlock(store, &approval, message.clone());
-        }
-        _ => {}
+    if let Some(CardAction::Unlock { message }) = approval.card.as_ref().map(|c| &c.action) {
+        return super::unlock::unlock(store, &approval, message.clone());
     }
     let mut facts: Vec<(Glyph, String, Tone)> = Vec::new();
     if let Some(card) = &approval.card {

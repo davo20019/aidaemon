@@ -105,23 +105,6 @@
       {
         "card": {
           "action": {
-            "kind": "set_up_unlock"
-          }
-        },
-        "detail": "button#checkout",
-        "id": "a-7f3e-4",
-        "kind": "command",
-        "options": [
-          "deny"
-        ],
-        "requested_at_ms": 1767225600000,
-        "risk": "high",
-        "session_id": "app:6c1f",
-        "summary": "Unlock the Mac for one task"
-      },
-      {
-        "card": {
-          "action": {
             "kind": "unlock",
             "message": "YWlkYWVtb24tdW5sb2NrLXYxAA"
           }

@@ -258,6 +258,14 @@ pub fn general(store: Store, settings: &Settings) -> View {
                 list = list.child(ui::separator());
             }
             list = list.child(row(store, settings, item));
+            if item.key == "computer_use.enabled"
+                && current(settings, item.key, item.default) == "true"
+                && let Some(locked_use) = &settings.locked_use
+            {
+                list = list
+                    .child(ui::separator())
+                    .child(super::unlock::locked_use_row(store, locked_use));
+            }
         }
         page = page.child(view().gap_2().child(section_label(*title)).child(list));
     }

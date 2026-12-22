@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **AIDaemon can use your Mac while it is locked**, one task at a time. Turn it on from your phone (Settings → "Use this Mac while it's locked") and enter the Mac's password in the macOS window. From then on, a task that needs an app asks your phone, which approves with your fingerprint, face or PIN. The screen stays covered, the task uses only the apps you allowed, and the Mac locks again when it ends or when anyone touches it. Mac app only.
+
 ### Changed
 
 - **A turn no longer waits for its request to be broken down.** The list of what you asked for is compiled beside the run instead of before its first model call (a wait of up to five seconds). When it arrives it joins the run and still decides whether the work is finished.
@@ -16,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Desktop control uses your own browser.** With several copies of a browser running, one started by an automation tool could be taken for yours, signed in to nothing. Yours now comes first, and `computer_use` can also name a copy by its process id.
 - **Answers no longer stall on a busy Mac.** The background service ran below every app, so while something else kept the processor busy, loading memory could take many seconds before an answer. It now runs like an app (`ProcessType` `Interactive`). An existing install picks this up by itself: the first start after the update restarts once more.
 - **"Always allow" on a coding agent's tool covers that tool alone.** It was saved as the first word of the tool's title, so allowing one MCP tool allowed them all.
 - **A command run from a startup folder no longer asks about files elsewhere.** The check follows `cd <folder> &&`, and a line range such as `sed -n '320,360p'` is not a file.

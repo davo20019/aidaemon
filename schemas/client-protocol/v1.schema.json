@@ -1124,19 +1124,6 @@
           "type": "object"
         },
         {
-          "description": "Let a phone approve unlocking the Mac (protocol 1.95): the phone\nmakes a key, answers with [`Command::AnswerUnlock`] and shows the\nkey's code, which the owner types on the Mac. The card stays until\nthe Mac took the key. Its `options` offer only [`ApprovalDecision::Deny`].",
-          "properties": {
-            "kind": {
-              "const": "set_up_unlock",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
           "description": "Unlock the Mac for one task (protocol 1.95), answered with\n[`Command::AnswerUnlock`]. `message` is the guard's own\n([`unlock::UnlockMessage`]), base64url: a client shows what it reads\nin it, never the card's `summary`, which nothing vouches for. The\n`options` offer only [`ApprovalDecision::Deny`], so no other surface\ncan allow it.",
           "properties": {
             "kind": {
@@ -1767,7 +1754,7 @@
           "type": "object"
         },
         {
-          "description": "Answer a [`CardAction::SetUpUnlock`] or [`CardAction::Unlock`] card\nwith what this phone's own key made (protocol 1.95). Declining one is\n[`Self::ResolveApproval`], as for any card.",
+          "description": "Answer a [`CardAction::Unlock`] card with what this phone's own key\nmade (protocol 1.95). Declining one is\n[`Self::ResolveApproval`], as for any card.",
           "properties": {
             "answer": {
               "$ref": "#/$defs/UnlockAnswer"
@@ -3427,19 +3414,6 @@
           "required": [
             "type",
             "report"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "`answer_unlock` with a key: the Mac keeps it, and the card stays\nuntil the owner typed its code there.",
-          "properties": {
-            "type": {
-              "const": "unlock_key_kept",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
           ],
           "type": "object"
         },
@@ -6351,6 +6325,29 @@
       ],
       "type": "object"
     },
+    "LockedUse": {
+      "description": "Whether AIDaemon may use the Mac while it is locked, each time after the\nowner's phone approves (protocol 1.95).",
+      "properties": {
+        "error": {
+          "description": "Why the last change did not go through, in plain words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "default": false,
+          "description": "The Mac knows a phone's key and its unlock rule asks for it.",
+          "type": "boolean"
+        },
+        "waiting": {
+          "default": false,
+          "description": "macOS's password window is open on the Mac.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "McpAction": {
       "enum": [
         "enable",
@@ -9192,6 +9189,17 @@
           },
           "type": "array"
         },
+        "locked_use": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LockedUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Using the Mac while it is locked (protocol 1.95). `None`: this\ndaemon cannot (not a Mac, or not the signed Mac app)."
+        },
         "mcp_servers": {
           "items": {
             "$ref": "#/$defs/McpServerInfo"
@@ -9868,6 +9876,37 @@
           "required": [
             "kind",
             "profile"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Let the phone with this key approve unlocking the Mac (protocol\n1.95): macOS asks for an administrator's password on the Mac, in a\nwindow that names the key's code ([`unlock::key_code`]). The phone\nshows the code it worked out itself, so another key is noticed.",
+          "properties": {
+            "kind": {
+              "const": "turn_on_locked_use",
+              "type": "string"
+            },
+            "public_key": {
+              "description": "An uncompressed P-256 point (65 bytes), base64url.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "public_key"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Take locked use off the Mac again, which asks for the password too;\nwhile the window of an earlier change is open, close that instead\n(protocol 1.95).",
+          "properties": {
+            "kind": {
+              "const": "turn_off_locked_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }
@@ -11881,23 +11920,6 @@
     "UnlockAnswer": {
       "description": "What a phone answers to a card about unlocking. Bytes are base64url.",
       "oneOf": [
-        {
-          "description": "The key it made: an uncompressed P-256 point (65 bytes). It counts\nonly once the owner typed its code on the Mac.",
-          "properties": {
-            "kind": {
-              "const": "key",
-              "type": "string"
-            },
-            "public_key": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "public_key"
-          ],
-          "type": "object"
-        },
         {
           "description": "Its passkey's answer (WebAuthn) to the SHA-256 of the message.",
           "properties": {

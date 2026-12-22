@@ -651,8 +651,10 @@ pub struct Store {
     /// The approval a view move brought into view, shown highlighted.
     spotlight: Signal<Option<String>>,
     /// Where each card about unlocking the Mac stands, by approval: a card
-    /// is drawn again as others come and go, and must not lose its code.
+    /// is drawn again as others come and go, and must not lose its place.
     unlocks: Signal<BTreeMap<String, UnlockStage>>,
+    /// The key this phone made to turn on using the locked Mac.
+    unlock_key: Signal<Option<UnlockKey>>,
     /// What the app last told the owner.
     toast: Signal<Option<crate::ui::Note>>,
     /// What notes were about and is over (an approval answered), newest
@@ -848,6 +850,7 @@ impl Store {
             suggestion: signal(None),
             spotlight: signal(None),
             unlocks: signal(BTreeMap::new()),
+            unlock_key: signal(None),
             toast: signal(None),
             withdrawn: signal(Vec::new()),
             page: signal(Page::Conversation),
@@ -4921,15 +4924,48 @@ impl Store {
         self.unlocks.with(|stages| stages.get(approval).cloned())
     }
 
-    /// Allow a card about unlocking the Mac: make this phone's key (no
-    /// `message`), or sign the guard's `message`. The phone checks the owner
-    /// first. Held like any allowing press ([`Self::resolve_clicked`]).
-    pub fn allow_unlock(&self, approval: &str, message: Option<String>) {
+    /// How far this device is in making its key for unlocking the Mac.
+    pub fn unlock_key(&self) -> Option<UnlockKey> {
+        self.unlock_key.get()
+    }
+
+    /// Let this phone approve unlocking the Mac: the phone checks the owner
+    /// and makes a key, then the Mac asks for its password.
+    pub fn turn_on_locked_use(&self) {
+        if self.unlock_key.get_untracked() == Some(UnlockKey::Checking) {
+            return;
+        }
+        let store = *self;
+        store.unlock_key.set(Some(UnlockKey::Checking));
+        // Under the store: Settings may be drawn again while the phone asks.
+        self.owner.run(|| {
+            spawn(async move {
+                match crate::link::unlock::make_key().await {
+                    Ok([public_key, code]) => {
+                        store.unlock_key.set(Some(UnlockKey::Made(code)));
+                        store.change_settings(SettingsChange::TurnOnLockedUse { public_key });
+                    }
+                    Err(why) => store.unlock_key.set(Some(UnlockKey::Failed(why))),
+                }
+            });
+        });
+    }
+
+    /// Stop using the locked Mac, or close the password window that waits
+    /// there.
+    pub fn turn_off_locked_use(&self) {
+        self.unlock_key.set(None);
+        self.change_settings(SettingsChange::TurnOffLockedUse);
+    }
+
+    /// Allow a card about unlocking the Mac: sign the guard's `message`. The
+    /// phone checks the owner first. Held like any allowing press ([`Self::resolve_clicked`]).
+    pub fn allow_unlock(&self, approval: &str, message: String) {
         if self
             .unlocks
             .with_untracked(|stages| match stages.get(approval) {
                 Some(UnlockStage::Checking) => true,
-                Some(UnlockStage::Sent(sent)) => Some(sent) == message.as_ref(),
+                Some(UnlockStage::Sent(sent)) => *sent == message,
                 _ => false,
             })
             || !self.allowing_click_armed(AnswerSurface::Card, approval)
@@ -4946,18 +4982,10 @@ impl Store {
         // Under the store: the card may be drawn again while the phone asks.
         self.owner.run(|| {
             spawn(async move {
-                let made = match message {
-                    Some(message) => crate::link::unlock::sign(&message)
-                        .await
-                        .map(|answer| (answer, UnlockStage::Sent(message))),
-                    None => crate::link::unlock::make_key()
-                        .await
-                        .map(|(answer, code)| (answer, UnlockStage::Enroll(code))),
-                };
-                match made {
-                    Ok((answer, stage)) => {
+                match crate::link::unlock::sign(&message).await {
+                    Ok(answer) => {
                         store.act(|c| c.answer_unlock(&approval, answer));
-                        set(&approval, stage);
+                        set(&approval, UnlockStage::Sent(message));
                     }
                     Err(why) => set(&approval, UnlockStage::Failed(why)),
                 }
@@ -5227,12 +5255,19 @@ struct KeyArming {
 pub enum UnlockStage {
     /// The phone is checking the owner's fingerprint, face or PIN.
     Checking,
-    /// Its key is made and sent: the key's code, for the command to run on
-    /// the Mac.
-    Enroll(String),
     /// The signature of this message is on its way. A card that then asks
     /// for another message was refused, and can be signed again.
     Sent(String),
+    Failed(String),
+}
+
+/// How far this device is in making its key for unlocking the Mac.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnlockKey {
+    /// The phone is checking the owner's fingerprint, face or PIN.
+    Checking,
+    /// Made and sent: its code, to compare with the Mac's password window.
+    Made(String),
     Failed(String),
 }
 

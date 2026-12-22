@@ -406,9 +406,7 @@ impl Approvals {
             ));
         }
         match open.approval.card.as_ref().map(|card| &card.action) {
-            Some(action @ (wire::CardAction::SetUpUnlock | wire::CardAction::Unlock { .. })) => {
-                Ok(action.clone())
-            }
+            Some(action @ wire::CardAction::Unlock { .. }) => Ok(action.clone()),
             _ => Err(ProtocolError::new(
                 ErrorCode::Invalid,
                 "This approval is not about unlocking the Mac",
@@ -460,14 +458,6 @@ impl Approvals {
             Some(approval.session_id.clone()),
             Event::ApprovalRequested { approval },
         );
-    }
-
-    /// Whether card `id` still waits for an answer.
-    pub(crate) fn waits(&self, id: &str) -> bool {
-        self.book()
-            .open
-            .get(id)
-            .is_some_and(|open| open.answer.is_some())
     }
 
     /// Open a dynamic multi-choice elicitation card (e.g. an MCP confirmation
@@ -771,7 +761,6 @@ fn card_of(card: &aidaemon_core::ApprovalCard) -> wire::ApprovalCard {
                 site: site.clone(),
                 target: target.clone(),
             },
-            CardAction::SetUpUnlock => wire::CardAction::SetUpUnlock,
             CardAction::Unlock { message, .. } => wire::CardAction::Unlock {
                 message: message.clone(),
             },

@@ -1144,25 +1144,6 @@ impl ClientGateway {
                      for it.",
                 ))
             }
-            (CardAction::SetUpUnlock, UnlockAnswer::Key { public_key }) => {
-                let key = unlock::key_bytes(public_key)
-                    .ok_or_else(|| invalid("This is not a phone's key"))?;
-                guard.keep_phone_key(&key).await.map_err(|error| {
-                    warn!(%error, "Could not keep the phone's key");
-                    ProtocolError::new(ErrorCode::Internal, "Your Mac could not keep the key.")
-                })?;
-                let approvals = self.approvals.clone();
-                tokio::spawn(async move {
-                    while approvals.waits(&approval_id) {
-                        if guard.status().await == unlock::GuardStatus::Ready {
-                            let _ = approvals.unlock_allowed(&approval_id, device);
-                            return;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    }
-                });
-                Ok(CommandResult::UnlockKeyKept)
-            }
             _ => Err(invalid("This card asks for another answer")),
         }
     }

@@ -189,14 +189,11 @@ pub mod unlock {
         false
     }
 
-    /// Make the key: the answer that carries it, and that key's code, for the
-    /// command the owner runs on the Mac.
-    pub async fn make_key() -> Result<(UnlockAnswer, String), String> {
+    /// Make the key: its public half, and the code for it that the Mac's
+    /// password window shows too.
+    pub async fn make_key() -> Result<[String; 2], String> {
         #[cfg(target_arch = "wasm32")]
-        {
-            let [public_key, code] = super::web::make_unlock_key().await?;
-            Ok((UnlockAnswer::Key { public_key }, code))
-        }
+        return super::web::make_unlock_key().await;
         #[cfg(not(target_arch = "wasm32"))]
         Err(ELSEWHERE.into())
     }

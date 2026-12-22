@@ -42,7 +42,7 @@ use approvals::ApprovalState;
 use cache::SnapshotCache;
 use capability::pick_capable_model;
 use harness::{ComputerHarness, HarnessRequestContext};
-use locked_use::{Caller, LockedUse, NamedApp, Need};
+use locked_use::{Caller, LockedUse, NamedApp, Need, NotRun};
 use pin_registry::ComputerUsePinRegistry;
 use policy::{ActionClass, ComputerActionKind, classify_target, is_prohibited_bundle};
 use telemetry::{ActionLog, ActionRecord, ElementTarget, MutationBudget, SessionTelemetry};
@@ -97,6 +97,10 @@ enum TargetClass {
 /// name containing it.
 fn match_app<'a>(apps: &'a [types::AppInfo], app: &str) -> Option<&'a types::AppInfo> {
     let needle = app.trim();
+    // One copy of several, by the pid `list_apps` shows.
+    if let Ok(pid) = needle.parse::<i32>() {
+        return apps.iter().find(|a| a.pid == pid);
+    }
     apps.iter()
         .find(|a| a.bundle_id.eq_ignore_ascii_case(needle) || a.name.eq_ignore_ascii_case(needle))
         .or_else(|| {
@@ -310,6 +314,48 @@ impl ComputerUseTool {
     fn may_ask_phone(facts: &ToolCallContext) -> bool {
         facts.user_role == Some(aidaemon_tools::semantics::UserRole::Owner)
             && !facts.untrusted_source
+    }
+
+    /// What is wrong with a call `owner_approval_need` had no card for, so
+    /// that the model corrects it instead of hearing only of the lock.
+    async fn why_not_asked(&self, args: &Value, facts: &ToolCallContext) -> Option<String> {
+        let action = args.get("action").and_then(Value::as_str)?;
+        let action = match ComputerActionKind::parse(action) {
+            Ok(action) => action,
+            Err(why) => return Some(why),
+        };
+        if action == ComputerActionKind::Batch
+            && let Err(why) = batch::mutation_count(args)
+        {
+            return Some(why);
+        }
+        if let Err(why) = self.image_model(facts, args, action) {
+            return Some(why);
+        }
+        let app = match self.sticky_app(args).await {
+            Ok(app) => app,
+            Err(why) => return Some(why),
+        };
+        let apps = self.harness.list_apps().await.ok()?;
+        let Some(running) = match_app(&apps, &app) else {
+            return Some(policy::no_running_app_message(&app));
+        };
+        if policy::is_prohibited_while_locked(&running.bundle_id) {
+            return Some(format!(
+                "{} may not be used while the Mac is locked: tell the owner.",
+                running.name
+            ));
+        }
+        let ctx = Self::parse_context(facts).ok()?;
+        matches!(
+            self.target_class(action, args, &ctx, running).await,
+            TargetClass::NoAsk
+        )
+        .then(|| {
+            "its target is missing, out of date or not allowed. After the unlock, call \
+             get_app_state first and use its snapshot_generation."
+                .to_string()
+        })
     }
 
     fn caller(facts: &ToolCallContext, args: &Value) -> Caller {
@@ -1521,6 +1567,26 @@ fn resolve_sticky_app(args: &Value, last_app: Option<&str>) -> Result<String, St
 }
 
 #[cfg(test)]
+mod match_app_tests {
+    use super::{match_app, types::AppInfo};
+
+    #[test]
+    fn an_app_is_found_by_name_bundle_or_pid() {
+        let app = |pid| AppInfo {
+            name: "Browser".into(),
+            bundle_id: "com.example.browser".into(),
+            pid,
+        };
+        let apps = [app(7), app(8)];
+        let pid = |needle: &str| match_app(&apps, needle).map(|app| app.pid);
+        assert_eq!(pid("browser"), Some(7));
+        assert_eq!(pid("com.example.browser"), Some(7));
+        assert_eq!(pid("8"), Some(8));
+        assert_eq!(pid("9"), None);
+    }
+}
+
+#[cfg(test)]
 mod sticky_app_tests {
     use super::resolve_sticky_app;
     use serde_json::json;
@@ -1823,6 +1889,9 @@ impl Tool for ComputerUseTool {
         live_desktop::wait_for_owner().await;
         self.clear_pending_meta().await;
         let started = std::time::Instant::now();
+        // Nothing was done, and the same call may run later: its receipt must
+        // not answer the next one.
+        let mut not_started = false;
         let result = match self.locked_use_for(&args) {
             Some(locked) => {
                 let caller = Self::caller(&facts, &args);
@@ -1841,7 +1910,14 @@ impl Tool for ComputerUseTool {
                             false => error,
                         })
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        not_started = !matches!(error, NotRun::Refused(_));
+                        let why = match error {
+                            NotRun::NotAsked => self.why_not_asked(&args, &facts).await,
+                            _ => None,
+                        };
+                        Err(error.message(why))
+                    }
                 }
             }
             None => self.dispatch(&args, &facts).await,
@@ -1980,7 +2056,14 @@ impl Tool for ComputerUseTool {
                 // A failed action didn't take effect — reset so a later retry
                 // isn't wrongly flagged as a no-op repeat.
                 self.last_mutation_sig.lock().await.remove(task_id);
-                Ok(ToolCallOutcome::from_output(format!("Error: {err}")))
+                let mut outcome = ToolCallOutcome::from_output(format!("Error: {err}"));
+                if not_started {
+                    outcome.metadata.outcome_status =
+                        Some(aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable);
+                    outcome.metadata.invocation_stage =
+                        aidaemon_tools::semantics::ToolInvocationStage::RejectedBeforeIo;
+                }
+                Ok(outcome)
             }
         }
     }

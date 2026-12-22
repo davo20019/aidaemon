@@ -1,7 +1,8 @@
 # Locked use (prototype)
 
 Lets AIDaemon use the Mac after it locks, through an authorization plug-in.
-Off by default (`[computer_use] locked_use`), and not part of any release.
+Off until the owner turns it on in Settings. "On" is what is installed on the
+Mac, not a value in the config.
 
 - `plugin.c`: the add-on macOS loads. Asks the guard; anything but a timely yes is a no.
 - `guard.c`: runs as root. Makes the message for one request, checks the
@@ -11,20 +12,35 @@ Off by default (`[computer_use] locked_use`), and not part of any release.
   anything is not as expected. `--self-test` changes nothing; `--dry-run
   --seconds 3` covers the screen but never locks.
 - `test.sh`: tests both as the current user. Needs no root and changes nothing.
-- `install-test.sh`, `uninstall.sh`: stage 1, for a test permission only. The
-  screen unlock rule is not changed.
-- `unlock-rule.sh`: stage 2. Adds AIDaemon's entry to the screen unlock rule, or
-  removes it. The password screen and other apps' entries stay. Run it only
-  after a real phone approved a request.
+- `setup.sh`: `on` installs all of it, enrolls the phone's key and adds
+  AIDaemon's entry to the screen unlock rule; `off` removes all of it. The
+  password screen and other apps' entries stay. When a step of `on` fails, it
+  does `off`. The daemon carries the text of this script and runs it through
+  the macOS administrator password window (`src/startup/unlock.rs`).
+
+`build.sh` with `SIGN_AS` set to a Developer ID builds the programs;
+`scripts/package-macos-dmg.sh` puts them in the app. macOS loads them only
+signed, so an install without them does not show the setting.
+
+## Turning it on
+
+In Settings on the phone: "Use this Mac while it's locked".
+
+1. The phone makes its key, after a fingerprint, face or PIN, and shows its code.
+2. The Mac shows the macOS password window, naming the same code. The owner
+   compares the two and types the password there. AIDaemon never sees it.
+
+A daemon already taken over at that moment could show another window or name
+another key: compare the codes. Off is the same switch and the same window.
+After a new version of these programs, turn it off and on again.
 
 ## The phone's approval
 
 The phone's key is a passkey of the web app (`https://app.aidaemon.ai`): it
 stays in the phone's hardware and signs only after a fingerprint, face or PIN.
 
-1. `sudo guard enroll <user id> <phone key> <code>`, once: the phone shows the
-   whole command with its key's code in it, so another key put on the Mac is
-   refused. Copy it from the phone, never from the Mac.
+1. `guard enroll <user id> <phone key> <code>`, once, by `setup.sh`: a key that
+   does not match the code is refused.
 2. `guard request < text` gives the message to sign: this Mac's id, a random
    value used once, and the task and apps.
 3. The phone shows what it reads in those bytes
@@ -41,12 +57,11 @@ before the unlock rule is changed.
 
 ## The daemon
 
-With `[computer_use] enabled` and `locked_use` on, a `computer_use` call that
+With `[computer_use] enabled` and this turned on, a `computer_use` call that
 finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
 
-1. No phone enrolled: a card lets the phone make its key. The daemon keeps it
-   in `~/.aidaemon/unlock-phone-key`, and the owner enrolls it in Terminal:
-   `sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll "$(id -u)" "$(cat ~/.aidaemon/unlock-phone-key)" <code from the phone>`
+1. Its app, arguments and task are checked first: a call that could not run
+   anyway is answered with what is wrong with it, and the phone is not asked.
 2. The card shows the owner's own words and the app. Chats can only deny it.
 3. After the phone's yes the cover goes up first. Then the display wakes and
    the lock screen is submitted once with a fixed word (never a password),
@@ -54,7 +69,7 @@ finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
    (`tools/computer_use/macos/lock_screen.rs`). No cover, no submit. If the
    add-on says no, it counts as one wrong password.
 4. The task may use only the apps on its cards; another one asks again. The
-   Mac locks when the task ends, or when the cover sees anything unexpected.
+   Mac locks when the task ends, after two minutes with nothing done, or when the cover sees anything unexpected.
 
 While the Mac is unlocked, every terminal command AIDaemon starts, for any
 task, runs without the screen (`tools/unlocked_screen.rs`): it cannot capture

@@ -108,10 +108,10 @@ rule() { # entries…
 asks() { plutil -extract rule json -o - "$R" | tr -d '[]"'; }
 same() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, want $3"; FAILED=1; fi; }
 rule other.addon use-login-window-ui
-./unlock-rule.sh edit add "$R"; same "the rule with ours added" "$(asks)" other.addon,ai.aidaemon.unlock,use-login-window-ui
-./unlock-rule.sh edit add "$R"; same "the rule with ours added twice" "$(asks)" other.addon,ai.aidaemon.unlock,use-login-window-ui
-./unlock-rule.sh edit remove "$R"; same "the rule with ours removed" "$(asks)" other.addon,use-login-window-ui
-rule use-login-window-ui; ./unlock-rule.sh edit add "$R"; same "the rule of a new Mac" "$(asks)" ai.aidaemon.unlock,use-login-window-ui
-rule other.addon; if ./unlock-rule.sh edit add "$R" 2>/dev/null; then echo "FAIL a rule without the password was changed"; FAILED=1; else same "a rule without the password" "$(asks)" other.addon; fi
-K=2 rule other.addon use-login-window-ui; if ./unlock-rule.sh edit add "$R" 2>/dev/null; then echo "FAIL a rule that needs two entries was changed"; FAILED=1; else same "a rule that needs two entries" "$(asks)" other.addon,use-login-window-ui; fi
+./setup.sh edit add "$R"; same "the rule with ours added" "$(asks)" other.addon,ai.aidaemon.unlock,use-login-window-ui
+./setup.sh edit add "$R"; same "the rule with ours added twice" "$(asks)" other.addon,ai.aidaemon.unlock,use-login-window-ui
+./setup.sh edit remove "$R"; same "the rule with ours removed" "$(asks)" other.addon,use-login-window-ui
+rule use-login-window-ui; ./setup.sh edit add "$R"; same "the rule of a new Mac" "$(asks)" ai.aidaemon.unlock,use-login-window-ui
+rule other.addon; if ./setup.sh edit add "$R" 2>/dev/null; then echo "FAIL a rule without the password was changed"; FAILED=1; else same "a rule without the password" "$(asks)" other.addon; fi
+K=2 rule other.addon use-login-window-ui; if ./setup.sh edit add "$R" 2>/dev/null; then echo "FAIL a rule that needs two entries was changed"; FAILED=1; else same "a rule that needs two entries" "$(asks)" other.addon,use-login-window-ui; fi
 exit $FAILED

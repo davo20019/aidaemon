@@ -354,7 +354,6 @@ pub fn card_headline(card: &ApprovalCard) -> String {
             format!("click a button on {site} in the browser")
         }
         CardAction::Use { what, .. } => what.trim().trim_end_matches('.').to_string(),
-        CardAction::SetUpUnlock => "let your phone approve unlocking your Mac".to_string(),
         CardAction::Unlock { .. } => "unlock your Mac for a task".to_string(),
         _ => "do something that needs your OK".to_string(),
     };

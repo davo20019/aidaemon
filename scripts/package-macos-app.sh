@@ -70,6 +70,14 @@ chmod 700 "$LOG_DIR"
 touch "$LOG_DIR/stderr.log"
 chmod 600 "$LOG_DIR/stderr.log"
 cp "$BIN" "$APP/Contents/MacOS/aidaemon"
+# Settings offers using the locked Mac only with these programs, built and
+# signed with a Developer ID beforehand (macos/locked-use/build.sh).
+LOCKED_USE="$PROJECT_DIR/macos/locked-use/build"
+rm -rf "$APP/Contents/Resources/locked-use"
+if codesign --verify --strict "$LOCKED_USE/aidaemon-unlock-guard" 2>/dev/null; then
+  mkdir -p "$APP/Contents/Resources/locked-use"
+  cp -R "$LOCKED_USE/" "$APP/Contents/Resources/locked-use/"
+fi
 
 cat > "$APP/Contents/Info.plist" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>

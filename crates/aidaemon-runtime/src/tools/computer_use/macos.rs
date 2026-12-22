@@ -489,6 +489,7 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 /// A batch never activates or reclaims a window. Keep the original AX
 /// objects alive so losing focus invalidates the sequence, even in one app.
 mod batch_targets;
+mod instances;
 pub(super) mod lock_screen;
 mod web_content;
 
@@ -832,6 +833,12 @@ pub(super) fn list_running_apps() -> Result<Vec<AppInfo>, String> {
         "computer_use discovery"
     );
     apps.sort_by_cached_key(|app| app.name.to_ascii_lowercase());
+    // Several copies of one app: a name means the owner's own.
+    for copies in apps.chunk_by_mut(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
+        if copies.len() > 1 {
+            copies.sort_by_cached_key(|app| instances::rank_of(app.pid));
+        }
+    }
     Ok(apps)
 }
 

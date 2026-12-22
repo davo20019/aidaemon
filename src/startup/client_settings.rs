@@ -825,6 +825,7 @@ pub(crate) struct SettingsHost {
     pub flow: ProviderFlow,
     /// A Google Workspace sign-in under way from the Connections tab.
     google_flow: GoogleWorkspaceFlow,
+    locked_use: super::unlock::LockedUseSetup,
     /// AIDaemon's permission level and the coding agents' choices, live.
     pub permissions: Permissions,
 }
@@ -863,6 +864,7 @@ impl SettingsHost {
             trial,
             flow: ProviderFlow::default(),
             google_flow: GoogleWorkspaceFlow::default(),
+            locked_use: Default::default(),
         }
     }
 
@@ -1026,6 +1028,7 @@ impl SettingsHost {
         ));
         Ok(Settings {
             updates: Some(crate::updater::status()),
+            locked_use: self.locked_use.shown().await,
             connected,
             chatgpt_signed_in: client_providers::chatgpt_signed_in(),
             sign_in,
@@ -1407,7 +1410,10 @@ impl SettingsHost {
                 }
                 SettingsGate::Free
             }
-            SettingsChange::CancelGoogleWorkspaceSignIn
+            // macOS itself asks for the password, on the Mac.
+            SettingsChange::TurnOnLockedUse { .. }
+            | SettingsChange::TurnOffLockedUse
+            | SettingsChange::CancelGoogleWorkspaceSignIn
             | SettingsChange::FinishGoogleWorkspaceSignIn { .. }
             | SettingsChange::RemoveBot { .. }
             | SettingsChange::Apply { .. }
@@ -2247,6 +2253,10 @@ impl SettingsHost {
                 }
                 now(format!("Finish signing in to {profile} in your browser."))
             }
+            SettingsChange::TurnOnLockedUse { public_key } => {
+                now(self.locked_use.turn_on(&public_key)?)
+            }
+            SettingsChange::TurnOffLockedUse => now(self.locked_use.turn_off()?),
             SettingsChange::CancelGoogleWorkspaceSignIn => {
                 let cancelled = self.google_flow.cancel(self.oauth.as_ref()).await;
                 now(if cancelled {

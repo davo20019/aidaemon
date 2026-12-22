@@ -898,12 +898,11 @@ pub async fn register_optional_tools(
                     crate::tools::computer_use::Desktop::Real,
                 );
                 #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
-                let tool = match crate::startup::unlock::guard(config) {
-                    Some(guard) => tool.with_locked_use(
-                        crate::tools::computer_use::locked_use::LockedUse::on_this_mac(guard),
-                    ),
-                    None => tool,
-                };
+                let tool = tool.with_locked_use(
+                    crate::tools::computer_use::locked_use::LockedUse::on_this_mac(Arc::new(
+                        aidaemon_client_gateway::unlock::SocketGuard::installed(),
+                    )),
+                );
                 tools.push(Arc::new(tool));
             }
             OptionalToolId::SendFile => {

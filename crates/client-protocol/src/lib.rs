@@ -345,8 +345,8 @@ pub enum Command {
         approval_id: String,
         choice_id: String,
     },
-    /// Answer a [`CardAction::SetUpUnlock`] or [`CardAction::Unlock`] card
-    /// with what this phone's own key made (protocol 1.95). Declining one is
+    /// Answer a [`CardAction::Unlock`] card with what this phone's own key
+    /// made (protocol 1.95). Declining one is
     /// [`Self::ResolveApproval`], as for any card.
     AnswerUnlock {
         approval_id: String,
@@ -1224,9 +1224,6 @@ pub enum CommandResult {
     Stopped {
         report: String,
     },
-    /// `answer_unlock` with a key: the Mac keeps it, and the card stays
-    /// until the owner typed its code there.
-    UnlockKeyKept,
     /// `resolve_approval`: this answer settled the approval.
     ApprovalResolved {
         approval_id: String,
@@ -2057,6 +2054,25 @@ pub struct Settings {
     /// 1.89). `None`: a daemon from before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<UpdateStatus>,
+    /// Using the Mac while it is locked (protocol 1.95). `None`: this
+    /// daemon cannot (not a Mac, or not the signed Mac app).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_use: Option<LockedUse>,
+}
+
+/// Whether AIDaemon may use the Mac while it is locked, each time after the
+/// owner's phone approves (protocol 1.95).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct LockedUse {
+    /// The Mac knows a phone's key and its unlock rule asks for it.
+    #[serde(default)]
+    pub on: bool,
+    /// macOS's password window is open on the Mac.
+    #[serde(default)]
+    pub waiting: bool,
+    /// Why the last change did not go through, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// The daemon's version and what its last update check found (protocol
@@ -2760,6 +2776,18 @@ pub enum SettingsChange {
         /// Profile name (`google:personal`, `google:work`, …).
         profile: String,
     },
+    /// Let the phone with this key approve unlocking the Mac (protocol
+    /// 1.95): macOS asks for an administrator's password on the Mac, in a
+    /// window that names the key's code ([`unlock::key_code`]). The phone
+    /// shows the code it worked out itself, so another key is noticed.
+    TurnOnLockedUse {
+        /// An uncompressed P-256 point (65 bytes), base64url.
+        public_key: String,
+    },
+    /// Take locked use off the Mac again, which asks for the password too;
+    /// while the window of an earlier change is open, close that instead
+    /// (protocol 1.95).
+    TurnOffLockedUse,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -3796,11 +3824,6 @@ pub enum CardAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keeps_sign_in: Option<bool>,
     },
-    /// Let a phone approve unlocking the Mac (protocol 1.95): the phone
-    /// makes a key, answers with [`Command::AnswerUnlock`] and shows the
-    /// key's code, which the owner types on the Mac. The card stays until
-    /// the Mac took the key. Its `options` offer only [`ApprovalDecision::Deny`].
-    SetUpUnlock,
     /// Unlock the Mac for one task (protocol 1.95), answered with
     /// [`Command::AnswerUnlock`]. `message` is the guard's own
     /// ([`unlock::UnlockMessage`]), base64url: a client shows what it reads
@@ -6001,6 +6024,10 @@ mod tests {
             SettingsChange::DisconnectGoogleWorkspace {
                 profile: "google:personal".into(),
             },
+            SettingsChange::TurnOnLockedUse {
+                public_key: "BAQE".into(),
+            },
+            SettingsChange::TurnOffLockedUse,
         ] {
             let round_trip: SettingsChange =
                 serde_json::from_str(&serde_json::to_string(&variant).unwrap()).unwrap();

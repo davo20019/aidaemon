@@ -34,6 +34,15 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$helper/Contents/MacOS
 cp "$app_bin" "$app/Contents/MacOS/AIDaemon"
 cp "$daemon_bin" "$helper/Contents/MacOS/aidaemon"
 
+# The programs Settings installs to use the Mac while it is locked
+# (macos/locked-use). macOS loads them only with a Developer ID signature, so
+# an unsigned build goes without and Settings does not offer it.
+if [ "$identity" != "-" ]; then
+  SIGN_AS="$identity" "$here/macos/locked-use/build.sh"
+  mkdir -p "$helper/Contents/Resources/locked-use"
+  cp -R "$here/macos/locked-use/build/" "$helper/Contents/Resources/locked-use/"
+fi
+
 # The icon: the brand's macOS icon (generated in assets/brand/, tracked).
 cp "$here/assets/brand/macos/AIDaemon.icns" "$app/Contents/Resources/AIDaemon.icns"
 

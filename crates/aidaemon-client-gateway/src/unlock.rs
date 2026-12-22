@@ -17,16 +17,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 /// message (`REQUEST_MS` in `guard.c`).
 pub const REQUEST_LASTS: Duration = Duration::from_secs(600);
 
-/// Whether this Mac can be unlocked from a phone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuardStatus {
-    /// The guard or the cover is not installed.
-    NotInstalled,
-    /// Installed, and no phone may approve yet.
-    NoPhone,
-    Ready,
-}
-
 /// Why the guard gave no yes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardError {
@@ -39,7 +29,9 @@ pub enum GuardError {
 /// The guard, as the daemon reaches it.
 #[async_trait]
 pub trait UnlockGuard: Send + Sync {
-    async fn status(&self) -> GuardStatus;
+    /// Whether this Mac can be unlocked from a phone: everything is
+    /// installed and a phone's key is enrolled.
+    async fn ready(&self) -> bool;
     /// The message a phone signs to allow one unlock for `text`. It replaces
     /// whatever the guard was waiting for.
     async fn request(&self, text: &str) -> Result<Vec<u8>, GuardError>;
@@ -48,17 +40,23 @@ pub trait UnlockGuard: Send + Sync {
     async fn approve(&self, answer: &[u8]) -> Result<(), GuardError>;
     /// Forget what waits, asked or allowed.
     async fn revoke(&self);
-    /// Keep a phone's key where the owner's enroll command reads it. It
-    /// counts for nothing until the owner typed its code to the guard.
-    async fn keep_phone_key(&self, key: &[u8]) -> std::io::Result<()>;
 }
 
 /// The bytes of a phone's key, when it is an uncompressed P-256 point.
-pub(crate) fn key_bytes(public_key: &str) -> Option<Vec<u8>> {
+pub fn key_bytes(public_key: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD
         .decode(public_key)
         .ok()
         .filter(|key| key.len() == 65 && key[0] == 4)
+}
+
+/// The code the phone and the Mac both show for a key: 64 bits of its hash,
+/// too many to search for another key with the same one (`key_code` in
+/// `guard.c`).
+pub fn key_code(key: &[u8]) -> String {
+    use sha2::Digest;
+    let hash = hex::encode(&sha2::Sha256::digest(key)[..8]);
+    [&hash[..4], &hash[4..8], &hash[8..12], &hash[12..]].join("-")
 }
 
 /// A signature as the guard reads it: the authenticator data and the client
@@ -68,10 +66,7 @@ pub(crate) fn proof_bytes(answer: &UnlockAnswer) -> Option<Vec<u8>> {
         authenticator_data,
         client_data,
         signature,
-    } = answer
-    else {
-        return None;
-    };
+    } = answer;
     let mut proof = Vec::new();
     for part in [authenticator_data, client_data] {
         let part = URL_SAFE_NO_PAD.decode(part).ok()?;
@@ -89,21 +84,19 @@ pub struct SocketGuard {
     /// be read from here.
     enrollment: PathBuf,
     cover: PathBuf,
-    phone_key: PathBuf,
     /// The user a real guard runs as.
     uid: u32,
 }
 
 impl SocketGuard {
-    /// Where `macos/locked-use` installs it. `None` without a home folder.
-    pub fn installed() -> Option<Self> {
-        Some(Self {
+    /// Where `macos/locked-use/setup.sh` installs it.
+    pub fn installed() -> Self {
+        Self {
             socket: "/var/run/ai.aidaemon.unlock-guard.sock".into(),
             enrollment: "/Library/Application Support/AIDaemonUnlock/phone".into(),
             cover: COVER.into(),
-            phone_key: dirs::home_dir()?.join(".aidaemon").join("unlock-phone-key"),
             uid: 0,
-        })
+        }
     }
 
     #[cfg(unix)]
@@ -150,14 +143,10 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 #[async_trait]
 impl UnlockGuard for SocketGuard {
-    async fn status(&self) -> GuardStatus {
-        if !self.socket.exists() || !self.cover.exists() {
-            GuardStatus::NotInstalled
-        } else if !self.enrollment.exists() {
-            GuardStatus::NoPhone
-        } else {
-            GuardStatus::Ready
-        }
+    async fn ready(&self) -> bool {
+        [&self.socket, &self.cover, &self.enrollment]
+            .iter()
+            .all(|path| path.exists())
     }
 
     async fn request(&self, text: &str) -> Result<Vec<u8>, GuardError> {
@@ -182,21 +171,14 @@ impl UnlockGuard for SocketGuard {
     async fn revoke(&self) {
         let _ = self.ask(b'R', None).await;
     }
-
-    async fn keep_phone_key(&self, key: &[u8]) -> std::io::Result<()> {
-        if let Some(dir) = self.phone_key.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        tokio::fs::write(&self.phone_key, hex::encode(key)).await
-    }
 }
 
 /// Only a Mac has a guard.
 #[cfg(not(unix))]
 #[async_trait]
 impl UnlockGuard for SocketGuard {
-    async fn status(&self) -> GuardStatus {
-        GuardStatus::NotInstalled
+    async fn ready(&self) -> bool {
+        false
     }
     async fn request(&self, _: &str) -> Result<Vec<u8>, GuardError> {
         Err(GuardError::Unreachable)
@@ -205,9 +187,6 @@ impl UnlockGuard for SocketGuard {
         Err(GuardError::Unreachable)
     }
     async fn revoke(&self) {}
-    async fn keep_phone_key(&self, _: &[u8]) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -225,7 +204,6 @@ mod tests {
             socket: path("s"),
             enrollment: path("phone"),
             cover: path("cover"),
-            phone_key: path("home").join("key"),
             uid: own,
         };
         let served = tokio::spawn(async move {
@@ -246,17 +224,11 @@ mod tests {
         let (heard, _listener) = served.await.unwrap();
         assert_eq!(heard, [&b"Q\0\x04text"[..], b"A\0\x03sig", b"R"]);
 
-        assert_eq!(guard.status().await, GuardStatus::NotInstalled);
+        assert!(!guard.ready().await);
         std::fs::write(path("cover"), "").unwrap();
-        assert_eq!(guard.status().await, GuardStatus::NoPhone);
+        assert!(!guard.ready().await, "no phone yet");
         std::fs::write(path("phone"), "").unwrap();
-        assert_eq!(guard.status().await, GuardStatus::Ready);
-        guard.keep_phone_key(&[4, 255]).await.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&guard.phone_key).unwrap(),
-            "04ff",
-            "as the enroll command takes it"
-        );
+        assert!(guard.ready().await);
 
         // A socket of another user is not the guard.
         guard.uid += 1;
@@ -274,5 +246,7 @@ mod tests {
         assert_eq!(proof_bytes(&answer).unwrap(), b"\0\x04auth\0\x05data!der");
         assert_eq!(key_bytes(&part(&[4; 65])).unwrap().len(), 65);
         assert_eq!(key_bytes(&part(&[4; 64])), None);
+        // As `printf '\004%.0s' $(seq 65) | shasum -a 256` has it.
+        assert_eq!(key_code(&[4; 65]), "9bda-95bd-a1ef-8f1b");
     }
 }

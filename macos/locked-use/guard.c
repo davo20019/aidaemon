@@ -4,8 +4,8 @@
 // ask, and can carry the phone's answer here, but cannot make one. Everything
 // waiting is in memory only, so a restart forgets it.
 //
-// Root enrolls the phone's public key (`guard enroll`). The command comes from
-// the phone with the key's code in it, so another key slipped in is caught.
+// Root enrolls the phone's public key (`guard enroll`, run by setup.sh) with the
+// code the owner compared on both screens, so another key slipped in is caught.
 #include "protocol.h"
 #include <Security/Security.h>
 #include <CommonCrypto/CommonDigest.h>
