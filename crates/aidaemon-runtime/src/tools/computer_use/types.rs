@@ -121,13 +121,14 @@ impl AxWalkLimits {
         }
     }
 
-    /// Walk limits for a specific app. Browsers render web content as a very deep
+    /// Walk limits for a specific app. Browsers, and apps that draw their
+    /// window with an embedded one (`web_content`), render it as a very deep
     /// accessibility tree — a feed's Like/Comment buttons can sit 30+ levels down,
     /// far past the native-app default depth — so give browser windows a much
     /// deeper and wider budget. The duration cap still bounds the walk.
-    pub fn for_app(config: &ComputerUseConfig, bundle_id: &str) -> Self {
+    pub fn for_app(config: &ComputerUseConfig, bundle_id: &str, web_content: bool) -> Self {
         let mut limits = Self::from_config(config);
-        if is_browser_bundle(bundle_id) {
+        if web_content || is_browser_bundle(bundle_id) {
             limits.max_depth = limits.max_depth.max(40);
             limits.max_nodes = limits.max_nodes.max(1200);
         }
@@ -429,14 +430,14 @@ mod tests {
             ax_max_nodes: 500,
             ..Default::default()
         };
-        let chrome = AxWalkLimits::for_app(&config, "com.google.Chrome");
+        let chrome = AxWalkLimits::for_app(&config, "com.google.Chrome", false);
         assert!(chrome.max_depth >= 40, "browser depth should be raised");
         assert!(
             chrome.max_nodes >= 1200,
             "browser node budget should be raised"
         );
 
-        let native = AxWalkLimits::for_app(&config, "com.apple.calculator");
+        let native = AxWalkLimits::for_app(&config, "com.apple.calculator", false);
         assert_eq!(
             native.max_depth, 12,
             "native apps keep the configured depth"

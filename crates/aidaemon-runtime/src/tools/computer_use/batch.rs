@@ -72,7 +72,9 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     }
                     _ => {
                         return Err(
-                            "Unsupported batch key. Use an individual press_key call.".into()
+                            "This key cannot be in a batch. Call press_key on its own, with \
+                             the snapshot_generation of the latest get_app_state."
+                                .into(),
                         );
                     }
                 }

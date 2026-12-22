@@ -145,7 +145,7 @@ impl ComputerHarness for MacOsHarness {
             }
             Ok(Box::new(MacBatch {
                 targets: Default::default(),
-                limits: AxWalkLimits::for_app(&self.config, &app.bundle_id),
+                limits: walk_limits(&self.config, app),
                 app: app.clone(),
                 window,
                 key_target: None,
@@ -300,22 +300,17 @@ impl ComputerHarness for MacOsHarness {
                 show_cursor_on_element(&element);
                 // Web content frequently accepts an AX press without firing the page's
                 // JS click handler — AX reports success but nothing happens (e.g. a
-                // LinkedIn Like). So for browsers go straight to a real synthetic
+                // LinkedIn Like). So for browsers, and apps drawn by one, go straight to a real synthetic
                 // cursor click, which does fire web handlers. For native apps prefer
                 // AX-press: it needs no foreground and doesn't move the real cursor.
-                if !is_browser_bundle(&resolved.bundle_id)
-                    && press_element_via_ax(resolved.pid, index, &self.config)?
-                {
+                let web = renders_web(&resolved);
+                if !web && press_element_via_ax(&resolved, index, &self.config)? {
                     let refreshed = capture_app(resolved, &self.config, cache, ctx)?;
                     return Ok((refreshed, Some(index), "ax_press"));
                 }
                 ensure_foreground(&resolved)?;
                 click_element(&element)?;
-                let method = if is_browser_bundle(&resolved.bundle_id) {
-                    "cursor_web"
-                } else {
-                    "cursor"
-                };
+                let method = if web { "cursor_web" } else { "cursor" };
                 let refreshed = capture_app(resolved, &self.config, cache, ctx)?;
                 return Ok((refreshed, Some(index), method));
             }
@@ -368,7 +363,7 @@ impl ComputerHarness for MacOsHarness {
             if let Some(index) = element_index {
                 let element = cache.element_by_index(&key, generation, index)?.clone();
                 show_cursor_on_element(&element);
-                if !press_element_via_ax(resolved.pid, index, &self.config)? {
+                if !press_element_via_ax(&resolved, index, &self.config)? {
                     ensure_foreground(&resolved)?;
                     click_element(&element)?;
                 }
@@ -486,6 +481,7 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 /// A batch never activates or reclaims a window. Keep the original AX
 /// objects alive so losing focus invalidates the sequence, even in one app.
 mod batch_targets;
+mod web_content;
 
 struct MacBatch {
     targets: batch_targets::Targets,
@@ -647,6 +643,22 @@ fn snapshot_key(bundle_id: String, ctx: &HarnessRequestContext) -> SnapshotKey {
     }
 }
 
+/// Whether the app's controls are a web page's: a browser, or an app that
+/// draws its window with an embedded one.
+fn renders_web(app: &AppInfo) -> bool {
+    is_browser_bundle(&app.bundle_id) || web_content::embeds_chromium(app.pid)
+}
+
+/// Every walk of an app must use the same limits, or an index the snapshot
+/// gave is not found again.
+fn walk_limits(config: &ComputerUseConfig, app: &AppInfo) -> AxWalkLimits {
+    AxWalkLimits::for_app(
+        config,
+        &app.bundle_id,
+        web_content::embeds_chromium(app.pid),
+    )
+}
+
 fn capture_app(
     app: AppInfo,
     config: &ComputerUseConfig,
@@ -655,6 +667,7 @@ fn capture_app(
 ) -> Result<AppSnapshot, String> {
     let app_element = AXUIElement::from_pid(app.pid)
         .ok_or_else(|| format!("No AX element for pid {}", app.pid))?;
+    web_content::expose(&app, &app_element);
     let window = focused_or_main_window(&app_element).map_err(|error| {
         if error == NO_ACCESSIBLE_WINDOW_ERROR {
             no_accessible_window_message(&app)
@@ -664,7 +677,7 @@ fn capture_app(
     })?;
     let window_title =
         optional_string_attr(&window, AX_TITLE_ATTRIBUTE).unwrap_or_else(|| app.name.clone());
-    let limits = AxWalkLimits::for_app(config, &app.bundle_id);
+    let limits = walk_limits(config, &app);
     let start = Instant::now();
     let (elements, truncated) = walk_tree(&window, limits);
     let ax_us = start.elapsed().as_micros() as u64;
@@ -1494,14 +1507,14 @@ fn activate_app(app: &AppInfo) -> Result<(), String> {
 /// control was pressed, `Ok(false)` if it can't be found or doesn't support a
 /// press (caller falls back to a synthetic cursor click).
 fn press_element_via_ax(
-    pid: i32,
+    app: &AppInfo,
     target_index: u32,
     config: &ComputerUseConfig,
 ) -> Result<bool, String> {
-    let app_element =
-        AXUIElement::from_pid(pid).ok_or_else(|| format!("No AX element for pid {pid}"))?;
+    let app_element = AXUIElement::from_pid(app.pid)
+        .ok_or_else(|| format!("No AX element for pid {}", app.pid))?;
     let window = focused_or_main_window(&app_element)?;
-    let limits = AxWalkLimits::from_config(config);
+    let limits = walk_limits(config, app);
     let started = Instant::now();
     let mut counter = 0u32;
     let Some(live) =
