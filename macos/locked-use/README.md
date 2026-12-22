@@ -22,8 +22,9 @@ Off by default (`[computer_use] locked_use`), and not part of any release.
 The phone's key is a passkey of the web app (`https://app.aidaemon.ai`): it
 stays in the phone's hardware and signs only after a fingerprint, face or PIN.
 
-1. `sudo guard enroll <user id> <phone key>`, once: the owner types the code
-   the phone shows for its key.
+1. `sudo guard enroll <user id> <phone key> <code>`, once: the phone shows the
+   whole command with its key's code in it, so another key put on the Mac is
+   refused. Copy it from the phone, never from the Mac.
 2. `guard request < text` gives the message to sign: this Mac's id, a random
    value used once, and the task and apps.
 3. The phone shows what it reads in those bytes
@@ -45,7 +46,7 @@ finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
 
 1. No phone enrolled: a card lets the phone make its key. The daemon keeps it
    in `~/.aidaemon/unlock-phone-key`, and the owner enrolls it in Terminal:
-   `sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll "$(id -u)" "$(cat ~/.aidaemon/unlock-phone-key)"`
+   `sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll "$(id -u)" "$(cat ~/.aidaemon/unlock-phone-key)" <code from the phone>`
 2. The card shows the owner's own words and the app. Chats can only deny it.
 3. After the phone's yes the cover goes up first, then the display wakes so
    macOS asks the add-on. No cover, no unlock.

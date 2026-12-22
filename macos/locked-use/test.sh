@@ -27,7 +27,7 @@ request() { printf '%s' "${1:-$TEXT}" | "$T/guard" request > "$T/m" 2>/dev/null;
 approve() { "$T/guard" approve < "$1"; }
 sign() { phone_sign "$T/${1:-phone}" "$T/m" "${@:2}" > "$T/sig"; }
 grant() { request && sign && approve "$T/sig" >/dev/null; }
-enroll() { phone_code "$T/$2" | "$T/guard" enroll "$(id -u)" "$(phone_key "$T/$1")"; }
+enroll() { "$T/guard" enroll "$(id -u)" "$(phone_key "$T/$1")" "$(phone_code "$T/$2")"; }
 flip() { # copies m to m2 with one bit of the byte at $1 changed
   python3 -I -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[int(sys.argv[3])]^=1; open(sys.argv[2],"wb").write(b)' "$T/m" "$T/m2" "$1"
 }
@@ -38,9 +38,11 @@ check "no guard running" deny 200
 start
 is "a request with no phone enrolled" no request
 is "enrolling a key whose code is another's" no enroll phone other
+is "enrolling a key with no code" no "$T/guard" enroll "$(id -u)" "$(phone_key "$T/phone")"
+is "enrolling a key with an empty code" no "$T/guard" enroll "$(id -u)" "$(phone_key "$T/phone")" ""
 is "still no phone enrolled" no request
 is "enrolling the phone" yes enroll phone phone
-is "a key that is not on the curve" no "$T/guard" enroll "$(id -u)" "04$(printf '0%.0s' $(seq 128))"
+is "a key that is not on the curve" no "$T/guard" enroll "$(id -u)" "04$(printf '0%.0s' $(seq 128))" 0000-0000-0000-0000
 check "no approval" deny 200
 request; check "a request nobody answered" deny 200
 is "a request" yes request

@@ -12,9 +12,14 @@ use crate::link;
 use crate::store::{AnswerSurface, Store, UnlockStage};
 use crate::ui::{self, Tone, colors, status_message};
 
-/// Has the guard take the key the daemon kept (`macos/locked-use/README.md`).
-const ENROLL: &str = "sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll \
-                      \"$(id -u)\" \"$(cat ~/.aidaemon/unlock-phone-key)\"";
+/// Has the guard take the key the daemon kept (`macos/locked-use/README.md`),
+/// if it is the key with this phone's `code`.
+fn enroll_command(code: &str) -> String {
+    format!(
+        "sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll \"$(id -u)\" \
+         \"$(cat ~/.aidaemon/unlock-phone-key)\" {code}"
+    )
+}
 
 /// Make this phone the one that approves unlocks.
 pub fn set_up(store: Store, approval: &Approval) -> View {
@@ -97,7 +102,7 @@ fn answers(
         let (id, message) = (id.clone(), message.clone());
         if supported.get()? && (!signs || link::unlock::has_key()) {
             let done = match store.unlock_stage(&id) {
-                Some(UnlockStage::Checking | UnlockStage::TypeCode(_)) => true,
+                Some(UnlockStage::Checking | UnlockStage::Enroll(_)) => true,
                 Some(UnlockStage::Sent(sent)) => Some(sent) == message,
                 _ => false,
             };
@@ -129,33 +134,26 @@ fn answers(
             ),
             UnlockStage::Sent(_) => status_message("Approval sent to your Mac", Tone::Success),
             UnlockStage::Failed(why) => status_message(why, Tone::Danger),
-            UnlockStage::TypeCode(code) => view()
-                .gap_1()
-                .child(detail_text(
-                    "Open Terminal on your Mac and run this command:".into(),
-                ))
-                .child(ui::inset().child(ui::code(ENROLL).selectable(true)))
-                .child(
-                    view().child(
-                        ui::action("Copy command", move || {
-                            drop(set_clipboard_text(ENROLL.to_string()));
-                            store.say("Copied the command");
-                        })
-                        .when(ui::touch(), |b| b.w_full()),
-                    ),
-                )
-                .child(detail_text(
-                    "Type this code when it asks. If the Mac shows a code itself, stop: only \
-                     this phone may show it."
-                        .into(),
-                ))
-                .child(
-                    ui::inset().child(
-                        ui::code(code)
-                            .text_size(px(ui::fit::title()))
-                            .selectable(true),
-                    ),
-                ),
+            UnlockStage::Enroll(code) => {
+                let command = enroll_command(&code);
+                view()
+                    .gap_1()
+                    .child(detail_text(
+                        "Run this in Terminal on your Mac and enter your Mac password. Copy it \
+                         from this phone only: it names this phone's key."
+                            .into(),
+                    ))
+                    .child(ui::inset().child(ui::code(command.clone()).selectable(true)))
+                    .child(
+                        view().child(
+                            ui::action("Copy command", move || {
+                                drop(set_clipboard_text(command.clone()));
+                                store.say("Copied the command");
+                            })
+                            .when(ui::touch(), |b| b.w_full()),
+                        ),
+                    )
+            }
         })
     });
     view()
@@ -166,4 +164,16 @@ fn answers(
         .child(ui::meta(
             expires(approval.expires_at_ms).unwrap_or_default(),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_command_to_enroll_carries_the_phones_code() {
+        assert_eq!(
+            super::enroll_command("0a1b-2c3d-4e5f-6071"),
+            "sudo /Library/PrivilegedHelperTools/aidaemon-unlock-guard enroll \"$(id -u)\" \
+             \"$(cat ~/.aidaemon/unlock-phone-key)\" 0a1b-2c3d-4e5f-6071"
+        );
+    }
 }

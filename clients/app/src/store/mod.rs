@@ -4952,7 +4952,7 @@ impl Store {
                         .map(|answer| (answer, UnlockStage::Sent(message))),
                     None => crate::link::unlock::make_key()
                         .await
-                        .map(|(answer, code)| (answer, UnlockStage::TypeCode(code))),
+                        .map(|(answer, code)| (answer, UnlockStage::Enroll(code))),
                 };
                 match made {
                     Ok((answer, stage)) => {
@@ -5227,8 +5227,9 @@ struct KeyArming {
 pub enum UnlockStage {
     /// The phone is checking the owner's fingerprint, face or PIN.
     Checking,
-    /// Its key is made and sent: the code to type on the Mac.
-    TypeCode(String),
+    /// Its key is made and sent: the key's code, for the command to run on
+    /// the Mac.
+    Enroll(String),
     /// The signature of this message is on its way. A card that then asks
     /// for another message was refused, and can be signed again.
     Sent(String),

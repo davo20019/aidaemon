@@ -189,8 +189,8 @@ pub mod unlock {
         false
     }
 
-    /// Make the key: the answer that carries it, and the code the owner
-    /// types on the Mac.
+    /// Make the key: the answer that carries it, and that key's code, for the
+    /// command the owner runs on the Mac.
     pub async fn make_key() -> Result<(UnlockAnswer, String), String> {
         #[cfg(target_arch = "wasm32")]
         {

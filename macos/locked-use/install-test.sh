@@ -60,7 +60,7 @@ check "without an approval:" no
 # A key made here plays the phone, for this test only, in root's own folder.
 trap '"$GUARD" unenroll >/dev/null; rm -rf "$STAGE"' EXIT
 phone_new "$STAGE/phone"
-phone_code "$STAGE/phone" | "$GUARD" enroll "${SUDO_UID:?run with sudo}" "$(phone_key "$STAGE/phone")" >/dev/null
+"$GUARD" enroll "${SUDO_UID:?run with sudo}" "$(phone_key "$STAGE/phone")" "$(phone_code "$STAGE/phone")" >/dev/null
 printf 'Install test' | "$GUARD" request > "$STAGE/m"
 phone_sign "$STAGE/phone" "$STAGE/m" | "$GUARD" approve >/dev/null
 check "with an approval:   " yes

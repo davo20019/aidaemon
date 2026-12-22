@@ -4,8 +4,8 @@
 // ask, and can carry the phone's answer here, but cannot make one. Everything
 // waiting is in memory only, so a restart forgets it.
 //
-// Root enrolls the phone's public key (`guard enroll`). The owner types the
-// code shown on the phone, so a command that slips another key in is caught.
+// Root enrolls the phone's public key (`guard enroll`). The command comes from
+// the phone with the key's code in it, so another key slipped in is caught.
 #include "protocol.h"
 #include <Security/Security.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -238,9 +238,9 @@ static void key_code(const unsigned char *key, char out[20]) {
     snprintf(out, 20, "%02x%02x-%02x%02x-%02x%02x-%02x%02x", h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
 }
 
-static int enroll(const char *uid_text, const char *hex) {
+static int enroll(const char *uid_text, const char *hex, const char *phone_code) {
     Enrollment e;
-    char *end, code[20], typed[64];
+    char *end, code[20];
     unsigned long uid = strtoul(uid_text, &end, 10);
     if (geteuid() != LOCKED_USE_GUARD_UID) { fputs("run with sudo\n", stderr); return 1; }
     if (*end || end == uid_text || uid == 0 || uid > INT32_MAX) { fputs("not a user id\n", stderr); return 2; }
@@ -252,10 +252,8 @@ static int enroll(const char *uid_text, const char *hex) {
     for (int i = 0; i < 4; i++) e.owner[i] = (unsigned char)(uid >> (24 - 8 * i));
     arc4random_buf(e.mac_id, MAC_ID_LEN);
     key_code(e.key, code);
-    fputs("Type the code your phone shows: ", stdout); fflush(stdout);
-    if (!fgets(typed, sizeof typed, stdin)) return 1;
-    typed[strcspn(typed, "\r\n")] = 0;
-    if (strcasecmp(typed, code)) { fputs("\nThat is not this key's code. Nothing was changed.\n", stderr); return 1; }
+    // This key's own code is not shown: it must come from the phone.
+    if (strcasecmp(phone_code, code)) { fputs("The key on this Mac is not the one your phone made. Nothing was changed.\n", stderr); return 1; }
     if (mkdir(LOCKED_USE_DIR, 0755) && errno != EEXIST) { perror(LOCKED_USE_DIR); return 1; }
     unlink(ENROLLMENT ".new");
     int fd = open(ENROLLMENT ".new", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -263,7 +261,7 @@ static int enroll(const char *uid_text, const char *hex) {
         perror("enroll");
         return 1;
     }
-    puts("\nThis phone can now approve unlocks.");
+    puts("This phone can now approve unlocks.");
     return 0;
 }
 static int unenroll(void) {
@@ -298,11 +296,11 @@ static int ask_guard(char ask) {
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "serve")) return serve();
-    if (argc == 4 && !strcmp(argv[1], "enroll")) return enroll(argv[2], argv[3]);
+    if (argc == 5 && !strcmp(argv[1], "enroll")) return enroll(argv[2], argv[3], argv[4]);
     if (argc == 2 && !strcmp(argv[1], "unenroll")) return unenroll();
     if (argc == 2 && !strcmp(argv[1], "request")) return ask_guard(MSG_REQUEST);
     if (argc == 2 && !strcmp(argv[1], "approve")) return ask_guard(MSG_APPROVE);
     if (argc == 2 && !strcmp(argv[1], "revoke")) return ask_guard(MSG_REVOKE);
-    fputs("usage: guard serve | enroll <user id> <phone key, hex> | unenroll | request < text | approve < passkey answer | revoke\n", stderr);
+    fputs("usage: guard serve | enroll <user id> <phone key, hex> <code from the phone> | unenroll | request < text | approve < passkey answer | revoke\n", stderr);
     return 2;
 }
