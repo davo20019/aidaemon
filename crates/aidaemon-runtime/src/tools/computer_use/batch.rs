@@ -1,8 +1,8 @@
 //! Small, same-window sequences. Only a readiness probe may be repeated.
 //! No nested tool calls, launches or arbitrary shortcuts. One click may come
 //! first, to open the item to write in, never on a confirming button. A batch may
-//! press Return once, last, in the field it just wrote: the same input, under
-//! the same app approval, as a `press_key` call of its own.
+//! press Return once, last, in the field it just wrote or after a calculation:
+//! the same input, under the same app approval, as a `press_key` call of its own.
 use super::*;
 use harness::{BatchInput, BatchStep, Submission};
 use std::time::Duration;
@@ -12,6 +12,18 @@ const MAX_STEPS: usize = 8;
 /// Keys of a calculation, which type themselves and no more.
 fn calculates(key: u8) -> bool {
     key.is_ascii_digit() || b"+-*/=.".contains(&key)
+}
+
+/// Exact names of the keys that move a view or a selection.
+fn navigates(key: &str) -> bool {
+    matches!(
+        key,
+        "Up" | "Down" | "Left" | "Right" | "PageUp" | "PageDown" | "Home" | "End"
+    )
+}
+
+fn calculation(step: &BatchStep) -> bool {
+    matches!(step, BatchStep::Key(key) if key.bytes().all(calculates))
 }
 
 /// The longest plan once runs of keys are spelled out.
@@ -89,7 +101,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         return Err("Invalid batch snapshot_generation".into());
     }
     let mut plan = Vec::with_capacity(steps.len());
-    for item in steps {
+    for (at, item) in steps.iter().enumerate() {
         // Exact tool protocol tokens. Validate every field before any input.
         let fields = item.as_object().ok_or("Expected an action object")?;
         let action = required_str(item, "action")?;
@@ -124,6 +136,15 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         let step = match action.as_str() {
             "press_key" => {
                 let key = required_str(item, "key")?;
+                // What follows a click says what it was for. Text waits for a
+                // new item's empty field; keys go to the app itself, and the
+                // desktop refuses them while a text field has the focus.
+                if at == 1
+                    && matches!(plan.as_slice(), [BatchStep::Open(_), _])
+                    && (navigates(&key) || (!key.is_empty() && key.bytes().all(calculates)))
+                {
+                    plan.pop();
+                }
                 match key.as_str() {
                     "Command+f" if plan.is_empty() => BatchStep::Find,
                     "Command+n" if plan.is_empty() => {
@@ -141,6 +162,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     // A new tab has its address field in focus already.
                     "Command+l" if matches!(plan.last(), Some(BatchStep::WaitNewTab)) => continue,
                     "Command+a" => BatchStep::SelectAll,
+                    "Return" if plan.last().is_some_and(calculation) => BatchStep::Enter,
                     "Return" => BatchStep::Submit,
                     "Tab"
                         if plan
@@ -153,9 +175,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     "Tab" => {
                         return Err("Tab in a batch goes from a field this batch wrote in".into());
                     }
-                    "Up" | "Down" | "Left" | "Right" | "PageUp" | "PageDown" | "Home" | "End" => {
-                        BatchStep::Key(key)
-                    }
+                    _ if navigates(&key) => BatchStep::Key(key),
                     // A calculation typed in order: one step for the model
                     // to write, one key press each to send.
                     _ if !key.is_empty() && key.bytes().all(calculates) => {
@@ -314,6 +334,22 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     {
         return Err("After Command+l or Command+t, batch only the address and then Return".into());
     }
+    // Keys for the app itself, after a click or not. Return follows only a
+    // calculation: after a move it would open what nobody has looked at.
+    let keys = match plan.as_slice() {
+        [Open(_), keys @ ..] => keys,
+        keys => keys,
+    };
+    let (allowed, typed): (fn(&BatchStep) -> bool, _) = match keys {
+        [typed @ .., Enter] => (calculation, typed),
+        typed => (|s| matches!(s, Key(_)), typed),
+    };
+    if !typed.is_empty() && typed.iter().all(allowed) {
+        return Ok(plan);
+    }
+    if plan.contains(&Enter) {
+        return Err("Return must come last, after nothing but the calculation".into());
+    }
     let (new, rest) = match plan.as_slice() {
         [Address | NewTab, WaitAddress | WaitNewTab, rest @ ..] => (false, rest),
         [New | Open(_), WaitNew, rest @ ..] => (true, rest),
@@ -348,7 +384,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         None => edit,
     };
     if new && !matches!(edit, [SelectAll, ReplaceText(_)]) {
-        return Err("After Command+n or a click, batch only type_text, then Return or Tab to the next field".into());
+        return Err("After Command+n or a click, batch only type_text, then Return or Tab to the next field. After a click, plain keys can follow instead".into());
     }
     if submit && edit.iter().filter(|s| s.writes_text()).count() != 1 {
         return Err("Return must come last, right after the one text it submits".into());
@@ -439,7 +475,7 @@ fn submitted_text(plan: &[BatchStep]) -> Option<&str> {
 fn needs_seen_window(plan: &[BatchStep]) -> bool {
     use BatchStep::*;
     !matches!(plan.first(), Some(New | NewTab))
-        && (plan.contains(&WaitText(None)) || plan.contains(&Submit))
+        && (plan.contains(&WaitText(None)) || plan.contains(&Submit) || plan.contains(&Enter))
 }
 
 /// The separate changes a finished plan made: opening an item is one, and so
@@ -1341,7 +1377,6 @@ mod tests {
             json!([click, click, text]),
             json!([{"action":"click"}, text]),
             json!([{"action":"click","x":5,"y":5}, text]),
-            json!([click, {"action":"press_key","key":"78"}]),
         ] {
             let args = json!({"snapshot_generation":3,"actions":invalid});
             assert!(parse(&args).is_err(), "{invalid}");
@@ -1358,12 +1393,53 @@ mod tests {
             json!([replace, new]),
             json!([new, {"action":"press_key","key":"78"}]),
             json!([new, {"action":"wait_for","element_role":"AXSearchField"}, text]),
-            json!([{"action":"press_key","key":"78"}, send]),
         ] {
             assert!(parse(&json!({"actions":invalid})).is_err(), "{invalid}");
         }
         let two = json!({"snapshot_generation":3,"actions":[field(4), field(5), send]});
         assert!(parse(&two).is_err());
+    }
+
+    #[test]
+    fn a_calculation_takes_a_click_before_it_and_return_after_it() {
+        use BatchStep::*;
+        let key = |key: &str| json!({"action":"press_key","key":key});
+        let click = json!({"action":"click","element_title":"All Clear"});
+        let call = |steps: Value| json!({"snapshot_generation":1,"actions":steps,"expect":"56"});
+        let keys = || ["7", "*", "8"].map(|k| Key(k.into()));
+        let whole = call(json!([click, key("7*8"), key("Return")]));
+        let plan = parse(&whole).unwrap();
+        assert_eq!(plan[0], Open(click.clone()));
+        assert_eq!(plan[1..4], keys());
+        assert_eq!(plan[4..], [Enter]);
+        assert_eq!(mutation_count(&whole), Ok(5));
+        assert_eq!(submitted_text(&plan), None);
+        let short = parse(&call(json!([key("7*8"), key("Return")]))).unwrap();
+        assert_eq!(short[..3], keys());
+        assert_eq!(short[3..], [Enter]);
+        // Return goes only to a window the caller saw.
+        assert!(needs_seen_window(&plan) && needs_seen_window(&short));
+        assert!(parse(&call(json!([click, key("7*8")]))).is_ok());
+        let moved = parse(&call(json!([click, key("Down")]))).unwrap();
+        assert_eq!(moved, [Open(click.clone()), Key("Down".into())]);
+        let field = json!({"action":"wait_for","element_role":"AXTextArea"});
+        let text = json!({"action":"type_text","text":"hello"});
+        for invalid in [
+            json!([key("Return"), key("7*8")]),
+            json!([key("7*8"), key("Return"), key("Return")]),
+            json!([key("7*8"), key("Return"), key("9")]),
+            json!([key("Down"), key("Return")]),
+            json!([click, key("Down"), key("Return")]),
+            json!([click, field, key("Down")]),
+            json!([key("Down"), key("7"), key("Return")]),
+            json!([key("Command+n"), key("7*8"), key("Return")]),
+            json!([click, field, key("7*8"), key("Return")]),
+            json!([click, text, key("7*8"), key("Return")]),
+            json!([click, key("7*8"), text]),
+            json!([click, key("7*8"), click]),
+        ] {
+            assert!(parse(&call(invalid.clone())).is_err(), "{invalid}");
+        }
     }
 
     #[test]

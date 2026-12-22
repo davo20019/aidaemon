@@ -24,7 +24,8 @@ pub enum BatchStep {
     /// Command+n. Always followed by `WaitNew`.
     New,
     /// A click that opens the item to write in, on the element these typed
-    /// arguments name. Always followed by `WaitNew`.
+    /// arguments name. Followed by `WaitNew`, or by plain keys, which go to
+    /// the app itself and never to a text field.
     Open(serde_json::Value),
     /// Command+l, in a web browser. Always followed by `WaitAddress`.
     Address,
@@ -40,6 +41,9 @@ pub enum BatchStep {
     WaitNew,
     /// Return in the field this batch just wrote. Always the last step.
     Submit,
+    /// Return after a calculation, for an app that takes the keys itself.
+    /// Never in a text field, where it could send. Always the last step.
+    Enter,
     Key(String),
     WaitSearch,
     TypeSearch(String),

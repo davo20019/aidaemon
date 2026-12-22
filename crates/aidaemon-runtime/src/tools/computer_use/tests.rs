@@ -1584,6 +1584,36 @@ async fn a_batch_without_a_generation_looks_for_itself() {
     tool.pins.clear_task(task).await;
 }
 
+/// Clear, type and Return is one call, and its confirmed result is the answer.
+#[tokio::test]
+async fn a_button_a_calculation_and_return_answer_in_one_call() {
+    let dir = TempDir::new().unwrap();
+    let config = ComputerUseConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let tool = test_tool(config, dir.path().into()).await;
+    let task = "clear-and-calculate";
+    let look = json!({"action":"get_app_state","app":"Calculator","observe":"tree"});
+    tool.call_with_execution_context(&look.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    let batch = json!({"action":"batch","app":"Calculator","observe":"tree",
+    "snapshot_generation":1,"expect":"78","reply":"78","actions":[
+        {"action":"click","element_title":"+"},
+        {"action":"press_key","key":"78"},
+        {"action":"press_key","key":"Return"}
+    ]});
+    let out = tool
+        .call_with_execution_context(&batch.to_string(), None, cu_facts(task))
+        .await
+        .unwrap();
+    assert!(out.output.contains("[CONFIRMED]"), "{}", out.output);
+    assert_eq!(out.metadata.ready_reply.as_deref(), Some("78"));
+    assert_eq!(tool.approval_state.mutations_used(task).await, 4);
+    tool.pins.clear_task(task).await;
+}
+
 #[tokio::test]
 async fn focused_replacement_is_an_approved_mutation_and_never_global_select_all() {
     let dir = TempDir::new().unwrap();

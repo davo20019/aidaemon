@@ -916,7 +916,18 @@ impl BatchInput for MacBatch {
                     self.hands.check(&self.app)?;
                     self.hands.press(&self.app, "Command+f")?;
                 }
-                BatchStep::Key(key) => {
+                BatchStep::Key(_) | BatchStep::Enter => {
+                    let key = match step {
+                        BatchStep::Key(key) => key,
+                        _ => "Return",
+                    };
+                    // After a click the old item's field may keep the focus
+                    // for a moment, and Return in a field may send it.
+                    if (self.new_item.is_some() || *step == BatchStep::Enter)
+                        && super::policy::is_text_input_element(&element)
+                    {
+                        return Err("A text field has the focus. Write in it with type_text".into());
+                    }
                     // Keep the original recipient even if another control in
                     // this window acquires focus. Only a successful search
                     // probe can establish a different target.

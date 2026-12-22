@@ -95,6 +95,9 @@ struct ScriptedInput {
 }
 
 impl BatchInput for ScriptedInput {
+    fn bind_open(&mut self, _: &IndexedElement) -> Result<(), String> {
+        Ok(())
+    }
     fn perform(&mut self, step: &BatchStep) -> Result<bool, String> {
         match step {
             BatchStep::Find => self.searching = true,
@@ -102,7 +105,7 @@ impl BatchInput for ScriptedInput {
             BatchStep::Key(key) if key.chars().all(|c| c.is_ascii_digit()) => {
                 self.display.lock().unwrap().push_str(key)
             }
-            BatchStep::Key(_) => (),
+            BatchStep::Key(_) | BatchStep::Open(_) | BatchStep::Enter => (),
             _ => return Err("Scripted Calculator has no editable field or scroll pane".into()),
         }
         Ok(true)
