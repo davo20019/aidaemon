@@ -467,14 +467,8 @@ pub fn persistence_floor_reason(
 /// Whether word `index` of a `sed` call is a script that only prints lines
 /// by number (`320,360p`, `10p`, `5,$p`), not a file.
 fn is_sed_line_print(parts: &[String], index: usize) -> bool {
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     parts.first().is_some_and(|program| program == "sed")
-        && parts[index]
-            .strip_suffix('p')
-            .is_some_and(|lines| match lines.split_once(',') {
-                Some((from, to)) => number(from) && (number(to) || to == "$"),
-                None => number(lines),
-            })
+        && crate::command_effects::prints_lines_by_number(&parts[index])
 }
 
 #[cfg(test)]

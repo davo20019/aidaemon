@@ -38,14 +38,14 @@ pub struct CommandEffects {
 }
 
 /// Executables whose invocation only reads or prints, matched on the bare
-/// name (or an absolute path in a system bin directory). `sed` is absent on
-/// purpose: its script can write (`w`) or execute (`e`) and cannot be checked
-/// structurally.
+/// name (or an absolute path in a system bin directory). `sed` counts only
+/// for printing lines by number ([`sed_args_print_lines`]): any other script
+/// can write (`w`) or execute (`e`) and cannot be checked structurally.
 const OBSERVATION_PROGRAMS: &[&str] = &[
     "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "stat", "file",
     "pwd", "echo", "printf", "which", "whoami", "id", "uname", "date", "du", "df", "tree", "sort",
     "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "readlink", "jq", "ps",
-    "hostname", "sw_vers", "true", "git", "test", "[", "sleep", "uptime", "sysctl", "top",
+    "hostname", "sw_vers", "true", "git", "test", "[", "sleep", "uptime", "sysctl", "top", "sed",
 ];
 
 const SYSTEM_BIN_DIRS: &[&str] = &[
@@ -2411,10 +2411,38 @@ fn is_sleep_duration(arg: &str) -> bool {
         && number.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
+/// `sed -n '<lines>p' [file...]`: reads the files and prints those lines. No
+/// other option, wherever it stands: `sed` takes `-i` after the script too,
+/// also from a file of that name a leading wildcard expands to.
+fn sed_args_print_lines(args: &[String]) -> bool {
+    let [quiet, script, files @ ..] = args else {
+        return false;
+    };
+    quiet == "-n"
+        && script.split(';').all(prints_lines_by_number)
+        && !files
+            .iter()
+            .any(|file| file.starts_with(['-', '*', '?', '[', '$', '`', '{']))
+}
+
+/// Whether a `sed` command only prints lines by number: `320,360p`, `10p`,
+/// `5,$p`.
+pub(crate) fn prints_lines_by_number(command: &str) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let command = command.trim();
+    command
+        .strip_suffix('p')
+        .is_some_and(|lines| match lines.split_once(',') {
+            Some((from, to)) => number(from) && (number(to) || to == "$"),
+            None => number(lines),
+        })
+}
+
 fn observation_args_ok(program: &str, args: &[String]) -> bool {
     let any = |pred: &dyn Fn(&str) -> bool| args.iter().any(|arg| pred(arg));
     match program {
         "find" => find_args_observe(args),
+        "sed" => sed_args_print_lines(args),
         "sysctl" => sysctl_args_read(args),
         "top" => top_samples_and_exits(args),
         "rg" => !any(&|a| {
@@ -5017,6 +5045,9 @@ mod tests {
             "/usr/bin/ls",
             "rg -n foo src",
             "sort -u f",
+            // Live 2026-12-21: the owner was asked about each of these reads.
+            "sed -n '1,60p' src/main.rs",
+            "sed -n 5p a.rs b.rs; sed -n '1,9p;40,$p' ~/notes.md | head",
             "cat < /dev/null",
             "test ! -e restart-check.txt",
             "[ -f Cargo.toml ]",
@@ -5124,6 +5155,11 @@ mod tests {
             "hostname evil",
             "file -C -m m",
             "sed -n p f",
+            "sed -n '1,60p' -i f",
+            "sed -n '1,60p' *",
+            "sed -n -i '1,60p' f",
+            "sed -n '1,60p;w out' f",
+            "sed -n '1,60p' f -e '1e rm x'",
             "sed 's/a/b/w out' f",
             "sed '1e rm x' f",
             "(rm x)",
