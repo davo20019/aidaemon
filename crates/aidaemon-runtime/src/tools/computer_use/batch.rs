@@ -877,10 +877,16 @@ impl ComputerUseTool {
         // The caller never saw the state its input landed on.
         let found = match generation {
             Some(_) => String::new(),
+            // The page it left says nothing about the one it went to.
+            None if page => format!("[before this input] window_title={}\n", before.window_title),
             None => types::format_display_before(&before),
         };
+        let around = match (expect, &checked) {
+            (Some(text), Readback::Display(_)) if page => types::format_around(&after, text),
+            _ => String::new(),
+        };
         let body = format!(
-            "Completed {} batch steps and get_app_state after input (fresh snapshot {}).\n{}\n{found}{}",
+            "Completed {} batch steps and get_app_state after input (fresh snapshot {}).\n{}\n{around}{found}{}",
             plan.len(),
             after.generation,
             checked.summary(),

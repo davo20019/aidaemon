@@ -183,7 +183,9 @@ impl TokenUsage {
     /// prefix, which the next call rebuilds): no new work, so it is not
     /// charged. The rule, with `prior` the run's previous call:
     ///
-    /// - no previous call, or no cache info: [`Self::budget_tokens`]'s input;
+    /// - no previous call, or no cache info in the run so far:
+    ///   [`Self::budget_tokens`]'s input (a miss reads as no info, so once a
+    ///   call reported its cache, silence is a miss);
     /// - the request grew: fresh input, at most the growth;
     /// - the request shrank or stayed (a cut or a compaction): the growth is
     ///   unknown, so fresh input at most what the previous call was charged.
@@ -196,8 +198,10 @@ impl TokenUsage {
     /// Never more than [`Self::budget_tokens`] charges. Raw usage (events,
     /// telemetry, cost) keeps the provider's numbers; only budgets use this.
     pub fn work_input_tokens(&self, prior: Option<PriorCall>) -> u32 {
-        let Some(fresh) = self.fresh_input_tokens() else {
-            return self.input_tokens;
+        let fresh = match self.fresh_input_tokens() {
+            Some(fresh) => fresh,
+            None if prior.is_some_and(|prior| prior.cache_reported) => self.input_tokens,
+            None => return self.input_tokens,
         };
         let work = match prior {
             None => fresh,
@@ -219,7 +223,8 @@ impl TokenUsage {
         PriorCall {
             input_tokens: self.input_tokens,
             charged_input: self.work_input_tokens(prior),
-            cache_reported: self.cached_input_tokens.is_some(),
+            cache_reported: self.cached_input_tokens.is_some()
+                || prior.is_some_and(|prior| prior.cache_reported),
         }
     }
 }
@@ -236,7 +241,7 @@ pub struct PriorCall {
     pub input_tokens: u32,
     /// The fresh input it was charged.
     pub charged_input: u32,
-    /// The provider reported its cache use.
+    /// The provider reported its cache use, on this call or one before it.
     pub cache_reported: bool,
 }
 
@@ -345,6 +350,23 @@ mod token_usage_budget_tests {
 
     /// A provider that never caches still runs a task into its budget: each
     /// call is charged at least a quarter of its fresh input.
+    /// A miss arrives as no cache info at all.
+    #[test]
+    fn silence_after_a_report_is_a_miss() {
+        let run = |missed| {
+            let mut calls = vec![
+                call(20_000, 10_000, 0),
+                call(22_000, 0, 0),
+                call(24_000, 0, 0),
+            ];
+            for silent in &mut calls[1..] {
+                silent.cached_input_tokens = missed;
+            }
+            charge(&calls)
+        };
+        assert_eq!(run(None), run(Some(0)));
+    }
+
     #[test]
     fn a_run_that_is_never_cached_is_still_charged() {
         let run: Vec<TokenUsage> = (0..40u32)
@@ -359,7 +381,7 @@ mod token_usage_budget_tests {
     }
 
     /// The rule never charges more than the fresh input, and keeps the old
-    /// charge when the provider reports no cache use.
+    /// charge when the provider never reported cache use.
     #[test]
     fn the_work_charge_never_exceeds_the_fresh_charge() {
         let prior = Some(call(10_000, 9_000, 100).as_prior(None));
@@ -370,7 +392,11 @@ mod token_usage_budget_tests {
             output_tokens: 100,
             ..Default::default()
         };
-        assert_eq!(unreported.work_tokens(prior), 12_100);
+        let never = Some(call(10_000, 0, 100).as_prior(None)).map(|prior| super::PriorCall {
+            cache_reported: false,
+            ..prior
+        });
+        assert_eq!(unreported.work_tokens(never), 12_100);
         assert_eq!(call(12_000, 0, 100).work_tokens(None), 12_100);
     }
 }

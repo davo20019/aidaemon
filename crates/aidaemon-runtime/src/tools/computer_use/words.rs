@@ -363,6 +363,7 @@ mod tests {
             pid: 7,
             window_id: 1,
             window_title: "family - Acme Corp".into(),
+            page: None,
             elements: fields
                 .iter()
                 .map(|(index, role, title)| IndexedElement {

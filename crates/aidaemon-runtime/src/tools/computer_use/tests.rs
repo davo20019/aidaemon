@@ -327,6 +327,7 @@ async fn a_confirming_click_is_asked_with_the_approval_steps_facts() {
                 pid: 4242,
                 window_id: 99,
                 window_title: String::new(),
+                page: None,
                 elements: vec![super::types::IndexedElement {
                     index: 17,
                     role: "AXButton".into(),
@@ -1662,4 +1663,37 @@ async fn confirmed_display_preserves_requested_image_and_pending_click_check() {
     assert!(out.metadata.ready_reply.is_none());
     assert!(tool.pins.has_unverified_coordinate_click(task).await);
     tool.pins.clear_task(task).await;
+}
+
+/// Reading a page in a browser proves a check of that page: the receipt names
+/// it, on a look and on input alike.
+#[tokio::test]
+async fn a_look_at_a_web_page_names_the_page() {
+    use crate::tools::traits::ToolTargetHintKind;
+    let dir = TempDir::new().unwrap();
+    let config = ComputerUseConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let harness = super::mock::MockHarness::new(config.clone());
+    *harness.page.lock().unwrap() = Some("https://example.com/zinc".into());
+    let mut tool = test_tool(config, dir.path().to_path_buf()).await;
+    tool.harness = std::sync::Arc::new(harness);
+    for call in [
+        json!({"action":"get_app_state","app":"Calculator","observe":"tree"}),
+        json!({"action":"batch","app":"Calculator","observe":"tree","actions":[
+            {"action":"press_key","key":"7"},{"action":"press_key","key":"8"}]}),
+    ] {
+        let out = tool
+            .call_with_execution_context(&call.to_string(), None, cu_facts("task-page"))
+            .await
+            .unwrap();
+        let hints = &out.metadata.semantics.target_hints;
+        assert!(
+            matches!(hints.as_slice(), [hint] if hint.kind == ToolTargetHintKind::Url
+                && hint.value == "https://example.com/zinc"),
+            "{call}: {} {hints:?}",
+            out.output
+        );
+    }
 }

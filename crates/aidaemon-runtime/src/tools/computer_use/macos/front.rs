@@ -343,7 +343,7 @@ fn scroll_page(app: &AppInfo, forward: bool, pages: f64, config: &ComputerUseCon
     let Some(view) = element_bounds(&window) else {
         return false;
     };
-    let (elements, _) = walk_tree(&window, walk_limits(config, app));
+    let elements = walk_tree(&window, walk_limits(config, app)).elements;
     let Some(index) = page_target(&elements, view, forward, pages) else {
         return false;
     };

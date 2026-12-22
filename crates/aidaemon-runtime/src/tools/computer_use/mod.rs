@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use crate::settings::{ComputerUseConfig, VisionConfig};
 use crate::tools::traits::{
     Tool, ToolCallContext, ToolCallMetadata, ToolCallOutcome, ToolCallSemantics, ToolCapabilities,
-    ToolMutationEffects, ToolRole,
+    ToolMutationEffects, ToolRole, ToolTargetHintKind,
 };
 use aidaemon_channels::attachments::save_tool_observation_image;
 use aidaemon_channels::hub::{MediaKind, MediaMessage};
@@ -677,6 +677,11 @@ impl ComputerUseTool {
         let text = Self::apply_lock_banner(text, locked);
         let guidance = if locked { GUI_TASK_ANCHOR } else { guidance };
         let mut metadata = ToolCallMetadata::default();
+        // The page that was read, so a check of that page is proven by it.
+        if let Some(page) = snapshot.page.as_deref() {
+            metadata.semantics = std::mem::take(&mut metadata.semantics)
+                .with_target_hint(ToolTargetHintKind::Url, page);
+        }
         if !snapshot.png.is_empty() {
             if deliver || self.config.mirror_screenshots_to_channel {
                 let _ = self
@@ -1749,7 +1754,9 @@ impl ComputerUseTool {
                 .await;
                 let mut outcome = outcome;
                 if is_mutation && !self.harness.screen_is_locked() {
+                    let page = std::mem::take(&mut outcome.metadata.semantics.target_hints);
                     outcome.metadata.semantics = input_receipt(click_method == Some("coordinate"));
+                    outcome.metadata.semantics.target_hints = page;
                 }
                 if self
                     .duplicate_mutation_caution(task_id, is_mutation, &element_target, &args)
@@ -2188,7 +2195,7 @@ impl Tool for ComputerUseTool {
                     },
                     "actions": {
                         "type": "array", "minItems": 1, "maxItems": 8,
-                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField, type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
+                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=)/navigation; Command+f, wait_for AXSearchField (any app's find field), type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{

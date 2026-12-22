@@ -382,9 +382,9 @@ impl MacBatch {
         let e = &field.element;
         take_focus(e)?;
         let text = field.text.as_deref().ok_or("Nothing was written")?;
-        let (elements, _) = walk_tree(&self.window, self.limits);
+        let elements = walk_tree(&self.window, self.limits).elements;
         // The field holds the text too, as read-only text inside it.
-        let (own, _) = walk_tree(e, self.limits);
+        let own = walk_tree(e, self.limits).elements;
         let shown_before = super::super::types::times_displayed(&elements, text)
             .saturating_sub(super::super::types::times_displayed(&own, text));
         // Last, right before the key: the same item, the same field, in focus
@@ -444,7 +444,11 @@ impl MacBatch {
         if let Some(found) = live(wanted.index).filter(same) {
             return Ok(found);
         }
-        let (now, truncated) = walk_tree(&self.window, self.limits);
+        let WalkState {
+            elements: now,
+            truncated,
+            ..
+        } = walk_tree(&self.window, self.limits);
         let mut matches = now.iter().filter(|e| {
             e.interactive
                 && e.role == wanted.role

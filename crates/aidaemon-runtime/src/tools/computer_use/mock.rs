@@ -17,6 +17,8 @@ pub struct MockHarness {
     pub(super) locked: Arc<std::sync::atomic::AtomicBool>,
     /// The files opened, each with the app it was opened in.
     pub(super) opened: Arc<Mutex<Vec<(String, std::path::PathBuf)>>>,
+    /// The web page the window shows.
+    pub(super) page: Arc<Mutex<Option<String>>>,
 }
 
 impl MockHarness {
@@ -26,6 +28,7 @@ impl MockHarness {
             display: Arc::default(),
             locked: Arc::default(),
             opened: Arc::default(),
+            page: Arc::default(),
         }
     }
 
@@ -37,6 +40,7 @@ impl MockHarness {
             pid: 4242,
             window_id: 99,
             window_title: "Calculator".to_string(),
+            page: self.page.lock().unwrap().clone(),
             elements: vec![
                 IndexedElement {
                     index: 1,

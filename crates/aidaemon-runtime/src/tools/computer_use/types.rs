@@ -105,6 +105,8 @@ pub struct AppSnapshot {
     pub pid: i32,
     pub window_id: u64,
     pub window_title: String,
+    /// The address of the web page the window shows, as the app reports it.
+    pub page: Option<String>,
     pub elements: Vec<IndexedElement>,
     pub truncated: bool,
     pub png: Vec<u8>,
@@ -296,6 +298,28 @@ fn push_display_lines(out: &mut String, snapshot: &AppSnapshot) {
     if omitted {
         out.push_str("[some display text omitted — inspect again if needed]\n");
     }
+}
+
+/// The first place that shows exactly `text`, with what stands around it: a
+/// label is seldom the answer, the value beside it is.
+pub(super) fn format_around(snapshot: &AppSnapshot, text: &str) -> String {
+    const BEFORE: usize = 2;
+    const AFTER: usize = 8;
+    let wanted = display_text(text);
+    let Some(at) = snapshot
+        .elements
+        .iter()
+        .position(|el| !el.interactive && display_text(&el.title) == wanted)
+    else {
+        return String::new();
+    };
+    let mut out = String::from("[around it, in reading order]\n");
+    for el in
+        &snapshot.elements[at.saturating_sub(BEFORE)..snapshot.elements.len().min(at + 1 + AFTER)]
+    {
+        out.push_str(&format_element_line(el));
+    }
+    out
 }
 
 /// What the app showed when a batch that looked for itself began.
@@ -495,6 +519,7 @@ mod tests {
             pid: 123,
             window_id: 1,
             window_title: "Calculator".to_string(),
+            page: None,
             elements: vec![
                 IndexedElement {
                     index: 1,
@@ -590,5 +615,27 @@ mod tests {
         let condensed = format_condensed_refresh(&snap, Some(1));
         assert!(condensed.contains("read after this action"));
         assert!(full.contains("snapshot_generation=3"));
+    }
+
+    /// A page's label is confirmed with the value beside it, however far down
+    /// the page it is.
+    #[test]
+    fn a_confirmed_label_comes_with_what_stands_beside_it() {
+        let text = |title: &str| IndexedElement {
+            role: "AXStaticText".into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let mut snapshot = AppSnapshot::default();
+        snapshot
+            .elements
+            .extend((0..200).map(|n| text(&format!("Paragraph {n}"))));
+        snapshot
+            .elements
+            .extend(["Phase", "solid", "Melting point", "419.53 °C"].map(text));
+        let around = format_around(&snapshot, "Melting point");
+        assert!(around.contains("419.53 °C"), "{around}");
+        assert!(!around.contains("Paragraph 199"), "{around}");
+        assert!(format_around(&snapshot, "Boiling point").is_empty());
     }
 }

@@ -12,7 +12,7 @@ use axuielement::ax_attribute::attributes::{
     AX_CANCEL_BUTTON_ATTRIBUTE, AX_DEFAULT_BUTTON_ATTRIBUTE, AX_DESCRIPTION_ATTRIBUTE,
     AX_ENABLED_ATTRIBUTE, AX_FOCUSED_ATTRIBUTE, AX_MAIN_ATTRIBUTE, AX_PARENT_ATTRIBUTE,
     AX_POSITION_ATTRIBUTE, AX_ROLE_ATTRIBUTE, AX_SIZE_ATTRIBUTE, AX_SUBROLE_ATTRIBUTE,
-    AX_TITLE_ATTRIBUTE, AX_VALUE_ATTRIBUTE, AX_WINDOWS_ATTRIBUTE,
+    AX_TITLE_ATTRIBUTE, AX_VALUE_ATTRIBUTE, AX_WINDOWS_ATTRIBUTE, AXURL_ATTRIBUTE,
 };
 use axuielement::{is_process_trusted, is_process_trusted_with_prompt};
 use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
@@ -309,6 +309,7 @@ impl ComputerHarness for MacOsHarness {
                 pid: resolved.pid,
                 window_id: 1,
                 window_title: String::new(),
+                page: None,
                 elements: Vec::new(),
                 truncated: false,
                 png,
@@ -679,7 +680,7 @@ struct MacBatch {
     opens: Option<IndexedElement>,
     /// Since when a text field has been awaited.
     waiting: Option<Instant>,
-    /// Where the focus was when Tab was pressed.
+    /// Where the focus was when Tab or Command+f was pressed.
     tab_from: Option<AXUIElement>,
 }
 
@@ -846,16 +847,27 @@ impl BatchInput for MacBatch {
                     forward,
                 } => self.scroll_pane(focus, *horizontal, *forward)?,
                 BatchStep::WaitSearch => {
-                    if search {
+                    // Many apps find with a plain text field: it is the one
+                    // Command+f moved the focus to.
+                    let moved = || {
+                        element.role == "AXTextField"
+                            && optional_bool_attr(&focus, AX_ENABLED_ATTRIBUTE) == Some(true)
+                            && self.tab_from.as_ref().is_some_and(|from| {
+                                optional_bool_attr(from, AX_FOCUSED_ATTRIBUTE) != Some(true)
+                            })
+                    };
+                    let found = search || moved();
+                    if found {
                         self.key_target = Some(focus);
                     }
-                    return Ok(search);
+                    return Ok(found);
                 }
                 BatchStep::TypeSearch(text) => {
-                    if !search
-                        || !self.key_target.as_ref().is_some_and(|e| {
-                            optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) == Some(true)
-                        })
+                    // Only a search field that was waited for gets here.
+                    if !self
+                        .key_target
+                        .as_ref()
+                        .is_some_and(|e| optional_bool_attr(e, AX_FOCUSED_ATTRIBUTE) == Some(true))
                     {
                         return Err("Search field lost focus".into());
                     }
@@ -880,6 +892,7 @@ impl BatchInput for MacBatch {
                     unreachable!("handled above")
                 }
                 BatchStep::Find => {
+                    self.tab_from = Some(focus);
                     self.hands.check(&self.app)?;
                     self.hands.press(&self.app, "Command+f")?;
                 }
@@ -971,7 +984,12 @@ fn capture_app(
         optional_string_attr(&window, AX_TITLE_ATTRIBUTE).unwrap_or_else(|| app.name.clone());
     let limits = walk_limits(config, &app);
     let start = Instant::now();
-    let (elements, truncated) = walk_tree(&window, limits);
+    let WalkState {
+        elements,
+        truncated,
+        page,
+        ..
+    } = walk_tree(&window, limits);
     let ax_us = start.elapsed().as_micros() as u64;
     let start = Instant::now();
     // No picture is better than the one from before.
@@ -993,6 +1011,7 @@ fn capture_app(
         pid: app.pid,
         window_id: 1,
         window_title,
+        page,
         elements,
         truncated,
         png,
@@ -1290,6 +1309,8 @@ struct WalkState {
     limits: AxWalkLimits,
     elements: Vec<IndexedElement>,
     max_depth_seen: u32,
+    /// The address of the first web page met.
+    page: Option<String>,
     /// Bounds of the default and cancel buttons of every window and sheet
     /// walked so far. `AXUIElement` has no equality, so a walked element is
     /// identified with them by its exact on-screen rect.
@@ -1297,7 +1318,7 @@ struct WalkState {
     cancel_buttons: Vec<ElementBounds>,
 }
 
-fn walk_tree(root: &AXUIElement, limits: AxWalkLimits) -> (Vec<IndexedElement>, bool) {
+fn walk_tree(root: &AXUIElement, limits: AxWalkLimits) -> WalkState {
     let mut state = WalkState {
         // Incremented before assignment, so the first interactive element is 1.
         next_index: 0,
@@ -1307,6 +1328,7 @@ fn walk_tree(root: &AXUIElement, limits: AxWalkLimits) -> (Vec<IndexedElement>, 
         limits,
         elements: Vec::new(),
         max_depth_seen: 0,
+        page: None,
         default_buttons: Vec::new(),
         cancel_buttons: Vec::new(),
     };
@@ -1324,7 +1346,14 @@ fn walk_tree(root: &AXUIElement, limits: AxWalkLimits) -> (Vec<IndexedElement>, 
             "computer_use AX walk truncated with no elements (check Accessibility permission / app depth)"
         );
     }
-    (state.elements, state.truncated)
+    state
+}
+
+/// The address of a web page, from the page itself. Only a site's: an app
+/// that draws its window with a page names a file of its own.
+fn page_address(web_area: &AXUIElement) -> Option<String> {
+    optional_string_attr(web_area, AXURL_ATTRIBUTE)
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
 }
 
 /// What an element of the walk sits in.
@@ -1345,6 +1374,9 @@ fn walk_node(element: &AXUIElement, depth: u32, around: Around, state: &mut Walk
     }
 
     let role = optional_string_attr(element, AX_ROLE_ATTRIBUTE).unwrap_or_default();
+    if role == "AXWebArea" && !around.web && state.page.is_none() {
+        state.page = page_address(element);
+    }
     // Each AX read crosses a process boundary. Layout-only wrappers do
     // not need bounds, labels or enabled state. Keep dialog facts intact.
     let interactive = is_interactive_role(&role);

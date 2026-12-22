@@ -285,6 +285,7 @@ mod tests {
             pid: 10,
             window_id: 1,
             window_title: "Calculator".into(),
+            page: None,
             elements: vec![IndexedElement {
                 index: 1,
                 role: "AXButton".into(),

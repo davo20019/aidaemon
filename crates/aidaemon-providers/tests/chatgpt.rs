@@ -83,7 +83,8 @@ async fn streams_text_with_the_subscription_headers() {
     assert!(!sent.headers.contains_key("chatgpt-account-id"));
     assert!(!sent.headers.contains_key("openai-beta"));
     assert!(!sent.headers.contains_key("originator"));
-    assert_eq!(sent.body["instructions"], "Be brief.");
+    assert_eq!(sent.body["input"][0]["role"], "developer");
+    assert_eq!(sent.body["input"][0]["content"][0]["text"], "Be brief.");
     assert_eq!(sent.body["store"], false);
 }
 

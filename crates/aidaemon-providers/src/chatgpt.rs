@@ -105,10 +105,11 @@ impl ChatGptAuth for StaticChatGptAuth {
 
 /// A ChatGPT-subscription model backend.
 ///
-/// - Leading system messages become `instructions`, with a stable
-///   `prompt_cache_key` derived from them so requests sharing them land on
-///   the same cache shard; later system messages (hook notes, mid-run
-///   directives) stay in place as `developer` input.
+/// - Every system message is `developer` input where it stands, the leading
+///   ones first. Nothing goes in `instructions`: from GPT-6.2 on, the API puts
+///   those after the input and never caches them.
+/// - A conversation's requests share a `prompt_cache_key` where the model
+///   routes by it.
 /// - `store` is always false: the app owns the history, so the encrypted
 ///   reasoning of a tool-calling reply rides on its first tool call
 ///   (`REASONING_ITEMS_KEY`) and is replayed beside it.
@@ -557,15 +558,27 @@ fn prompt_cache_key(seed: &str) -> String {
     format!("aidaemon-{hex}")
 }
 
-/// The Responses `input` items and `instructions` for a transcript.
+/// Whether the model finds a cached prefix by itself (GPT-5.6 and later). A
+/// `prompt_cache_key` there only keeps requests apart: agents that start from
+/// the same prompt would each pay for it.
+fn finds_its_own_cache(model: &str) -> bool {
+    let Some(version) = model.strip_prefix("gpt-") else {
+        return false;
+    };
+    let version = version.split('-').next().unwrap_or_default();
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    match (major.parse::<u32>(), minor.parse::<u32>()) {
+        (Ok(major), Ok(minor)) => (major, minor) >= (5, 6),
+        _ => false,
+    }
+}
+
+/// The Responses `input` items for a transcript.
 ///
-/// The leading system messages become `instructions`; later ones stay in
-/// place as `developer` input, since rewriting `instructions` (which precede
-/// every item) would invalidate the prompt cache for the whole request.
+/// System messages stay in place as `developer` input.
 /// A tool result whose call is not pending is dropped: the endpoint rejects
 /// it with a 400.
-fn build_input(messages: &[Message]) -> (String, Vec<Value>) {
-    let mut instructions = Vec::new();
+fn build_input(messages: &[Message]) -> Vec<Value> {
     let mut input = Vec::new();
     let mut results = crate::responses::ToolResults::default();
     for message in messages {
@@ -576,10 +589,7 @@ fn build_input(messages: &[Message]) -> (String, Vec<Value>) {
         }
         match message.role {
             Role::System => {
-                if message.content.is_empty() {
-                } else if input.is_empty() {
-                    instructions.push(message.content.clone());
-                } else {
+                if !message.content.is_empty() {
                     input.push(json!({
                         "type": "message",
                         "role": "developer",
@@ -623,7 +633,7 @@ fn build_input(messages: &[Message]) -> (String, Vec<Value>) {
     if let Some(images) = results.take_images() {
         input.push(user_message(images));
     }
-    (instructions.join("\n\n"), input)
+    input
 }
 
 fn user_message(content: Vec<Value>) -> Value {
@@ -710,24 +720,16 @@ fn build_tool_choice(choice: &ToolChoice) -> Value {
 /// and rejects others with a 400, `max_output_tokens` among them, so no
 /// output cap is sent.
 fn build_body(request: &ModelRequest, default_effort: Option<&str>) -> Value {
-    let (instructions, input) = build_input(&request.messages);
+    let input = build_input(&request.messages);
     let mut body = Map::new();
     body.insert("model".into(), json!(request.model));
     body.insert("input".into(), json!(input));
     body.insert("stream".into(), json!(true));
     body.insert("store".into(), json!(false));
-    if !instructions.is_empty() {
-        body.insert(
-            "prompt_cache_key".into(),
-            json!(prompt_cache_key(
-                request
-                    .options
-                    .cache_key
-                    .as_deref()
-                    .unwrap_or(&instructions)
-            )),
-        );
-        body.insert("instructions".into(), json!(instructions));
+    if let Some(key) = request.options.cache_key.as_deref()
+        && !finds_its_own_cache(&request.model)
+    {
+        body.insert("prompt_cache_key".into(), json!(prompt_cache_key(key)));
     }
     if !request.tools.is_empty() {
         body.insert("tools".into(), json!(build_tools(&request.tools)));
@@ -1155,23 +1157,23 @@ mod tests {
     }
 
     #[test]
-    fn leading_system_messages_are_instructions_and_later_ones_stay_in_place() {
-        let (instructions, input) = build_input(&[
+    fn system_messages_are_developer_input_where_they_stand() {
+        let input = build_input(&[
             Message::system("You are terse."),
             Message::system("Be safe."),
             Message::user("hi"),
             Message::hook_note("[Context Coverage] …"),
         ]);
-        assert_eq!(instructions, "You are terse.\n\nBe safe.");
-        assert_eq!(input[0]["role"], "user");
-        assert_eq!(input[1]["role"], "developer");
-        assert_eq!(input[1]["content"][0]["text"], "[Context Coverage] …");
+        let roles: Vec<_> = input.iter().map(|item| item["role"].clone()).collect();
+        assert_eq!(roles, ["developer", "developer", "user", "developer"]);
+        assert_eq!(input[0]["content"][0]["text"], "You are terse.");
+        assert_eq!(input[3]["content"][0]["text"], "[Context Coverage] …");
     }
 
     #[test]
     fn tool_calls_and_results_round_trip_and_orphans_are_dropped() {
         let call = ToolCall::new("c1", "terminal", json!({"command": "ls"}));
-        let (_, input) = build_input(&[
+        let input = build_input(&[
             Message::user("list"),
             Message::assistant("Looking.", vec![call]),
             Message::tool_result("c1", "README.md"),
@@ -1188,7 +1190,7 @@ mod tests {
     #[test]
     fn user_images_become_input_images() {
         let image = Image::base64("image/png", "AQID");
-        let (_, input) = build_input(&[Message::user("what is this").with_images(vec![image])]);
+        let input = build_input(&[Message::user("what is this").with_images(vec![image])]);
         assert_eq!(input[0]["content"][1]["type"], "input_image");
         assert!(
             input[0]["content"][1]["image_url"]
@@ -1206,8 +1208,8 @@ mod tests {
         assert_eq!(body["stream"], true);
         assert_eq!(body["store"], false);
         assert!(body.get("max_output_tokens").is_none());
-        assert_eq!(body["instructions"], "sys");
-        assert_eq!(body["prompt_cache_key"], json!(prompt_cache_key("sys")));
+        assert!(body.get("instructions").is_none());
+        assert!(body.get("prompt_cache_key").is_none());
         assert!(body.get("tools").is_none());
     }
 
@@ -1273,6 +1275,11 @@ mod tests {
     fn a_conversation_key_routes_the_cache_and_is_not_sent_raw() {
         let mut req = request(vec![Message::system("sys 12:01"), Message::user("hi")]);
         req.options.cache_key = Some("telegram:synthetic-user-1".into());
+        for model in ["gpt-5.6", "gpt-6-sol", "gpt-6.2-sol", "gpt-10"] {
+            req.model = model.into();
+            assert!(build_body(&req, None).get("prompt_cache_key").is_none());
+        }
+        req.model = "gpt-5.4-mini".into();
         let first = build_body(&req, None);
         req.messages[0] = Message::system("sys 12:02");
         let second = build_body(&req, None);
@@ -1295,7 +1302,7 @@ mod tests {
             json!({"type": "response.completed", "response": {"output": [], "usage": {"input_tokens": 1, "output_tokens": 1}}}),
         ])
         .unwrap();
-        let (_, input) = build_input(&[
+        let input = build_input(&[
             Message::user("go"),
             Message::assistant(String::new(), response.tool_calls),
             Message::tool_result("c1", "done"),
