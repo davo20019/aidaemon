@@ -13,6 +13,9 @@ Off by default (`[computer_use] locked_use`), and not part of any release.
 - `test.sh`: tests both as the current user. Needs no root and changes nothing.
 - `install-test.sh`, `uninstall.sh`: stage 1, for a test permission only. The
   screen unlock rule is not changed.
+- `unlock-rule.sh`: stage 2. Adds AIDaemon's entry to the screen unlock rule, or
+  removes it. The password screen and other apps' entries stay. Run it only
+  after a real phone approved a request.
 
 ## The phone's approval
 
@@ -50,4 +53,5 @@ finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
    Mac locks when the task ends, or when the cover sees anything unexpected.
 
 Not tried yet: a real phone, and macOS asking the add-on when the display
-wakes. The unlock rule stays untouched until both have been.
+wakes. The first can be tried before the unlock rule is changed (the task
+then ends with "macOS did not unlock"); the second only after.

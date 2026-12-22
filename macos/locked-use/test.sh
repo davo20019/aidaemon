@@ -97,4 +97,19 @@ request; sign other; is "the new phone" yes approve "$T/sig"
 "$T/guard" unenroll >/dev/null; check "an approval after the phone was removed" deny 200
 is "granting without a phone" no "$T/guard" grant
 if "$T/guard_root" serve 2>/dev/null; then echo "FAIL the guard ran without root"; FAILED=1; else echo "ok   the guard refuses to run without root"; fi
+# The unlock rule's editor, on copies: other entries and the password stay.
+R="$T/rule"
+rule() { # entries…
+  { printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>class</key><string>rule</string><key>k-of-n</key><integer>%s</integer><key>rule</key><array>' "${K:-1}"
+    printf '<string>%s</string>' "$@"; printf '</array></dict></plist>'; } > "$R"
+}
+asks() { plutil -extract rule json -o - "$R" | tr -d '[]"'; }
+same() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, want $3"; FAILED=1; fi; }
+rule other.addon use-login-window-ui
+./unlock-rule.sh edit add "$R"; same "the rule with ours added" "$(asks)" other.addon,ai.aidaemon.unlock,use-login-window-ui
+./unlock-rule.sh edit add "$R"; same "the rule with ours added twice" "$(asks)" other.addon,ai.aidaemon.unlock,use-login-window-ui
+./unlock-rule.sh edit remove "$R"; same "the rule with ours removed" "$(asks)" other.addon,use-login-window-ui
+rule use-login-window-ui; ./unlock-rule.sh edit add "$R"; same "the rule of a new Mac" "$(asks)" ai.aidaemon.unlock,use-login-window-ui
+rule other.addon; if ./unlock-rule.sh edit add "$R" 2>/dev/null; then echo "FAIL a rule without the password was changed"; FAILED=1; else same "a rule without the password" "$(asks)" other.addon; fi
+K=2 rule other.addon use-login-window-ui; if ./unlock-rule.sh edit add "$R" 2>/dev/null; then echo "FAIL a rule that needs two entries was changed"; FAILED=1; else same "a rule that needs two entries" "$(asks)" other.addon,use-login-window-ui; fi
 exit $FAILED
