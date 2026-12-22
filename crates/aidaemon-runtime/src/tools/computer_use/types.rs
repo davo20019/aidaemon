@@ -79,6 +79,9 @@ pub struct IndexedElement {
     /// The element sits in a sheet (`AXSheet`) or a dialog window
     /// (`AXDialog` / `AXSystemDialog` subrole).
     pub in_dialog: bool,
+    /// The element is web content (inside an `AXWebArea`), where any role may
+    /// run a page's script.
+    pub in_web: bool,
 }
 
 /// What a coordinate click would land on, read from accessibility facts at

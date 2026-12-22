@@ -209,6 +209,39 @@ impl ComputerHarness for MacOsHarness {
         })
     }
 
+    async fn open_file(&self, app: &AppInfo, file: &std::path::Path) -> Result<(), String> {
+        blocking(|| {
+            self.check_permissions()?;
+            if is_prohibited_bundle(&app.bundle_id) {
+                return Err(format!(
+                    "App '{}' ({}) is blocked by computer_use policy",
+                    app.name, app.bundle_id
+                ));
+            }
+            let title = || {
+                let element = AXUIElement::from_pid(app.pid)?;
+                let window = focused_or_main_window(&element).ok()?;
+                optional_string_attr(&window, AX_TITLE_ATTRIBUTE)
+            };
+            let before = title();
+            let status = Command::new("/usr/bin/open")
+                .args(["-b", &app.bundle_id])
+                .arg(file)
+                .status()
+                .map_err(|e| format!("Could not open the file: {e}"))?;
+            if !status.success() {
+                return Err(format!("{} did not take {}", app.name, file.display()));
+            }
+            // The title names the document. One already open changes nothing,
+            // and the state read next shows which it is.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while title() == before && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(())
+        })
+    }
+
     async fn get_app_state(
         &self,
         app: &str,
@@ -1104,7 +1137,7 @@ fn walk_tree(root: &AXUIElement, limits: AxWalkLimits) -> (Vec<IndexedElement>, 
         default_buttons: Vec::new(),
         cancel_buttons: Vec::new(),
     };
-    walk_node(root, 0, false, &mut state);
+    walk_node(root, 0, Around::default(), &mut state);
     if state.truncated && state.elements.is_empty() {
         // No interactive controls before the limit. The root role distinguishes
         // the real failure modes: a degraded/no-access tree shows the app
@@ -1121,7 +1154,14 @@ fn walk_tree(root: &AXUIElement, limits: AxWalkLimits) -> (Vec<IndexedElement>, 
     (state.elements, state.truncated)
 }
 
-fn walk_node(element: &AXUIElement, depth: u32, in_dialog: bool, state: &mut WalkState) {
+/// What an element of the walk sits in.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    dialog: bool,
+    web: bool,
+}
+
+fn walk_node(element: &AXUIElement, depth: u32, around: Around, state: &mut WalkState) {
     state.max_depth_seen = state.max_depth_seen.max(depth);
     if state.started.elapsed() > state.limits.max_duration
         || state.nodes >= state.limits.max_nodes
@@ -1144,7 +1184,8 @@ fn walk_node(element: &AXUIElement, depth: u32, in_dialog: bool, state: &mut Wal
     // A window or sheet names its default and cancel buttons (typed AX
     // attributes); a sheet or a dialog window marks everything inside it.
     let container = role == "AXWindow" || role == "AXSheet";
-    let in_dialog = in_dialog
+    let in_web = around.web || role == "AXWebArea";
+    let in_dialog = around.dialog
         || role == "AXSheet"
         || (role == "AXWindow"
             && matches!(subrole.as_deref(), Some("AXDialog" | "AXSystemDialog")));
@@ -1195,6 +1236,7 @@ fn walk_node(element: &AXUIElement, depth: u32, in_dialog: bool, state: &mut Wal
             default_button: bounds.is_some_and(|b| state.default_buttons.contains(&b)),
             cancel_button: bounds.is_some_and(|b| state.cancel_buttons.contains(&b)),
             in_dialog,
+            in_web,
         });
         state.nodes = state.nodes.saturating_add(1);
     }
@@ -1203,8 +1245,12 @@ fn walk_node(element: &AXUIElement, depth: u32, in_dialog: bool, state: &mut Wal
         Ok(children) => collapse_passthrough(element, children),
         Err(_) => return,
     };
+    let around = Around {
+        dialog: in_dialog,
+        web: in_web,
+    };
     for child in children {
-        walk_node(&child, depth.saturating_add(1), in_dialog, state);
+        walk_node(&child, depth.saturating_add(1), around, state);
         if state.truncated {
             return;
         }
@@ -1290,6 +1336,7 @@ fn element_at_point(pid: i32, x: f64, y: f64) -> Option<IndexedElement> {
         default_button,
         cancel_button,
         in_dialog,
+        in_web: roles.iter().any(|role| role == "AXWebArea"),
     })
 }
 
@@ -1896,6 +1943,18 @@ fn parse_key_token(part: &str) -> Result<Key, String> {
         "shift" => Ok(Key::Shift),
         "control" | "ctrl" => Ok(Key::Control),
         "option" | "alt" => Ok(Key::Alt),
+        "f1" => Ok(Key::F1),
+        "f2" => Ok(Key::F2),
+        "f3" => Ok(Key::F3),
+        "f4" => Ok(Key::F4),
+        "f5" => Ok(Key::F5),
+        "f6" => Ok(Key::F6),
+        "f7" => Ok(Key::F7),
+        "f8" => Ok(Key::F8),
+        "f9" => Ok(Key::F9),
+        "f10" => Ok(Key::F10),
+        "f11" => Ok(Key::F11),
+        "f12" => Ok(Key::F12),
         other if other.chars().count() == 1 => Ok(Key::Unicode(other.chars().next().unwrap())),
         other => Err(format!("Unsupported key token '{other}'")),
     }

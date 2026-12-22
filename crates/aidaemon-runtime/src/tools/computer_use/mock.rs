@@ -15,6 +15,8 @@ pub struct MockHarness {
     display: Arc<Mutex<String>>,
     /// Whether the scripted Mac is locked.
     pub(super) locked: Arc<std::sync::atomic::AtomicBool>,
+    /// The files opened, each with the app it was opened in.
+    pub(super) opened: Arc<Mutex<Vec<(String, std::path::PathBuf)>>>,
 }
 
 impl MockHarness {
@@ -23,6 +25,7 @@ impl MockHarness {
             config,
             display: Arc::default(),
             locked: Arc::default(),
+            opened: Arc::default(),
         }
     }
 
@@ -129,6 +132,14 @@ impl ComputerHarness for MockHarness {
             bundle_id: "com.apple.calculator".to_string(),
             pid: 4242,
         }])
+    }
+
+    async fn open_file(&self, app: &AppInfo, file: &std::path::Path) -> Result<(), String> {
+        self.opened
+            .lock()
+            .unwrap()
+            .push((app.bundle_id.clone(), file.to_path_buf()));
+        Ok(())
     }
 
     async fn launch_app(&self, app: &str) -> Result<AppInfo, String> {

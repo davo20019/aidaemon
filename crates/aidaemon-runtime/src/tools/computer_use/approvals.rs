@@ -49,6 +49,12 @@ pub struct ApprovalState {
     /// Approvals good for one call: Allow Once on an app, and every
     /// consequential action.
     answers: Arc<OwnerAnsweredCalls>,
+    /// Session approvals given before the app was running, by the name the
+    /// call gave: (session, name). The app that starts takes the approval.
+    named_approved: Arc<Mutex<HashSet<(String, String)>>>,
+    /// The app a name stood for when it was operated with an approval, by
+    /// (session, name): starting it again needs no new one.
+    known_names: Arc<Mutex<HashMap<(String, String), String>>>,
     mutating_actions: Arc<Mutex<HashMap<String, u32>>>,
     /// The chat whose grants a session's app approvals are (a sub-agent's
     /// session maps to its parent chat), from the dispatcher's typed
@@ -105,14 +111,23 @@ impl ApprovalState {
     }
 
     /// Whether operating the app needs the owner's approval in this session.
-    /// `None`: the app is not running yet, so nothing covers it.
+    /// `None`: the app is not running yet, and is the one `requested_app`
+    /// named before, if any. Should another app answer to that name now,
+    /// [`Self::ensure_app`] refuses it.
     pub async fn app_needs_approval(
         &self,
         config: &ComputerUseConfig,
         session_id: &str,
         bundle_id: Option<&str>,
+        requested_app: &str,
     ) -> bool {
-        let Some(bundle_id) = bundle_id else {
+        let known = self
+            .known_names
+            .lock()
+            .await
+            .get(&self.name_key(session_id, requested_app))
+            .cloned();
+        let Some(bundle_id) = bundle_id.or(known.as_deref()) else {
             return true;
         };
         if config
@@ -136,6 +151,16 @@ impl ApprovalState {
 
     fn grant_key(&self, session_id: &str) -> String {
         self.grant_sessions.key(session_id)
+    }
+
+    fn name_key(&self, session_id: &str, app: &str) -> (String, String) {
+        (self.grant_key(session_id), app.trim().to_ascii_lowercase())
+    }
+
+    /// The owner allowed operating the app this name starts, for the session.
+    pub async fn approve_named_for_session(&self, session_id: &str, app: &str) {
+        let key = self.name_key(session_id, app);
+        self.named_approved.lock().await.insert(key);
     }
 
     /// The owner allowed operating `bundle_id` for the session (for a
@@ -169,10 +194,18 @@ impl ApprovalState {
         app_name: &str,
         requested_app: &str,
     ) -> Result<(), String> {
+        let name = self.name_key(session_id, requested_app);
+        if self.named_approved.lock().await.remove(&name) {
+            self.approve_app_for_session(session_id, bundle_id).await;
+        }
         if !self
-            .app_needs_approval(config, session_id, Some(bundle_id))
+            .app_needs_approval(config, session_id, Some(bundle_id), requested_app)
             .await
         {
+            self.known_names
+                .lock()
+                .await
+                .insert(name, bundle_id.to_string());
             return Ok(());
         }
         if self.answers.take(session_id, &app_subject(bundle_id))
@@ -219,12 +252,22 @@ mod tests {
         state.bind_grant_session("specialist:child", "telegram:synthetic-user-1");
         assert!(
             !state
-                .app_needs_approval(&config, "specialist:child", Some("com.example.App"))
+                .app_needs_approval(
+                    &config,
+                    "specialist:child",
+                    Some("com.example.App"),
+                    "Example"
+                )
                 .await
         );
         assert!(
             state
-                .app_needs_approval(&config, "specialist:other", Some("com.example.App"))
+                .app_needs_approval(
+                    &config,
+                    "specialist:other",
+                    Some("com.example.App"),
+                    "Example"
+                )
                 .await
         );
     }
@@ -243,7 +286,7 @@ mod tests {
         }
         assert!(
             state
-                .app_needs_approval(&config, "session", Some("com.example.App"))
+                .app_needs_approval(&config, "session", Some("com.example.App"), "Example")
                 .await
         );
     }
@@ -264,7 +307,7 @@ mod tests {
         }
         assert!(
             state
-                .app_needs_approval(&config, "other-session", Some("com.example.App"))
+                .app_needs_approval(&config, "other-session", Some("com.example.App"), "Example")
                 .await
         );
     }
@@ -287,6 +330,36 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Live 2026-12-22: "Allow for session" on the card to start an app was
+    /// forgotten once it ran, and the next step asked for the same app.
+    #[tokio::test]
+    async fn a_session_approval_to_start_an_app_covers_it_once_it_runs() {
+        let state = ApprovalState::new();
+        let config = ComputerUseConfig::default();
+        state
+            .approve_named_for_session("session", " Example ")
+            .await;
+        let ensure = |bundle: &'static str| {
+            state.ensure_app(&config, "session", bundle, "Example", "example")
+        };
+        for _ in 0..2 {
+            ensure("com.example.App").await.unwrap();
+        }
+        // Closed, and started again by the same name.
+        assert!(
+            !state
+                .app_needs_approval(&config, "session", None, "Example")
+                .await
+        );
+        assert!(
+            state
+                .app_needs_approval(&config, "session", None, "Other")
+                .await
+        );
+        // Another app under that name was never allowed.
+        assert!(ensure("com.example.Impostor").await.is_err());
     }
 
     #[test]

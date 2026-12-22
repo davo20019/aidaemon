@@ -178,6 +178,12 @@ effects (or `unknown()`).
   for a later try of a call that never reached its tool, or whose tool says
   nothing was done since (`Tool::call_in_words`, `same_as`). An unlock or a
   take-over always asks (`a_yes_answers`).
+- Nobody is asked about a call that does nothing outside or cannot run. The
+  approval step asks the tool first, for every tool: `Tool::cannot_run` (it
+  would be refused anyway, so the model hears why at once) and
+  `CallInWords::only_moves` (it only moves the view, the focus or the
+  selection, by typed facts). A tool states these facts; it never skips the
+  check itself, and never infers them from a label.
 - A child agent starts with its parent run's declines
   (`InheritedAuthority::declined`, seeded into the child's `RunState` after
   its user message is set). Session grants are shared with children.

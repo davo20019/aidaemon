@@ -97,7 +97,12 @@ pub(super) fn call_in_words(
             .filter(|text| display_text(text).chars().count() > TEXT_CHARS)
             .map(|text| format!("Text: {text}")),
     );
+    let only_moves = actions
+        .iter()
+        .zip(&steps)
+        .all(|(action, step)| only_moves(action, step));
     Some(CallInWords {
+        only_moves,
         what: format!("{what} in {}", display_text(&app.name)),
         detail: (!detail.is_empty()).then(|| detail.join("\n")),
         same_as: same_as(actions, &steps, app, elements, made),
@@ -108,6 +113,88 @@ pub(super) fn call_in_words(
 fn name(element: &IndexedElement) -> Option<String> {
     let title = display_text(&element.title);
     (!title.is_empty()).then(|| quoted(&title, NAME_CHARS))
+}
+
+/// A list's item has no name of its own: the text drawn inside it is what the
+/// owner sees there.
+fn shown_name(element: &IndexedElement, state: &AppSnapshot) -> Option<String> {
+    if let Some(name) = name(element) {
+        return Some(name);
+    }
+    let outer = element.bounds?;
+    let within = |inner: &IndexedElement| {
+        inner.bounds.is_some_and(|b| {
+            let (x, y) = (b.x + b.width / 2.0, b.y + b.height / 2.0);
+            x >= outer.x
+                && y >= outer.y
+                && x <= outer.x + outer.width
+                && y <= outer.y + outer.height
+        })
+    };
+    let at = state
+        .elements
+        .iter()
+        .position(|e| std::ptr::eq(e, element))?;
+    state.elements[at + 1..]
+        .iter()
+        .take_while(|e| !e.interactive)
+        .filter(|e| within(e))
+        .find_map(name)
+}
+
+/// What a control of this accessibility role is called.
+pub(super) fn kind(role: &str) -> &'static str {
+    match role {
+        "AXButton" => "a button",
+        "AXCell" | "AXRow" | "AXOutlineRow" => "a list item",
+        "AXTextField" | "AXTextArea" => "a text field",
+        "AXSearchField" | "AXComboBox" => "a search field",
+        "AXLink" => "a link",
+        "AXCheckBox" => "a checkbox",
+        "AXRadioButton" => "an option",
+        "AXPopUpButton" | "AXMenuButton" => "a menu",
+        "AXMenuItem" => "a menu item",
+        _ => "a control",
+    }
+}
+
+/// Whether a click there only selects or focuses. A page's script can give
+/// anything but a text field another meaning, and so can a dialog.
+fn only_selects(element: &IndexedElement) -> bool {
+    let field = matches!(
+        element.role.as_str(),
+        "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+    );
+    let item = matches!(element.role.as_str(), "AXCell" | "AXRow" | "AXOutlineRow");
+    element.interactive
+        && !element.default_button
+        && (field || (item && !element.in_web && !element.in_dialog))
+}
+
+/// A step that moves the view, the focus or the selection, and no more.
+fn only_moves(action: &Value, step: &Step<'_>) -> bool {
+    match action["action"].as_str() {
+        Some("scroll" | "activate_app") => true,
+        Some("click") => step.element.is_some_and(only_selects),
+        // Exact key names; with a modifier an arrow may move or delete.
+        Some("press_key") => action["key"].as_str().is_some_and(|key| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "escape"
+                    | "esc"
+                    | "tab"
+                    | "pagedown"
+                    | "page_down"
+                    | "pgdn"
+                    | "pageup"
+                    | "page_up"
+                    | "pgup"
+                    | "home"
+                    | "end"
+            )
+        }),
+        _ => false,
+    }
 }
 
 fn step<'a>(action: &'a Value, elements: Option<&'a AppSnapshot>) -> Option<Step<'a>> {
@@ -127,23 +214,29 @@ fn step<'a>(action: &'a Value, elements: Option<&'a AppSnapshot>) -> Option<Step
         named.next().filter(|_| named.next().is_none())
     });
     let on = |verb: &str| {
-        Some(
-            match (
-                element
-                    .and_then(name)
-                    .or(title.map(|t| quoted(t, NAME_CHARS))),
-                index,
-            ) {
-                (Some(name), _) => format!("{verb} {name}"),
-                (None, _) => format!("{verb} a control without a name"),
-            },
-        )
+        let shown = element
+            .zip(elements)
+            .and_then(|(element, state)| shown_name(element, state))
+            .or(title.map(|t| quoted(t, NAME_CHARS)));
+        match (shown, element) {
+            (Some(name), _) => format!("{verb} {name}"),
+            (None, Some(element)) => {
+                format!("{verb} {} without a name", kind(&element.role))
+            }
+            (None, None) => format!("{verb} a control that is not on the screen now"),
+        }
     };
     let (says, text) = match action["action"].as_str()? {
         "click" if index.is_none() && title.is_none() => {
             ("click a point on the screen".into(), None)
         }
-        "click" => (on("click")?, None),
+        "click" => (on("click"), None),
+        "scroll" => ("scroll".into(), None),
+        "launch_app" => match action["file"].as_str() {
+            Some(file) => (format!("open the file {}", quoted(file, TEXT_CHARS)), None),
+            None => ("open the app".into(), None),
+        },
+        "activate_app" => ("bring the window to the front".into(), None),
         "type_text" => {
             let text = action["text"].as_str()?;
             (format!("type {}", quoted(text, TEXT_CHARS)), Some(text))
@@ -318,9 +411,82 @@ mod tests {
         assert_eq!(words.what.matches('”').count(), 2, "{}", words.what);
         // An action without words keeps the card that shows it whole.
         assert_eq!(
-            call_in_words(&json!({"action":"scroll"}), &app(), None, None, 0),
+            call_in_words(&json!({"action":"other"}), &app(), None, None, 0),
             None
         );
+    }
+
+    /// Live 2026-12-22: a click on a row of a file window was a "control
+    /// without a name", held as something that might send.
+    #[test]
+    fn a_step_that_only_selects_or_moves_says_so() {
+        let bounds = |y: f64| {
+            Some(super::super::types::ElementBounds {
+                x: 0.0,
+                y,
+                width: 100.0,
+                height: 20.0,
+            })
+        };
+        let mut seen = state(&[(1, "AXCell", ""), (2, "AXCell", ""), (3, "AXButton", "")]);
+        for (element, y) in seen.elements.iter_mut().zip([0.0, 20.0, 40.0]) {
+            element.bounds = bounds(y);
+        }
+        let label = |title: &str, y| IndexedElement {
+            role: "AXStaticText".into(),
+            title: title.into(),
+            bounds: bounds(y),
+            ..Default::default()
+        };
+        seen.elements.insert(1, label("Documents", 0.0));
+        seen.elements.insert(3, label("Projects", 20.0));
+        let words = |action: Value, seen: &AppSnapshot| {
+            call_in_words(&action, &app(), Some(seen), None, 0).unwrap()
+        };
+        let click = |index: u32| json!({"action":"click","element_index":index});
+        let row = words(click(2), &seen);
+        assert_eq!(row.what, "click “Projects” in Chat");
+        assert!(row.only_moves);
+        let batch = json!({"action":"batch","actions":[click(2)]});
+        assert!(words(batch, &seen).only_moves);
+
+        // A button may send, whatever it is called.
+        let button = words(click(3), &seen);
+        assert_eq!(button.what, "click a button without a name in Chat");
+        assert!(!button.only_moves);
+        // So may a row a page's script or a dialog gave a meaning.
+        let mut web = seen.clone();
+        web.elements[2].in_web = true;
+        assert!(!words(click(2), &web).only_moves);
+        let mut dialog = seen.clone();
+        dialog.elements[2].in_dialog = true;
+        assert!(!words(click(2), &dialog).only_moves);
+        // A target that is gone, or only a point, is unknown.
+        assert!(!words(click(9), &seen).only_moves);
+        assert!(!words(json!({"action":"click","x":5,"y":5}), &seen).only_moves);
+
+        for (key, moves) in [
+            ("Escape", true),
+            ("PageDown", true),
+            ("Return", false),
+            ("Space", false),
+            ("Command+End", false),
+            ("Delete", false),
+        ] {
+            let pressed = words(json!({"action":"press_key","key":key}), &seen);
+            assert_eq!(pressed.only_moves, moves, "{key}");
+        }
+        // One step that does more makes the whole call do more.
+        let both =
+            json!({"action":"batch","actions":[click(2), {"action":"press_key","key":"Return"}]});
+        assert!(!words(both, &seen).only_moves);
+        let file = json!({"action":"launch_app","file":"/tmp/synthetic/model.blend"});
+        let file = words(file, &seen);
+        assert_eq!(
+            file.what,
+            "open the file “/tmp/synthetic/model.blend” in Chat"
+        );
+        assert!(!file.only_moves);
     }
 
     #[test]

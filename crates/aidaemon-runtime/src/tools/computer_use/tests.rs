@@ -361,6 +361,67 @@ async fn a_confirming_click_is_asked_with_the_approval_steps_facts() {
 }
 
 #[tokio::test]
+async fn a_file_opens_in_the_app_once_the_app_is_allowed() {
+    use crate::tools::traits::ToolSemantics;
+    let dir = TempDir::new().unwrap();
+    let config = ComputerUseConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let harness = super::mock::MockHarness::new(config.clone());
+    let opened = harness.opened.clone();
+    let mut tool = test_tool(config, dir.path().to_path_buf()).await;
+    tool.harness = std::sync::Arc::new(harness);
+    let file = dir.path().join("model.blend");
+    std::fs::write(&file, "synthetic").unwrap();
+    let call = |file: &std::path::Path| {
+        json!({"action":"launch_app","app":"Calculator","observe":"tree","file":file}).to_string()
+    };
+    let run = |args: String, session: &str| {
+        let facts = crate::tools::traits::ToolCallContext {
+            session_id: session.into(),
+            ..cu_facts("task-file")
+        };
+        let tool = &tool;
+        async move { aidaemon_tools::testing::call_with_facts(tool, &args, facts).await }
+    };
+    // Not allowed there: the app is refused before it gets the file.
+    let out = run(call(&file), "telegram:2").await.unwrap();
+    assert!(out.contains("owner's approval"), "{out}");
+    assert!(opened.lock().unwrap().is_empty());
+
+    let out = run(call(&file), "telegram:1").await.unwrap();
+    assert!(out.contains("snapshot_generation="), "{out}");
+    assert_eq!(
+        *opened.lock().unwrap(),
+        [(
+            "com.apple.calculator".to_string(),
+            file.canonicalize().unwrap()
+        )]
+    );
+
+    // What cannot run is known before anyone is asked about it.
+    let gone = tool
+        .cannot_run(&call(&dir.path().join("gone")), &cu_facts("task-file"))
+        .await;
+    assert!(gone.unwrap().contains("no file"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = tool.cannot_run(&call(&file), &cu_facts("task-file")).await;
+        assert!(program.unwrap().contains("a program"));
+    }
+    let stale =
+        json!({"action":"click","app":"Calculator","snapshot_generation":1,"element_index":99});
+    assert!(
+        tool.cannot_run(&stale.to_string(), &cu_facts("task-file"))
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn app_control_is_asked_through_the_kernel() {
     use crate::tools::traits::{ApprovalCall, OwnerApprovalNeed, ToolSemantics};
     use aidaemon_tools::semantics::{ApprovalResponse, GrantOffer, GrantScope};
@@ -1305,10 +1366,14 @@ async fn an_unseen_window_is_shown_before_anything_is_sent_to_it() {
     assert!(refused.output.contains("snapshot_generation=1"));
     assert!(refused.output.contains("AXButton"), "{}", refused.output);
     assert_eq!(tool.approval_state.mutations_used("unseen").await, 0);
-    // The safety check is told which app the identifier is.
+    // The safety check is told which app the identifier is, and what the
+    // call does there.
     assert_eq!(
         tool.call_target(&send).await.as_deref(),
-        Some("the app Calculator (com.apple.calculator)")
+        Some(
+            "the app Calculator (com.apple.calculator). In words, names as the app shows \
+             them: type “hello” and press Return in Calculator"
+        )
     );
 }
 

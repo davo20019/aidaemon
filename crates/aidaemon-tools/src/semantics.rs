@@ -2867,6 +2867,9 @@ pub struct CallInWords {
     /// Set for a call that only types these texts into a search field and
     /// submits nothing.
     pub looks_up: Option<Vec<String>>,
+    /// The call only moves the view, the focus or the selection on this
+    /// computer: it sends, enters and changes nothing.
+    pub only_moves: bool,
 }
 
 /// What a tool says about a call without executing it: its capabilities,
@@ -2996,6 +2999,14 @@ pub trait ToolSemantics: Send + Sync {
     /// for the check of a call made after untrusted content. `None`: the
     /// card shows the call as it is.
     async fn call_in_words(&self, _arguments: &str) -> Option<CallInWords> {
+        None
+    }
+
+    /// Why this exact call would be refused before it did anything (an
+    /// argument it cannot take, a state that is gone): the model is told at
+    /// once and nobody is asked about it. `None`: it can run, or only trying
+    /// it tells.
+    async fn cannot_run(&self, _arguments: &str, _facts: &ToolCallContext) -> Option<String> {
         None
     }
 

@@ -508,15 +508,18 @@ impl ComputerUseTool {
                 required_generation(args)?;
                 return Ok(None);
             }
+            // Only those two compare with an earlier state; any other step
+            // shows the state it left.
+            "changes" if !visual => return Ok(None),
             "tree" if visual => {
                 return Err(
                     "Screenshots and coordinate clicks require a visual observation".into(),
                 );
             }
             "tree" => return Ok(None),
-            "auto" | "image" => (),
+            "auto" | "image" | "changes" => (),
             _ => {
-                return Err("Use auto, tree, image, or changes for get_app_state and batch".into());
+                return Err("Use auto, tree, changes or image".into());
             }
         }
         // The SDK encodes the result for the model that made this call. A
@@ -1198,6 +1201,7 @@ impl ComputerUseTool {
             }
             ComputerActionKind::LaunchApp => {
                 let app = self.sticky_app(args).await?;
+                let file = file_to_open(args)?;
                 // Launch first (this only starts the process — no screenshot),
                 // then run the per-app approval before any get_app_state captures
                 // the window, preserving "approve before we look at it".
@@ -1214,6 +1218,11 @@ impl ComputerUseTool {
                     None,
                 )
                 .await?;
+                // Only now: the app is one the owner allows, and not one that
+                // would run what it is given.
+                if let Some(file) = file {
+                    self.harness.open_file(&resolved, &file).await?;
+                }
                 let mut cache = self.cache.lock().await;
                 let snapshot = self
                     .harness
@@ -1396,6 +1405,8 @@ impl ComputerUseTool {
             batch::mutation_count(args).ok()?;
             required_str(args, "app").ok()?;
         }
+        // A file it could not open: `dispatch` says so, with no card.
+        file_to_open(args).ok()?;
         let ctx = Self::parse_context(facts).ok()?;
         self.approval_state
             .bind_grant_session(&ctx.session_id, facts.grants_session());
@@ -1473,6 +1484,7 @@ impl ComputerUseTool {
                     &self.config,
                     &ctx.session_id,
                     running.as_ref().map(|found| found.bundle_id.as_str()),
+                    &app,
                 )
                 .await;
         let app_label = match &running {
@@ -1489,6 +1501,9 @@ impl ComputerUseTool {
         let mut warnings: Vec<String> = Vec::new();
         if app_ask.is_some() {
             warnings.extend(approvals::APP_WARNINGS.iter().map(|w| w.to_string()));
+            if let Ok(Some(file)) = file_to_open(args) {
+                warnings.push(format!("Opens {} in it.", file.display()));
+            }
         }
         let request = match &consequential_label {
             Some(label) => {
@@ -1630,6 +1645,41 @@ mod sticky_app_tests {
         let err = resolve_sticky_app(&without, None).unwrap_err();
         assert!(err.contains("Missing required parameter: app"));
     }
+}
+
+/// The file `launch_app` should open, as it lies on disk. A program or a
+/// script is refused: some apps run what they are given.
+fn file_to_open(args: &Value) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(file) = args.get("file").filter(|file| !file.is_null()) else {
+        return Ok(None);
+    };
+    let named = file.as_str().ok_or("file must be a path")?;
+    let path = match named.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().ok_or("No home folder")?.join(rest),
+        None => std::path::PathBuf::from(named),
+    };
+    if !path.is_absolute() {
+        return Err("file must be an absolute path".into());
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|_| format!("There is no file at {named}"))?;
+    let runs = if path.is_dir() {
+        path.join("Contents/MacOS").exists()
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            path.metadata()
+                .is_ok_and(|facts| facts.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        false
+    };
+    if runs {
+        return Err(format!("{named} is a program, not a document"));
+    }
+    Ok(Some(path))
 }
 
 fn required_generation(args: &Value) -> Result<u64, String> {
@@ -1775,6 +1825,15 @@ impl Tool for ComputerUseTool {
                         .approve_app_for_session(session_id, bundle_id)
                         .await;
                 }
+                // Not running yet: the app that starts takes it.
+                (ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways, None) => {
+                    let last = self.last_app.lock().await.clone();
+                    if let Ok(app) = resolve_sticky_app(call.arguments, last.as_deref()) {
+                        self.approval_state
+                            .approve_named_for_session(session_id, &app)
+                            .await;
+                    }
+                }
                 _ => self.approval_state.approve_once(session_id, app_subject),
             }
         }
@@ -1782,7 +1841,8 @@ impl Tool for ComputerUseTool {
 
     fn description(&self) -> &str {
         "Control the apps on this Mac as the owner has them, their web browser included. Never use for filesystem, processes, system info, \
-         command output, or shell fallback. Use launch_app for closed or windowless apps. \
+         command output, or shell fallback. Use launch_app for closed or windowless apps, and with file to open a file in an app: \
+         never through the app's file picker. \
          Batch predictable inputs first. To replace a focused field, batch replace_text \
          without snapshot_generation. To send a message, batch its text and Return together. For other supported keys batch \
          without generation to focus and inspect first. Use expect for a known display result, \
@@ -1850,6 +1910,10 @@ impl Tool for ComputerUseTool {
                     "app": {
                         "type": "string",
                         "description": "App name as the user says it, or bundle ID. Required for every action except list_apps, which is only for when a name is not found."
+                    },
+                    "file": {
+                        "type": "string",
+                        "description": "launch_app only. Absolute path of a file or folder to open in the app."
                     },
                     "snapshot_generation": {
                         "type": "integer",
@@ -2114,7 +2178,77 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
         let last = self.last_app.lock().await.clone();
         let app = resolve_sticky_app(&args, last.as_deref()).ok()?;
         let apps = self.harness.list_apps().await.ok()?;
-        match_app(&apps, &app).map(|app| format!("the app {} ({})", app.name, app.bundle_id))
+        let app = match_app(&apps, &app)?;
+        let named = format!("the app {} ({})", app.name, app.bundle_id);
+        let Some(words) = self.call_in_words(arguments).await else {
+            return Some(named);
+        };
+        let focus = self
+            .harness
+            .focus(app)
+            .map(|focus| format!("; the focus is on {}", words::kind(&focus.role)))
+            .unwrap_or_default();
+        let window = words
+            .detail
+            .as_deref()
+            .and_then(|detail| detail.lines().next())
+            .map(|line| format!("; {line}"))
+            .unwrap_or_default();
+        Some(format!(
+            "{named}. In words, names as the app shows them: {}{window}{focus}",
+            words.what
+        ))
+    }
+
+    /// What `dispatch` would refuse before any input, found without asking
+    /// the owner about a call that cannot run.
+    async fn cannot_run(&self, arguments: &str, facts: &ToolCallContext) -> Option<String> {
+        let args = serde_json::from_str::<Value>(arguments).ok()?;
+        let alone = batch::alone(&args);
+        let args = alone.as_ref().unwrap_or(&args);
+        let action = match ComputerActionKind::parse(args.get("action")?.as_str()?) {
+            Ok(action) => action,
+            Err(reason) => return Some(reason),
+        };
+        if facts.model.is_some()
+            && let Err(reason) = self.image_model(facts, args, action)
+        {
+            return Some(reason);
+        }
+        if action == ComputerActionKind::Batch {
+            return batch::mutation_count(args).err();
+        }
+        if action == ComputerActionKind::LaunchApp {
+            return file_to_open(args).err();
+        }
+        let by_element = ["element_index", "element_title", "element_role"]
+            .iter()
+            .any(|field| args.get(*field).is_some_and(|value| !value.is_null()));
+        if !by_element
+            || !matches!(
+                action,
+                ComputerActionKind::Click | ComputerActionKind::SetValue
+            )
+        {
+            return None;
+        }
+        let generation = match required_generation(args) {
+            Ok(generation) => generation,
+            Err(reason) => return Some(reason),
+        };
+        let last = self.last_app.lock().await.clone();
+        let app = resolve_sticky_app(args, last.as_deref()).ok()?;
+        let apps = self.harness.list_apps().await.ok()?;
+        let app = match_app(&apps, &app)?;
+        let ctx = Self::parse_context(facts).ok()?;
+        let key = self.snapshot_key(&app.bundle_id, &ctx);
+        let cache = self.cache.lock().await;
+        resolve_target_index(args, &cache, &key, generation)
+            .and_then(|index| match index {
+                Some(index) => cache.element_by_index(&key, generation, index).map(|_| ()),
+                None => Ok(()),
+            })
+            .err()
     }
 
     async fn call_in_words(

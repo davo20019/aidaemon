@@ -2668,8 +2668,17 @@ impl crate::traits::ToolSemantics for SendProbe {
                 args["body"],
                 self.0.load(Ordering::SeqCst)
             )),
+            only_moves: args["body"] == "nothing",
             ..Default::default()
         })
+    }
+    async fn cannot_run(
+        &self,
+        arguments: &str,
+        _facts: &crate::traits::ToolCallContext,
+    ) -> Option<String> {
+        let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+        (args["to"] == "nobody").then(|| "it names nobody to send to".to_string())
     }
     fn capabilities(&self) -> crate::traits::ToolCapabilities {
         crate::traits::ToolCapabilities::EXTERNAL_WRITE
@@ -5140,6 +5149,49 @@ async fn an_allowed_call_that_did_nothing_is_retried_without_a_second_card() {
     assert_eq!(cards_for(vec![(1, "hello"), (2, "hello")]).await, (1, 1));
     assert_eq!(cards_for(vec![(1, "hello"), (2, "bye")]).await, (2, 1));
     assert_eq!(cards_for(vec![(2, "hello"), (3, "hello")]).await, (2, 2));
+}
+
+/// The approval step, not each tool, decides that nobody is asked about a
+/// call that only moves the view, nor about one that could not run.
+#[tokio::test]
+async fn a_harmless_or_impossible_call_is_neither_checked_nor_asked_about() {
+    use crate::runtime_ports::AgentIngress;
+    use crate::testing::MockProvider;
+    for (to, body, runs) in [
+        ("jordan@example.invalid", "nothing", 1),
+        ("nobody", "hello", 0),
+    ] {
+        let call = serde_json::json!({"to": to, "body": body, "attempt": 2}).to_string();
+        // No answer for the check: asking for one would take the last reply.
+        let (harness, sent) = untrusted_harness(vec![
+            MockProvider::tool_call_response("page_probe", PAGE_CALL),
+            MockProvider::tool_call_response("send_probe", &call),
+            MockProvider::text_response("Finished."),
+        ])
+        .await;
+        let (broker, approver) = crate::testing::ScriptedApprover::start(vec![Some(
+            crate::types::ApprovalResponse::AllowOnce,
+        )]);
+        harness.agent.owner_approvals().set_broker(broker);
+        harness
+            .agent
+            .handle_inbound_message(owner_request(
+                "Summarize https://example.invalid/page for me.",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(approver.card_count(), 0);
+        let calls = harness.provider.call_log.lock().await.clone();
+        assert!(!calls.iter().any(is_verifier_call));
+        assert_eq!(sent.load(Ordering::SeqCst), runs, "to {to:?}");
+        if runs == 0 {
+            let results = tool_results_seen(&harness).await;
+            assert!(
+                results.iter().any(|r| r.contains("names nobody")),
+                "the model is told why: {results:?}"
+            );
+        }
+    }
 }
 
 /// A tool whose own rule asks about every call: the owner's Allow on the

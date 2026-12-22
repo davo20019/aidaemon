@@ -1336,6 +1336,14 @@ impl OwnerApprovalResolver<'_> {
             .await
     }
 
+    /// Why the call would be refused anyway, before anyone is asked about it.
+    async fn cannot_run(&self, call: &sdk::ToolCall) -> Option<String> {
+        self.rules
+            .tool(&call.name)?
+            .cannot_run(&call.arguments.to_string(), &self.rules.call_facts(None))
+            .await
+    }
+
     fn keep_allowed(&self, asked: Allowed) {
         self.allowed
             .lock()
@@ -2053,6 +2061,11 @@ impl sdk::InterruptResolver for DaemonInterruptResolver<'_> {
                 Some(self.owner.resolve(state, interruption, request).await)
             }
             sdk::InterruptKind::Untrusted => {
+                if let Some(reason) = self.owner.cannot_run(&interruption.call).await {
+                    return Some(sdk::Resolution::Deny {
+                        reason: format!("Not run, and nothing was done: {reason}"),
+                    });
+                }
                 let verdict = self.untrusted.judge(interruption).await?;
                 let owner_can_answer =
                     refused_check_may_ask_owner(&self.owner.rules, self.untrusted.origin_trusted)

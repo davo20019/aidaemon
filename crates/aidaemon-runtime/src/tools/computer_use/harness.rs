@@ -158,6 +158,11 @@ pub trait ComputerHarness: Send + Sync {
     /// `get_app_state`).
     async fn launch_app(&self, app: &str) -> Result<AppInfo, String>;
 
+    /// Open `file` in this running app, as dropping it on the app's icon
+    /// does, and wait for the app to show it. Works for apps whose own file
+    /// picker says nothing to accessibility.
+    async fn open_file(&self, app: &AppInfo, file: &std::path::Path) -> Result<(), String>;
+
     async fn get_app_state(
         &self,
         app: &str,

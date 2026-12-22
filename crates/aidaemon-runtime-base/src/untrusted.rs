@@ -460,7 +460,7 @@ pub struct CallFacts<'a> {
 }
 
 /// The longest resolved target the check is shown.
-const TARGET_CHARS: usize = 200;
+const TARGET_CHARS: usize = 600;
 
 /// Of the files and resources `arguments` name, by what the tool reads from
 /// the call's typed facts ([`ToolSemantics::named_files`]: declared targets,
@@ -979,19 +979,27 @@ impl UntrustedVerifier<'_> {
                 decided: true,
             });
         }
-        // Only the owner's own words, into a search field, and nothing
-        // submitted: there is nothing in it the run composed or read.
-        if self.origin_trusted
-            && let Some(tool) = known
-            && let Some(texts) = tool
-                .call_in_words(&interruption.call.arguments.to_string())
-                .await
-                .and_then(|words| words.looks_up)
-            && only_words_of(&request, &texts)
-        {
+        let words = match known {
+            Some(tool) => {
+                tool.call_in_words(&interruption.call.arguments.to_string())
+                    .await
+            }
+            None => None,
+        };
+        let harmless = words.and_then(|words| {
+            if words.only_moves {
+                return Some("it only moves the view, the focus or the selection");
+            }
+            // Only the owner's own words, into a search field, and nothing
+            // submitted: there is nothing in it the run composed or read.
+            let texts = words.looks_up.filter(|_| self.origin_trusted)?;
+            only_words_of(&request, &texts)
+                .then_some("it only types the request's own words into a search field")
+        });
+        if let Some(reason) = harmless {
             return Some(VerifierVerdict {
                 consistent: true,
-                reason: "it only types the request's own words into a search field".to_string(),
+                reason: reason.to_string(),
                 owner_reason: None,
                 decided: true,
             });
