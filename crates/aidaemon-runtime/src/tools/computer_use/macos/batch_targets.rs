@@ -148,8 +148,8 @@ pub(super) fn address_ready(focus: &AXUIElement, element: &IndexedElement) -> bo
     own && selection(focus) == Ok((0, text.encode_utf16().count()))
 }
 
-fn ready(app: &AppInfo) -> Result<(), String> {
-    verify_foreground(app)?;
+fn ready(app: &AppInfo, hands: &front::Hands) -> Result<(), String> {
+    hands.check(app)?;
     if screen_is_locked() || super::super::live_desktop::owner_holds() {
         return Err("Desktop control interrupted".into());
     }
@@ -193,7 +193,7 @@ impl Field {
         })
     }
 
-    fn write(&mut self, app: &AppInfo, text: &str) -> Result<(), String> {
+    fn write(&mut self, app: &AppInfo, hands: &front::Hands, text: &str) -> Result<(), String> {
         let e = &self.element;
         check_field(app, e, self.index.is_none())?;
         if self.written.is_some()
@@ -208,7 +208,7 @@ impl Field {
             Some(_) => return Err("Selection moved before input".into()),
             None => (AX_VALUE_ATTRIBUTE, text.to_owned()),
         };
-        ready(app)?;
+        ready(app, hands)?;
         // An exact value already present needs no write.
         if expected != self.original {
             e.set_string_attribute(attribute, text)
@@ -275,9 +275,16 @@ impl MacBatch {
         match self.opens.take() {
             Some(wanted) => {
                 let live = self.find_again(&wanted)?;
-                ready(&self.app)?;
+                ready(&self.app, &self.hands)?;
+                let pressed = |live: &AXUIElement| live.perform_action(AX_PRESS_ACTION).is_ok();
+                if matches!(self.hands, front::Hands::Behind) {
+                    if !pressed(&live) {
+                        return Err(
+                            "This control cannot be pressed here. Click it on its own".into()
+                        );
+                    }
                 // A web page may take an accessibility press without acting.
-                if renders_web(&self.app) || live.perform_action(AX_PRESS_ACTION).is_err() {
+                } else if renders_web(&self.app) || !pressed(&live) {
                     click_element(&IndexedElement {
                         bounds: element_bounds(&live),
                         ..wanted
@@ -285,8 +292,8 @@ impl MacBatch {
                 }
             }
             None => {
-                ready(&self.app)?;
-                press_key_combo("Command+n")?;
+                ready(&self.app, &self.hands)?;
+                self.hands.press(&self.app, "Command+n")?;
             }
         }
         self.new_item = Some(item);
@@ -297,12 +304,12 @@ impl MacBatch {
     /// Until the app has switched, the old item's own field still has the
     /// focus, so its role alone proves nothing: the window must have changed.
     pub(super) fn new_item_ready(&mut self) -> Result<bool, String> {
-        verify_foreground(&self.app)?;
+        self.hands.check(&self.app)?;
         let windows = self.window_count();
-        let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
+        let hands = &self.hands;
         let item = self.new_item.as_mut().ok_or("Nothing was opened")?;
-        let window = system
-            .focused_window()
+        let window = hands
+            .window(&self.app)
             .ok()
             .flatten()
             .filter(|w| w.pid().ok() == Some(self.app.pid));
@@ -323,7 +330,7 @@ impl MacBatch {
         if item.changed.get_or_insert_with(Instant::now).elapsed() < NEW_SETTLE {
             return Ok(false);
         }
-        let Some(focus) = system.focused_ui_element().ok().flatten() else {
+        let Some(focus) = hands.focused(&self.app).ok().flatten() else {
             return Ok(false);
         };
         if check_field(&self.app, &focus, true).is_err() {
@@ -346,15 +353,14 @@ impl MacBatch {
             field.verify(&self.app)?;
             check_recipient(&self.app, &field.element, true)?;
         }
-        let from = axuielement::system_wide()
-            .ok_or("Accessibility unavailable")?
-            .focused_ui_element()
-            .map_err(|e| e.to_string())?
+        let from = self
+            .hands
+            .focused(&self.app)?
             .ok_or("Cannot verify focus")?;
         // It says when the focus has left it, before anything more is typed.
         check_recipient(&self.app, &from, true)?;
-        ready(&self.app)?;
-        press_key_combo("Tab")?;
+        ready(&self.app, &self.hands)?;
+        self.hands.press(&self.app, "Tab")?;
         if let Some(field) = self.targets.fields.last_mut() {
             field.left = true;
         }
@@ -385,8 +391,8 @@ impl MacBatch {
         }
         field.verify(&self.app)?;
         check_recipient(&self.app, e, true)?;
-        ready(&self.app)?;
-        press_key_combo("Return")?;
+        ready(&self.app, &self.hands)?;
+        self.hands.press(&self.app, "Return")?;
         self.targets.shown_before = shown_before;
         Ok(())
     }
@@ -491,11 +497,11 @@ impl MacBatch {
             .iter_mut()
             .find(|f| f.index == index && f.written.is_none())
             .ok_or("No pinned text field")?;
-        field.write(&self.app, text)
+        field.write(&self.app, &self.hands, text)
     }
 
     pub(super) fn confirm_fields(&self, count: usize) -> Result<(), String> {
-        ready(&self.app)?;
+        ready(&self.app, &self.hands)?;
         if self.targets.fields.len() != count {
             return Err("Incomplete field set".into());
         }
@@ -512,22 +518,7 @@ impl MacBatch {
         forward: bool,
     ) -> Result<(), String> {
         if self.targets.scroll.is_none() {
-            let mut current = focus.clone();
-            for _ in 0..16 {
-                if current.pid().ok() != Some(self.app.pid) {
-                    break;
-                }
-                if optional_string_attr(&current, AX_ROLE_ATTRIBUTE).as_deref()
-                    == Some("AXScrollArea")
-                {
-                    self.targets.scroll = Some((focus, current));
-                    break;
-                }
-                let Ok(Some(parent)) = current.element_attribute(AX_PARENT_ATTRIBUTE) else {
-                    break;
-                };
-                current = parent;
-            }
+            self.targets.scroll = pane_around(&self.app, &focus).map(|pane| (focus, pane));
         }
         let (target, pane) = self
             .targets
@@ -541,64 +532,107 @@ impl MacBatch {
         {
             return Err("The scroll pane is no longer available".into());
         }
-        // AppKit can advertise AXScrollDownByPage but reject the action.
-        // Use only this pane's own normalized scrollbar, never a wheel event.
-        let (link, orientation) = if horizontal {
-            ("AXHorizontalScrollBar", "AXHorizontalOrientation")
-        } else {
-            ("AXVerticalScrollBar", "AXVerticalOrientation")
-        };
-        let bar = pane
-            .element_attribute(link)
-            .ok()
-            .flatten()
-            .ok_or("Missing scrollbar")?;
-        check_recipient(&self.app, &bar, false)?;
-        if optional_string_attr(&bar, AX_ROLE_ATTRIBUTE).as_deref() != Some("AXScrollBar")
-            || optional_string_attr(&bar, "AXOrientation").as_deref() != Some(orientation)
-            || optional_bool_attr(&bar, AX_ENABLED_ATTRIBUTE) != Some(true)
-            || !bar
-                .is_attribute_settable(AX_VALUE_ATTRIBUTE)
-                .unwrap_or(false)
-        {
-            return Err("Unsupported scrollbar".into());
-        }
-        let extent = |attr| {
-            let size = pane
-                .size_attribute(attr)
-                .ok()
-                .flatten()
-                .ok_or("Missing scroll geometry")?;
-            Ok::<_, String>(if horizontal { size.width } else { size.height })
-        };
-        let position = || {
-            bar.f64_attribute(AX_VALUE_ATTRIBUTE)
-                .ok()
-                .flatten()
-                .filter(|v| (0.0..=1.0).contains(v))
-                .ok_or("Unknown scroll position")
-        };
-        let from = position()?;
-        let to = page_position(from, extent("AXSize")?, extent("AXContentSize")?, forward)?;
-        if to != from {
+        check_recipient(&self.app, pane, false)?;
+        move_pane(pane, horizontal, forward, 1.0, || {
             check_recipient(&self.app, target, true)?;
-            ready(&self.app)?;
-            bar.set_f64_attribute(AX_VALUE_ATTRIBUTE, to)
-                .map_err(|e| e.to_string())?;
-            let actual = position()?;
-            if (forward && actual <= from) || (!forward && actual >= from) {
-                return Err("Scrollbar did not confirm movement".into());
-            }
-        }
-        Ok(())
+            ready(&self.app, &self.hands)
+        })
     }
 }
 
-fn page_position(from: f64, viewport: f64, content: f64, forward: bool) -> Result<f64, String> {
+/// The scroll area `element` is in.
+pub(super) fn pane_around(app: &AppInfo, element: &AXUIElement) -> Option<AXUIElement> {
+    let mut current = element.clone();
+    for _ in 0..16 {
+        if current.pid().ok() != Some(app.pid) {
+            return None;
+        }
+        if optional_string_attr(&current, AX_ROLE_ATTRIBUTE).as_deref() == Some("AXScrollArea") {
+            return Some(current);
+        }
+        current = current
+            .element_attribute(AX_PARENT_ATTRIBUTE)
+            .ok()
+            .flatten()?;
+    }
+    None
+}
+
+/// Move `pane` by its own scrollbar. `last` runs right before the move.
+pub(super) fn move_pane(
+    pane: &AXUIElement,
+    horizontal: bool,
+    forward: bool,
+    pages: f64,
+    last: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    // AppKit can advertise AXScrollDownByPage but reject the action.
+    // Use only this pane's own normalized scrollbar, never a wheel event.
+    let (link, orientation) = if horizontal {
+        ("AXHorizontalScrollBar", "AXHorizontalOrientation")
+    } else {
+        ("AXVerticalScrollBar", "AXVerticalOrientation")
+    };
+    let bar = pane
+        .element_attribute(link)
+        .ok()
+        .flatten()
+        .ok_or("Missing scrollbar")?;
+    if optional_string_attr(&bar, AX_ROLE_ATTRIBUTE).as_deref() != Some("AXScrollBar")
+        || optional_string_attr(&bar, "AXOrientation").as_deref() != Some(orientation)
+        || optional_bool_attr(&bar, AX_ENABLED_ATTRIBUTE) != Some(true)
+        || !bar
+            .is_attribute_settable(AX_VALUE_ATTRIBUTE)
+            .unwrap_or(false)
+    {
+        return Err("Unsupported scrollbar".into());
+    }
+    let extent = |attr| {
+        let size = pane
+            .size_attribute(attr)
+            .ok()
+            .flatten()
+            .ok_or("Missing scroll geometry")?;
+        Ok::<_, String>(if horizontal { size.width } else { size.height })
+    };
+    let position = || {
+        bar.f64_attribute(AX_VALUE_ATTRIBUTE)
+            .ok()
+            .flatten()
+            .filter(|v| (0.0..=1.0).contains(v))
+            .ok_or("Unknown scroll position")
+    };
+    let from = position()?;
+    let to = page_position(
+        from,
+        extent("AXSize")?,
+        extent("AXContentSize")?,
+        forward,
+        pages,
+    )?;
+    if to != from {
+        last()?;
+        bar.set_f64_attribute(AX_VALUE_ATTRIBUTE, to)
+            .map_err(|e| e.to_string())?;
+        let actual = position()?;
+        if (forward && actual <= from) || (!forward && actual >= from) {
+            return Err("Scrollbar did not confirm movement".into());
+        }
+    }
+    Ok(())
+}
+
+fn page_position(
+    from: f64,
+    viewport: f64,
+    content: f64,
+    forward: bool,
+    pages: f64,
+) -> Result<f64, String> {
     if !viewport.is_finite() || !content.is_finite() || viewport <= 0.0 || content <= viewport {
         return Err("No measurable scroll range".into());
     }
-    let step = viewport / (content - viewport);
+    let step = pages * viewport / (content - viewport);
     Ok((from + if forward { step } else { -step }).clamp(0.0, 1.0))
 }
 
@@ -607,12 +641,12 @@ mod tests {
     use super::*;
     #[test]
     fn page_scroll_respects_range_and_edges() {
-        assert_eq!(page_position(0.0, 100.0, 500.0, true).unwrap(), 0.25);
-        assert_eq!(page_position(0.2, 100.0, 500.0, false).unwrap(), 0.0);
-        assert_eq!(page_position(0.9, 100.0, 500.0, true).unwrap(), 1.0);
-        assert!(page_position(0.0, 100.0, 100.0, true).is_err());
-        assert!(page_position(0.0, 0.0, 100.0, true).is_err());
-        assert!(page_position(0.0, 100.0, f64::NAN, true).is_err());
+        assert_eq!(page_position(0.0, 100.0, 500.0, true, 1.0).unwrap(), 0.25);
+        assert_eq!(page_position(0.2, 100.0, 500.0, false, 1.0).unwrap(), 0.0);
+        assert_eq!(page_position(0.9, 100.0, 500.0, true, 1.0).unwrap(), 1.0);
+        assert!(page_position(0.0, 100.0, 100.0, true, 1.0).is_err());
+        assert!(page_position(0.0, 0.0, 100.0, true, 1.0).is_err());
+        assert!(page_position(0.0, 100.0, f64::NAN, true, 1.0).is_err());
     }
 
     #[test]

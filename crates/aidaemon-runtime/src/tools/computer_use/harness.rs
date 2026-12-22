@@ -9,6 +9,9 @@ pub struct HarnessRequestContext {
     pub session_id: String,
     /// False for accessibility-only observations. Skip capture at the source.
     pub capture_image: bool,
+    /// The picture is what was asked for, not an extra: show the window for
+    /// it if need be.
+    pub image_required: bool,
     /// The resolved app the dispatcher will check against the owner grant.
     /// A low-level probe may instead resolve its own target.
     pub target: Option<AppInfo>,
@@ -140,8 +143,14 @@ pub trait ComputerHarness: Send + Sync {
         None
     }
 
+    /// Whether `app` takes input where it is, its window behind others.
+    fn works_behind(&self, _app: &AppInfo) -> bool {
+        false
+    }
+
     /// `bring_forward`: the caller named the exact window state it saw, so the
-    /// app may be put in front. Otherwise it must be there already.
+    /// app may be put in front. Otherwise it must be there already, or take
+    /// input where it is.
     fn begin_batch(
         &self,
         app: &AppInfo,

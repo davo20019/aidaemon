@@ -705,7 +705,8 @@ impl ComputerUseTool {
         if generation.is_none() {
             let mut look = bound.clone();
             look.capture_image = false;
-            if needs_activation(&plan, args) {
+            look.image_required = false;
+            if needs_activation(&plan, args) && !self.harness.works_behind(&resolved) {
                 self.harness
                     .activate_app(&resolved.bundle_id, None, &look, &mut cache)
                     .await?;

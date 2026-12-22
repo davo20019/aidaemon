@@ -360,6 +360,8 @@ impl ComputerUseTool {
         Caller {
             // As `parse_context` has it.
             task_id: facts.task_id.clone().unwrap_or_else(|| "default".into()),
+            chat: facts.grants_session().to_string(),
+            helper: facts.grants_session() != facts.session_id,
             call: batch::alone(args).as_ref().unwrap_or(args).to_string(),
         }
     }
@@ -628,6 +630,7 @@ impl ComputerUseTool {
             task_id,
             session_id,
             capture_image: false,
+            image_required: false,
             target: None,
         })
     }
@@ -773,6 +776,8 @@ impl ComputerUseTool {
             self.harness.check_capture_permission()?;
             self.pins.pin(ctx.task_id.clone(), model).await;
             ctx.capture_image = true;
+            ctx.image_required = action == ComputerActionKind::Screenshot
+                || args.get("observe").and_then(Value::as_str) == Some("image");
         } else if action == ComputerActionKind::Screenshot {
             self.harness.check_capture_permission()?;
         }
@@ -2106,7 +2111,9 @@ impl Tool for ComputerUseTool {
          Verify returned state before reporting success. Batch includes a fresh get_app_state AFTER input. \
          Answer directly from a verified readback. Inspect again only if unclear or explicitly requested. For inaccessible \
          targets use observe=image and normalized x/y. Always verify coordinate clicks with a \
-         separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input."
+         separate visual get_app_state or screenshot. Never use shell or AppleScript for GUI input. \
+         Apps are used where they are, behind the owner's windows: activate_app only if a step had no effect or the owner wants to see it. \
+         Helpers can work at once, each in an app of its own."
     }
 
     fn schema(&self) -> Value {

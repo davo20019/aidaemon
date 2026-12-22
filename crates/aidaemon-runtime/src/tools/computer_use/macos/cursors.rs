@@ -37,6 +37,13 @@ fn name(session: &str, helpers: &mut HashMap<String, usize>) -> String {
     format!("Helper {number}")
 }
 
+/// Whether `pid` is the program that draws the pointers.
+pub(super) fn draws(pid: i32) -> bool {
+    let drawn = DRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let program = drawn.as_ref().and_then(|drawn| drawn.program.as_ref());
+    program.is_some_and(|child| child.id() as i32 == pid)
+}
+
 /// Move the running call's pointer to a global point.
 pub(super) fn show(x: f64, y: f64, press: bool) {
     if !super::show_cursor_enabled() {

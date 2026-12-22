@@ -4,7 +4,8 @@
 //! `macos/locked-use` with their phone's key. A call that finds the Mac locked asks the owner's phone through
 //! the kernel's card; the root guard judges the phone's signature. Then the
 //! cover goes up, macOS unlocks behind it, and the task may use the apps the
-//! phone was shown and no others. The end of the task locks the Mac again,
+//! phone was shown and no others. Its helpers share the unlock, each new app
+//! asked about as ever. The end of the last of them locks the Mac again,
 //! and so does the cover by itself when anything is not as expected.
 
 use std::collections::HashMap;
@@ -66,6 +67,10 @@ impl NamedApp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub task_id: String,
+    /// The chat the work is for: a helper's is the one that started it.
+    pub chat: String,
+    /// It runs for another task, in a session of its own.
+    pub helper: bool,
     /// The call's exact arguments.
     pub call: String,
 }
@@ -123,19 +128,34 @@ struct Asked {
     allowed: bool,
 }
 
+/// Who shares one unlock: a task and the helpers that work for its chat.
+/// Each app any of them uses is one the phone allowed.
 struct Open {
-    task_id: String,
+    chat: String,
+    /// The tasks that go on, and whether each is a helper's. The last one to
+    /// end locks the Mac.
+    tasks: HashMap<String, bool>,
     apps: Vec<NamedApp>,
     /// Locks the Mac when dropped, before commands get the screen back.
     screen: Box<dyn OpenScreen>,
     _commands: Unlocked,
 }
 
+impl Open {
+    /// Whether `caller` may work in this unlock. Two tasks of one chat that
+    /// are nobody's helpers have nothing to do with each other.
+    fn takes(&self, caller: &Caller) -> bool {
+        self.tasks.contains_key(&caller.task_id)
+            || (self.chat == caller.chat
+                && (caller.helper || self.tasks.values().any(|helper| *helper)))
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// The one question a phone has now.
     asked: Option<Asked>,
-    /// The one task the Mac is unlocked for.
+    /// The work the Mac is unlocked for.
     open: Option<Open>,
     /// Tasks that get no other question, and why.
     refused: HashMap<String, Refused>,
@@ -165,7 +185,9 @@ impl State {
                 Ended::Fault => Some(Refused::LockedAgain),
             };
             if let Some(refused) = refused {
-                self.refused.insert(open.task_id.clone(), refused);
+                for task in open.tasks.keys() {
+                    self.refused.insert(task.clone(), refused);
+                }
             }
             self.open = None;
         }
@@ -256,7 +278,13 @@ impl LockedUse {
         state.sweep();
         let bundle = app.running.as_ref().map(|(_, bundle)| bundle.as_str());
         let mut apps = match &state.open {
-            Some(open) if open.task_id != caller.task_id => return Need::Blocked,
+            Some(open) if !open.takes(caller) => return Need::Blocked,
+            Some(open)
+                if !open.tasks.contains_key(&caller.task_id)
+                    && self.commands.has_free_command(&caller.task_id) =>
+            {
+                return Need::Blocked;
+            }
             Some(open) => {
                 if open.apps.iter().any(|a| a.covers(bundle, &app.requested)) {
                     return Need::Covered;
@@ -344,24 +372,39 @@ impl LockedUse {
     /// Before `caller` runs: unlock the Mac when its card was allowed.
     /// Returns whether it did. An error says why the call cannot run.
     pub async fn begin(&self, caller: &Caller, locked: bool) -> Result<bool, NotRun> {
+        self.wait_for_another_answer(caller).await;
         let mut state = self.state.lock().await;
         state.sweep();
         let asked = match &state.asked {
             Some(asked) if asked.allowed && asked.caller == *caller => state.asked.take(),
             _ => None,
         };
-        if let Some(open) = &state.open
-            && open.task_id != caller.task_id
-        {
-            return Err(NotRun::NotYet(
-                "The Mac is unlocked for another task only. Try again when it has ended.".into(),
-            ));
+        if let Some(open) = &mut state.open {
+            if !open.takes(caller) {
+                return Err(NotRun::NotYet(
+                    "The Mac is unlocked for another task only. Try again when it has ended."
+                        .into(),
+                ));
+            }
+            if !open.tasks.contains_key(&caller.task_id) {
+                // It would use the screen past the apps on the card.
+                if self.commands.has_free_command(&caller.task_id) {
+                    return Err(NotRun::NotYet(RUNNING_COMMAND.into()));
+                }
+                open.tasks.insert(caller.task_id.clone(), caller.helper);
+            }
         }
         match asked.map(|asked| asked.ask) {
             Some(Ask { apps, .. }) => {
                 if let Some(open) = &mut state.open {
                     // Still unlocked: another app joins, and the yes goes unused.
-                    open.apps = apps;
+                    // One allowed meanwhile stays.
+                    for app in apps {
+                        let bundle = app.running.as_ref().map(|(_, bundle)| bundle.as_str());
+                        if !open.apps.iter().any(|a| a.covers(bundle, &app.requested)) {
+                            open.apps.push(app);
+                        }
+                    }
                     self.guard.revoke().await;
                     return Ok(false);
                 }
@@ -387,7 +430,8 @@ impl LockedUse {
                     }
                 };
                 state.open = Some(Open {
-                    task_id: caller.task_id.clone(),
+                    chat: caller.chat.clone(),
+                    tasks: HashMap::from([(caller.task_id.clone(), caller.helper)]),
                     apps,
                     screen,
                     _commands: commands,
@@ -421,7 +465,10 @@ impl LockedUse {
     /// is not unlocked for that task, so the usual approvals count.
     pub async fn covers(&self, task_id: &str, bundle_id: &str, requested: &str) -> Option<bool> {
         let mut state = self.state.lock().await;
-        let open = state.open.as_mut().filter(|open| open.task_id == task_id)?;
+        let open = state
+            .open
+            .as_mut()
+            .filter(|open| open.tasks.contains_key(task_id))?;
         if is_prohibited_while_locked(bundle_id) {
             return Some(false);
         }
@@ -441,13 +488,14 @@ impl LockedUse {
     /// A desktop action of `task_id` happened.
     pub async fn acted(&self, task_id: &str) {
         if let Some(open) = &self.state.lock().await.open
-            && open.task_id == task_id
+            && open.tasks.contains_key(task_id)
         {
             open.screen.acted();
         }
     }
 
-    /// `task_id` ended: its question goes, and the Mac locks.
+    /// `task_id` ended: its question goes, and the Mac locks unless a task it
+    /// shares the unlock with goes on.
     pub async fn finish(&self, task_id: &str) {
         let mut state = self.state.lock().await;
         state.refused.remove(task_id);
@@ -460,12 +508,32 @@ impl LockedUse {
             state.asked = None;
             self.guard.revoke().await;
         }
-        if state
-            .open
-            .as_ref()
-            .is_some_and(|open| open.task_id == task_id)
+        if let Some(open) = &mut state.open
+            && open.tasks.remove(task_id).is_some()
+            && open.tasks.is_empty()
         {
             state.open = None;
+        }
+    }
+
+    /// The phone has one question at a time. A helper whose fellow's is on it
+    /// waits for that answer, then its own call can be asked about.
+    async fn wait_for_another_answer(&self, caller: &Caller) {
+        let mut waiting = None;
+        loop {
+            let pending = self.state.lock().await.asked.as_ref().is_some_and(|asked| {
+                !asked.allowed
+                    && asked.caller.task_id != caller.task_id
+                    && asked.caller.chat == caller.chat
+                    && (caller.helper || asked.caller.helper)
+                    && asked.ask.expires_at_ms > now_ms()
+            });
+            if !pending {
+                return;
+            }
+            waiting
+                .get_or_insert_with(aidaemon_channels::owner_wait::OwnerWaitClock::begin_waiting);
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 }
@@ -882,6 +950,89 @@ mod tests {
         mac.tool.on_task_end("task-1", "telegram:1").await.unwrap();
         assert_eq!(mac.log(), ["revoke", "lock"]);
         assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn helpers_share_the_unlock_until_the_last_one_ends() {
+        let mac = mac().await;
+        let look = |task: &'static str, answer| {
+            let facts = ToolCallContext {
+                session_id: format!("specialist:code:{task}"),
+                grant_session: "telegram:1".into(),
+                ..Mac::facts(task)
+            };
+            let call = json!({"action": "get_app_state", "app": "Calculator"}).to_string();
+            let tool = &mac.tool;
+            async move {
+                call_through_kernel(tool, &call, facts, answer)
+                    .await
+                    .unwrap()
+            }
+        };
+        let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
+        assert!(run.output.contains("AXButton"), "{}", run.output);
+        for helper in ["helper-1", "helper-2"] {
+            let run = look(helper, None).await;
+            assert!(run.asked.is_none(), "the phone allowed this app");
+            assert!(run.output.contains("AXButton"), "{}", run.output);
+        }
+        mac.log();
+
+        // Another app of a helper's is still the phone's to allow.
+        let locked = mac.tool.locked_use.as_ref().unwrap();
+        assert_eq!(
+            locked.covers("helper-1", "com.apple.Notes", "Notes").await,
+            Some(false)
+        );
+
+        for task in ["task-1", "helper-1"] {
+            mac.tool.on_task_end(task, "telegram:1").await.unwrap();
+            assert!(!mac.locked.load(Ordering::SeqCst), "one still works");
+        }
+        mac.tool
+            .on_task_end("helper-2", "telegram:1")
+            .await
+            .unwrap();
+        assert_eq!(mac.log(), ["lock"]);
+    }
+
+    #[tokio::test]
+    async fn a_helper_waits_for_the_answer_to_its_fellows_question() {
+        let mac = mac().await;
+        let locked = mac.tool.locked_use.as_ref().unwrap();
+        let caller = |task: &str| Caller {
+            task_id: task.into(),
+            chat: "telegram:1".into(),
+            helper: true,
+            call: "{}".into(),
+        };
+        let app = |name: &str| NamedApp {
+            requested: name.into(),
+            running: None,
+        };
+        let (one, two) = (caller("helper-1"), caller("helper-2"));
+        let Need::Ask(_) = locked.need(&one, &app("Notes"), "Add", true).await else {
+            panic!("the first asks");
+        };
+        assert!(matches!(
+            locked.need(&two, &app("Maps"), "Add", true).await,
+            Need::Blocked
+        ));
+        let wait = Duration::from_millis(50);
+        assert!(
+            tokio::time::timeout(wait, locked.begin(&two, true))
+                .await
+                .is_err()
+        );
+        locked
+            .answered(&one, Some(&ApprovalResponse::AllowOnce))
+            .await;
+        assert_eq!(locked.begin(&one, true).await, Ok(true));
+        assert_eq!(locked.begin(&two, false).await, Ok(false));
+        let Need::Ask(request) = locked.need(&two, &app("Maps"), "Add", false).await else {
+            panic!("its own app is asked about now");
+        };
+        assert!(request.summary.contains("Notes, Maps"));
     }
 
     #[tokio::test]

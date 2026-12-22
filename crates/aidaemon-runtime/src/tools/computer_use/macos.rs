@@ -147,6 +147,10 @@ impl ComputerHarness for MacOsHarness {
         Ok(())
     }
 
+    fn works_behind(&self, app: &AppInfo) -> bool {
+        blocking(|| front::works_behind(app, None))
+    }
+
     fn begin_batch(
         &self,
         app: &AppInfo,
@@ -155,17 +159,11 @@ impl ComputerHarness for MacOsHarness {
     ) -> Result<Box<dyn BatchInput>, String> {
         blocking(|| {
             verify_target(app)?;
-            let front = front::hold();
-            if bring_forward {
-                ensure_foreground(app)?;
-            } else {
+            if !bring_forward && !front::works_behind(app, None) {
                 verify_foreground(app)?;
             }
-            let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
-            let window = system
-                .focused_window()
-                .map_err(|e| e.to_string())?
-                .ok_or("No focused window")?;
+            let hands = front::Hands::on(app, None)?;
+            let window = hands.window(app)?.ok_or("No focused window")?;
             if window.pid().ok() != Some(app.pid)
                 || optional_string_attr(&window, AX_TITLE_ATTRIBUTE)
                     .as_deref()
@@ -178,7 +176,7 @@ impl ComputerHarness for MacOsHarness {
                 targets: Default::default(),
                 limits: walk_limits(&self.config, app),
                 app: app.clone(),
-                _front: front,
+                hands,
                 window,
                 key_target: None,
                 new_item: None,
@@ -280,6 +278,7 @@ impl ComputerHarness for MacOsHarness {
                     resolved.name, resolved.bundle_id
                 ));
             }
+            let _front = show_page(&resolved, ctx.image_required)?;
             capture_app(resolved, &self.config, cache, ctx)
         })
     }
@@ -297,6 +296,7 @@ impl ComputerHarness for MacOsHarness {
             self.check_capture_permission()?;
             // Image only: no AX walk, no cache.store — so the element generation is
             // left untouched and a mutation issued after this screenshot is not stale.
+            let _front = show_page(&resolved, true)?;
             let png = capture_window_png(resolved.pid, &resolved.name, &self.config)?;
             Ok(AppSnapshot {
                 generation: 0,
@@ -385,8 +385,11 @@ impl ComputerHarness for MacOsHarness {
                 // LinkedIn Like). So for browsers, and apps drawn by one, go straight to a real synthetic
                 // cursor click, which does fire web handlers. For native apps prefer
                 // AX-press: it needs no foreground and doesn't move the real cursor.
+                // Behind other windows there is no cursor to click with: the
+                // state after shows whether the page took the press.
                 let web = renders_web(&resolved);
-                if !web && press_element_via_ax(&resolved, index, &self.config)? {
+                let behind = web && front::works_behind(&resolved, Some(ctx));
+                if (!web || behind) && press_element_via_ax(&resolved, &element, &self.config)? {
                     let refreshed = capture_after_input(resolved, &self.config, cache, ctx)?;
                     return Ok((refreshed, Some(index), "ax_press"));
                 }
@@ -418,8 +421,16 @@ impl ComputerHarness for MacOsHarness {
                 .ok_or_else(|| no_capturable_window_message(resolved.pid, &resolved.name))?;
             let (px, py) = normalized_to_global_point(nx, ny, frame);
             cursors::show(px, py, true);
+            if front::works_behind(&resolved, Some(ctx)) && front::press_at(&resolved, px, py) {
+                return Ok((
+                    capture_after_input(resolved, &self.config, cache, ctx)?,
+                    None,
+                    "coordinate",
+                ));
+            }
             let _front = front::hold();
             ensure_foreground(&resolved)?;
+            clear_at_point(&resolved, px, py)?;
             click_global_point(px, py)?;
             Ok((
                 capture_after_input(resolved, &self.config, cache, ctx)?,
@@ -453,6 +464,20 @@ impl ComputerHarness for MacOsHarness {
             if named && front::write_behind(&resolved, element_index, text, &self.config)? {
                 return capture_after_input(resolved, &self.config, cache, ctx);
             }
+            if named && front::works_behind(&resolved, Some(ctx)) {
+                let field = match element_index {
+                    Some(index) => live_element(&resolved, index, &self.config)?,
+                    None => None,
+                };
+                if let Some(bounds) = field.as_ref().and_then(element_bounds) {
+                    show_pointer(&bounds, true);
+                }
+                if field.is_some() == element_index.is_some()
+                    && front::type_behind(&resolved, field.as_ref(), text)?
+                {
+                    return capture_after_input(resolved, &self.config, cache, ctx);
+                }
+            }
             let _front = front::hold();
             // If a target field was named, focus it first so the keystrokes land
             // there instead of in whatever control currently holds focus. Prefer an
@@ -462,7 +487,7 @@ impl ComputerHarness for MacOsHarness {
                 if let Some(bounds) = element.bounds {
                     show_pointer(&bounds, true);
                 }
-                if !press_element_via_ax(&resolved, index, &self.config)? {
+                if !press_element_via_ax(&resolved, &element, &self.config)? {
                     ensure_foreground(&resolved)?;
                     click_element(&element)?;
                 }
@@ -495,9 +520,7 @@ impl ComputerHarness for MacOsHarness {
             let resolved = resolve_target(app, ctx)?;
             let key_id = snapshot_key(resolved.bundle_id.clone(), ctx);
             cache.validate_generation(&key_id, generation)?;
-            let _front = front::hold();
-            ensure_foreground(&resolved)?;
-            press_key_combo(key)?;
+            front::Hands::on(&resolved, Some(ctx))?.press(&resolved, key)?;
             capture_after_input(resolved, &self.config, cache, ctx)
         })
     }
@@ -515,6 +538,36 @@ impl ComputerHarness for MacOsHarness {
         blocking(|| {
             let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
+            if let Some(index) = element_index {
+                cache.element_by_index(&key, generation, index)?;
+            } else {
+                cache.validate_generation(&key, generation)?;
+            }
+            if front::works_behind(&resolved, Some(ctx)) {
+                let element = match element_index {
+                    Some(index) => live_element(&resolved, index, &self.config)?,
+                    None => None,
+                };
+                if let Some(bounds) = element.as_ref().and_then(element_bounds) {
+                    show_pointer(&bounds, false);
+                }
+                if element.is_some() == element_index.is_some()
+                    && front::scroll_behind(
+                        &resolved,
+                        element.as_ref(),
+                        direction,
+                        pages,
+                        &self.config,
+                    )?
+                {
+                    // What scrolls in may load only then.
+                    std::thread::sleep(Duration::from_millis(200));
+                    return Ok((
+                        capture_after_input(resolved, &self.config, cache, ctx)?,
+                        element_index,
+                    ));
+                }
+            }
             let _front = front::hold();
             // A named element scopes the scroll to that pane: move the cursor over it
             // so the wheel events target it. With no element, scroll the focused
@@ -562,11 +615,20 @@ impl ComputerHarness for MacOsHarness {
                     element_index,
                 ));
             }
-            let _front = front::hold();
-            ensure_foreground(&resolved)?;
             if let Some(bounds) = element.bounds {
                 show_pointer(&bounds, true);
             }
+            if front::works_behind(&resolved, Some(ctx))
+                && let Some(field) = live_element(&resolved, element_index, &self.config)?
+                && front::type_behind(&resolved, Some(&field), value)?
+            {
+                return Ok((
+                    capture_after_input(resolved, &self.config, cache, ctx)?,
+                    element_index,
+                ));
+            }
+            let _front = front::hold();
+            ensure_foreground(&resolved)?;
             click_element(&element)?;
             let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
             enigo.text(value).map_err(|e| e.to_string())?;
@@ -596,12 +658,13 @@ mod batch_targets;
 mod cursors;
 mod front;
 mod instances;
+mod keys;
 pub(super) mod lock_screen;
 mod web_content;
 
 struct MacBatch {
-    /// Its steps are one piece of work at the keyboard.
-    _front: front::Front,
+    /// The same ones for all of its steps.
+    hands: front::Hands,
     targets: batch_targets::Targets,
     limits: AxWalkLimits,
     app: AppInfo,
@@ -640,24 +703,20 @@ impl BatchInput for MacBatch {
             if screen_is_locked() {
                 return Err(LOCKED_SCREEN_HELP.into());
             }
-            verify_foreground(&self.app)?;
+            self.hands.check(&self.app)?;
             // The new item may be a window of its own.
             if *step == BatchStep::WaitNew {
                 return self.new_item_ready();
             }
-            let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
             // Calculator reports AXFocused=false on its focused window. If
             // the control owns focus, require both the retained window and
             // the current focused window to be this application's main one.
             let focused = optional_bool_attr(&self.window, AX_FOCUSED_ATTRIBUTE) == Some(true)
                 || (optional_bool_attr(&self.window, AX_MAIN_ATTRIBUTE) == Some(true)
-                    && system
-                        .focused_window()
-                        .map_err(|e| e.to_string())?
-                        .is_some_and(|w| {
-                            w.pid().ok() == Some(self.app.pid)
-                                && optional_bool_attr(&w, AX_MAIN_ATTRIBUTE) == Some(true)
-                        }));
+                    && self.hands.window(&self.app)?.is_some_and(|w| {
+                        w.pid().ok() == Some(self.app.pid)
+                            && optional_bool_attr(&w, AX_MAIN_ATTRIBUTE) == Some(true)
+                    }));
             if !focused
                 || matches!(
                     optional_string_attr(&self.window, AX_SUBROLE_ATTRIBUTE).as_deref(),
@@ -678,7 +737,7 @@ impl BatchInput for MacBatch {
                 self.open_item()?;
                 return Ok(true);
             }
-            let focus = system.focused_ui_element().map_err(|e| e.to_string())?;
+            let focus = self.hands.focused(&self.app)?;
             let Some(focus) = focus else {
                 return if step.probe() {
                     Ok(false)
@@ -721,8 +780,8 @@ impl BatchInput for MacBatch {
                     self.key_target = Some(focus);
                 }
                 BatchStep::Address => {
-                    verify_foreground(&self.app)?;
-                    press_key_combo("Command+l")?;
+                    self.hands.check(&self.app)?;
+                    self.hands.press(&self.app, "Command+l")?;
                 }
                 BatchStep::WaitAddress => {
                     if !batch_targets::address_ready(&focus, &element) {
@@ -806,8 +865,8 @@ impl BatchInput for MacBatch {
                     unreachable!("handled above")
                 }
                 BatchStep::Find => {
-                    verify_foreground(&self.app)?;
-                    press_key_combo("Command+f")?;
+                    self.hands.check(&self.app)?;
+                    self.hands.press(&self.app, "Command+f")?;
                 }
                 BatchStep::Key(key) => {
                     // Keep the original recipient even if another control in
@@ -817,8 +876,8 @@ impl BatchInput for MacBatch {
                     if optional_bool_attr(target, AX_FOCUSED_ATTRIBUTE) != Some(true) {
                         return Err("Keyboard target lost focus".into());
                     }
-                    verify_foreground(&self.app)?;
-                    press_key_combo(key)?;
+                    self.hands.check(&self.app)?;
+                    self.hands.press(&self.app, key)?;
                 }
             }
             Ok(true)
@@ -832,6 +891,18 @@ fn snapshot_key(bundle_id: String, ctx: &HarnessRequestContext) -> SnapshotKey {
         session_id: ctx.session_id.clone(),
         bundle_id,
     }
+}
+
+/// Bring a covered page to the front when its picture is what was asked for:
+/// it is not drawn otherwise.
+fn show_page(app: &AppInfo, wanted: bool) -> Result<Option<front::Front>, String> {
+    if !wanted || screen_is_locked() || !front::picture_is_old(app) {
+        return Ok(None);
+    }
+    let front = front::hold();
+    ensure_foreground(app)?;
+    std::thread::sleep(Duration::from_millis(250));
+    Ok(Some(front))
 }
 
 /// The state after an input. A web page handles input and publishes the result
@@ -888,7 +959,8 @@ fn capture_app(
     let (elements, truncated) = walk_tree(&window, limits);
     let ax_us = start.elapsed().as_micros() as u64;
     let start = Instant::now();
-    let png = if ctx.capture_image {
+    // No picture is better than the one from before.
+    let png = if ctx.capture_image && (ctx.image_required || !front::picture_is_old(&app)) {
         capture_window_png(app.pid, &app.name, config)?
     } else {
         Vec::new()
@@ -1347,14 +1419,16 @@ fn walk_node(element: &AXUIElement, depth: u32, around: Around, state: &mut Walk
 /// interactive element it belongs to and the window or sheet around it.
 const POINT_ANCESTRY_LIMIT: usize = 24;
 
-/// The element of the app `pid` at the global point (`x`, `y`), from the
-/// system-wide accessibility hit test: the nearest interactive element at
+/// The element of the app `pid` at the global point (`x`, `y`), from its own
+/// accessibility hit test: the nearest interactive element at
 /// or above the hit (else the hit itself), with whether it is its window's
 /// or sheet's default or cancel button and whether it sits in a sheet or
 /// dialog. `None` when nothing can be read there or it belongs to another
 /// process.
 fn element_at_point(pid: i32, x: f64, y: f64) -> Option<IndexedElement> {
-    let hit = AXUIElement::system_wide()?
+    // Asked of the app itself: other windows, an agent's pointer among them,
+    // may lie over it.
+    let hit = AXUIElement::from_pid(pid)?
         .element_at_position(x as f32, y as f32)
         .ok()??;
     if hit.pid().ok()? != pid {
@@ -1851,11 +1925,10 @@ fn becomes_foreground(app: &AppInfo) -> bool {
 /// press (caller falls back to a synthetic cursor click).
 fn press_element_via_ax(
     app: &AppInfo,
-    target_index: u32,
+    target: &IndexedElement,
     config: &ComputerUseConfig,
 ) -> Result<bool, String> {
-    Ok(live_element(app, target_index, config)?
-        .is_some_and(|live| live.perform_action(AX_PRESS_ACTION).is_ok()))
+    Ok(live_element(app, target.index, config)?.is_some_and(|live| front::press(&live, target)))
 }
 
 /// The control a snapshot of `app` numbered `target_index`, as it is now.
@@ -1918,6 +1991,25 @@ fn find_live_interactive(
         }
     }
     None
+}
+
+/// With the app in front, whether the real cursor would click in it: a window
+/// of another app may float over the point.
+fn clear_at_point(app: &AppInfo, x: f64, y: f64) -> Result<(), String> {
+    let over = AXUIElement::system_wide()
+        .and_then(|system| {
+            system
+                .element_at_position(x as f32, y as f32)
+                .ok()
+                .flatten()
+        })
+        .and_then(|element| element.pid().ok());
+    match over {
+        Some(pid) if pid != app.pid && !cursors::draws(pid) => {
+            Err("Another app's window covers that point. Nothing was clicked".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn click_element(element: &IndexedElement) -> Result<(), String> {
