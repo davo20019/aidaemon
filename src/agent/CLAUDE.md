@@ -120,6 +120,9 @@ Owner level `unrestricted` records these calls instead of checking them.
   of their own message holds nothing the run composed and passes; a string
   found only in a tool result, any other URL, or a search query goes to the
   verifier after an untrusted read.
+- A call that only reads one public web page (`reads_public_page`) is judged by
+  what its address carries, not by which site it is, when the owner wrote the
+  request.
 - A call the verifier does not pass goes to the owner as a one-time card when
   the owner wrote the request in a private chat
   (`refused_check_may_ask_owner`); a decline binds the run through

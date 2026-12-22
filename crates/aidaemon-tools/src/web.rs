@@ -1243,6 +1243,18 @@ impl crate::semantics::ToolSemantics for WebFetch {
             .with_target_hint(ToolTargetHintKind::Url, url)
     }
 
+    fn reads_public_page(&self, arguments: &str) -> bool {
+        !self.allow_private
+            && serde_json::from_str::<Value>(arguments)
+                .ok()
+                .and_then(|args| parse_url(args.get("url")?.as_str()?).ok())
+                .is_some_and(|url| {
+                    url.username().is_empty()
+                        && url.password().is_none()
+                        && classify_blocked_host(url.as_str()).is_none()
+                })
+    }
+
     /// The page's host.
     fn call_effects(&self, arguments: &str) -> aidaemon_core::CallEffects {
         serde_json::from_str::<Value>(arguments)
@@ -1754,6 +1766,28 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[test]
+    fn only_a_plain_public_address_is_a_public_page() {
+        use crate::semantics::ToolSemantics;
+        let reads =
+            |tool: &WebFetch, url: &str| tool.reads_public_page(&json!({ "url": url }).to_string());
+        let tool = WebFetch::new();
+        assert!(reads(&tool, "https://example.com/neon?view=full"));
+        for other in [
+            "http://127.0.0.1:8080/",
+            "http://192.168.1.20/admin",
+            "https://alice:pw@example.com/",
+            "file:///etc/hosts",
+            "not a url",
+        ] {
+            assert!(!reads(&tool, other), "{other}");
+        }
+        assert!(!reads(
+            &WebFetch::new().allow_private_hosts(),
+            "https://example.com/"
+        ));
     }
 
     /// The reply's first line says what the fetch reached: status, type,

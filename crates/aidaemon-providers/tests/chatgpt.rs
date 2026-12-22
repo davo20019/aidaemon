@@ -88,6 +88,24 @@ async fn streams_text_with_the_subscription_headers() {
     assert_eq!(sent.body["store"], false);
 }
 
+/// A conversation's requests carry one opaque id, so they reach the server
+/// that holds its cached prefix.
+#[tokio::test]
+async fn a_conversation_names_itself_without_saying_who_it_is() {
+    let server = MockServer::start(vec![reply("one"), reply("two"), reply("three")]).await;
+    let chatgpt = provider(&server, Arc::default());
+    let mut request = request();
+    drain(chatgpt.stream(&request)).await;
+    request.options.cache_key = Some("telegram:synthetic-user-1".into());
+    drain(chatgpt.stream(&request)).await;
+    drain(chatgpt.stream(&request)).await;
+    let sent = server.requests();
+    assert!(!sent[0].headers.contains_key("session-id"));
+    let id = &sent[1].headers["session-id"];
+    assert_eq!(id, &sent[2].headers["session-id"]);
+    assert!(!id.contains("synthetic"), "{id}");
+}
+
 /// A token revoked before its expiry: refresh once, replay the request.
 #[tokio::test]
 async fn a_rejected_token_is_refreshed_once_and_the_request_replayed() {

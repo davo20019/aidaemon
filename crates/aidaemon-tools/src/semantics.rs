@@ -2995,6 +2995,14 @@ pub trait ToolSemantics: Send + Sync {
         None
     }
 
+    /// The call only reads one page of a public website: it sends the
+    /// address and nothing else (no body, header, sign-in or cookie of the
+    /// owner's), and saves nothing. After untrusted content the check then
+    /// judges what the address says, not which site it is.
+    fn reads_public_page(&self, _arguments: &str) -> bool {
+        false
+    }
+
     /// What this exact call does, in words for the owner's card and facts
     /// for the check of a call made after untrusted content. `None`: the
     /// card shows the call as it is.

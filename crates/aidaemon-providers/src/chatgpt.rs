@@ -109,7 +109,7 @@ impl ChatGptAuth for StaticChatGptAuth {
 ///   ones first. Nothing goes in `instructions`: from GPT-6.2 on, the API puts
 ///   those after the input and never caches them.
 /// - A conversation's requests share a `prompt_cache_key` where the model
-///   routes by it.
+///   routes by it, and a `session-id` header.
 /// - `store` is always false: the app owns the history, so the encrypted
 ///   reasoning of a tool-calling reply rides on its first tool call
 ///   (`REASONING_ITEMS_KEY`) and is replayed beside it.
@@ -269,11 +269,14 @@ impl ChatGpt {
         &self,
         credentials: &ChatGptCredentials,
         body: &Value,
+        conversation: Option<&str>,
     ) -> Result<reqwest::Response, ProviderError> {
         timing::attempt_started();
-        let sent = self
-            .client
-            .post(format!("{}/responses", self.base_url))
+        let mut post = self.client.post(format!("{}/responses", self.base_url));
+        if let Some(conversation) = conversation {
+            post = post.header(CONVERSATION_HEADER, conversation);
+        }
+        let sent = post
             .timeout(self.timeout)
             .bearer_auth(&credentials.access_token)
             .header("User-Agent", &self.user_agent)
@@ -291,7 +294,9 @@ impl ChatGpt {
         let auth_error = |error: String| ProviderError::Auth(error);
         let mut credentials = self.auth.credentials().await.map_err(auth_error)?;
         let mut body = build_body(request, self.reasoning_effort.as_deref());
-        let mut response = self.send(&credentials, &body).await?;
+        let conversation = request.options.cache_key.as_deref().map(prompt_cache_key);
+        let conversation = conversation.as_deref();
+        let mut response = self.send(&credentials, &body, conversation).await?;
         // The backend is authoritative about token validity: a token can be
         // revoked before its expiry.
         if response.status().as_u16() == 401 {
@@ -302,7 +307,7 @@ impl ChatGpt {
                 .refresh_after_rejection(&rejected)
                 .await
                 .map_err(auth_error)?;
-            response = self.send(&credentials, &body).await?;
+            response = self.send(&credentials, &body, conversation).await?;
             if response.status().as_u16() == 401 {
                 let detail = annotate(401, &response.text().await.unwrap_or_default());
                 self.auth
@@ -319,7 +324,7 @@ impl ChatGpt {
             && strip_reasoning(&mut body)
         {
             let _ = response.bytes().await;
-            response = self.send(&credentials, &body).await?;
+            response = self.send(&credentials, &body, conversation).await?;
         }
         let status = response.status();
         if !status.is_success() {
@@ -557,6 +562,14 @@ fn prompt_cache_key(seed: &str) -> String {
     let hex: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
     format!("aidaemon-{hex}")
 }
+
+/// The header that sends a conversation's requests to the server holding its
+/// cached prefix. The API does not document it and may ignore it; the
+/// documented parameters do not do this here (`prompt_cache_options` is
+/// refused on a subscription). Measured 2026-12-22 on the same nine-call
+/// runs: 95% of input cached and no call cold, against 70% without it, with
+/// or without a `prompt_cache_key`.
+const CONVERSATION_HEADER: &str = "session-id";
 
 /// Whether the model finds a cached prefix by itself (GPT-5.6 and later). A
 /// `prompt_cache_key` there only keeps requests apart: agents that start from
