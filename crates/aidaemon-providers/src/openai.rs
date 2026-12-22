@@ -13,6 +13,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
 use crate::sse::SseEvent;
+use crate::timing;
 use crate::transport::{
     ConfigError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_TIMEOUT, Secret, SseDecoder, body_excerpt,
     build_client, drive, header_map, parse_arguments, raw_arguments,
@@ -503,6 +504,11 @@ impl SseDecoder for ChatDecoder {
         }
         if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
             self.usage = map_usage(usage);
+            timing::reasoning_tokens(
+                usage
+                    .pointer("/completion_tokens_details/reasoning_tokens")
+                    .and_then(Value::as_u64),
+            );
         }
         for choice in chunk
             .get("choices")
@@ -519,6 +525,7 @@ impl SseDecoder for ChatDecoder {
                 if let Some(text) = delta.get("content").and_then(Value::as_str)
                     && !text.is_empty()
                 {
+                    timing::visible();
                     self.text.push_str(text);
                     deltas.push(text.to_string());
                 }
@@ -528,10 +535,14 @@ impl SseDecoder for ChatDecoder {
                     .iter()
                     .find_map(|field| delta.get(*field).and_then(Value::as_str));
                 if let Some(thought) = thought {
+                    if !thought.is_empty() {
+                        timing::reasoning();
+                    }
                     self.reasoning.push_str(thought);
                 }
                 if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                     for (position, call) in calls.iter().enumerate() {
+                        timing::visible();
                         self.tool_delta(position, call);
                     }
                 }

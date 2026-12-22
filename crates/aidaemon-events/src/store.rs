@@ -7223,6 +7223,7 @@ mod tests {
             latency_ms,
             prompt_ms: None,
             decode_ms: None,
+            stream_timing: None,
             input_tokens,
             output_tokens: 100,
             cached_input_tokens,

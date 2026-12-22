@@ -192,6 +192,7 @@ async fn record_background_call(
                 latency_ms: latency.as_millis() as u64,
                 prompt_ms,
                 decode_ms,
+                stream_timing: None,
                 input_tokens,
                 output_tokens,
                 cached_input_tokens,

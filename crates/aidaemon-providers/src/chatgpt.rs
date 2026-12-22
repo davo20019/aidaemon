@@ -20,6 +20,7 @@ use futures::stream::{self, BoxStream, StreamExt};
 use serde_json::{Map, Value, json};
 
 use crate::sse::SseEvent;
+use crate::timing;
 use crate::transport::{
     ConfigError, SseDecoder, body_excerpt, build_client, drive_response, map_reqwest_error,
     map_status, parse_arguments,
@@ -268,7 +269,9 @@ impl ChatGpt {
         credentials: &ChatGptCredentials,
         body: &Value,
     ) -> Result<reqwest::Response, ProviderError> {
-        self.client
+        timing::attempt_started();
+        let sent = self
+            .client
             .post(format!("{}/responses", self.base_url))
             .timeout(self.timeout)
             .bearer_auth(&credentials.access_token)
@@ -277,7 +280,9 @@ impl ChatGpt {
             .json(body)
             .send()
             .await
-            .map_err(map_reqwest_error)
+            .map_err(map_reqwest_error);
+        timing::headers();
+        sent
     }
 
     /// Authenticate, send, and recover once from a revoked token.
@@ -876,8 +881,17 @@ impl SseDecoder for CodexDecoder {
         {
             "response.output_text.delta" => {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                    timing::visible();
                     self.delta_text.push_str(delta);
                     deltas.push(delta.to_string());
+                }
+            }
+            // An item starts streaming here, before its text or arguments:
+            // for hidden reasoning it is the only sign of generation.
+            "response.output_item.added" => {
+                match event.pointer("/item/type").and_then(Value::as_str) {
+                    Some("reasoning") => timing::reasoning(),
+                    _ => timing::visible(),
                 }
             }
             "response.output_item.done" => {
@@ -922,6 +936,11 @@ impl SseDecoder for CodexDecoder {
                 response.text = delta_text;
             }
             response.usage = parse_usage(&completed);
+            timing::reasoning_tokens(
+                completed
+                    .pointer("/usage/output_tokens_details/reasoning_tokens")
+                    .and_then(Value::as_u64),
+            );
             return Ok(response);
         }
         if let Some(failure) = self.failure.take() {

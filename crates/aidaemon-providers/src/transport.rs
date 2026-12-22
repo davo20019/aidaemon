@@ -12,6 +12,7 @@ use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use crate::sse::{SseEvent, SseParser};
+use crate::timing;
 
 /// Default whole-request timeout (connect, headers and full streamed body).
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -315,6 +316,7 @@ impl<D: SseDecoder> Driver<D> {
                 Ok(true) => {
                     self.queue_deltas(deltas);
                     let done = self.decoder.finish(true).map(StreamEvent::Done);
+                    timing::finished();
                     self.queue.push_back(done);
                     return true;
                 }
@@ -374,16 +376,22 @@ fn run<D: SseDecoder>(
             }
             match std::mem::replace(&mut d.phase, Phase::Done) {
                 Phase::Done => return None,
-                Phase::Start(request) => match request.send().await {
-                    Err(err) => d.queue.push_back(Err(map_reqwest_error(err))),
-                    Ok(response) if !response.status().is_success() => {
-                        let status = response.status();
-                        let headers = response.headers().clone();
-                        let body = response.text().await.unwrap_or_default();
-                        d.queue.push_back(Err(map_status(status, &headers, &body)));
+                Phase::Start(request) => {
+                    timing::attempt_started();
+                    match request.send().await {
+                        Err(err) => d.queue.push_back(Err(map_reqwest_error(err))),
+                        Ok(response) if !response.status().is_success() => {
+                            let status = response.status();
+                            let headers = response.headers().clone();
+                            let body = response.text().await.unwrap_or_default();
+                            d.queue.push_back(Err(map_status(status, &headers, &body)));
+                        }
+                        Ok(response) => {
+                            timing::headers();
+                            d.phase = Phase::Body(response.bytes_stream().boxed());
+                        }
                     }
-                    Ok(response) => d.phase = Phase::Body(response.bytes_stream().boxed()),
-                },
+                }
                 Phase::Body(mut body) => match body.next().await {
                     Some(Ok(chunk)) => {
                         let events = d.parser.push(&chunk);
@@ -396,6 +404,7 @@ fn run<D: SseDecoder>(
                         let events = d.parser.finish();
                         if !d.feed(events) {
                             let done = d.decoder.finish(false).map(StreamEvent::Done);
+                            timing::finished();
                             d.queue.push_back(done);
                         }
                     }
