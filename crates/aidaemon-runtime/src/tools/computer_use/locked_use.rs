@@ -505,8 +505,9 @@ pub struct CoverScreen {
     pub is_locked: fn() -> bool,
 }
 
-/// How long the cover has to hide every display.
-const COVERS_WITHIN: Duration = Duration::from_secs(5);
+/// How long the cover has to hide every display, waking them included. The
+/// guard's yes runs out meanwhile (`UNLOCKS_WITHIN`).
+const COVERS_WITHIN: Duration = Duration::from_secs(7);
 /// How long macOS has to unlock: as long as the guard's yes lasts
 /// (`GRANT_MS` in `guard.c`).
 const UNLOCKS_WITHIN: Duration = Duration::from_secs(10);
@@ -616,6 +617,8 @@ impl UnlockScreen for CoverScreen {
                     "The Mac stays locked: the screen could not be covered.".to_string(),
                 ));
             }
+            // The cover woke the displays and waited for them. One installed
+            // before it did so leaves that to this.
             let woken = tokio::process::Command::new(&self.wake.0)
                 .args(&self.wake.1)
                 .status()
@@ -641,10 +644,19 @@ impl UnlockScreen for CoverScreen {
                         ?submitted,
                         "macOS did not unlock after the phone's approval"
                     );
-                    return Err((
-                        Some(covered),
-                        "The phone approved, but macOS did not unlock.".into(),
-                    ));
+                    let why = match covered.ended() {
+                        Some(Ended::LocalInput) => {
+                            "The phone approved, but someone used the Mac's keyboard or mouse \
+                             just then, so it stayed locked."
+                        }
+                        Some(_) => {
+                            "The phone approved, but a display was connected or disconnected \
+                             just then, or could not be kept covered, so the Mac stayed locked. \
+                             Sending the request again may work."
+                        }
+                        None => "The phone approved, but macOS did not unlock.",
+                    };
+                    return Err((Some(covered), why.into()));
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -1019,7 +1031,7 @@ mod tests {
                 .unwrap()
         };
         let run = through(json!({"action": "batch", "app": "Calculator", "actions": [
-            {"action": "press_key", "key": "Command+l"},
+            {"action": "press_key", "key": "Command+t"},
             {"action": "type_text", "text": "https://example.invalid/"},
         ]}))
         .await;

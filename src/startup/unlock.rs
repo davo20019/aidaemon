@@ -67,6 +67,9 @@ mod mac {
         error: Option<String>,
     }
 
+    /// Where an install keeps what it was made from (`setup.sh`).
+    const INSTALLED_VERSION: &str = "/Library/Application Support/AIDaemonUnlock/version";
+
     /// Settings' side of locked use on this Mac.
     #[derive(Clone, Default)]
     pub(crate) struct LockedUseSetup(Arc<Mutex<State>>);
@@ -76,6 +79,19 @@ mod mac {
         let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
         let dir = exe.parent()?.parent()?.join("Resources/locked-use");
         dir.join("aidaemon-unlock-guard").exists().then_some(dir)
+    }
+
+    /// Whether the programs in `dir` are others than the installed ones, by
+    /// what `build.sh` made them from. An install from before that was kept
+    /// is an older one.
+    fn outdated(dir: &Path, installed: &Path) -> bool {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+        };
+        read(&dir.join("version")).is_some_and(|ships| read(installed) != Some(ships))
     }
 
     /// `setup.sh` with `args`, as one line for the shell.
@@ -96,14 +112,18 @@ mod mac {
         /// What Settings shows. `None` where it cannot be turned on or off.
         pub(crate) async fn shown(&self) -> Option<LockedUse> {
             let on = SocketGuard::installed().ready().await;
-            if !on && programs().is_none() {
+            let programs = programs();
+            if !on && programs.is_none() {
                 return None;
             }
+            let outdated =
+                on && programs.is_some_and(|dir| outdated(&dir, Path::new(INSTALLED_VERSION)));
             let state = self.state();
             Some(LockedUse {
                 on,
                 waiting: state.window.is_some(),
                 error: state.error.clone(),
+                outdated,
             })
         }
 
@@ -128,6 +148,18 @@ mod mac {
                 command,
                 asks,
                 "Your phone can now unlock this Mac for a task.",
+            )?;
+            Ok("Enter your password on your Mac.".into())
+        }
+
+        /// Puts this app's programs in place of the installed ones. The
+        /// phone and its key stay.
+        pub(crate) fn update(&self) -> Result<String, String> {
+            let from = programs().ok_or("This AIDaemon was installed without this part.")?;
+            self.ask(
+                command(&["update", &from.to_string_lossy(), TEAM]),
+                "AIDaemon wants to update the part that uses this Mac while it is locked.".into(),
+                "Using this Mac while it is locked is up to date.",
             )?;
             Ok("Enter your password on your Mac.".into())
         }
@@ -216,6 +248,21 @@ mod mac {
     #[cfg(test)]
     mod tests {
         #[test]
+        fn an_install_of_other_programs_is_outdated() {
+            let dir = tempfile::tempdir().unwrap();
+            let installed = dir.path().join("installed");
+            let outdated = || super::outdated(dir.path(), &installed);
+            // A build that does not say what it is offers nothing.
+            assert!(!outdated());
+            std::fs::write(dir.path().join("version"), "aa\n").unwrap();
+            assert!(outdated());
+            std::fs::write(&installed, "bb\n").unwrap();
+            assert!(outdated());
+            std::fs::write(&installed, "aa\n").unwrap();
+            assert!(!outdated());
+        }
+
+        #[test]
         fn the_script_runs_as_it_is_written() {
             // Through the same shell and quoting as macOS's window, without
             // its rights: the script itself says it needs them.
@@ -247,6 +294,9 @@ mod other {
             None
         }
         pub(crate) fn turn_on(&self, _: &str) -> Result<String, String> {
+            Err(NO_MAC.into())
+        }
+        pub(crate) fn update(&self) -> Result<String, String> {
             Err(NO_MAC.into())
         }
         pub(crate) fn turn_off(&self) -> Result<String, String> {

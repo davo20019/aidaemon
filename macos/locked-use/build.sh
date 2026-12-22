@@ -26,4 +26,7 @@ P
 if [ -n "${SIGN_AS:-}" ]; then
   codesign -f -o runtime --timestamp -s "$SIGN_AS" build/aidaemon-unlock-guard build/aidaemon-cover build/AIDaemonUnlock.bundle
 fi
+# What these programs were made from. An install keeps it, so AIDaemon can tell
+# an older one, whoever signed it and when.
+cat plugin.c guard.c protocol.h cover.swift build.sh setup.sh | shasum -a 256 | cut -c1-64 > build/version
 echo "built"

@@ -2073,6 +2073,9 @@ pub struct LockedUse {
     /// Why the last change did not go through, in plain words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The daemon ships newer programs for it than the Mac has installed.
+    #[serde(default)]
+    pub outdated: bool,
 }
 
 /// The daemon's version and what its last update check found (protocol
@@ -2784,6 +2787,10 @@ pub enum SettingsChange {
         /// An uncompressed P-256 point (65 bytes), base64url.
         public_key: String,
     },
+    /// Install the daemon's programs for locked use in place of older ones,
+    /// after the owner enters the Mac's password. The phone's key stays
+    /// (protocol 1.95).
+    UpdateLockedUse,
     /// Take locked use off the Mac again, which asks for the password too;
     /// while the window of an earlier change is open, close that instead
     /// (protocol 1.95).
@@ -6027,6 +6034,7 @@ mod tests {
             SettingsChange::TurnOnLockedUse {
                 public_key: "BAQE".into(),
             },
+            SettingsChange::UpdateLockedUse,
             SettingsChange::TurnOffLockedUse,
         ] {
             let round_trip: SettingsChange =

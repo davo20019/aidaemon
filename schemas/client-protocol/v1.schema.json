@@ -6340,6 +6340,11 @@
           "description": "The Mac knows a phone's key and its unlock rule asks for it.",
           "type": "boolean"
         },
+        "outdated": {
+          "default": false,
+          "description": "The daemon ships newer programs for it than the Mac has installed.",
+          "type": "boolean"
+        },
         "waiting": {
           "default": false,
           "description": "macOS's password window is open on the Mac.",
@@ -9894,6 +9899,19 @@
           "required": [
             "kind",
             "public_key"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Install the daemon's programs for locked use in place of older ones,\nafter the owner enters the Mac's password. The phone's key stays\n(protocol 1.95).",
+          "properties": {
+            "kind": {
+              "const": "update_locked_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         },

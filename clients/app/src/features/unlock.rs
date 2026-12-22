@@ -20,7 +20,12 @@ pub fn locked_use_row(store: Store, now: &LockedUse) -> View {
         let yes = ui::touch() && link::unlock::supported().await;
         let _ = supported.try_set(yes);
     });
-    let LockedUse { on, waiting, error } = now.clone();
+    let LockedUse {
+        on,
+        waiting,
+        error,
+        outdated,
+    } = now.clone();
     let title = "Use this Mac while it's locked";
     let words = view()
         .flex_1()
@@ -92,6 +97,19 @@ pub fn locked_use_row(store: Store, now: &LockedUse) -> View {
                 .child(control),
         )
         .child(progress)
+        .when(on && outdated && !waiting, |row| {
+            row.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(view().flex_1().min_w(px(0.0)).child(status_message(
+                        "Update available. Your Mac will ask for its password.",
+                        Tone::Accent,
+                    )))
+                    .child(ui::action("Update", move || store.update_locked_use())),
+            )
+        })
 }
 
 /// Approve one unlock.

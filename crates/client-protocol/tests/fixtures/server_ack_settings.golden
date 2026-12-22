@@ -199,6 +199,7 @@
       ],
       "locked_use": {
         "on": false,
+        "outdated": false,
         "waiting": true
       },
       "mcp_servers": [

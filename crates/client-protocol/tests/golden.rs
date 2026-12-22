@@ -1681,6 +1681,7 @@ fn server_samples() -> Vec<ServerFrame> {
                     on: false,
                     waiting: true,
                     error: None,
+                    outdated: false,
                 }),
                 reload_pending: true,
                 restart_pending: false,

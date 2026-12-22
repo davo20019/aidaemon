@@ -4535,6 +4535,14 @@ fn using_the_locked_mac_is_turned_on_from_a_phone_and_off_anywhere() -> Result<(
     app.wait_for("Your Mac is asking for your password there")?;
     app.press_clear("role:switch >> nth=3")?;
     sent_settings_change("turn_off_locked_use")?;
+
+    let before = sent("get_settings");
+    feed([updated()]);
+    id = wait_sent_new("get_settings", before)?;
+    feed([settings(&id, r#"{"on":true,"outdated":true}"#)]);
+    app.wait_for("Update available. Your Mac will ask for its password.")?;
+    app.press_clear("Update")?;
+    sent_settings_change("update_locked_use")?;
     Ok(())
 }
 

@@ -8,6 +8,7 @@
 # apps' entries stay, and anything that fails turns all of it off again.
 #
 # Usage: setup.sh on <folder of build.sh> <user id> <phone key, hex> <its code> <Apple team id>
+#        setup.sh update <folder of build.sh> <Apple team id>   (keeps the phone)
 #        setup.sh off
 #        setup.sh edit add|remove <plist>   (a copy of a rule; for the tests)
 # The last line it prints is "ok" or "error: <why>".
@@ -91,9 +92,19 @@ undo() { # Once something was changed, a failure leaves nothing of it.
 }
 
 turn_on() { # folder, user id, key, code, team
-  local item answer=
   [[ "$2" =~ ^[1-9][0-9]*$ && "$3" =~ ^04[0-9a-f]{128}$ && "$4" =~ ^[0-9a-f]{4}(-[0-9a-f]{4}){3}$ && "$5" =~ ^[A-Z0-9]{10}$ ]] \
     || fail "The phone's key is not one this Mac can use."
+  install "$1" "$5" "$2" "$3" "$4"
+}
+
+update() { # folder, team
+  [ -f "$DIR/phone" ] || fail "This is not turned on."
+  [[ "$2" =~ ^[A-Z0-9]{10}$ ]] || fail "The programs name no maker."
+  install "$1" "$2"
+}
+
+install() { # folder, team, and for a new phone: user id, key, code
+  local item answer= version
   security authorizationdb read "$RULE" > "$T/rule" 2>/dev/null && edit add "$T/rule" \
     || fail "This Mac's unlock settings are not ones AIDaemon knows, so it did not change them."
   mkdir "$T/new" && cp -R "$1/AIDaemonUnlock.bundle" "$1/aidaemon-unlock-guard" "$1/aidaemon-cover" "$T/new/" \
@@ -101,7 +112,7 @@ turn_on() { # folder, user id, key, code, team
   # Readable by all: macOS loads the add-on, and AIDaemon starts the cover, as other users.
   chown -R root:wheel "$T/new" && chmod -R u=rwX,go=rX "$T/new" || fail "The files could not be copied."
   for item in AIDaemonUnlock.bundle aidaemon-unlock-guard aidaemon-cover; do
-    [ ! -L "$T/new/$item" ] && codesign --verify --strict -R="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[subject.OU] = \"$5\"" "$T/new/$item" 2>/dev/null \
+    [ ! -L "$T/new/$item" ] && codesign --verify --strict -R="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[subject.OU] = \"$2\"" "$T/new/$item" 2>/dev/null \
       || fail "Part of AIDaemon was changed or not signed by its maker. Install the app again."
   done
 
@@ -136,11 +147,16 @@ $DOCTYPE
 <key>shared</key><false/><key>tries</key><integer>1</integer>
 </dict></plist>
 P
-  "$GUARD" enroll "$2" "$3" "$4" >/dev/null 2>&1 || undo "Your phone's key was not accepted."
+  if [ $# = 5 ]; then
+    "$GUARD" enroll "$3" "$4" "$5" >/dev/null 2>&1 || undo "Your phone's key was not accepted."
+  fi
   # An add-on that hangs here would hang the lock screen too, and one that says
   # yes with nothing approved must never get near it.
   [ "$(ask_right)" = no ] || undo "macOS could not use AIDaemon's part."
   set_rule add || undo "macOS did not keep the change."
+  # Only says whether an update is ready; nothing is trusted for it.
+  version=$(head -c 64 "$1/version" 2>/dev/null | tr -cd 0-9a-f)
+  echo "$version" > "$DIR/version"
 }
 
 if [ "${1:-}" = edit ]; then
@@ -152,7 +168,8 @@ T=$(mktemp -d /private/var/root/aidaemon-unlock.XXXXXX) || fail "The files could
 trap 'rm -rf "$T"' EXIT
 case "${1:-} $#" in
   "on 6") turn_on "${@:2}" ;;
+  "update 3") update "${@:2}" ;;
   "off 1") turn_off || fail "The unlock settings could not be changed back. Nothing was removed." ;;
-  *) fail "usage: setup.sh on <folder> <user id> <key> <code> <team> | off" ;;
+  *) fail "usage: setup.sh on <folder> <user id> <key> <code> <team> | update <folder> <team> | off" ;;
 esac
 echo ok

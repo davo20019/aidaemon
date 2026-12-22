@@ -2256,6 +2256,7 @@ impl SettingsHost {
             SettingsChange::TurnOnLockedUse { public_key } => {
                 now(self.locked_use.turn_on(&public_key)?)
             }
+            SettingsChange::UpdateLockedUse => now(self.locked_use.update()?),
             SettingsChange::TurnOffLockedUse => now(self.locked_use.turn_off()?),
             SettingsChange::CancelGoogleWorkspaceSignIn => {
                 let cancelled = self.google_flow.cancel(self.oauth.as_ref()).await;

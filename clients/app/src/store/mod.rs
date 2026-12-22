@@ -4951,6 +4951,13 @@ impl Store {
         });
     }
 
+    /// Bring the Mac's installed part up to date: the Mac asks for its
+    /// password, and this phone or another keeps its key.
+    pub fn update_locked_use(&self) {
+        self.unlock_key.set(None);
+        self.change_settings(SettingsChange::UpdateLockedUse);
+    }
+
     /// Stop using the locked Mac, or close the password window that waits
     /// there.
     pub fn turn_off_locked_use(&self) {

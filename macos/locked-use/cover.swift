@@ -8,6 +8,7 @@
 // It goes away only once the Mac is seen locked.
 import AppKit
 import ApplicationServices
+import IOKit.pwr_mgt
 
 // Idle covers the model's thinking and an owner reading a card in between.
 struct Limits { var silence = 3.0, idle = 120.0 }
@@ -67,6 +68,13 @@ struct AboveLockScreen {
                 me, space, windows.map(\.windowNumber) as CFArray, 7)
         }
     }
+}
+
+/// Every connected display and where it is.
+func displays() -> [CGDirectDisplayID: CGRect] {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+    guard CGGetOnlineDisplayList(16, &ids, &n) == .success else { return [:] }
+    return Dictionary(ids[..<Int(n)].map { ($0, CGDisplayBounds($0)) }, uniquingKeysWith: { a, _ in a })
 }
 
 /// Whether a window of `pid` at or above the shielding level covers each
@@ -174,7 +182,7 @@ final class Mascot: NSView {
 final class Cover: NSObject, NSApplicationDelegate {
     let dryRun: Bool, agent: Int64, seconds: Double
     var watch: Watch
-    var windows: [NSWindow] = [], mascots: [Mascot] = [], tap: CFMachPort?, timer: Timer?, animation: Timer?, done = false, started = 0.0
+    var windows: [NSWindow] = [], mascots: [Mascot] = [], tap: CFMachPort?, covers: [CGDirectDisplayID: CGRect] = [:], timer: Timer?, animation: Timer?, done = false, started = 0.0
     init(dryRun: Bool, agent: Int64, seconds: Double) {
         self.dryRun = dryRun; self.agent = agent; self.seconds = seconds
         let now = ProcessInfo.processInfo.systemUptime
@@ -189,6 +197,28 @@ final class Cover: NSObject, NSApplicationDelegate {
         // Asked without a prompt; the daemon already holds this permission.
         if !AXIsProcessTrusted() { fail("no Accessibility permission, so local input cannot be blocked") }
         guard let above = AboveLockScreen() else { fail("this macOS has no place above the lock screen") }
+        whenAwake { self.cover(above) }
+    }
+
+    /// Wakes the displays, as a touched key would, and waits until they stay
+    /// as they are; the Mac is still locked. A monitor may drop off as it
+    /// wakes and come back: one was gone from 0.65 to 1.9 s after. The guard's
+    /// yes lasts 10 s, so a display that does not settle is not waited for.
+    func whenAwake(tries: Int = 45, still: Int = 0, last: [CGDirectDisplayID: CGRect]? = nil, _ then: @escaping () -> Void) {
+        let now = displays(), asleep = now.keys.contains { CGDisplayIsAsleep($0) != 0 }
+        // Awake from the start: nothing to wait for.
+        if tries == 0 || (!asleep && (last == nil || still == 20)) { return then() }
+        if last == nil {
+            var id = IOPMAssertionID(0)
+            IOPMAssertionDeclareUserActivity("AIDaemon uses this Mac" as CFString, kIOPMUserActiveLocal, &id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            self.whenAwake(tries: tries - 1, still: !asleep && now == last ? still + 1 : 0, last: now, then)
+        }
+    }
+
+    func cover(_ above: AboveLockScreen) {
+        covers = displays()
         for screen in NSScreen.screens {
             let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
@@ -209,7 +239,14 @@ final class Cover: NSObject, NSApplicationDelegate {
         }
         above.add(windows)
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
-            self.watch.displaysChanged = true; self.check()
+            // macOS also says this of a display that only woke up. Whether
+            // each is covered is checked all the time, whatever it says.
+            let now = displays()
+            if now != self.covers && !self.done {
+                self.watch.displaysChanged = true
+                self.say("displays were \(self.covers.map { "\($0) \($1)" }.sorted()), now \(now.map { "\($0) \($1)" }.sorted())")
+            }
+            self.check()
         }
         blockLocalInput()
         listen()

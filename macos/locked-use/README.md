@@ -14,8 +14,10 @@ Mac, not a value in the config.
 - `test.sh`: tests both as the current user. Needs no root and changes nothing.
 - `setup.sh`: `on` installs all of it, enrolls the phone's key and adds
   AIDaemon's entry to the screen unlock rule; `off` removes all of it. The
-  password screen and other apps' entries stay. When a step of `on` fails, it
-  does `off`. The daemon carries the text of this script and runs it through
+  password screen and other apps' entries stay. `update` puts newer programs in
+  place and keeps the phone's key; Settings offers it when `build/version` (a
+  hash of the sources) is not the installed one. When a step of `on` or
+  `update` fails after something was changed, it does `off`. The daemon carries the text of this script and runs it through
   the macOS administrator password window (`src/startup/unlock.rs`).
 
 `build.sh` with `SIGN_AS` set to a Developer ID builds the programs;
