@@ -106,6 +106,7 @@ fn run_inspect(app: &str) {
             task_id: "probe".into(),
             session_id: "probe".into(),
             capture_image: true,
+            image_required: false,
             target: None,
         };
         let mut cache = SnapshotCache::default();
@@ -140,6 +141,7 @@ fn run_click(app: &str, index: u32) {
             task_id: "probe".into(),
             session_id: "probe".into(),
             capture_image: true,
+            image_required: false,
             target: None,
         };
         let mut cache = SnapshotCache::default();
