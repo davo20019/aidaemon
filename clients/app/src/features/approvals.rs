@@ -105,7 +105,7 @@ fn reason(reason: &AskReason) -> Option<String> {
     }
 }
 
-fn expires(at: Option<u64>) -> Option<String> {
+pub(super) fn expires(at: Option<u64>) -> Option<String> {
     Some(expires_in(at?.saturating_sub(now_ms()) / 1000))
 }
 
@@ -132,9 +132,62 @@ fn expires_in(left_secs: u64) -> String {
     }
 }
 
+/// A card's frame and heading, which every kind of card shares: it says
+/// which approval is where, so a press on one that just moved is held.
+pub(super) fn frame(store: Store, approval: &Approval, heading: String) -> View {
+    let (risk_label, risk_tone) = risk(approval.risk);
+    let id = approval.id.clone();
+    store.answer_shown(AnswerSurface::Card, &id);
+    let card_ref = element_ref();
+    store.track_approval_card(&id, card_ref);
+    ui::surface()
+        .element_ref(&card_ref)
+        .on_layout(move |_: &Bounds<Points>| store.measure_approval_cards())
+        .border_color(risk_tone.color())
+        // The card a view move brought up stands out until answered.
+        .style_when(
+            {
+                let id = approval.id.clone();
+                move || store.spotlight().as_deref() == Some(id.as_str())
+            },
+            |s| s.border_2().border_color(colors::ACCENT),
+        )
+        .p_4()
+        .gap_3()
+        .role(AccessibilityRole::Group)
+        .label(format!("Approval: {heading}"))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    ui::icon(Glyph::Approval)
+                        .text_color(risk_tone.color())
+                        .accessibility_elements_hidden(true),
+                )
+                .child(
+                    text(heading)
+                        .flex_1()
+                        .role(AccessibilityRole::Header)
+                        .text_size(px(ui::fit::body()))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .selectable(true),
+                )
+                .child(badge(risk_label, risk_tone)),
+        )
+}
+
 /// One approval, as a card.
 pub fn card(store: Store, approval: Approval) -> View {
-    let (risk_label, risk_tone) = risk(approval.risk);
+    // Only the owner's phone can allow these: a card of their own.
+    match approval.card.as_ref().map(|c| &c.action) {
+        Some(CardAction::SetUpUnlock) => return super::unlock::set_up(store, &approval),
+        Some(CardAction::Unlock { message }) => {
+            return super::unlock::unlock(store, &approval, message.clone());
+        }
+        _ => {}
+    }
     let mut facts: Vec<(Glyph, String, Tone)> = Vec::new();
     if let Some(card) = &approval.card {
         if let Some(text) = card.impact.as_ref().and_then(impact) {
@@ -231,45 +284,7 @@ pub fn card(store: Store, approval: Approval) -> View {
         store.approvals_taught();
     }
     let id = approval.id.clone();
-    store.answer_shown(AnswerSurface::Card, &id);
-    let card_ref = element_ref();
-    store.track_approval_card(&id, card_ref);
-    ui::surface()
-        .element_ref(&card_ref)
-        .on_layout(move |_: &Bounds<Points>| store.measure_approval_cards())
-        .border_color(risk_tone.color())
-        // The card a view move brought up stands out until answered.
-        .style_when(
-            {
-                let id = approval.id.clone();
-                move || store.spotlight().as_deref() == Some(id.as_str())
-            },
-            |s| s.border_2().border_color(colors::ACCENT),
-        )
-        .p_4()
-        .gap_3()
-        .role(AccessibilityRole::Group)
-        .label(format!("Approval: {heading}"))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    ui::icon(Glyph::Approval)
-                        .text_color(risk_tone.color())
-                        .accessibility_elements_hidden(true),
-                )
-                .child(
-                    text(heading)
-                        .flex_1()
-                        .role(AccessibilityRole::Header)
-                        .text_size(px(ui::fit::body()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .selectable(true),
-                )
-                .child(badge(risk_label, risk_tone)),
-        )
+    frame(store, &approval, heading)
         // A take-over says it all in its heading and details.
         .child(when(show_summary, {
             let summary = approval.summary.clone();
@@ -439,7 +454,7 @@ fn fallback_heading_and_body(summary: &str, detail: Option<&str>) -> (String, Op
     (heading, Some(body))
 }
 
-fn detail_text(value: String) -> View {
+pub(super) fn detail_text(value: String) -> View {
     view().child(
         text(value)
             .selectable(true)

@@ -1,0 +1,146 @@
+//! The two cards about unlocking the Mac from a phone: making the phone's
+//! key, and signing one unlock. What a card asks for is read from the very
+//! bytes the phone signs; the daemon's own words about it are not shown,
+//! since a program on the Mac could have written them.
+
+use aidaemon_client_core::unlock::read_message;
+use aidaemon_client_protocol::{Approval, ApprovalDecision};
+use nsh_core::prelude::*;
+
+use super::approvals::{detail_text, expires, frame};
+use crate::link;
+use crate::store::{AnswerSurface, Store, UnlockStage};
+use crate::ui::{self, Tone, colors, status_message};
+
+/// Make this phone the one that approves unlocks.
+pub fn set_up(store: Store, approval: &Approval) -> View {
+    frame(
+        store,
+        approval,
+        "Let this phone approve unlocking your Mac".into(),
+    )
+    .child(detail_text(
+        "This phone makes a key that never leaves it. Your Mac then unlocks for a task only \
+             after you check that task here with your fingerprint, face or PIN."
+            .into(),
+    ))
+    .child(answers(store, approval, "Use this phone", None))
+}
+
+/// Approve one unlock.
+pub fn unlock(store: Store, approval: &Approval, message: String) -> View {
+    let Some(asked) = read_message(&message) else {
+        return frame(store, approval, "Unlock your Mac".into())
+            .child(status_message(
+                "This request can't be read in full, so it can't be approved.",
+                Tone::Danger,
+            ))
+            .child(deny(store, approval));
+    };
+    let fact = |name: &'static str, value: String| {
+        view().gap_1().child(ui::meta(name)).child(
+            text(value)
+                .selectable(true)
+                .text_size(px(ui::fit::body()))
+                .text_color(colors::TEXT),
+        )
+    };
+    frame(store, approval, "Unlock your Mac for this task?".into())
+        .child(
+            ui::inset()
+                .gap_3()
+                .child(fact("Task", asked.text.task))
+                .child(fact("Apps it may use", asked.text.apps.join(", "))),
+        )
+        .child(detail_text(
+            "The screen stays covered, and the Mac locks again when the task ends or someone \
+             touches it."
+                .into(),
+        ))
+        .child(answers(store, approval, "Approve unlock", Some(message)))
+}
+
+fn deny(store: Store, approval: &Approval) -> View {
+    let id = approval.id.clone();
+    view().child(
+        ui::action("Deny", move || {
+            store.resolve_clicked(AnswerSurface::Card, &id, ApprovalDecision::Deny);
+        })
+        .when(ui::touch(), |b| b.w_full()),
+    )
+}
+
+/// The card's answers, where this device can give them, and how far it is.
+fn answers(
+    store: Store,
+    approval: &Approval,
+    allow: &'static str,
+    message: Option<String>,
+) -> View {
+    let supported = signal(None::<bool>);
+    spawn(async move {
+        let yes = link::unlock::supported().await;
+        let _ = supported.try_set(Some(yes));
+    });
+    let signs = message.is_some();
+    let id = approval.id.clone();
+    let stage = {
+        let id = id.clone();
+        move || store.unlock_stage(&id)
+    };
+    let allow = dynamic(move || {
+        let (id, message) = (id.clone(), message.clone());
+        if supported.get()? && (!signs || link::unlock::has_key()) {
+            let done = matches!(
+                store.unlock_stage(&id),
+                Some(UnlockStage::Checking | UnlockStage::Sent | UnlockStage::TypeCode(_))
+            );
+            return (!done).then(|| {
+                view().child(
+                    ui::submit(allow, move || store.allow_unlock(&id, message.clone()))
+                        .when(ui::touch(), |b| b.w_full()),
+                )
+            });
+        }
+        Some(status_message(
+            if signs {
+                "Approve this on the phone you set up for it."
+            } else {
+                "Open app.aidaemon.ai in your phone's browser to set it up. The phone needs a \
+                 fingerprint, face or PIN lock."
+            },
+            Tone::Neutral,
+        ))
+    });
+    let progress = dynamic(move || {
+        Some(match stage()? {
+            UnlockStage::Checking => {
+                status_message("Waiting for your phone's check…", Tone::Accent)
+            }
+            UnlockStage::Sent => status_message("Approval sent to your Mac", Tone::Success),
+            UnlockStage::Failed(why) => status_message(why, Tone::Danger),
+            UnlockStage::TypeCode(code) => view()
+                .gap_1()
+                .child(detail_text(
+                    "Type this code on your Mac when it asks. If the Mac shows a code itself, \
+                     stop: only this phone may show it."
+                        .into(),
+                ))
+                .child(
+                    ui::inset().child(
+                        ui::code(code)
+                            .text_size(px(ui::fit::title()))
+                            .selectable(true),
+                    ),
+                ),
+        })
+    });
+    view()
+        .gap_2()
+        .child(progress)
+        .child(allow)
+        .child(deny(store, approval))
+        .child(ui::meta(
+            expires(approval.expires_at_ms).unwrap_or_default(),
+        ))
+}

@@ -1122,6 +1122,36 @@
             "what"
           ],
           "type": "object"
+        },
+        {
+          "description": "Let a phone approve unlocking the Mac (protocol 1.95): the phone\nmakes a key, answers with [`Command::AnswerUnlock`] and shows the\nkey's code, which the owner types on the Mac. The card stays until\nthe Mac took the key. Its `options` offer only [`ApprovalDecision::Deny`].",
+          "properties": {
+            "kind": {
+              "const": "set_up_unlock",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Unlock the Mac for one task (protocol 1.95), answered with\n[`Command::AnswerUnlock`]. `message` is the guard's own\n([`unlock::UnlockMessage`]), base64url: a client shows what it reads\nin it, never the card's `summary`, which nothing vouches for. The\n`options` offer only [`ApprovalDecision::Deny`], so no other surface\ncan allow it.",
+          "properties": {
+            "kind": {
+              "const": "unlock",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1733,6 +1763,27 @@
             "type",
             "approval_id",
             "choice_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answer a [`CardAction::SetUpUnlock`] or [`CardAction::Unlock`] card\nwith what this phone's own key made (protocol 1.95). Declining one is\n[`Self::ResolveApproval`], as for any card.",
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/UnlockAnswer"
+            },
+            "approval_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "answer_unlock",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "approval_id",
+            "answer"
           ],
           "type": "object"
         },
@@ -11809,6 +11860,54 @@
           "required": [
             "kind",
             "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UnlockAnswer": {
+      "description": "What a phone answers to a card about unlocking. Bytes are base64url.",
+      "oneOf": [
+        {
+          "description": "The key it made: an uncompressed P-256 point (65 bytes). It counts\nonly once the owner typed its code on the Mac.",
+          "properties": {
+            "kind": {
+              "const": "key",
+              "type": "string"
+            },
+            "public_key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "public_key"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its passkey's answer (WebAuthn) to the SHA-256 of the message.",
+          "properties": {
+            "authenticator_data": {
+              "type": "string"
+            },
+            "client_data": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "signature",
+              "type": "string"
+            },
+            "signature": {
+              "description": "In DER.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "authenticator_data",
+            "client_data",
+            "signature"
           ],
           "type": "object"
         }

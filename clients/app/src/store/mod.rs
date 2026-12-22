@@ -650,6 +650,9 @@ pub struct Store {
     suggestion: Signal<Option<ViewRequest>>,
     /// The approval a view move brought into view, shown highlighted.
     spotlight: Signal<Option<String>>,
+    /// Where each card about unlocking the Mac stands, by approval: a card
+    /// is drawn again as others come and go, and must not lose its code.
+    unlocks: Signal<BTreeMap<String, UnlockStage>>,
     /// What the app last told the owner.
     toast: Signal<Option<crate::ui::Note>>,
     /// What notes were about and is over (an approval answered), newest
@@ -844,6 +847,7 @@ impl Store {
             beside: signal(true),
             suggestion: signal(None),
             spotlight: signal(None),
+            unlocks: signal(BTreeMap::new()),
             toast: signal(None),
             withdrawn: signal(Vec::new()),
             page: signal(Page::Conversation),
@@ -4912,6 +4916,53 @@ impl Store {
         self.act(|c| c.resolve_elicitation(approval, choice_id));
     }
 
+    /// Where this device is with a card about unlocking the Mac.
+    pub fn unlock_stage(&self, approval: &str) -> Option<UnlockStage> {
+        self.unlocks.with(|stages| stages.get(approval).cloned())
+    }
+
+    /// Allow a card about unlocking the Mac: make this phone's key (no
+    /// `message`), or sign the guard's `message`. The phone checks the owner
+    /// first. Held like any allowing press ([`Self::resolve_clicked`]).
+    pub fn allow_unlock(&self, approval: &str, message: Option<String>) {
+        if self.unlocks.with_untracked(|stages| {
+            matches!(
+                stages.get(approval),
+                Some(UnlockStage::Checking | UnlockStage::Sent)
+            )
+        }) || !self.allowing_click_armed(AnswerSurface::Card, approval)
+        {
+            return;
+        }
+        let (store, approval) = (*self, approval.to_owned());
+        let set = move |approval: &str, stage| {
+            store.unlocks.update(|stages| {
+                stages.insert(approval.to_owned(), stage);
+            });
+        };
+        set(&approval, UnlockStage::Checking);
+        // Under the store: the card may be drawn again while the phone asks.
+        self.owner.run(|| {
+            spawn(async move {
+                let made = match message {
+                    Some(message) => crate::link::unlock::sign(&message)
+                        .await
+                        .map(|answer| (answer, UnlockStage::Sent)),
+                    None => crate::link::unlock::make_key()
+                        .await
+                        .map(|(answer, code)| (answer, UnlockStage::TypeCode(code))),
+                };
+                match made {
+                    Ok((answer, stage)) => {
+                        store.act(|c| c.answer_unlock(&approval, answer));
+                        set(&approval, stage);
+                    }
+                    Err(why) => set(&approval, UnlockStage::Failed(why)),
+                }
+            });
+        });
+    }
+
     /// An approval is being drawn on `surface` (its card, its sidebar line,
     /// the settings dialog, the command palette): its allowing answers
     /// there arm [`KEYS_ARM_AFTER_MS`] after the first time.
@@ -4993,20 +5044,26 @@ impl Store {
         approval: &str,
         decision: ApprovalDecision,
     ) -> bool {
-        if decision != ApprovalDecision::Deny {
-            let mut arming = self.click_arming.get();
-            let armed = click_armed(&mut arming, surface, approval, now_ms());
-            self.click_arming.replace(arming);
-            if !armed {
-                self.say_about(
-                    "The approval just appeared or moved: read it, then answer it again",
-                    approval_note(approval),
-                );
-                return false;
-            }
+        if decision != ApprovalDecision::Deny && !self.allowing_click_armed(surface, approval) {
+            return false;
         }
         self.resolve(approval, decision);
         true
+    }
+
+    /// Whether a press that allows `approval` counts yet (see
+    /// [`Self::resolve_clicked`]); says why when it does not.
+    fn allowing_click_armed(&self, surface: AnswerSurface, approval: &str) -> bool {
+        let mut arming = self.click_arming.get();
+        let armed = click_armed(&mut arming, surface, approval, now_ms());
+        self.click_arming.replace(arming);
+        if !armed {
+            self.say_about(
+                "The approval just appeared or moved: read it, then answer it again",
+                approval_note(approval),
+            );
+        }
+        armed
     }
 
     /// Answer a dynamic multi-choice elicitation card from `surface`; whether
@@ -5018,17 +5075,10 @@ impl Store {
         approval: &str,
         choice_id: &str,
     ) -> bool {
-        if !aidaemon_client_protocol::is_deny_choice_id(choice_id) {
-            let mut arming = self.click_arming.get();
-            let armed = click_armed(&mut arming, surface, approval, now_ms());
-            self.click_arming.replace(arming);
-            if !armed {
-                self.say_about(
-                    "The approval just appeared or moved: read it, then answer it again",
-                    approval_note(approval),
-                );
-                return false;
-            }
+        if !aidaemon_client_protocol::is_deny_choice_id(choice_id)
+            && !self.allowing_click_armed(surface, approval)
+        {
+            return false;
         }
         self.resolve_elicitation(approval, choice_id);
         true
@@ -5168,6 +5218,18 @@ struct KeyArming {
     shown: Option<(String, String, u64)>,
     /// A first press of the session key: for which approval, and when.
     session_key: Option<(String, u64)>,
+}
+
+/// How far this device is in answering a card about unlocking the Mac.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnlockStage {
+    /// The phone is checking the owner's fingerprint, face or PIN.
+    Checking,
+    /// Its key is made and sent: the code to type on the Mac.
+    TypeCode(String),
+    /// The signature is on its way.
+    Sent,
+    Failed(String),
 }
 
 /// Where an approval is answered by a click or a chosen command (see

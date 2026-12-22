@@ -78,6 +78,15 @@ extern "C" {
         max_dimension: u32,
     ) -> js_sys::Promise;
 
+    #[wasm_bindgen(js_name = unlockSupported)]
+    fn unlock_supported_js() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = hasUnlockKey)]
+    fn has_unlock_key_js() -> bool;
+    #[wasm_bindgen(js_name = makeUnlockKey)]
+    fn make_unlock_key_js() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = signUnlock)]
+    fn sign_unlock_js(message: &str) -> js_sys::Promise;
+
     #[wasm_bindgen(js_name = appleDevice)]
     fn apple_device_js() -> bool;
     #[wasm_bindgen(js_name = pageVisible)]
@@ -244,6 +253,47 @@ pub async fn mark_up(url: &str, strokes: &str, width: f32, color: &str) -> Optio
         .await
         .ok()?;
     (!made.is_null() && !made.is_undefined()).then(|| js_sys::Uint8Array::new(&made).to_vec())
+}
+
+pub async fn unlock_supported() -> bool {
+    JsFuture::from(unlock_supported_js())
+        .await
+        .is_ok_and(|yes| yes.is_truthy())
+}
+
+pub fn has_unlock_key() -> bool {
+    has_unlock_key_js()
+}
+
+/// See [`super::unlock::make_key`].
+pub async fn make_unlock_key() -> Result<[String; 2], String> {
+    texts(JsFuture::from(make_unlock_key_js()).await)
+}
+
+/// See [`super::unlock::sign`].
+pub async fn sign_unlock(message: &str) -> Result<[String; 3], String> {
+    texts(JsFuture::from(sign_unlock_js(message)).await)
+}
+
+/// The strings a passkey call answered with, or why it failed in the
+/// owner's words. `NotAllowedError` is the browser's name for a check the
+/// owner cancelled or let run out.
+fn texts<const N: usize>(
+    answer: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>,
+) -> Result<[String; N], String> {
+    let answer = answer.map_err(|error| {
+        let error = js_sys::Error::from(error);
+        match String::from(error.name()).as_str() {
+            "NotAllowedError" => "The check was cancelled or ran out of time.".to_owned(),
+            _ => String::from(error.message()),
+        }
+    })?;
+    js_sys::Array::from(&answer)
+        .iter()
+        .filter_map(|text| text.as_string())
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| "The browser gave no usable key.".to_owned())
 }
 
 pub async fn take_picture(max_dimension: u32) -> Option<Vec<u8>> {

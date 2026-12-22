@@ -45,7 +45,7 @@ pub const CLIENT_LOG_MAX_LINE: usize = 2000;
 /// The major version this crate speaks.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// The minor version this crate speaks.
-pub const PROTOCOL_MINOR: u16 = 94;
+pub const PROTOCOL_MINOR: u16 = 95;
 
 /// Google Workspace Personal Mode setup link for a local loopback (desktop) OAuth client.
 pub const GOOGLE_WORKSPACE_PERSONAL_MODE_DESKTOP_URL: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -344,6 +344,13 @@ pub enum Command {
     ResolveElicitation {
         approval_id: String,
         choice_id: String,
+    },
+    /// Answer a [`CardAction::SetUpUnlock`] or [`CardAction::Unlock`] card
+    /// with what this phone's own key made (protocol 1.95). Declining one is
+    /// [`Self::ResolveApproval`], as for any card.
+    AnswerUnlock {
+        approval_id: String,
+        answer: unlock::UnlockAnswer,
     },
     /// Stop one entry of the running-work list.
     CancelTask { task_id: String },
@@ -3786,6 +3793,18 @@ pub enum CardAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keeps_sign_in: Option<bool>,
     },
+    /// Let a phone approve unlocking the Mac (protocol 1.95): the phone
+    /// makes a key, answers with [`Command::AnswerUnlock`] and shows the
+    /// key's code, which the owner types on the Mac. The card stays until
+    /// the Mac took the key. Its `options` offer only [`ApprovalDecision::Deny`].
+    SetUpUnlock,
+    /// Unlock the Mac for one task (protocol 1.95), answered with
+    /// [`Command::AnswerUnlock`]. `message` is the guard's own
+    /// ([`unlock::UnlockMessage`]), base64url: a client shows what it reads
+    /// in it, never the card's `summary`, which nothing vouches for. The
+    /// `options` offer only [`ApprovalDecision::Deny`], so no other surface
+    /// can allow it.
+    Unlock { message: String },
     #[serde(other)]
     #[schemars(skip)]
     Unknown,

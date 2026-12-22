@@ -5691,6 +5691,18 @@ impl Client {
         });
     }
 
+    /// Answer a card about unlocking the Mac with what this phone's key made.
+    pub fn answer_unlock(
+        &mut self,
+        approval: &str,
+        answer: aidaemon_client_protocol::unlock::UnlockAnswer,
+    ) {
+        self.send(Command::AnswerUnlock {
+            approval_id: approval.to_owned(),
+            answer,
+        });
+    }
+
     /// The approval of `session` a single key answers: the oldest waiting
     /// one, while the composer's `draft` is empty. A key it does not offer
     /// answers nothing.

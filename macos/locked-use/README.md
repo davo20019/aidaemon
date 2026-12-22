@@ -16,13 +16,25 @@ Not part of any release, and not connected to the daemon yet.
 
 ## The phone's approval
 
+The phone's key is a passkey of the web app (`https://app.aidaemon.ai`): it
+stays in the phone's hardware and signs only after a fingerprint, face or PIN.
+
 1. `sudo guard enroll <user id> <phone key>`, once: the owner types the code
    the phone shows for its key.
 2. `guard request < text` gives the message to sign: this Mac's id, a random
    value used once, and the task and apps.
-3. The phone reads the message (`aidaemon_client_protocol::unlock`), shows
-   what is in it and signs it (ECDSA P-256, SHA-256, DER).
-4. `guard approve < signature`: one answer per request, within 2 minutes.
+3. The phone shows what it reads in those bytes
+   (`aidaemon_client_protocol::unlock`, `clients/app/src/features/unlock.rs`)
+   and the passkey signs their SHA-256.
+4. `guard approve < answer`: one answer per request, within 2 minutes. The
+   guard itself checks the site, that the owner was checked, that the key is
+   not one that syncs, and the signature.
 
-Not built yet: the phone's key and screen, and the daemon carrying the
-messages between them. The unlock rule stays untouched until they are.
+What this does not cover: the page is trusted to show the text it signs.
+Whoever can publish app.aidaemon.ai could show another text, and still needs
+the owner's fingerprint at that moment. Keep that deploy key off the Mac
+before the unlock rule is changed.
+
+Not built yet: the daemon carrying the cards and answers (the gateway refuses
+`answer_unlock`), and `computer_use` asking for an unlock. The unlock rule
+stays untouched until they are.

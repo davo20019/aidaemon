@@ -649,9 +649,9 @@ fn needed_scope(command: &Command) -> Option<Scope> {
         | Command::CancelTask { .. }
         | Command::ClearSession { .. }
         | Command::RunSlash { .. } => Some(Scope::Chat),
-        Command::ResolveApproval { .. } | Command::ResolveElicitation { .. } => {
-            Some(Scope::Approve)
-        }
+        Command::ResolveApproval { .. }
+        | Command::ResolveElicitation { .. }
+        | Command::AnswerUnlock { .. } => Some(Scope::Approve),
         Command::ListSessions { .. }
         | Command::GetHistory { .. }
         | Command::GetGlance
@@ -1663,6 +1663,12 @@ impl ClientGateway {
                     caller.principal.eink,
                 )
             }
+            // No daemon makes such a card yet: the unlock guard's side comes
+            // first (`macos/locked-use`).
+            Command::AnswerUnlock { .. } => Err(ProtocolError::new(
+                ErrorCode::NotFound,
+                "This Mac is not set up to be unlocked from a phone.",
+            )),
             Command::ListSessions { cursor, limit } => self.list_sessions(cursor, limit).await,
             Command::GetHistory {
                 session_id,

@@ -2,7 +2,7 @@
 # Tests the add-on and guard as the current user, on a private socket.
 # Touches no system file and no authorization rule.
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 . ./phone-sim.sh
 T=$(mktemp -d /tmp/lu.XXXXXX); PIDS=(); FAILED=0
 trap 'for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
@@ -25,7 +25,7 @@ is() { # name, yes|no, command...
 }
 request() { printf '%s' "${1:-$TEXT}" | "$T/guard" request > "$T/m" 2>/dev/null; }
 approve() { "$T/guard" approve < "$1"; }
-sign() { phone_sign "$T/${1:-phone}" "$T/m" > "$T/sig"; }
+sign() { phone_sign "$T/${1:-phone}" "$T/m" "${@:2}" > "$T/sig"; }
 grant() { request && sign && approve "$T/sig" >/dev/null; }
 enroll() { phone_code "$T/$2" | "$T/guard" enroll "$(id -u)" "$(phone_key "$T/$1")"; }
 flip() { # copies m to m2 with one bit of the byte at $1 changed
@@ -57,6 +57,23 @@ for at in 0 20 40 80; do
   request; flip $at; phone_sign "$T/phone" "$T/m2" > "$T/sig"
   is "a signature over a message changed at byte $at" no approve "$T/sig"
 done
+bent() { # name, yes|no, phone_sign's flags, site, origin, type, rest
+  request; sign phone "${@:3}"; is "$1" "$2" approve "$T/sig"
+}
+bent "a passkey answer bent in no way" yes 05 app.aidaemon.ai https://app.aidaemon.ai webauthn.get
+bent "with nothing after the site, as some phones write it" yes 05 app.aidaemon.ai https://app.aidaemon.ai webauthn.get ""
+bent "no fingerprint checked" no 01
+bent "nobody there" no 04
+bent "a key that may sync" no 0d
+bent "a passkey of another site" no 05 evil.example
+bent "asked by another site" no 05 app.aidaemon.ai https://evil.example
+bent "asked by a longer site name" no 05 app.aidaemon.ai https://app.aidaemon.ai.evil.example
+bent "asked over plain http" no 05 app.aidaemon.ai http://app.aidaemon.ai
+bent "making a passkey instead of using one" no 05 app.aidaemon.ai https://app.aidaemon.ai webauthn.create
+bent "asked from inside another site's page" no 05 app.aidaemon.ai https://app.aidaemon.ai webauthn.get ',"crossOrigin":true'
+for n in 0 1 2 30 38 39 40 100; do request; phone_sign "$T/phone" "$T/m" | head -c $n > "$T/sig"; is "an answer cut to $n bytes" no approve "$T/sig"; done
+request; sign; printf '\377\377' | dd of="$T/sig" conv=notrunc 2>/dev/null; is "an answer that lies about its lengths" no approve "$T/sig"
+request; phone_sign "$T/phone" "$T/m" | tail -c 71 > "$T/sig"; is "a bare signature" no approve "$T/sig"
 request; head -c 40 /dev/urandom > "$T/sig"; is "random bytes as a signature" no approve "$T/sig"
 request; head -c 3000 /dev/zero > "$T/sig"; is "an oversized signature" no approve "$T/sig"
 is "an oversized request" no request "$(printf 'x%.0s' $(seq 2049))"

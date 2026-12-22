@@ -87,6 +87,7 @@ const LOGGED: &[&str] = &[
     "get_run",
     "resolve_approval",
     "resolve_elicitation",
+    "answer_unlock",
     "rename_agent",
     "list_memories",
     "edit_memory",

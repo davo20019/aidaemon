@@ -879,3 +879,81 @@ document.addEventListener("focusin", (e) => {
   input.blur();
   input.focus({ preventScroll: true });
 }, { capture: true });
+
+// The key that approves unlocking the Mac (locked use): a passkey the phone
+// keeps in its own hardware and uses only after a fingerprint, face or PIN.
+// The Mac's guard takes the app's own site only, whatever this page says.
+const UNLOCK_KEY = "aidaemon.unlock";
+const UNLOCK_SITES = ["app.aidaemon.ai", "localhost"];
+/** Authenticator data: the flags' place, and the flag of a key that may sync. */
+const FLAGS_AT = 32;
+const MAY_SYNC = 0x08;
+
+function bytes(base64url) {
+  const text = atob(base64url.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(text, (c) => c.charCodeAt(0));
+}
+
+/** Whether this browser can keep such a key. */
+export async function unlockSupported() {
+  if (!UNLOCK_SITES.includes(location.hostname) || !window.PublicKeyCredential) return false;
+  return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
+}
+
+/** Make the key (a new one each time): [public key, the code for it]. */
+export async function makeUnlockKey() {
+  const made = await navigator.credentials.create({
+    publicKey: {
+      rp: { id: location.hostname, name: "AIDaemon" },
+      user: {
+        id: crypto.getRandomValues(new Uint8Array(16)),
+        name: "Unlock the Mac",
+        displayName: "Unlock the Mac",
+      },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      // Not discoverable: such a key stays on the phone instead of going to
+      // a password manager that syncs it.
+      authenticatorSelection: {
+        authenticatorAttachment: "platform",
+        residentKey: "discouraged",
+        userVerification: "required",
+      },
+      attestation: "none",
+    },
+  });
+  if (new Uint8Array(made.response.getAuthenticatorData())[FLAGS_AT] & MAY_SYNC) {
+    throw new Error("This phone would copy the key to your other devices, so it can't approve unlocks.");
+  }
+  // The key's envelope (SPKI) ends with the point itself.
+  const point = new Uint8Array(made.response.getPublicKey()).slice(-65);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", point));
+  const hex = Array.from(hash.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+  localStorage.setItem(UNLOCK_KEY, b64url(made.rawId));
+  return [b64url(point), hex.match(/.{4}/g).join("-")];
+}
+
+/** Whether this browser made a key before. */
+export function hasUnlockKey() {
+  try {
+    return !!localStorage.getItem(UNLOCK_KEY);
+  } catch {
+    return false;
+  }
+}
+
+/** The passkey's answer to `message`: [authenticator data, client data, signature]. */
+export async function signUnlock(message) {
+  const id = localStorage.getItem(UNLOCK_KEY);
+  if (!id) throw new Error("This phone has no key for unlocking the Mac.");
+  const answer = await navigator.credentials.get({
+    publicKey: {
+      rpId: location.hostname,
+      challenge: await crypto.subtle.digest("SHA-256", bytes(message)),
+      allowCredentials: [{ type: "public-key", id: bytes(id), transports: ["internal"] }],
+      userVerification: "required",
+    },
+  });
+  const { authenticatorData, clientDataJSON, signature } = answer.response;
+  return [b64url(authenticatorData), b64url(clientDataJSON), b64url(signature)];
+}

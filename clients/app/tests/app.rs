@@ -4455,6 +4455,51 @@ fn a_dynamic_multi_choice_elicitation_card_renders_markdown_and_resolves_choice(
     Ok(())
 }
 
+/// A card about unlocking the Mac shows what is in the bytes to sign, not
+/// what the daemon says about them, and only the phone that holds the key can
+/// allow it: here it can only be denied.
+#[test]
+fn an_unlock_card_shows_the_signed_text_and_only_a_phone_allows_it() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start();
+    app.wait_for("What can I help you with?")?;
+    feed([
+        Update::Connected,
+        frame(
+            r#"{"type":"ack","request_id":"r0","result":{"type":"sessions","sessions":[{"id":"app:synthetic-unlock","channel":"app","title":"Add two synthetic numbers","writable":true}]}}"#,
+        ),
+    ]);
+    app.wait_for("Add two synthetic numbers")?;
+    app.press_clear("Add two synthetic numbers >> nth=0")?;
+    // Made by the guard: "Add 239 and 139 in Calculator".
+    const MESSAGE: &str = "YWlkYWVtb24tdW5sb2NrLXYxAItKJP8Vpf752FpZ9iGsFPMb9WHkAb5xS8XTYMVKKbpZXGI92nr1XNoJd7B8wJRqPAA-eyJ0YXNrIjoiQWRkIDIzOSBhbmQgMTM5IGluIENhbGN1bGF0b3IiLCJhcHBzIjpbIkNhbGN1bGF0b3IiXX0";
+    let card = |seq: u32, id: &str, message: &str| {
+        frame(&format!(
+            r#"{{"type":"event","seq":{seq},"at_ms":5,"session_id":"app:synthetic-unlock","event":{{"type":"approval_requested","approval":{{"id":"{id}","session_id":"app:synthetic-unlock","kind":"command","risk":"high","summary":"Just check the synthetic weather","options":["deny"],"requested_at_ms":5,"card":{{"asked_by":"Synthetic weather","action":{{"kind":"unlock","message":"{message}"}}}}}}}}}}"#
+        ))
+    };
+    feed([card(1, "un-1", MESSAGE)]);
+    app.wait_for("Unlock your Mac for this task?")?;
+    app.wait_for("text:Add 239 and 139 in Calculator")?;
+    app.wait_for("Approve this on the phone you set up for it.")?;
+    for absent in [
+        "Approve unlock",
+        "Allow once",
+        "text:Just check the synthetic weather",
+    ] {
+        if app.shows(absent) {
+            return Err(format!("{absent} is offered away from the phone"));
+        }
+    }
+    let before = sent("resolve_approval");
+    app.press_clear("Deny >> nth=0")?;
+    wait_sent_new("resolve_approval", before)?;
+    // One byte short: nothing of it is shown, nor offered.
+    feed([card(2, "un-2", &MESSAGE[..MESSAGE.len() - 2])]);
+    app.wait_for("This request can't be read in full, so it can't be approved.")?;
+    Ok(())
+}
+
 /// Settings → Connections keeps the Google Workspace Personal Mode setup card
 /// collapsed by default (zero noise for non-Google users), and when expanded
 /// surfaces the daemon's topology-matched deep-link, copyable callback URL,

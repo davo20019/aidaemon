@@ -24,8 +24,11 @@ enum { MSG_CONSUME = 'C', MSG_REQUEST = 'Q', MSG_APPROVE = 'A', MSG_REVOKE = 'R'
 // The signed message: the prefix with its NUL, this Mac's id, a random value
 // used once, the length of the text (2 bytes, big-endian), and the text the
 // phone shows. `aidaemon_client_protocol::unlock` reads the same bytes.
+// An approval's body is a passkey's answer (WebAuthn) to that message's
+// SHA-256: the authenticator data, the client data, each after its length (2
+// bytes, big-endian), then the signature in DER.
 #define UNLOCK_PREFIX "aidaemon-unlock-v1"
-enum { MAC_ID_LEN = 16, NONCE_LEN = 32, TEXT_MAX = 2048, SIGNATURE_MAX = 72, KEY_LEN = 65,
+enum { MAC_ID_LEN = 16, NONCE_LEN = 32, TEXT_MAX = 2048, PROOF_MAX = 2048, KEY_LEN = 65,
        TEXT_AT = sizeof UNLOCK_PREFIX + MAC_ID_LEN + NONCE_LEN + 2, MESSAGE_MAX = TEXT_AT + TEXT_MAX };
 
 static inline int locked_use_address(struct sockaddr_un *a) {

@@ -125,6 +125,25 @@ fn handoff() -> Approval {
     }
 }
 
+/// A card only the owner's phone can allow: every other surface may deny.
+fn unlock_card(id: &str, action: CardAction) -> Approval {
+    Approval {
+        id: id.into(),
+        kind: ApprovalKind::Command,
+        risk: Risk::High,
+        summary: "Unlock the Mac for one task".into(),
+        card: Some(ApprovalCard {
+            asked_by: None,
+            run: None,
+            action,
+            reason: None,
+            impact: None,
+        }),
+        options: vec![ApprovalDecision::Deny],
+        ..click_on_site()
+    }
+}
+
 fn click_on_site() -> Approval {
     Approval {
         id: "a-7f3e-3".into(),
@@ -196,7 +215,18 @@ fn snapshot() -> Snapshot {
     Snapshot {
         sessions: vec![session()],
         running_tasks: vec![task()],
-        pending_approvals: vec![approval(), handoff(), click_on_site()],
+        pending_approvals: vec![
+            approval(),
+            handoff(),
+            click_on_site(),
+            unlock_card("a-7f3e-4", CardAction::SetUpUnlock),
+            unlock_card(
+                "a-7f3e-5",
+                CardAction::Unlock {
+                    message: "YWlkYWVtb24tdW5sb2NrLXYxAA".into(),
+                },
+            ),
+        ],
         live_turns: vec![LiveTurnState {
             session_id: "app:synthetic-1".into(),
             turn_id: "turn-7".into(),
@@ -339,6 +369,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::StopTurn { .. } => "stop_turn",
         Command::ResolveApproval { .. } => "resolve_approval",
         Command::ResolveElicitation { .. } => "resolve_elicitation",
+        Command::AnswerUnlock { .. } => "answer_unlock",
         Command::CancelTask { .. } => "cancel_task",
         Command::GetRun { .. } => "get_run",
         Command::GetBoard { .. } => "get_board",
@@ -555,6 +586,17 @@ fn client_samples() -> Vec<ClientFrame> {
             Command::ResolveElicitation {
                 approval_id: "e-7f3e-1".into(),
                 choice_id: "ALLOW_RESOURCE_ALWAYS".into(),
+            },
+        ),
+        command(
+            "5d0c2b1e-0003c",
+            Command::AnswerUnlock {
+                approval_id: "a-7f3e-5".into(),
+                answer: aidaemon_client_protocol::unlock::UnlockAnswer::Signature {
+                    authenticator_data: "AAEC".into(),
+                    client_data: "e30".into(),
+                    signature: "MAA".into(),
+                },
             },
         ),
         command(

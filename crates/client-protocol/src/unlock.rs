@@ -5,6 +5,7 @@
 //! phone shows what [`UnlockMessage::read`] finds in the bytes it is about to
 //! sign and nothing the daemon says beside them.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// First in every message, with its NUL: no other signature of a device
@@ -14,6 +15,22 @@ const MAC_ID_LEN: usize = 16;
 const NONCE_LEN: usize = 32;
 /// The longest text the guard takes, in bytes.
 pub const UNLOCK_TEXT_MAX: usize = 2048;
+
+/// What a phone answers to a card about unlocking. Bytes are base64url.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UnlockAnswer {
+    /// The key it made: an uncompressed P-256 point (65 bytes). It counts
+    /// only once the owner typed its code on the Mac.
+    Key { public_key: String },
+    /// Its passkey's answer (WebAuthn) to the SHA-256 of the message.
+    Signature {
+        authenticator_data: String,
+        client_data: String,
+        /// In DER.
+        signature: String,
+    },
+}
 
 /// What the owner approves: the text inside the message, as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

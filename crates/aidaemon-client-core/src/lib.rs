@@ -52,6 +52,7 @@ mod ticketed;
 #[cfg(feature = "native")]
 mod tls;
 pub mod tools;
+pub mod unlock;
 
 pub use client::{
     Client, ComposerTarget, ComposerTargetView, Connection, Context, Effect, Felt, MemoriesState,

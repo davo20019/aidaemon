@@ -164,6 +164,63 @@ pub mod owner_pairing {
     }
 }
 
+/// This phone's own key for approving that the Mac unlocks: a passkey of the
+/// web app, which no other surface has. The phone checks a fingerprint, face
+/// or PIN for each use.
+pub mod unlock {
+    use aidaemon_client_protocol::unlock::UnlockAnswer;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    const ELSEWHERE: &str = "Open app.aidaemon.ai on your phone to approve this.";
+
+    /// Whether this app can keep such a key.
+    pub async fn supported() -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return super::web::unlock_supported().await;
+        #[cfg(not(target_arch = "wasm32"))]
+        false
+    }
+
+    /// Whether it made one before.
+    pub fn has_key() -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return super::web::has_unlock_key();
+        #[cfg(not(target_arch = "wasm32"))]
+        false
+    }
+
+    /// Make the key: the answer that carries it, and the code the owner
+    /// types on the Mac.
+    pub async fn make_key() -> Result<(UnlockAnswer, String), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let [public_key, code] = super::web::make_unlock_key().await?;
+            Ok((UnlockAnswer::Key { public_key }, code))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Err(ELSEWHERE.into())
+    }
+
+    /// Sign the guard's `message` (base64url).
+    pub async fn sign(message: &str) -> Result<UnlockAnswer, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let [authenticator_data, client_data, signature] =
+                super::web::sign_unlock(message).await?;
+            Ok(UnlockAnswer::Signature {
+                authenticator_data,
+                client_data,
+                signature,
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = message;
+            Err(ELSEWHERE.into())
+        }
+    }
+}
+
 /// Run the daemon on this computer, then connect (desktops only).
 pub fn install_here(store: Store) {
     #[cfg(not(target_arch = "wasm32"))]

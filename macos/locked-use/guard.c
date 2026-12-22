@@ -30,6 +30,11 @@
 #ifndef LOCKED_USE_DIR
 #define LOCKED_USE_DIR "/Library/Application Support/AIDaemonUnlock"
 #endif
+// The one site whose passkeys count: a passkey signs which site asked.
+#ifndef UNLOCK_SITE
+#define UNLOCK_SITE "app.aidaemon.ai"
+#define UNLOCK_ORIGIN "https://" UNLOCK_SITE
+#endif
 #define ENROLLMENT LOCKED_USE_DIR "/phone"
 #define CALLER_MS 250 // a caller's whole question; one that stalls holds nobody up
 
@@ -91,15 +96,59 @@ static SecKeyRef public_key(const unsigned char *bytes) {
     if (how) CFRelease(how);
     return key;
 }
-// An ECDSA P-256 signature over SHA-256, in DER, as phones make them.
-static int phone_signed(const Enrollment *e, const unsigned char *message, size_t n, const unsigned char *signature, size_t signature_n) {
+// An ECDSA P-256 signature over SHA-256, in DER, as passkeys make them.
+static int key_signed(const Enrollment *e, const unsigned char *signed_bytes, size_t n, const unsigned char *signature, size_t signature_n) {
     SecKeyRef key = public_key(e->key);
-    CFDataRef m = CFDataCreate(NULL, message, (CFIndex)n), s = CFDataCreate(NULL, signature, (CFIndex)signature_n);
+    CFDataRef m = CFDataCreate(NULL, signed_bytes, (CFIndex)n), s = CFDataCreate(NULL, signature, (CFIndex)signature_n);
     int ok = key && m && s && SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, m, s, NULL);
     if (key) CFRelease(key);
     if (m) CFRelease(m);
     if (s) CFRelease(s);
     return ok;
+}
+// Takes a part and its length off the front of what is left.
+static const unsigned char *take_part(const unsigned char **at, size_t *left, size_t *n) {
+    if (*left < 2) return NULL;
+    *n = (size_t)(*at)[0] << 8 | (*at)[1];
+    if (*left - 2 < *n) return NULL;
+    const unsigned char *part = *at + 2;
+    *at = part + *n; *left -= 2 + *n;
+    return part;
+}
+// Whether the client data is a passkey answer to this very message, asked by
+// our site. Browsers must write it starting with exactly these members in
+// this order (WebAuthn, "limited verification algorithm"), so bytes are
+// compared and no JSON is parsed as root.
+static int answers_message(const unsigned char *client, size_t n, const unsigned char *message, size_t message_n) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    static const char cross[] = "\"crossOrigin\":true";
+    unsigned char h[CC_SHA256_DIGEST_LENGTH + 1] = {0}; // a zero byte pads the last group
+    char challenge[45], want[256];
+    CC_SHA256(message, (CC_LONG)message_n, h);
+    for (int i = 0, o = 0; i < 33; i += 3) {
+        unsigned v = (unsigned)h[i] << 16 | (unsigned)h[i + 1] << 8 | h[i + 2];
+        for (int shift = 18; shift >= 0; shift -= 6) challenge[o++] = digits[v >> shift & 63];
+    }
+    challenge[43] = 0; // 32 bytes are 43 digits; the 44th is padding
+    int k = snprintf(want, sizeof want, "{\"type\":\"webauthn.get\",\"challenge\":\"%s\",\"origin\":\"" UNLOCK_ORIGIN "\"", challenge);
+    if (k < 0 || (size_t)k >= sizeof want || n <= (size_t)k || memcmp(client, want, (size_t)k)) return 0;
+    return (client[k] == ',' || client[k] == '}') && !memmem(client, n, cross, sizeof cross - 1);
+}
+static int phone_approved(const Enrollment *e, const unsigned char *message, size_t message_n, const unsigned char *proof, size_t n) {
+    enum { PRESENT = 0x01, VERIFIED = 0x04, MAY_SYNC = 0x08, FLAGS_AT = 32, LEAST = 37 };
+    size_t auth_n, client_n;
+    const unsigned char *auth = take_part(&proof, &n, &auth_n), *client = auth ? take_part(&proof, &n, &client_n) : NULL;
+    unsigned char site[CC_SHA256_DIGEST_LENGTH], signed_bytes[PROOF_MAX + CC_SHA256_DIGEST_LENGTH];
+    if (!client || auth_n < LEAST || n == 0) return 0;
+    CC_SHA256(UNLOCK_SITE, sizeof UNLOCK_SITE - 1, site);
+    if (memcmp(auth, site, sizeof site)) return 0;
+    // The fingerprint, face or phone PIN was checked for this signature, and
+    // the key is not one that syncs: a copy of it could be on this Mac.
+    if ((auth[FLAGS_AT] & (PRESENT | VERIFIED | MAY_SYNC)) != (PRESENT | VERIFIED)) return 0;
+    if (!answers_message(client, client_n, message, message_n)) return 0;
+    memcpy(signed_bytes, auth, auth_n);
+    CC_SHA256(client, (CC_LONG)client_n, signed_bytes + auth_n);
+    return key_signed(e, signed_bytes, auth_n + CC_SHA256_DIGEST_LENGTH, proof, n);
 }
 
 // What waits, at most one request and one grant, for one enrollment.
@@ -129,7 +178,7 @@ static void answer_caller(int c) {
     long deadline = now_ms() + CALLER_MS;
     uid_t uid; gid_t gid;
     char ask = 0, yes = MSG_YES, no = MSG_NO;
-    unsigned char body[TEXT_MAX];
+    unsigned char body[TEXT_MAX > PROOF_MAX ? TEXT_MAX : PROOF_MAX];
     size_t n = 0;
     Enrollment phone;
     if (getpeereid(c, &uid, &gid) || move_all(c, &ask, 1, 0, deadline)) return;
@@ -147,10 +196,10 @@ static void answer_caller(int c) {
         make_request(&phone, body, n);
         if (!move_all(c, &yes, 1, 1, deadline)) write_body(c, waiting.message, waiting.message_n, deadline);
         return;
-    } else if (ask == MSG_APPROVE && enrolled && owner && !read_body(c, body, SIGNATURE_MAX, &n, deadline)) {
+    } else if (ask == MSG_APPROVE && enrolled && owner && !read_body(c, body, PROOF_MAX, &n, deadline)) {
         // The signature is the authority; who carries it here is not.
         ok = waiting.message_n && now_ms() < waiting.answer_by
-            && phone_signed(&phone, waiting.message, waiting.message_n, body, n);
+            && phone_approved(&phone, waiting.message, waiting.message_n, body, n);
         // One answer per request, right or wrong.
         forget();
         if (ok) { waiting.phone = phone; waiting.granted_until = now_ms() + GRANT_MS; }
@@ -254,6 +303,6 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "request")) return ask_guard(MSG_REQUEST);
     if (argc == 2 && !strcmp(argv[1], "approve")) return ask_guard(MSG_APPROVE);
     if (argc == 2 && !strcmp(argv[1], "revoke")) return ask_guard(MSG_REVOKE);
-    fputs("usage: guard serve | enroll <user id> <phone key, hex> | unenroll | request < text | approve < signature | revoke\n", stderr);
+    fputs("usage: guard serve | enroll <user id> <phone key, hex> | unenroll | request < text | approve < passkey answer | revoke\n", stderr);
     return 2;
 }
