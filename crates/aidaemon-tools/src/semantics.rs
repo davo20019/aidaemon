@@ -1613,6 +1613,12 @@ pub enum ToolResultPresentation {
 /// returning plain text while selectively populating structured fields.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolCallMetadata {
+    /// The answer the model wrote with the call, for the tool to release
+    /// only once it has itself confirmed the result the call named. The run
+    /// may then offer it as its reply instead of asking the model again;
+    /// every stop check still judges it. In-process only, never stored.
+    #[serde(skip)]
+    pub ready_reply: Option<String>,
     /// Protocol family for fields whose applicability differs by adapter.
     /// The dispatcher stamps this from the registered tool before completion
     /// evaluation; tools do not need to repeat the declaration per result.

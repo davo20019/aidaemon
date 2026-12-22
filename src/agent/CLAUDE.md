@@ -91,6 +91,12 @@ The model's own verdict is `track_requirements`' `outcome`
 other two. A run closed by a policy denial is `partial` too: the work did
 not happen, and a denial is final, never retried as a failure.
 
+A tool that has itself confirmed the result a call named may release the
+answer the model wrote with that call (`ToolCallMetadata::ready_reply`). It
+stands in for the next model call only (`sdk_ready_reply`), never for the stop:
+every stop check judges it, and one that asks for more goes to the model. Do
+not use a kernel `Finish` for this; a finish skips the stop checks.
+
 ## Untrusted Content Rule
 
 After a run reads content someone other than the owner wrote (web pages,

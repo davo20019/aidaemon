@@ -1198,6 +1198,13 @@ impl TurnEngine<'_> {
                     }
                 }
                 let satisfied = !status.is_failure();
+                if own_run
+                    && satisfied
+                    && let Some(reply) = outcome.metadata.ready_reply.take()
+                    && let Ok(mut slot) = scope.ready_reply.lock()
+                {
+                    *slot = Some((request.call_id.clone(), reply));
+                }
                 // The tool's own typed finish ends the run once the batch
                 // completes; a failed call's finish is dropped, except a
                 // handoff, whose work is running whatever its output reads

@@ -6,12 +6,14 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 const MAX_STEPS: usize = 8;
+/// The longest plan once runs of digits are spelled out.
+const MAX_DIGIT_STEPS: usize = 16;
 
 fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     let steps = args["actions"]
         .as_array()
-        .filter(|a| (2..=MAX_STEPS).contains(&a.len()))
-        .ok_or("batch requires 2–8 actions")?;
+        .filter(|a| (1..=MAX_STEPS).contains(&a.len()))
+        .ok_or("batch requires 1–8 actions")?;
     // Never silently edit the focused control when the caller supplied a
     // different target on the outer call. Step arguments belong in actions.
     if [
@@ -54,8 +56,19 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     "Up" | "Down" | "Left" | "Right" | "PageUp" | "PageDown" | "Home" | "End" => {
                         BatchStep::Key(key)
                     }
-                    _ if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
-                        BatchStep::Key(key)
+                    // Digits typed in order: one step for the model to
+                    // write, one key press each to send.
+                    _ if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) => {
+                        if matches!(plan.last(), Some(BatchStep::Find)) {
+                            return Err(
+                                "Command+f must be followed by wait_for AXSearchField".into()
+                            );
+                        }
+                        if plan.len() + key.len() > MAX_DIGIT_STEPS {
+                            return Err("Too many digits for one batch".into());
+                        }
+                        plan.extend(key.chars().map(|digit| BatchStep::Key(digit.to_string())));
+                        continue;
                     }
                     _ => {
                         return Err(
@@ -101,6 +114,14 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                 Some("AXTextArea") => BatchStep::WaitText("AXTextArea"),
                 _ => return Err("Expected a text or search field role".into()),
             },
+            "replace_text" => {
+                if matches!(plan.last(), Some(BatchStep::Find)) {
+                    return Err("Command+f must be followed by wait_for AXSearchField".into());
+                }
+                let text = single_line(&item["text"])?;
+                plan.push(BatchStep::SelectAll);
+                BatchStep::ReplaceText(text)
+            }
             "type_text" => {
                 let text = single_line(&item["text"])?;
                 match plan.last() {
@@ -116,6 +137,9 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
             return Err("Command+f must be followed by wait_for AXSearchField".into());
         }
         plan.push(step);
+    }
+    if plan.len() < 2 {
+        return Err("A batch needs at least two inputs. Use an individual call.".into());
     }
     use BatchStep::*;
     // Keep whole-field replacement, insertion and indexed edits distinct.
@@ -221,6 +245,16 @@ fn expected(args: &Value) -> Option<&str> {
     args["expect"]
         .as_str()
         .filter(|text| !text.trim().is_empty())
+}
+
+/// The answer the call prepared for the case that its result is confirmed. A
+/// call that asked to see an image wants to look before it answers.
+fn prepared_reply(args: &Value) -> Option<String> {
+    args["reply"]
+        .as_str()
+        .map(str::trim)
+        .filter(|reply| !reply.is_empty() && args["observe"] != "image")
+        .map(str::to_owned)
 }
 
 // Only the verifier can select the completed-read guidance. A label in an
@@ -427,12 +461,12 @@ impl ComputerUseTool {
         } else {
             Readback::Observation
         };
-        let guidance = if checked.confirmed()
+        let settled = checked.confirmed()
             && !self
                 .pins
                 .has_unverified_coordinate_click(&ctx.task_id)
-                .await
-        {
+                .await;
+        let guidance = if settled {
             VERIFIED_NEXT
         } else {
             GUI_TASK_ANCHOR
@@ -453,8 +487,13 @@ impl ComputerUseTool {
                 format_condensed_refresh(&after, None)
             }
         );
-        self.observation_outcome(body, after, ctx, false, guidance)
-            .await
+        let mut outcome = self
+            .observation_outcome(body, after, ctx, false, guidance)
+            .await?;
+        if settled && !self.harness.screen_is_locked() {
+            outcome.metadata.ready_reply = prepared_reply(args);
+        }
+        Ok(outcome)
     }
 }
 
@@ -478,6 +517,18 @@ mod tests {
         }
         assert!(parse(&json!({"actions":vec![key.clone(); 9]})).is_err());
         assert!(parse(&json!({"actions":[key]})).is_err());
+        let digits = |keys: &str| json!({"actions":[{"action":"press_key","key":keys}]});
+        assert_eq!(
+            parse(&digits("789")).unwrap(),
+            ["7", "8", "9"].map(|digit| BatchStep::Key(digit.into()))
+        );
+        assert_eq!(mutation_count(&digits("789")), Ok(4));
+        for invalid in ["7", "", "7a", "+7", "12345678901234567"] {
+            assert!(parse(&digits(invalid)).is_err(), "{invalid}");
+        }
+        let find = json!({"action":"press_key","key":"Command+f"});
+        assert!(parse(&json!({"actions":[find,{"action":"press_key","key":"78"}]})).is_err());
+        assert!(parse(&json!({"actions":[find,{"action":"replace_text","text":"x"}]})).is_err());
         assert!(
             parse(&json!({"actions":[
                 {"action":"wait_for","element_role":"AXSearchField"},
@@ -495,6 +546,9 @@ mod tests {
         let key = json!({"action":"press_key","key":"Down"});
         let replace = json!({"actions":[select,text],"expect":"Orbit 789"});
         assert_eq!(mutation_count(&replace), Ok(2));
+        let short =
+            json!({"actions":[{"action":"replace_text","text":"Orbit 789"}],"expect":"Orbit 789"});
+        assert_eq!(parse(&short), parse(&replace));
         assert_eq!(
             parse(&replace).unwrap(),
             [

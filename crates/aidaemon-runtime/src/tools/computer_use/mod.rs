@@ -1563,9 +1563,10 @@ impl Tool for ComputerUseTool {
     fn description(&self) -> &str {
         "Control visible native macOS apps. Never use for filesystem, processes, system info, \
          command output, or shell fallback. Use launch_app for closed or windowless apps. \
-         Batch predictable inputs first. To replace a focused field, batch Command+a then type_text \
+         Batch predictable inputs first. To replace a focused field, batch replace_text \
          without snapshot_generation. For other supported keys batch \
-         without generation to focus and inspect first. Use expect for a known display result. Otherwise \
+         without generation to focus and inspect first. Use expect for a known display result, \
+         and reply to answer without another turn. Otherwise \
          get_app_state with observe=tree first and copy its exact snapshot_generation for mutations. \
          Verify returned state before reporting success. Batch includes a fresh get_app_state AFTER input. \
          Answer directly from a verified readback. Inspect again only if unclear or explicitly requested. For inaccessible \
@@ -1598,15 +1599,15 @@ impl Tool for ComputerUseTool {
                         "description": "Desktop operation."
                     },
                     "actions": {
-                        "type": "array", "minItems": 2, "maxItems": 8,
-                        "description": "2–8 steps in one window. Choose one sequence: digits/navigation; Command+f, wait_for AXSearchField, type_text; Command+a then type_text to replace focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. No clicks or submission.",
+                        "type": "array", "minItems": 1, "maxItems": 8,
+                        "description": "Steps in one window. Choose one sequence: digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. No clicks or submission.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{
-                                "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","set_value","scroll"]},
-                                "key":{"type":"string","description":"Command+a only for focused text replacement.","enum":["Command+a","Command+f","Up","Down","Left","Right","PageUp","PageDown","Home","End","0","1","2","3","4","5","6","7","8","9"]},
+                                "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","replace_text","set_value","scroll"]},
+                                "key":{"type":"string","description":"Digits typed in order as one step, such as 789, or one of Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End."},
                                 "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField","AXTextField","AXTextArea"]},
-                                "text":{"type":"string","description":"type_text only. One line, 1–1024 bytes."},
+                                "text":{"type":"string","description":"type_text or replace_text. One line, 1–1024 bytes."},
                                 "element_index":{"type":"integer","minimum":1,"description":"set_value only. Requires snapshot_generation."},
                                 "value":{"type":"string","description":"set_value only. Replace field with one line, 1–1024 bytes."},
                                 "direction":{"type":"string","description":"One page in the focused scroll area.","enum":["up","down","left","right"]}
@@ -1620,6 +1621,10 @@ impl Tool for ComputerUseTool {
                     "expect": {
                         "type": "string",
                         "description": "Exact display expected after keys. Omit for edits, which verify their own values."
+                    },
+                    "reply": {
+                        "type": "string",
+                        "description": "batch only. Your final answer, sent as is if the tool confirms the result; otherwise ignored. Set it when this batch completes the whole request and you know the answer in advance."
                     },
                     "app": {
                         "type": "string",

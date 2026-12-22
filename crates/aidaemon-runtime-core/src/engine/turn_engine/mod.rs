@@ -1721,6 +1721,7 @@ impl TurnEngine<'_> {
             learning_consent: memory_turn.learning_consent.clone(),
             project: memory_turn.project.clone(),
             latest_tool_output: std::sync::Mutex::new(None),
+            ready_reply: std::sync::Mutex::new(None),
             stop_budgets: crate::engine::scope::StopBudgets::default(),
             text_only_next_call: text_only_next_call.clone(),
             pending_charge: std::sync::Mutex::new(None),

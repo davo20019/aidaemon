@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A turn no longer waits for its request to be broken down.** The list of what you asked for is compiled beside the run instead of before its first model call (a wait of up to five seconds). When it arrives it joins the run and still decides whether the work is finished.
 - **Memory loads faster before an answer.** Facts are scored beside the other lookups instead of ahead of them, and learning something new reads one stored vector again instead of all of them (each turn reloaded thousands). On a memory of 4,300 facts, about half the time.
 - **A fast pass for plainly harmless commands** (`decisions.mode.command_risk_clear`, off by default). A calibrated decision backend can clear a terminal command without the full model check when it is confident of no risk at all and of what the command does. `aidaemon decision-check commands` tries a backend on your own cases first.
-- **Desktop work takes fewer model calls.** `computer_use` batches can look first by themselves, so a request that names its keys goes in with one call, and `expect` names the text the app must then display: the tool waits for it and confirms it, instead of the model looking again.
+- **Desktop work takes fewer model calls.** `computer_use` batches can look first by themselves, so a request that names its keys goes in with one call, and `expect` names the text the app must then display: the tool waits for it and confirms it, instead of the model looking again. With `reply`, the model writes its answer beside the input and a confirmed result sends it without a second model call. Every check on an answer still applies. Runs of digits and `replace_text` are single steps.
 
 ### Fixed
 

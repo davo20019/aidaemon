@@ -164,18 +164,25 @@ the display text from before and after the input.
   "app": "Calculator",
   "observe": "tree",
   "expect": "789",
-  "actions": [
-    {"action": "press_key", "key": "7"},
-    {"action": "press_key", "key": "8"},
-    {"action": "press_key", "key": "9"}
-  ]
+  "reply": "Calculator shows 789.",
+  "actions": [{"action": "press_key", "key": "789"}]
 }
 ```
+
+A run of digits is one step. Each digit is still sent, and counted against
+the input budget, as its own key press.
 
 `expect` is the exact read-only text the app must show afterwards. The tool
 waits up to two seconds for it and answers `[CONFIRMED]` only when the text was
 not there before the input, so the agent need not inspect again. Anything else
 is `[NOT CONFIRMED]`, with the state to judge by.
+
+`reply` is the answer to give when the batch completes the request. If the tool
+confirms the result, the answer is used without another model call. It is
+judged by the same stop checks as any answer, so an unfinished part of the
+request still sends the agent back to work. It is ignored when the result is
+not confirmed, a coordinate click is still unchecked, an image was requested,
+the batch was not the only call, or a new message arrived meanwhile.
 
 The batch includes a fresh `get_app_state` after input. For tree observations,
 the last display check supplies that snapshot. When an image is requested,
@@ -202,7 +209,8 @@ search field.
 }
 ```
 
-A batch accepts 2–8 steps in one foreground window. Only a bounded focus
+A batch accepts up to 8 steps, with at least two inputs, in one foreground
+window. Only a bounded focus
 probe can repeat. Use individual calls for clicks, submissions, other
 shortcuts, or any step that depends on reading an earlier result.
 
@@ -210,7 +218,7 @@ shortcuts, or any step that depends on reading an earlier result.
 | --- | --- | --- |
 | Navigate or enter digits | Supported navigation keys and digits | Approved running app |
 | Find text | `Command+f`, `wait_for` an `AXSearchField`, then `type_text` | Enabled search field |
-| Replace a whole field | `Command+a`, then `type_text` | Focused editable text control |
+| Replace a whole field | `replace_text` (or `Command+a`, then `type_text`) | Focused editable text control |
 | Insert at the caret or replace a selection | `wait_for` the exact `AXTextField` or `AXTextArea` role, then `type_text` | Focused control with a readable selection and writable selected text |
 | Fill multiple fields | Two or more `set_value` steps with distinct `element_index` and `value` | Exact current generation and complete tree |
 | Scroll within a pane | Repeated `scroll` steps with `direction` on one axis | Focus inside a pane with a writable native scrollbar |
@@ -226,15 +234,13 @@ of an already focused scratch document in TextEdit, send one call.
   "action": "batch",
   "app": "TextEdit",
   "observe": "tree",
-  "actions": [
-    {"action": "press_key", "key": "Command+a"},
-    {"action": "type_text", "text": "Orbit 789"}
-  ]
+  "reply": "The document now says Orbit 789.",
+  "actions": [{"action": "replace_text", "text": "Orbit 789"}]
 }
 ```
 
-The select-all step binds the text control. The next step writes directly
-to that control through Accessibility. Neither step emits a global shortcut
+The tool binds the text control, then writes directly to it through
+Accessibility. Neither part emits a global shortcut
 or uses the clipboard. Selection editing preserves text outside the selected
 range. These edits work on plain strings. Use individual actions where text
 formatting matters. Each supplied string must be a single line of 1–1024

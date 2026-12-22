@@ -1115,3 +1115,123 @@ async fn a_look_first_desktop_batch_needs_two_main_loop_calls() {
     assert!(sent.contains("Verification complete"), "{sent}");
     assert!(sent.contains("[CONFIRMED]"), "{sent}");
 }
+
+/// With the answer prepared beside the keys, one main-loop call does it, and
+/// a result the tool cannot confirm goes back to the model.
+#[cfg(feature = "computer_use")]
+#[tokio::test]
+async fn a_desktop_batch_with_a_prepared_reply_needs_one_main_loop_call() {
+    use crate::tools::computer_use::{ComputerUseTool, Desktop};
+
+    for (expect, answer, calls) in [
+        ("789", "Calculator shows 789.", 1),
+        ("790", "It shows 789, not 790.", 2),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ComputerUseTool::new(
+            crate::config::ComputerUseConfig {
+                enabled: true,
+                always_allowed_apps: vec!["com.apple.calculator".into()],
+                ..Default::default()
+            },
+            crate::config::VisionConfig::from_files(&crate::config::FilesConfig::default()),
+            dir.path().to_path_buf(),
+            tokio::sync::mpsc::channel(1).0,
+            None,
+            Desktop::Scripted,
+        );
+        let batch = json!({
+            "action":"batch","app":"Calculator","observe":"tree","expect":expect,
+            "reply":"Calculator shows 789.",
+            "actions":[{"action":"press_key","key":"789"}]
+        });
+        let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+            MockProvider::with_responses(vec![
+                MockProvider::tool_call_response("computer_use", &batch.to_string()),
+                MockProvider::text_response("It shows 789, not 790."),
+            ]),
+            vec![Arc::new(tool)],
+            None,
+        )
+        .await
+        .unwrap();
+        let reply = harness
+            .agent
+            .handle_message(
+                "telegram:synthetic-desktop-one-call",
+                "Press 7, 8 and 9 in Calculator and tell me what it shows.",
+                None,
+                UserRole::Owner,
+                ChannelContext::private("telegram"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply, answer);
+        assert_eq!(harness.provider.call_log.lock().await.len(), calls);
+    }
+}
+
+/// A synthetic tool that confirms its result and releases the answer the
+/// call prepared, as a desktop batch does.
+fn confirming_tool(name: &str) -> Arc<MockTool> {
+    Arc::new(
+        MockTool::new(name, "Synthetic confirmed change", "Done and confirmed.").with_metadata(
+            crate::traits::ToolCallMetadata {
+                ready_reply: Some("All set.".into()),
+                ..Default::default()
+            },
+        ),
+    )
+}
+
+async fn ask_confirming(provider: MockProvider, session: &str) -> (String, usize) {
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        provider,
+        vec![confirming_tool("synthetic_change")],
+        None,
+    )
+    .await
+    .unwrap();
+    let reply = harness
+        .agent
+        .handle_message(
+            session,
+            "Make the synthetic change.",
+            None,
+            UserRole::Owner,
+            ChannelContext::private("telegram"),
+            None,
+        )
+        .await
+        .unwrap();
+    let calls = harness.provider.call_log.lock().await;
+    let main = calls.iter().filter(|call| !call.tools.is_empty()).count();
+    (reply, main)
+}
+
+/// A confirmed result with a prepared answer settles in one model call; an
+/// owner's unit nothing covered still holds the stop, and then the model
+/// answers for itself.
+#[tokio::test]
+async fn a_confirmed_calls_own_answer_replaces_the_last_model_call_but_no_stop_check() {
+    let call = || MockProvider::tool_call_response("synthetic_change", "{}");
+    let (reply, main) = ask_confirming(
+        MockProvider::with_responses(vec![call(), MockProvider::text_response("UNREACHED")]),
+        "telegram:synthetic-ready-reply",
+    )
+    .await;
+    assert_eq!((reply.as_str(), main), ("All set.", 1));
+
+    // Two calls in one batch: the model has not read the other result.
+    let mut two = call();
+    two.tool_calls.extend(call().tool_calls);
+    two.tool_calls[1].id = "synthetic-second-call".into();
+    two.tool_calls[1].arguments = r#"{"other":true}"#.into();
+    let (reply, main) = ask_confirming(
+        MockProvider::with_responses(vec![two, MockProvider::text_response("Both done.")]),
+        "telegram:synthetic-ready-reply-batch",
+    )
+    .await;
+    assert_eq!((reply.as_str(), main), ("Both done.", 2));
+}

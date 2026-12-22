@@ -10,7 +10,11 @@
 
 /// A read-only listing, as `ddev list` is typed: an observation, never an
 /// attempt at the work.
-struct SyntheticSiteList;
+#[derive(Default)]
+struct SyntheticSiteList {
+    /// The answer it releases, as a tool that confirmed its result does.
+    ready_reply: Option<String>,
+}
 
 #[async_trait::async_trait]
 impl crate::traits::Tool for SyntheticSiteList {
@@ -35,9 +39,11 @@ impl crate::traits::Tool for SyntheticSiteList {
         _arguments: &str,
         _facts: &crate::traits::ToolCallContext,
     ) -> anyhow::Result<crate::traits::ToolCallOutcome> {
-        Ok(crate::traits::ToolCallOutcome::from_output(
+        let mut outcome = crate::traits::ToolCallOutcome::from_output(
             "synthetic-wp paused; synthetic-drupal paused".to_string(),
-        ))
+        );
+        outcome.metadata.ready_reply = self.ready_reply.clone();
+        Ok(outcome)
     }
 }
 
@@ -54,7 +60,7 @@ impl crate::traits::ToolSemantics for SyntheticSiteList {
 async fn unattempted_work_harness(
     provider: MockProvider,
 ) -> crate::testing::TestHarness {
-    let probe: Arc<dyn crate::traits::Tool> = Arc::new(SyntheticSiteList);
+    let probe: Arc<dyn crate::traits::Tool> = Arc::new(SyntheticSiteList::default());
     setup_test_agent_root_with_extra_tools_and_llm_timeout(provider, vec![probe], None)
         .await
         .unwrap()
@@ -499,7 +505,7 @@ async fn finished_edits_for_the_owners_units_are_never_reported_unstarted() {
         ("Add a node test for the helper", true),
     ])]);
     let edit: Arc<dyn crate::traits::Tool> = Arc::new(SyntheticEdit);
-    let probe: Arc<dyn crate::traits::Tool> = Arc::new(SyntheticSiteList);
+    let probe: Arc<dyn crate::traits::Tool> = Arc::new(SyntheticSiteList::default());
     let harness =
         setup_test_agent_root_with_extra_tools_and_llm_timeout(provider, vec![edit, probe], None)
             .await
@@ -741,4 +747,34 @@ async fn a_request_to_check_is_satisfied_by_a_check() {
 
     assert_eq!(reply, "Your Drupal site is up; here is its homepage.");
     assert!(!held_for_unattempted_work(&harness, session).await);
+}
+
+/// An answer prepared with a confirmed call is judged like any reply: an
+/// owner's unit nothing did holds it, and the model is asked.
+#[tokio::test]
+async fn a_prepared_answer_does_not_pass_an_owners_open_unit() {
+    let session = "ready-reply-open-unit";
+    let provider = MockProvider::with_responses(vec![
+        MockProvider::tool_call_response("synthetic_site_list", "{}"),
+        MockProvider::text_response("I only looked; the site is not installed."),
+        MockProvider::text_response("I only looked; the site is not installed."),
+        MockProvider::text_response("UNREACHED"),
+    ])
+    .with_owner_units(vec![MockProvider::owner_units(&[(
+        "Install the synthetic site",
+        true,
+    )])]);
+    let look = SyntheticSiteList {
+        ready_reply: Some("Installed.".into()),
+    };
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        provider,
+        vec![Arc::new(look)],
+        None,
+    )
+    .await
+    .unwrap();
+    let reply = ask_owner_turn(&harness, session, "Install the synthetic site.").await;
+    assert!(held_for_unattempted_work(&harness, session).await);
+    assert!(!reply.contains("Installed."), "{reply}");
 }

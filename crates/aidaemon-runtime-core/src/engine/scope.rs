@@ -101,6 +101,10 @@ pub struct TurnScope<'a> {
     pub learning_consent: aidaemon_policies::TurnLearning,
     /// The model-visible output of the latest tool call, for paste checks.
     pub latest_tool_output: std::sync::Mutex<Option<String>>,
+    /// The answer a call prepared and its tool released on a confirmed
+    /// result (`ToolCallMetadata::ready_reply`), with the call's id; the next
+    /// model call takes it (`sdk_ready_reply`).
+    pub ready_reply: std::sync::Mutex<Option<(String, String)>>,
     /// The next model call runs with tools disabled (empty-reply retry).
     pub text_only_next_call: Arc<AtomicBool>,
     /// The usage of the latest model call, until its budget check takes it.

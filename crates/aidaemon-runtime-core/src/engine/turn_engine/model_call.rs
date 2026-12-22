@@ -302,6 +302,12 @@ impl TurnEngine<'_> {
         request: &sdk::ModelRequest,
         text: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     ) -> Result<sdk::ModelResponse, sdk::ProviderError> {
+        if let Some(reply) = self.sdk_ready_reply(scope, request).await {
+            return Ok(sdk::ModelResponse {
+                text: reply,
+                ..sdk::ModelResponse::default()
+            });
+        }
         let iteration = scope.model_calls.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(agent) = &scope.direct_agent {
             return Ok(direct_agent_response(scope, agent, request, iteration));
@@ -769,6 +775,47 @@ impl TurnEngine<'_> {
         Ok(from_provider_response(response))
     }
 
+    /// The answer the model wrote with its last call, when the call's tool
+    /// confirmed the result it was written for (`ready_reply`). It stands
+    /// in for one model call and nothing else: the stop it leads to is
+    /// judged like any reply, and a check that sends it back asks the model.
+    /// Taken once, and only while that call is all the model would read
+    /// anew: its only call in the batch, last in the transcript, with no
+    /// message, notice or directive since.
+    async fn sdk_ready_reply(
+        &self,
+        scope: &TurnScope<'_>,
+        request: &sdk::ModelRequest,
+    ) -> Option<String> {
+        let (call_id, reply) = scope.ready_reply.lock().ok()?.take()?;
+        if self.mandate_execution().is_some() || !only_new_result(&request.messages, &call_id) {
+            return None;
+        }
+        self.sdk_note_delivered_notices(scope).await;
+        if !scope.extra_system.lock().ok()?.is_empty() {
+            return None;
+        }
+        let steering = self.sdk_take_steering(scope).await;
+        if !steering.is_empty() {
+            // Taken from the queue, so the model call that follows must
+            // read it: raised where that call would have put it.
+            let (_, kernel) = split_injected_notes(&request.messages);
+            let at = kernel.len() - scope.prefix_len.min(kernel.len());
+            scope
+                .placed_directives
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(steering.into_iter().map(|message| (at, message)));
+            return None;
+        }
+        info!(
+            task_id = scope.task_id,
+            "The call's own confirmed answer stands in for a model call"
+        );
+        scope.last_batch_size.store(0, Ordering::Relaxed);
+        Some(reply)
+    }
+
     /// Notices delivered to this chat since the last model call of the turn
     /// (`notices_turn_context`), raised as context so the reply never
     /// contradicts what the owner was just told. Only the turn serving the
@@ -1002,6 +1049,15 @@ fn spent_nothing(error: &anyhow::Error) -> bool {
 /// so the kernel judges it and its card and thread are the usual ones);
 /// any later one (the run finished in the turn, or a text-only retry)
 /// ends the turn with what the run returned.
+/// Whether the result of `call_id` is the one thing the transcript holds
+/// that the model has not read: the last message, answering the only call of
+/// the message before it.
+fn only_new_result(messages: &[sdk::Message], call_id: &str) -> bool {
+    matches!(messages, [.., asked, result]
+        if result.tool_call_id.as_deref() == Some(call_id)
+            && matches!(asked.tool_calls.as_slice(), [call] if call.id == call_id))
+}
+
 fn direct_agent_response(
     scope: &TurnScope<'_>,
     agent: &str,
