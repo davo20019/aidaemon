@@ -474,7 +474,34 @@ pub fn produced_named_by<T: aidaemon_tools::semantics::ToolSemantics + ?Sized>(
     arguments: &str,
     produced: &aidaemon_tools::semantics::ProducedFiles,
 ) -> Vec<(String, aidaemon_tools::semantics::ProducedFile)> {
-    produced.named_by(&tool.named_files(arguments))
+    let mut named = tool.named_files(arguments);
+    if let Ok(arguments) = serde_json::from_str::<serde_json::Value>(arguments) {
+        add_path_arguments(&arguments, &mut named);
+    }
+    produced.named_by(&named)
+}
+
+/// Every argument that is, whole, an absolute path, at any depth: a tool
+/// that declares no targets (a desktop action's file, a step of a batch, a
+/// connected server's tool) names its files here. A path inside longer text
+/// is prose and is left out.
+fn add_path_arguments(value: &serde_json::Value, named: &mut Vec<String>) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => {
+            let absolute = text.starts_with("~/") || std::path::Path::new(text).is_absolute();
+            if absolute && !named.contains(text) {
+                named.push(text.clone());
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| add_path_arguments(item, named)),
+        Value::Object(fields) => fields
+            .values()
+            .for_each(|field| add_path_arguments(field, named)),
+        _ => {}
+    }
 }
 
 /// The files the call names that the request's own work produced, in
@@ -1621,6 +1648,17 @@ mod tests {
             sender.produced_files(),
         );
         assert!(unrelated.is_empty(), "{unrelated:?}");
+        // A file named by an argument its tool declares nothing about, at any
+        // depth (live 2026-12-22: opening the request's own model in its app
+        // asked the owner); one only mentioned in prose is not named.
+        let undeclared = |arguments: Value| {
+            produced_named_by(&send_file, &arguments.to_string(), sender.produced_files()).len()
+        };
+        let batch = json!({"steps": [{"action": "open", "document": shot}, {"action": "wait"}]});
+        assert_eq!(undeclared(batch), 1);
+        assert_eq!(undeclared(json!({"document": stray})), 0);
+        let prose = json!({"note": format!("Look at {}", shot.display())});
+        assert_eq!(undeclared(prose), 0);
 
         let scripted = Arc::new(
             aidaemon_core::testing::ScriptedProvider::new([]).then_repeat(
