@@ -625,6 +625,14 @@ pub fn turn_digest_request(
             "No: the reply itself is the result (an answer, a check, a report, or any text written for the user here), or it asks for nothing (thanks, a greeting, a remark).",
         ),
     );
+    request.insert(
+        digest_keys::SEVERAL_CHANGES,
+        Question::yes_no_described(
+            "Does the current user message ask for two or more separate results outside this conversation (each something installed, set up, changed, removed, written, scheduled, sent or published)? Several steps toward one result, and checking or reporting that result, are one. A reply that approves, answers or settles an earlier request asks for what that request asked.",
+            "Yes: it asks for at least two such results, and one could be done while another is left undone, in any language.",
+            "No: it asks for one such result, however many steps it takes, or for none.",
+        ),
+    );
     TurnDigestRequest {
         request,
         antecedents,
@@ -666,6 +674,15 @@ pub fn digest_relationship(
 pub fn digest_asks_no_change(outcome: &crate::llm::decisions::DecisionOutcome) -> bool {
     outcome
         .acted(crate::llm::decisions::digest_keys::ASKS_CHANGE)
+        .and_then(aidaemon_decisions::Answer::p_yes)
+        .is_some_and(|p| p < 0.5)
+}
+
+/// The digest said, clearly enough to act on, that the message asks for at
+/// most one change.
+pub fn digest_asks_one_change_at_most(outcome: &crate::llm::decisions::DecisionOutcome) -> bool {
+    outcome
+        .acted(crate::llm::decisions::digest_keys::SEVERAL_CHANGES)
         .and_then(aidaemon_decisions::Answer::p_yes)
         .is_some_and(|p| p < 0.5)
 }
@@ -861,6 +878,35 @@ mod tests {
         )));
     }
 
+    /// A stop skips its wait only on a calibrated, confident "not several".
+    #[test]
+    fn only_a_confident_calibrated_no_means_one_change_at_most() {
+        use crate::llm::decisions::{Decision, digest_keys};
+        use aidaemon_decisions::{Answer, ConfidenceSource, DecisionResponse};
+        for (p_yes, source, acting, expected) in [
+            (0.05, ConfidenceSource::Calibrated, true, true),
+            (0.3, ConfidenceSource::Calibrated, true, false),
+            (0.95, ConfidenceSource::Calibrated, true, false),
+            (0.05, ConfidenceSource::SelfReported, true, false),
+            (0.05, ConfidenceSource::Calibrated, false, false),
+        ] {
+            let answers = std::collections::BTreeMap::from([(
+                digest_keys::SEVERAL_CHANGES.to_string(),
+                Answer::yes_no(p_yes, source),
+            )]);
+            let outcome = crate::llm::decide::gated_for_tests(
+                Decision::TurnDigest,
+                DecisionResponse::new("scripted", answers, Default::default()),
+                acting,
+            );
+            assert_eq!(
+                digest_asks_one_change_at_most(&outcome),
+                expected,
+                "{p_yes}"
+            );
+        }
+    }
+
     /// The digest always asks whether the message asks for change.
     #[test]
     fn the_digest_asks_whether_the_message_asks_for_change() {
@@ -870,6 +916,12 @@ mod tests {
                 .request
                 .questions
                 .contains_key(crate::llm::decisions::digest_keys::ASKS_CHANGE)
+        );
+        assert!(
+            digest
+                .request
+                .questions
+                .contains_key(crate::llm::decisions::digest_keys::SEVERAL_CHANGES)
         );
     }
 

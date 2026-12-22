@@ -1253,6 +1253,10 @@ pub async fn run_bootstrap(
         && digest_outcome
             .as_ref()
             .is_some_and(crate::turn::task_planning::digest_asks_no_change);
+    let asks_one_change = digest_gates_units
+        && digest_outcome
+            .as_ref()
+            .is_some_and(crate::turn::task_planning::digest_asks_one_change_at_most);
     let (owner_units, pending_owner_units, request_units) = match compiling {
         None => (None, None, "not_run"),
         Some(compiling) => {
@@ -1264,7 +1268,11 @@ pub async fn run_bootstrap(
             match compiled {
                 Ok(units) => (units, None, "compiled"),
                 Err(_) if asks_no_change => (None, None, "skipped_no_change"),
-                Err(pending) => (None, Some(pending), "beside_the_run"),
+                Err(pending) => (
+                    None,
+                    Some(pending.for_one_change(asks_one_change)),
+                    "beside_the_run",
+                ),
             }
         }
     };

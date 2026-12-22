@@ -215,7 +215,10 @@ impl TurnEngine<'_> {
 
     /// Put the owner's units of work, compiled beside the run, into its
     /// contract and before its model. A model call takes only units already
-    /// here; a stop, which judges them, waits within their usual time.
+    /// here; a stop, which judges them, waits within their usual time, unless
+    /// they could not change its verdict: the message asks for one change at
+    /// most and the run attempted one. They then stay pending, for a later
+    /// model call of a run held for another reason.
     pub async fn sdk_join_owner_units(&self, scope: &TurnScope<'_>, stopping: bool) {
         let Some(pending) = scope
             .pending_owner_units
@@ -226,7 +229,8 @@ impl TurnEngine<'_> {
             return;
         };
         let elapsed_ms = pending.elapsed_ms();
-        let units = if stopping {
+        let wait = stopping && !(pending.one_change() && self.one_change_covered(scope).await);
+        let units = if wait {
             pending.for_stop().await
         } else {
             match pending.if_ready().await {
@@ -279,6 +283,13 @@ impl TurnEngine<'_> {
         {
             extra.push(note);
         }
+    }
+
+    async fn one_change_covered(&self, scope: &TurnScope<'_>) -> bool {
+        self.events()
+            .task_run_aggregate(scope.session_id, scope.task_id)
+            .await
+            .is_ok_and(|aggregate| aggregate.covers_one_change())
     }
 
     async fn judge_sdk_stop(&self, scope: &TurnScope<'_>, check: StopCheck) {

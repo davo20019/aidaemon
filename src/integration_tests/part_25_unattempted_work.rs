@@ -778,3 +778,140 @@ async fn a_prepared_answer_does_not_pass_an_owners_open_unit() {
     assert!(held_for_unattempted_work(&harness, session).await);
     assert!(!reply.contains("Installed."), "{reply}");
 }
+
+/// The turn digest answering that the message asks for a change, and
+/// whether for several.
+fn digest_decided(harness: &crate::testing::TestHarness, several_changes: bool) {
+    use aidaemon_decisions::testing::{ScriptedDecider, answer_all};
+    use aidaemon_decisions::{Answer, ConfidenceSource, DecisionResponse};
+    use aidaemon_runtime::host::TurnHost as _;
+    use aidaemon_runtime::llm::decisions::digest_keys;
+    use aidaemon_runtime::settings::{DecisionMode, DecisionModes};
+    let source = ConfidenceSource::Calibrated;
+    let decider = ScriptedDecider::new(source).repeat_with(move |request| {
+        let mut answers = answer_all(request, 0.95, source);
+        let several = if several_changes { 0.95 } else { 0.05 };
+        answers.insert(
+            digest_keys::SEVERAL_CHANGES.to_string(),
+            Answer::yes_no(several, source),
+        );
+        Ok(DecisionResponse::new("scripted", answers, Default::default()))
+    });
+    harness.agent.side_calls().set_decisions(Some(
+        aidaemon_runtime::llm::decide::DecisionLayer::with_decider(
+            Arc::new(decider),
+            DecisionModes {
+                turn_digest: DecisionMode::On,
+                resume: DecisionMode::Off,
+                recall_filter: DecisionMode::Off,
+                model_route: DecisionMode::Off,
+                command_risk_second: DecisionMode::Off,
+                command_risk_clear: DecisionMode::Off,
+                untrusted_egress_clear: DecisionMode::Off,
+            },
+        ),
+    ));
+}
+
+/// Release the request compiler's answer well after the run's first model
+/// call, and within the time a stop waits for it.
+fn release_units_late(
+    provider: Arc<MockProvider>,
+    released: Arc<tokio::sync::Notify>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while provider.call_log.lock().await.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        released.notify_one();
+    })
+}
+
+/// A stop waits for the owner's units only while they could change its
+/// verdict: a run that made a change, for a message asking for one at most,
+/// ends without them. A message asking for several still waits, and its
+/// second change holds the prepared answer.
+#[tokio::test]
+async fn a_stop_waits_for_owner_units_only_when_they_could_hold_it() {
+    use crate::tools::computer_use::{ComputerUseTool, Desktop};
+    for several in [false, true] {
+        let session = "telegram:synthetic-units-wait";
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ComputerUseTool::new(
+            crate::config::ComputerUseConfig {
+                enabled: true,
+                always_allowed_apps: vec!["com.apple.calculator".into()],
+                ..Default::default()
+            },
+            crate::config::VisionConfig::from_files(&crate::config::FilesConfig::default()),
+            dir.path().to_path_buf(),
+            tokio::sync::mpsc::channel(1).0,
+            None,
+            Desktop::Scripted,
+        );
+        let batch = json!({
+            "action":"batch","app":"Calculator","observe":"tree","expect":"789","reply":"789",
+            "actions":[{"action":"press_key","key":"789"}]
+        });
+        let released = Arc::new(tokio::sync::Notify::new());
+        let provider = MockProvider::with_responses(vec![
+            MockProvider::tool_call_response("computer_use", &batch.to_string()),
+            MockProvider::text_response("It shows 789; the note is not written."),
+            MockProvider::text_response("It shows 789; the note is not written."),
+        ])
+        .with_owner_units(vec![MockProvider::owner_units(&[
+            ("Press 7, 8 and 9 in Calculator", true),
+            ("Write the result to a note", true),
+        ])])
+        .holding_owner_units(released.clone());
+        let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+            provider,
+            vec![Arc::new(tool)],
+            None,
+        )
+        .await
+        .unwrap();
+        digest_decided(&harness, several);
+        let release = release_units_late(harness.provider.clone(), released);
+        let reply = ask_owner_turn(&harness, session, "Press 7, 8 and 9 in Calculator.").await;
+        release.abort();
+        assert_eq!(
+            held_for_unattempted_work(&harness, session).await,
+            several,
+            "{reply}"
+        );
+        assert_eq!(reply == "789", !several, "{reply}");
+    }
+}
+
+/// A message asking for one change still waits when the run made none: the
+/// late unit holds its answer.
+#[tokio::test]
+async fn a_look_still_waits_for_the_one_change_asked_for() {
+    let session = "ready-reply-late-unit";
+    let released = Arc::new(tokio::sync::Notify::new());
+    let provider = MockProvider::with_responses(vec![
+        MockProvider::tool_call_response("synthetic_site_list", "{}"),
+        MockProvider::text_response("I only looked; the site is not installed."),
+        MockProvider::text_response("I only looked; the site is not installed."),
+    ])
+    .with_owner_units(vec![MockProvider::owner_units(&[(
+        "Install the synthetic site",
+        true,
+    )])])
+    .holding_owner_units(released.clone());
+    let look = SyntheticSiteList {
+        ready_reply: Some("Installed.".into()),
+    };
+    let harness =
+        setup_test_agent_root_with_extra_tools_and_llm_timeout(provider, vec![Arc::new(look)], None)
+            .await
+            .unwrap();
+    digest_decided(&harness, false);
+    let release = release_units_late(harness.provider.clone(), released);
+    let reply = ask_owner_turn(&harness, session, "Install the synthetic site.").await;
+    release.abort();
+    assert!(held_for_unattempted_work(&harness, session).await);
+    assert!(!reply.contains("Installed."), "{reply}");
+}

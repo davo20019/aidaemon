@@ -1394,6 +1394,60 @@ impl RunAggregate {
         self.owner_units.get(index)
     }
 
+    /// Whether the declared checklist item asks for a change.
+    fn item_changes(&self, index: usize) -> bool {
+        self.obligations
+            .get(&format!(
+                "task:{}/obligation:checklist:{index}",
+                self.task_id
+            ))
+            .is_some_and(|obligation| obligation.class == RunObligationClass::Achieve)
+    }
+
+    /// How many of the owner's units this run's attempts to change things
+    /// can cover, one each at most.
+    fn change_attempts(&self) -> usize {
+        let attempts: usize = self
+            .operations
+            .values()
+            .filter(|operation| {
+                operation.attempted_change()
+                    || operation.policy_denied
+                    || operation.owner_declined
+                    // A launched run that ended within its call took the
+                    // work on as surely as one still working.
+                    || (operation.launched_runs > 0 && operation.has_terminal_receipt())
+                    || (operation.is_background_in_flight()
+                        && (operation.checklist_items.is_empty()
+                            || operation
+                                .checklist_items
+                                .iter()
+                                .any(|item| self.item_changes(*item))))
+            })
+            .map(RunOperation::attempts)
+            .sum();
+        // A single run that could change things, named no steps and ended
+        // within its call was handed the request's work as a whole: it attempted every
+        // unit, however many it counts as (bench 2026-11-24: one run for a
+        // three-unit request read as two units never started, and cost an
+        // extra round). Whether it did all of it is its own report's and
+        // receipts' to show, not this count's.
+        let handed_off = self.operations.values().any(|operation| {
+            operation.launched_runs > 0
+                    && operation.has_terminal_receipt()
+                    // A launch named its own steps took only those.
+                    && operation.checklist_items.is_empty()
+        });
+        if handed_off { usize::MAX } else { attempts }
+    }
+
+    /// Whether [`Self::uncovered_owner_units`] would be empty for any
+    /// request that asks for at most one change: something was attempted,
+    /// and no item claims a unit, which would be judged by that item.
+    pub fn covers_one_change(&self) -> bool {
+        self.checklist_owner_units.is_empty() && self.change_attempts() > 0
+    }
+
     /// The owner's units asking for change (new work, not a look) that
     /// nothing in this run attempted. Judged from typed facts only:
     ///
@@ -1424,46 +1478,7 @@ impl RunAggregate {
         if change_units.is_empty() {
             return Vec::new();
         }
-        let item_changes = |index: usize| {
-            self.obligations
-                .get(&format!(
-                    "task:{}/obligation:checklist:{index}",
-                    self.task_id
-                ))
-                .is_some_and(|obligation| obligation.class == RunObligationClass::Achieve)
-        };
-        let attempts: usize = self
-            .operations
-            .values()
-            .filter(|operation| {
-                operation.attempted_change()
-                    || operation.policy_denied
-                    || operation.owner_declined
-                    // A launched run that ended within its call took the
-                    // work on as surely as one still working.
-                    || (operation.launched_runs > 0 && operation.has_terminal_receipt())
-                    || (operation.is_background_in_flight()
-                        && (operation.checklist_items.is_empty()
-                            || operation
-                                .checklist_items
-                                .iter()
-                                .any(|item| item_changes(*item))))
-            })
-            .map(RunOperation::attempts)
-            .sum();
-        // A single run that could change things, named no steps and ended
-        // within its call was handed the request's work as a whole: it attempted every
-        // unit, however many it counts as (bench 2026-11-24: one run for a
-        // three-unit request read as two units never started, and cost an
-        // extra round). Whether it did all of it is its own report's and
-        // receipts' to show, not this count's.
-        let handed_off = self.operations.values().any(|operation| {
-            operation.launched_runs > 0
-                    && operation.has_terminal_receipt()
-                    // A launch named its own steps took only those.
-                    && operation.checklist_items.is_empty()
-        });
-        let attempts = if handed_off { usize::MAX } else { attempts };
+        let attempts = self.change_attempts();
         if self.checklist_owner_units.is_empty() {
             return change_units.into_iter().skip(attempts).collect();
         }
@@ -1493,7 +1508,7 @@ impl RunAggregate {
                     .checklist_owner_units
                     .iter()
                     .filter(|(_, units)| units.contains(unit))
-                    .any(|(item, _)| item_changes(*item) && !unattempted.contains(item))
+                    .any(|(item, _)| self.item_changes(*item) && !unattempted.contains(item))
             })
             .collect()
     }
@@ -7858,6 +7873,7 @@ mod tests {
         let aggregate = RunAggregate::replay("task-1", &events);
         assert!(aggregate.uncovered_owner_units().is_empty());
         assert!(!aggregate.declared_work_unattempted());
+        assert!(!aggregate.covers_one_change());
     }
 
     /// A run that links nothing is judged by its attempts: each change it
@@ -7878,6 +7894,7 @@ mod tests {
         renumber(&mut events);
         let aggregate = RunAggregate::replay("task-1", &events);
         assert_eq!(aggregate.uncovered_owner_units(), vec![1]);
+        assert!(aggregate.covers_one_change());
         events.push(call("install-2", "terminal"));
         events.push(result(
             "install-2",

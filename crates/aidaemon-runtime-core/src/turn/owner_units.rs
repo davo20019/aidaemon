@@ -24,6 +24,8 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 pub struct PendingOwnerUnits {
     task: tokio::task::JoinHandle<Option<Vec<RequestWorkUnit>>>,
     started: Instant,
+    /// The turn digest said the message asks for at most one change.
+    one_change: bool,
 }
 
 impl PendingOwnerUnits {
@@ -41,7 +43,18 @@ impl PendingOwnerUnits {
                 .await
             }),
             started: Instant::now(),
+            one_change: false,
         }
+    }
+
+    /// Note that the turn digest found at most one change asked for.
+    pub fn for_one_change(mut self, one_change: bool) -> Self {
+        self.one_change = one_change;
+        self
+    }
+
+    pub fn one_change(&self) -> bool {
+        self.one_change
     }
 
     /// The answer, if it is here or about to be; else the compile, still
