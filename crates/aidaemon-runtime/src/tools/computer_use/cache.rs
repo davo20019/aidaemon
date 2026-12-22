@@ -235,6 +235,7 @@ fn hash_snapshot(snapshot: &AppSnapshot) -> u64 {
         el.index.hash(&mut hasher);
         el.role.hash(&mut hasher);
         el.title.hash(&mut hasher);
+        el.value.hash(&mut hasher);
     }
     hasher.finish()
 }

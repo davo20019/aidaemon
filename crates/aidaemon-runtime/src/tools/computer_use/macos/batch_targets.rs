@@ -151,6 +151,13 @@ impl Field {
                 .map_err(|e| e.to_string())?;
         }
         self.written = Some(expected);
+        // A web page takes the value a moment after the write returns.
+        for _ in 0..10 {
+            if optional_string_attr(&self.element, AX_VALUE_ATTRIBUTE) == self.written {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         self.verify(app)
     }
 

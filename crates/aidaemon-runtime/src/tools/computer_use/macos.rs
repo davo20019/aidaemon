@@ -24,7 +24,7 @@ use crate::settings::ComputerUseConfig;
 
 use super::cache::{SnapshotCache, SnapshotKey};
 use super::harness::{BatchInput, BatchStep, ComputerHarness, HarnessRequestContext};
-use super::policy::{is_prohibited_bundle, is_text_input_element};
+use super::policy::{is_prohibited_bundle, is_secure_element, is_text_input_element};
 use super::types::{
     AppInfo, AppSnapshot, AxWalkLimits, ElementBounds, IndexedElement, PointTarget, WindowFrame,
     is_browser_bundle, normalized_to_global_point,
@@ -305,13 +305,13 @@ impl ComputerHarness for MacOsHarness {
                 // AX-press: it needs no foreground and doesn't move the real cursor.
                 let web = renders_web(&resolved);
                 if !web && press_element_via_ax(&resolved, index, &self.config)? {
-                    let refreshed = capture_app(resolved, &self.config, cache, ctx)?;
+                    let refreshed = capture_after_input(resolved, &self.config, cache, ctx)?;
                     return Ok((refreshed, Some(index), "ax_press"));
                 }
                 ensure_foreground(&resolved)?;
                 click_element(&element)?;
                 let method = if web { "cursor_web" } else { "cursor" };
-                let refreshed = capture_app(resolved, &self.config, cache, ctx)?;
+                let refreshed = capture_after_input(resolved, &self.config, cache, ctx)?;
                 return Ok((refreshed, Some(index), method));
             }
 
@@ -337,7 +337,7 @@ impl ComputerHarness for MacOsHarness {
             ensure_foreground(&resolved)?;
             click_global_point(px, py)?;
             Ok((
-                capture_app(resolved, &self.config, cache, ctx)?,
+                capture_after_input(resolved, &self.config, cache, ctx)?,
                 None,
                 "coordinate",
             ))
@@ -380,7 +380,7 @@ impl ComputerHarness for MacOsHarness {
             enigo
                 .text(text)
                 .map_err(|e| format!("Failed to type text: {e}"))?;
-            capture_app(resolved, &self.config, cache, ctx)
+            capture_after_input(resolved, &self.config, cache, ctx)
         })
     }
 
@@ -398,7 +398,7 @@ impl ComputerHarness for MacOsHarness {
             cache.validate_generation(&key_id, generation)?;
             ensure_foreground(&resolved)?;
             press_key_combo(key)?;
-            capture_app(resolved, &self.config, cache, ctx)
+            capture_after_input(resolved, &self.config, cache, ctx)
         })
     }
 
@@ -433,7 +433,7 @@ impl ComputerHarness for MacOsHarness {
             }
             scroll_direction(direction, pages)?;
             Ok((
-                capture_app(resolved, &self.config, cache, ctx)?,
+                capture_after_input(resolved, &self.config, cache, ctx)?,
                 element_index,
             ))
         })
@@ -459,7 +459,7 @@ impl ComputerHarness for MacOsHarness {
             let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
             enigo.text(value).map_err(|e| e.to_string())?;
             Ok((
-                capture_app(resolved, &self.config, cache, ctx)?,
+                capture_after_input(resolved, &self.config, cache, ctx)?,
                 element_index,
             ))
         })
@@ -641,6 +641,21 @@ fn snapshot_key(bundle_id: String, ctx: &HarnessRequestContext) -> SnapshotKey {
         session_id: ctx.session_id.clone(),
         bundle_id,
     }
+}
+
+/// The state after an input. A web page handles input and publishes the result
+/// a moment later (about 40 ms measured), so an immediate read shows the state
+/// before it.
+fn capture_after_input(
+    app: AppInfo,
+    config: &ComputerUseConfig,
+    cache: &mut SnapshotCache,
+    ctx: &HarnessRequestContext,
+) -> Result<AppSnapshot, String> {
+    if renders_web(&app) {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    capture_app(app, config, cache, ctx)
 }
 
 /// Whether the app's controls are a web page's: a browser, or an app that
@@ -1061,10 +1076,12 @@ fn walk_node(element: &AXUIElement, depth: u32, in_dialog: bool, state: &mut Wal
         } else {
             0
         };
+        let value = field_value(element, &role, subrole.as_deref());
         state.elements.push(IndexedElement {
             index,
             role,
             title,
+            value,
             enabled,
             bounds,
             subrole,
@@ -1156,6 +1173,7 @@ fn element_at_point(pid: i32, x: f64, y: f64) -> Option<IndexedElement> {
     }
     let role = roles[target].clone();
     Some(IndexedElement {
+        value: None,
         index: 0,
         interactive: is_interactive_role(&role),
         role,
@@ -1236,6 +1254,30 @@ fn structural_label_opt(element: &AXUIElement) -> Option<String> {
         }
     }
     None
+}
+
+/// What a text field holds, when its label is something else. An unlabelled
+/// field already shows its value as its title. Secure fields are never read.
+fn field_value(element: &AXUIElement, role: &str, subrole: Option<&str>) -> Option<String> {
+    const MAX_CHARS: usize = 200;
+    let field = IndexedElement {
+        role: role.to_owned(),
+        subrole: subrole.map(str::to_owned),
+        ..Default::default()
+    };
+    if !is_text_input_element(&field)
+        || is_secure_element(&field)
+        || structural_label_opt(element).is_none()
+    {
+        return None;
+    }
+    let value = optional_string_attr(element, AX_VALUE_ATTRIBUTE)?;
+    let value = value.trim();
+    let mut shown: String = value.chars().take(MAX_CHARS).collect();
+    if shown.len() < value.len() {
+        shown.push('…');
+    }
+    Some(shown)
 }
 
 fn optional_string_attr(element: &AXUIElement, name: &str) -> Option<String> {

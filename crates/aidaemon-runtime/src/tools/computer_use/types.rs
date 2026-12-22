@@ -64,6 +64,9 @@ pub struct IndexedElement {
     pub index: u32,
     pub role: String,
     pub title: String,
+    /// What a labelled text field holds now, shortened. `title` is then its
+    /// label. Never read from a secure field.
+    pub value: Option<String>,
     pub enabled: bool,
     pub bounds: Option<ElementBounds>,
     pub subrole: Option<String>,
@@ -316,8 +319,10 @@ pub fn format_condensed_refresh(snapshot: &AppSnapshot, focus_index: Option<u32>
     // click the layout's other buttons (e.g. a calculator's "9", "+", "=") must
     // still be visible by index, otherwise the model re-runs the full, expensive
     // get_app_state every step just to find the next target — which is what
-    // burns the task token budget. Cap keeps dense apps bounded.
-    const MAX_INTERACTIVE: usize = 60;
+    // burns the task token budget. Cap keeps dense apps bounded, and leaves
+    // room for an app whose sidebar alone lists over a hundred controls before
+    // the field and button in use.
+    const MAX_INTERACTIVE: usize = 200;
     let total_interactive = snapshot.elements.iter().filter(|e| e.interactive).count();
     let interactive: Vec<_> = snapshot
         .elements
@@ -359,8 +364,13 @@ fn format_element_line(el: &IndexedElement) -> String {
     };
     if el.interactive {
         let state = if el.enabled { "enabled" } else { "disabled" };
-        // Numbered, clickable: "{index} {role} "{title}" {state}".
-        format!("{} {} {}\n", el.index, label, state)
+        let value = el
+            .value
+            .as_ref()
+            .map(|value| format!(" value={value:?}"))
+            .unwrap_or_default();
+        // Numbered, clickable: "{index} {role} "{title}" value="..." {state}".
+        format!("{} {}{} {}\n", el.index, label, value, state)
     } else {
         // Context only (label / value display): no number, can't be targeted.
         format!("- {label} (context)\n")
@@ -370,6 +380,23 @@ fn format_element_line(el: &IndexedElement) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_labelled_field_shows_its_label_and_what_it_holds() {
+        let field = IndexedElement {
+            index: 3,
+            role: "AXTextArea".into(),
+            title: "Message".into(),
+            value: Some("hello \"you\"".into()),
+            enabled: true,
+            interactive: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_element_line(&field),
+            "3 AXTextArea \"Message\" value=\"hello \\\"you\\\"\" enabled\n"
+        );
+    }
 
     #[test]
     fn normalized_center_maps_to_window_center() {
