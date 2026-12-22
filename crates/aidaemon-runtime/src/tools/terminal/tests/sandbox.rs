@@ -1644,3 +1644,50 @@ fn unattended_confined_writes_exclude_persistence_subpaths() {
         );
     }
 }
+
+/// "Allow always" on a coding agent's tool covers that tool alone, and a
+/// grant for a program never covers a tool whose name starts like it.
+#[tokio::test]
+async fn a_grant_for_an_agents_tool_covers_that_tool_alone() {
+    let tool = super::make_tool_with_no_perm_prefixes().await;
+    let trust = TerminalTrust {
+        session_id: "synthetic".into(),
+        grant_session: "synthetic".into(),
+        owner: true,
+        ..Default::default()
+    };
+    let named = |name: &str| {
+        crate::tools::agent_mode::daemon_call(&aidaemon_coding_agents::AgentAction::CallTool {
+            name: name.into(),
+            working_dir: None,
+        })
+        .arguments
+    };
+    let command = |command: &str| serde_json::json!({"action": "run", "command": command});
+    let asks = async |arguments: &serde_json::Value| {
+        tool.owner_approval_request(arguments, &trust)
+            .await
+            .unwrap()
+            .is_some()
+    };
+    for answer in [
+        ApprovalResponse::AllowSession,
+        ApprovalResponse::AllowAlways,
+    ] {
+        let one = format!("MCP tool mail/{answer:?}");
+        assert!(asks(&named(&one)).await);
+        tool.record_owner_answer(&named(&one), &trust, Some(answer))
+            .await;
+        assert!(!asks(&named(&one)).await, "{one}");
+        assert!(asks(&named("MCP tool mail/delete")).await);
+        assert!(asks(&command(&one)).await, "a name is no command");
+    }
+    tool.record_owner_answer(
+        &command("synthetic-tool run"),
+        &trust,
+        Some(ApprovalResponse::AllowAlways),
+    )
+    .await;
+    assert!(!asks(&command("synthetic-tool other")).await);
+    assert!(asks(&named("synthetic-tool other")).await);
+}

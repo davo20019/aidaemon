@@ -22,6 +22,7 @@ pub mod report_blocker;
 pub mod schedule_task;
 pub mod search_history;
 mod semantic_command_risk;
+pub use semantic_command_risk::command_clear_request;
 pub mod set_reminder;
 pub mod terminal;
 mod terminal_confined;

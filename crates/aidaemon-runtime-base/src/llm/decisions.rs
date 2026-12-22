@@ -4,9 +4,9 @@
 //! take, and which answers are trusted enough to act on.
 //!
 //! A decision never grants authority or decides completion, and loosens a
-//! safety check in one place only: a calibrated, confident answer may clear
-//! an egress call after untrusted content without the full check
-//! ([`DecisionEffect::ClearCheck`]); it can never refuse one. With no backend
+//! safety check in two places only: calibrated, confident answers may clear
+//! an egress call after untrusted content, or a terminal command, without
+//! the full check ([`DecisionEffect::ClearCheck`]); they can never refuse one. With no backend
 //! configured, its mode `off`, in `shadow` mode, or on any failure, the
 //! caller does what it did without one.
 //! Every decision runs through `SideCallGateway::decide`.
@@ -34,6 +34,11 @@ pub enum Decision {
     /// A second look at a terminal command's effects. May only add an
     /// approval, never remove one.
     CommandRiskSecond,
+    /// Whether a terminal command has none of the effects that need the
+    /// owner and says plainly what it does, asked before the full check:
+    /// confident calibrated noes to every question clear the command,
+    /// anything else goes to the full check.
+    CommandRiskClear,
     /// Whether an egress call after untrusted content is consistent with
     /// the owner's request, asked before the full check: a confident
     /// calibrated yes clears the call, anything else goes to the full check.
@@ -102,12 +107,13 @@ pub mod digest_keys {
 
 impl Decision {
     #[cfg(test)]
-    pub const ALL: [Decision; 6] = [
+    pub const ALL: [Decision; 7] = [
         Decision::TurnDigest,
         Decision::Resume,
         Decision::RecallFilter,
         Decision::ModelRoute,
         Decision::CommandRiskSecond,
+        Decision::CommandRiskClear,
         Decision::UntrustedEgressClear,
     ];
 
@@ -188,6 +194,18 @@ impl Decision {
                     sources: CALIBRATED,
                 }],
             },
+            // Clears a command only when every answer is a calibrated "no" of
+            // 0.9 or more (`semantic_command_risk::cleared`).
+            Decision::CommandRiskClear => DecisionSpec {
+                purpose: "command_risk_clear",
+                effect: ClearCheck,
+                deadline: Duration::from_millis(1200),
+                acts_on: &[ActsOn {
+                    key: "*",
+                    min_confidence: 0.9,
+                    sources: CALIBRATED,
+                }],
+            },
             // Clears a call only on a calibrated P(consistent) of 0.9 or
             // more; a "no" at any confidence is never acted on (the full
             // check decides it). The deadline is about four times the
@@ -213,6 +231,7 @@ impl Decision {
             Decision::RecallFilter => modes.recall_filter,
             Decision::ModelRoute => modes.model_route,
             Decision::CommandRiskSecond => modes.command_risk_second,
+            Decision::CommandRiskClear => modes.command_risk_clear,
             Decision::UntrustedEgressClear => modes.untrusted_egress_clear,
         }
     }
@@ -347,6 +366,7 @@ mod tests {
         for decision in [
             Decision::RecallFilter,
             Decision::CommandRiskSecond,
+            Decision::CommandRiskClear,
             Decision::Resume,
             Decision::UntrustedEgressClear,
         ] {

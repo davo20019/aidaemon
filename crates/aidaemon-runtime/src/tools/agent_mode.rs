@@ -656,6 +656,15 @@ pub fn daemon_call(action: &AgentAction) -> ToolCall {
             }
             ("terminal", arguments)
         }
+        // Judged by the terminal's ladder, marked as a name: no grant for a
+        // program covers it, and its own grant covers this tool alone.
+        AgentAction::CallTool { name, working_dir } => {
+            let mut arguments = json!({"action": "run", "command": name, "names_tool": true});
+            if let Some(dir) = working_dir {
+                arguments["working_dir"] = json!(dir);
+            }
+            ("terminal", arguments)
+        }
         AgentAction::WriteFile { path, content } => {
             ("write_file", json!({"path": path, "content": content}))
         }

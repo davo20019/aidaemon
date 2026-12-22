@@ -85,8 +85,8 @@ pub enum DecisionMode {
 }
 
 /// The mode of each decision. Unset decisions are shadowed when a backend
-/// is configured, except model routing and the command second opinion,
-/// which stay off until asked for.
+/// is configured, except model routing, the command second opinion and
+/// the command fast pass, which stay off until asked for.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct DecisionModes {
     #[serde(default = "decision_mode_shadow")]
@@ -99,6 +99,11 @@ pub struct DecisionModes {
     pub model_route: DecisionMode,
     #[serde(default)]
     pub command_risk_second: DecisionMode,
+    /// Calibrated answers may clear a terminal command without the full
+    /// check (`Decision::CommandRiskClear`). Off by default; try a backend
+    /// with `aidaemon decision-check commands` first.
+    #[serde(default)]
+    pub command_risk_clear: DecisionMode,
     /// A calibrated answer may clear an egress call after untrusted
     /// content without the full check (`Decision::UntrustedEgressClear`).
     /// On by default; with no calibrated backend it does nothing.
@@ -122,6 +127,7 @@ impl Default for DecisionModes {
             recall_filter: DecisionMode::Shadow,
             model_route: DecisionMode::Off,
             command_risk_second: DecisionMode::Off,
+            command_risk_clear: DecisionMode::Off,
             untrusted_egress_clear: DecisionMode::On,
         }
     }

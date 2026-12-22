@@ -498,7 +498,7 @@ struct RecordingJudge {
 impl ActionJudge for RecordingJudge {
     async fn judge(&self, action: AgentAction) -> Verdict {
         let kind = match &action {
-            AgentAction::RunCommand { .. } => "run",
+            AgentAction::RunCommand { .. } | AgentAction::CallTool { .. } => "run",
             AgentAction::WriteFile { .. } => "write",
             AgentAction::EditFile { .. } => "edit",
             AgentAction::ReadFile { .. } => "read",

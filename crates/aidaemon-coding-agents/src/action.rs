@@ -15,6 +15,12 @@ pub enum AgentAction {
         command: String,
         working_dir: Option<String>,
     },
+    /// Use a tool the agent names without a command line (an MCP tool it asks
+    /// to run): `name` says which, and is never shell text.
+    CallTool {
+        name: String,
+        working_dir: Option<String>,
+    },
     /// Write `content` to `path` (a whole file, or a patch's text).
     WriteFile { path: String, content: String },
     /// Replace text in `path`.
@@ -56,6 +62,7 @@ impl AgentAction {
         };
         match self {
             Self::RunCommand { command, .. } => format!("command: {}", short(command)),
+            Self::CallTool { name, .. } => format!("tool: {}", short(name)),
             Self::WriteFile { path, .. } => format!("write: {path}"),
             Self::EditFile { path, .. } => format!("edit: {path}"),
             Self::ReadFile { path } => format!("read: {path}"),

@@ -255,6 +255,26 @@ pub(super) struct TerminalArgs {
     /// How long one call waits, never a limit on the command itself.
     #[serde(default)]
     pub(super) timeout_s: Option<u64>,
+    /// `command` is the name of a tool a coding agent asked to use
+    /// (`AgentAction::CallTool`), not a command line. It only narrows what
+    /// grants cover ([`grant_keys`]).
+    #[serde(default)]
+    pub(super) names_tool: bool,
+}
+
+/// The keys a grant for this call is kept and looked up under: a command's
+/// programs, or the one tool it names. A tool's key is marked, so it is
+/// never read as a program.
+pub(super) fn grant_keys(args: &TerminalArgs, command: &str) -> Vec<String> {
+    if args.names_tool {
+        vec![tool_grant_key(command)]
+    } else {
+        command_grant_keys(command)
+    }
+}
+
+pub(super) fn tool_grant_key(name: &str) -> String {
+    format!("[tool] {}", name.trim())
 }
 
 /// The turn's facts the terminal's approval ladder and hard blocks read:

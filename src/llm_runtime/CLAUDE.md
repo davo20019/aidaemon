@@ -16,12 +16,16 @@ A closed question for the optional decision backend (`[decisions]`,
 `aidaemon_decisions::Decider`) is a `Decision` in
 `crates/aidaemon-runtime-base/src/llm/decisions.rs`, asked through `SideCallGateway::decide`; it
 may skip optional work, pick between equal-authority paths or make a check
-stricter, never grant authority or decide completion. One exception, kept
-narrow: `UntrustedEgressClear` may clear an egress call after untrusted
+stricter, never grant authority or decide completion. Two exceptions, kept
+narrow. `UntrustedEgressClear` may clear an egress call after untrusted
 content without the full verifier, only on a calibrated P(consistent) of at
 least 0.9 from a backend that declares calibrated confidence (no vendor or
 model is named in code), and it never refuses a call; anything else runs the
-full check, and without a decision backend nothing changes. A new decision
+full check, and without a decision backend nothing changes.
+`CommandRiskClear` (off by default) may clear a terminal command the same way,
+only when every risk and "is it unclear what this does" get a calibrated "no"
+of at least 0.9, never for a command that runs a script or project code, and
+only at the ladder's full-check step, after every fixed rule. A new decision
 that clears a check needs its own measurement first.
 
 A safety judge refuses on any failure. A memory job skips, and never writes

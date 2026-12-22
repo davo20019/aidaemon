@@ -360,40 +360,45 @@ pub fn approval_floor_reason(command: &str) -> Option<String> {
 /// own instructions. Every argument word counts (a redirection target
 /// glued to `>` too), and `extra` paths (the call's declared write paths
 /// and roots); relative ones resolve against `working_dir` when it is
-/// absolute. A command that only observes is never asked about here.
+/// absolute, and against the folder a `cd ... &&` before them moved to. A
+/// command that only observes is never asked about here.
 pub fn persistence_floor_reason(
     command: &str,
     working_dir: Option<&str>,
     extra: &[String],
 ) -> Option<String> {
-    let base = working_dir
+    // The folders the shell may be in: one, or more after a `cd` that may
+    // have failed.
+    let mut folders: Vec<std::path::PathBuf> = working_dir
         .map(str::trim)
-        .filter(|dir| std::path::Path::new(dir).is_absolute());
-    let resolve = |word: &str| -> Option<std::path::PathBuf> {
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .into_iter()
+        .collect();
+    let resolve = |word: &str, folders: &[std::path::PathBuf]| -> Vec<std::path::PathBuf> {
         let word = word.trim_start_matches(['>', '<', '&', '|']).trim();
         let word = word
             .split_once('=')
             .filter(|(key, _)| key.starts_with('-'))
             .map_or(word, |(_, value)| value);
         if word.is_empty() || word.starts_with('-') {
-            return None;
+            return Vec::new();
         }
-        let expanded = shellexpand::tilde(word).into_owned();
-        let path = std::path::PathBuf::from(&expanded);
+        let path = std::path::PathBuf::from(shellexpand::tilde(word).into_owned());
         if path.is_absolute() {
-            Some(path)
+            vec![path]
         } else {
-            base.map(|base| std::path::Path::new(base).join(&expanded))
+            folders.iter().map(|folder| folder.join(&path)).collect()
         }
     };
     // A redirection glued to a word (`x>>~/.bashrc`) targets what follows it.
-    let names = |word: &str| {
+    let names = |word: &str, folders: &[std::path::PathBuf]| {
         [word, word.rsplit(['>', '<']).next().unwrap_or(word)]
             .iter()
-            .filter_map(|word| resolve(word))
+            .flat_map(|word| resolve(word, folders))
             .any(|path| crate::path_class::is_persistence_path(&path, &[]))
     };
-    if let Some(path) = extra.iter().find(|path| names(path)) {
+    if let Some(path) = extra.iter().find(|path| names(path, &folders)) {
         return Some(format!(
             "Writes {path}, which runs or is loaded automatically later (persists beyond the task)."
         ));
@@ -401,17 +406,75 @@ pub fn persistence_floor_reason(
     if crate::command_effects::command_effects(command).observation_only {
         return None;
     }
-    for (segment, _) in split_by_operators(command) {
-        let Ok(parts) = shell_words::split(&segment) else {
-            continue;
-        };
-        if let Some(word) = parts.iter().skip(1).find(|word| names(word)) {
+    // The folders to go back to where a `cd`'s success is no longer certain.
+    let mut left: Vec<std::path::PathBuf> = Vec::new();
+    let mut before: Option<Option<String>> = None;
+    let segments = split_by_operators(command);
+    let piped_on = |after: &Option<String>| matches!(after.as_deref(), Some("|" | "|&"));
+    let mut pipeline_observes = false;
+    for (index, (segment, after)) in segments.iter().enumerate() {
+        let piped = before.as_ref().is_some_and(piped_on);
+        if !piped {
+            let end = segments[index..]
+                .iter()
+                .position(|(_, after)| !piped_on(after))
+                .map_or(segments.len(), |length| index + length + 1);
+            let pipeline: Vec<&str> = segments[index..end]
+                .iter()
+                .map(|(segment, _)| segment.as_str())
+                .collect();
+            pipeline_observes =
+                crate::command_effects::command_effects(&pipeline.join(" | ")).observation_only;
+        }
+        let chained = after.as_deref() == Some("&&");
+        before = Some(after.clone());
+        let parts = shell_words::split(segment).unwrap_or_default();
+        // A pipeline that only reads changes nothing in the folder it runs
+        // in; a persistence path it spells out may still feed what follows.
+        let reads_here = pipeline_observes && parts.first().is_none_or(|program| program != "cd");
+        let here: &[std::path::PathBuf] = if reads_here { &[] } else { &folders };
+        let found = parts
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(index, word)| !is_sed_line_print(&parts, *index) && names(word, here));
+        if let Some((_, word)) = found {
             return Some(format!(
                 "Command names {word}, which runs or is loaded automatically later (persists beyond the task)."
             ));
         }
+        // `cd <folder> &&`: what follows runs there. In a pipe `cd` moves
+        // only its own subshell, and an expansion is not a known folder.
+        if let [cd, folder] = parts.as_slice()
+            && cd == "cd"
+            && chained
+            && !piped
+            && !folder.starts_with('-')
+            && !folder.contains(['$', '`', '*', '?', '['])
+        {
+            let moved = resolve(folder, &folders);
+            if !moved.is_empty() {
+                left.extend(std::mem::replace(&mut folders, moved));
+            }
+        }
+        if !chained {
+            folders.append(&mut left);
+        }
     }
     None
+}
+
+/// Whether word `index` of a `sed` call is a script that only prints lines
+/// by number (`320,360p`, `10p`, `5,$p`), not a file.
+fn is_sed_line_print(parts: &[String], index: usize) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    parts.first().is_some_and(|program| program == "sed")
+        && parts[index]
+            .strip_suffix('p')
+            .is_some_and(|lines| match lines.split_once(',') {
+                Some((from, to)) => number(from) && (number(to) || to == "$"),
+                None => number(lines),
+            })
 }
 
 #[cfg(test)]
@@ -450,6 +513,47 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    /// A relative word is a file where the command runs, which a `cd` before
+    /// it may have moved; a line range is no file.
+    #[test]
+    fn a_persistence_folder_covers_only_what_runs_in_it() {
+        let agents = Some("/Users/synthetic/Library/LaunchAgents");
+        let asks = |command: &str| persistence_floor_reason(command, agents, &[]).is_some();
+        for command in [
+            "cd /srv/app && sed -n '320,360p' src/lib.rs; echo '--'; grep -rn 'fn x' a | head -40",
+            "cd /srv/app && python3 build.py",
+            "sed -n '320,360p' /srv/app/src/lib.rs",
+        ] {
+            assert!(!asks(command), "{command}");
+        }
+        for command in [
+            "cp /tmp/a.plist agent.plist",
+            "cd /srv/app; cp a.plist b.plist",
+            "cd /srv/app && true; cp a.plist b.plist",
+            "cd /srv/app || cp a.plist b.plist",
+            "cd /srv/app | cp a.plist b.plist",
+            "true | cd /srv/app && cp a.plist b.plist",
+            "cd \"$X\" && cp a.plist b.plist",
+            "sed -i 's/a/b/' agent.plist",
+            "grep -l x a.plist | xargs rm",
+            "cat a.plist > b.plist",
+        ] {
+            assert!(asks(command), "{command}");
+        }
+        assert!(
+            persistence_floor_reason(
+                "cd ~/Library/LaunchAgents && cp /tmp/a a.plist",
+                Some("/srv/app"),
+                &[]
+            )
+            .is_some()
+        );
+        assert!(
+            persistence_floor_reason("cd .git && cp /tmp/a hooks/pre-push", Some("/srv/app"), &[])
+                .is_some()
+        );
     }
 
     #[test]

@@ -156,7 +156,7 @@ async fn allow_always_chained_command_generalizes_to_argument_variants() {
     let tool = make_tool_with_no_perm_prefixes().await;
 
     let original = "cd /Users/u/proj && npm run dev -- --port 3000";
-    tool.add_prefix(original).await;
+    tool.add_prefix(command_grant_keys(original)).await;
 
     assert!(
         tool.is_allowed(original, "chat-synthetic-1").await,

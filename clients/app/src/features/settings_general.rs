@@ -1156,6 +1156,11 @@ const DECISIONS: &[(&str, &str, &str)] = &[
         "off",
     ),
     (
+        "command_risk_clear",
+        "A fast pass on plainly harmless commands",
+        "off",
+    ),
+    (
         "untrusted_egress_clear",
         "A fast pass on safe calls after reading outside content",
         "on",

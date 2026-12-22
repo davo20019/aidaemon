@@ -83,6 +83,20 @@ impl TerminalTool {
             .any(|key| trimmed == key.as_str() || covered_by_session_key(trimmed, key))
     }
 
+    /// Whether the owner allowed the tool a coding agent names, for good or
+    /// for this chat. Programs' grants say nothing about it.
+    async fn tool_is_allowed(&self, name: &str, grant_session: &str) -> bool {
+        let key = tool_grant_key(name);
+        self.trust_all_enabled().await
+            || self.allowed_prefixes.read().await.contains(&key)
+            || self
+                .session_approved
+                .read()
+                .await
+                .get(grant_session)
+                .is_some_and(|session| session.contains(&key))
+    }
+
     /// Add a grant to `grant_session`'s "allow for session" list (cleared
     /// on restart; never shared with another chat).
     ///
@@ -214,6 +228,9 @@ impl TerminalTool {
         command: &str,
         trust: &TerminalTrust,
     ) -> Option<ConfinedAccess> {
+        if args.names_tool {
+            return None;
+        }
         let plain_command = args
             .command
             .as_deref()
@@ -439,13 +456,21 @@ impl TerminalTool {
             );
         }
         // `is_allowed` checks both permanent AND session-approved prefixes.
-        let is_allowed = self.is_allowed(command, &trust.grant_session).await;
+        let is_allowed = if args.names_tool {
+            self.tool_is_allowed(command, &trust.grant_session).await
+        } else {
+            self.is_allowed(command, &trust.grant_session).await
+        };
         let requested_capabilities =
             Self::requested_capabilities(run_is_confined(self.confinement), args, trust);
         let capability_escalation_pending = !requested_capabilities.is_empty()
             && !trust.trusted_session
             && !self
-                .capabilities_granted(command, &requested_capabilities, &trust.grant_session)
+                .capabilities_granted(
+                    &grant_keys(args, command),
+                    &requested_capabilities,
+                    &trust.grant_session,
+                )
                 .await;
         debug!(command = %command, "Approval check");
         let needs_approval = if capability_escalation_pending {
@@ -785,9 +810,17 @@ impl TerminalTool {
             Some(ApprovalResponse::AllowOnce) => {}
             Some(ApprovalResponse::AllowSession) => {
                 // Session-only storage (cleared on restart).
-                self.add_session_prefix(command, &trust.grant_session).await;
+                if args.names_tool {
+                    let mut sessions = self.session_approved.write().await;
+                    sessions
+                        .entry(trust.grant_session.clone())
+                        .or_default()
+                        .insert(tool_grant_key(command));
+                } else {
+                    self.add_session_prefix(command, &trust.grant_session).await;
+                }
                 self.add_capability_grants(
-                    command,
+                    grant_keys(&args, command),
                     &requested_capabilities,
                     false,
                     &trust.grant_session,
@@ -795,9 +828,9 @@ impl TerminalTool {
                 .await;
             }
             Some(ApprovalResponse::AllowAlways) => {
-                self.add_prefix(command).await;
+                self.add_prefix(grant_keys(&args, command)).await;
                 self.add_capability_grants(
-                    command,
+                    grant_keys(&args, command),
                     &requested_capabilities,
                     true,
                     &trust.grant_session,
@@ -857,7 +890,7 @@ impl TerminalTool {
     /// binary the command runs (or the owner trusts all commands).
     pub(super) async fn capabilities_granted(
         &self,
-        command: &str,
+        keys: &[String],
         capabilities: &[String],
         grant_session: &str,
     ) -> bool {
@@ -869,7 +902,7 @@ impl TerminalTool {
         }
         let grants = self.capability_grants.read().await;
         let session_grants = self.session_capability_grants.read().await;
-        command_grant_keys(command).iter().all(|key| {
+        keys.iter().all(|key| {
             capabilities.iter().all(|capability| {
                 grants.contains(&(key.clone(), capability.clone()))
                     || session_grants.contains(&(
@@ -883,12 +916,11 @@ impl TerminalTool {
 
     pub(super) async fn add_capability_grants(
         &self,
-        command: &str,
+        keys: Vec<String>,
         capabilities: &[String],
         persist: bool,
         grant_session: &str,
     ) {
-        let keys = command_grant_keys(command);
         if !persist {
             let mut grants = self.session_capability_grants.write().await;
             for key in keys {
@@ -922,8 +954,7 @@ impl TerminalTool {
         }
     }
 
-    pub(super) async fn add_prefix(&self, command: &str) {
-        let keys = command_grant_keys(command);
+    pub(super) async fn add_prefix(&self, keys: Vec<String>) {
         let mut prefixes = self.allowed_prefixes.write().await;
         for key in keys {
             if key == "*" {

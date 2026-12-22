@@ -178,13 +178,25 @@ pub fn actions(tool_call: &Value, working_dir: Option<&str>) -> Result<Vec<Agent
     };
     let none = |what: &str| format!("its `{kind}` request names no {what}");
     Ok(match kind {
-        "execute" => vec![AgentAction::RunCommand {
-            command: text_of(input, COMMAND_KEYS)
-                .or_else(|| (!title.is_empty()).then(|| title.to_string()))
-                .ok_or_else(|| none("command"))?,
-            working_dir: text_of(input, &["cwd", "Cwd", "directory", "workdir"])
-                .or_else(|| working_dir.map(str::to_string)),
-        }],
+        "execute" => {
+            let working_dir = text_of(input, &["cwd", "Cwd", "directory", "workdir"])
+                .or_else(|| working_dir.map(str::to_string));
+            // Without a command this is a tool the agent names (an MCP
+            // tool): by its typed server and tool, else by the title.
+            let field = |key: &str| text_of(input, &[key]);
+            let tool = match (field("ServerName"), field("ToolName")) {
+                (Some(server), Some(tool)) => Some(format!("MCP tool {server}/{tool}")),
+                _ => (!title.is_empty()).then(|| title.to_string()),
+            };
+            vec![match (text_of(input, COMMAND_KEYS), tool) {
+                (Some(command), _) => AgentAction::RunCommand {
+                    command,
+                    working_dir,
+                },
+                (None, Some(name)) => AgentAction::CallTool { name, working_dir },
+                (None, None) => return Err(none("command")),
+            }]
+        }
         "edit" | "delete" | "move" => {
             if paths.is_empty() {
                 return Err(none("file"));
@@ -1867,6 +1879,26 @@ mod tests {
             .unwrap(),
             vec![AgentAction::Fetch {
                 url: "https://example.com".into()
+            }]
+        );
+        // A tool with no command line is that tool, not a shell command.
+        assert_eq!(
+            actions(
+                &json!({"kind": "execute", "name": "call_mcp_tool", "title": "MCP Tool send",
+                    "rawInput": {"Arguments": {}, "ServerName": "mail", "ToolName": "send"}}),
+                None
+            )
+            .unwrap(),
+            vec![AgentAction::CallTool {
+                name: "MCP tool mail/send".into(),
+                working_dir: None,
+            }]
+        );
+        assert_eq!(
+            actions(&json!({"kind": "execute", "title": "git helper"}), None).unwrap(),
+            vec![AgentAction::CallTool {
+                name: "git helper".into(),
+                working_dir: None,
             }]
         );
         // Unknown kinds and changes naming no file are refused.

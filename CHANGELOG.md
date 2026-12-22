@@ -11,7 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A turn no longer waits for its request to be broken down.** The list of what you asked for is compiled beside the run instead of before its first model call (a wait of up to five seconds). When it arrives it joins the run and still decides whether the work is finished.
 - **Memory loads faster before an answer.** Facts are scored beside the other lookups instead of ahead of them, and learning something new reads one stored vector again instead of all of them (each turn reloaded thousands). On a memory of 4,300 facts, about half the time.
+- **A fast pass for plainly harmless commands** (`decisions.mode.command_risk_clear`, off by default). A calibrated decision backend can clear a terminal command without the full model check when it is confident of no risk at all and of what the command does. `aidaemon decision-check commands` tries a backend on your own cases first.
 - **Desktop work takes fewer model calls.** `computer_use` batches can look first by themselves, so a request that names its keys goes in with one call, and `expect` names the text the app must then display: the tool waits for it and confirms it, instead of the model looking again.
+
+### Fixed
+
+- **"Always allow" on a coding agent's tool covers that tool alone.** It was saved as the first word of the tool's title, so allowing one MCP tool allowed them all.
+- **A command run from a startup folder no longer asks about files elsewhere.** The check follows `cd <folder> &&`, and a line range such as `sed -n '320,360p'` is not a file.
 
 ## [0.30.2] - 2026-12-14
 
