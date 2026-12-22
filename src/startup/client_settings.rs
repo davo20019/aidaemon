@@ -1412,6 +1412,7 @@ impl SettingsHost {
             }
             // macOS itself asks for the password, on the Mac.
             SettingsChange::TurnOnLockedUse { .. }
+            | SettingsChange::UpdateLockedUse
             | SettingsChange::TurnOffLockedUse
             | SettingsChange::CancelGoogleWorkspaceSignIn
             | SettingsChange::FinishGoogleWorkspaceSignIn { .. }
@@ -1421,7 +1422,18 @@ impl SettingsHost {
             | SettingsChange::SignIn { .. }
             | SettingsChange::FinishSignIn { .. }
             | SettingsChange::CancelSignIn => SettingsGate::Free,
-            _ => return Err("This change is not known to this daemon".to_string()),
+            // By name, so that a change without a place above does not build.
+            // All but the last were gated as config changes before this.
+            SettingsChange::Set { .. }
+            | SettingsChange::SwitchProvider { .. }
+            | SettingsChange::AddFailover { .. }
+            | SettingsChange::RemoveFailover { .. }
+            | SettingsChange::MoveFailover { .. }
+            | SettingsChange::TurnFailover { .. }
+            | SettingsChange::RestoreBackup
+            | SettingsChange::Unknown => {
+                return Err("This change is not known to this daemon".to_string());
+            }
         })
     }
 

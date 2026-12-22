@@ -60,6 +60,7 @@ pub fn page(store: Store) -> View {
         .flex_1()
         .min_w(px(0.0))
         .child(header(store))
+        .child(refused_bar(store))
         .child(page_body(
             store,
             filter,
@@ -148,6 +149,26 @@ fn offer_restart_when_needed(store: Store) {
     });
 }
 
+/// Why the last change was refused, until dismissed: an error here is worth
+/// reading. What a change did is a toast. Pinned over the page: in it, the
+/// error was out of sight above a row further down.
+fn refused_bar(store: Store) -> View {
+    view().child(when(
+        move || store.settings_error().is_some(),
+        move || {
+            view().items_center().px_4().pt_2().child(
+                ui::banner(
+                    move || store.settings_error().unwrap_or_default(),
+                    Tone::Danger,
+                )
+                .child(ui::row_action("Dismiss", move || {
+                    store.dismiss_settings_error()
+                })),
+            )
+        },
+    ))
+}
+
 /// Pinned under the page, so it shows however far down the change was.
 fn pending_bar(store: Store) -> View {
     view().child(dynamic(move || {
@@ -191,21 +212,6 @@ fn page_body(
                     .px_4()
                     .py_4()
                     .gap_3()
-                    // Why the last change was refused, until dismissed: an
-                    // error here is worth reading. What a change did is a
-                    // toast.
-                    .child(when(
-                        move || store.settings_error().is_some(),
-                        move || {
-                            ui::banner(
-                                move || store.settings_error().unwrap_or_default(),
-                                Tone::Danger,
-                            )
-                            .child(ui::row_action("Dismiss", move || {
-                                store.dismiss_settings_error()
-                            }))
-                        },
-                    ))
                     .children((!terminal).then(|| ui::tab_bar(tab, &TABS)))
                     .child(when(
                         move || tab.get() == ADVANCED,

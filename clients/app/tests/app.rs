@@ -4542,7 +4542,22 @@ fn using_the_locked_mac_is_turned_on_from_a_phone_and_off_anywhere() -> Result<(
     feed([settings(&id, r#"{"on":true,"outdated":true}"#)]);
     app.wait_for("Update available. Your Mac will ask for its password.")?;
     app.press_clear("Update")?;
-    sent_settings_change("update_locked_use")?;
+    // Refused: said over the page, in sight of the row that was pressed.
+    let mut refused = None;
+    for _ in 0..100 {
+        refused = nsh_app_aidaemon::settings_sent_ids()
+            .into_iter()
+            .find(|(_, change)| change.contains("update_locked_use"));
+        if refused.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (id, _) = refused.ok_or("no update_locked_use was sent")?;
+    feed([frame(&format!(
+        r#"{{"type":"error","request_id":"{id}","error":{{"code":"invalid","message":"Unlock your Mac first: it asks for your password there.","retryable":false}}}}"#
+    ))]);
+    app.wait_for("Unlock your Mac first: it asks for your password there.")?;
     Ok(())
 }
 
