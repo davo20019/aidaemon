@@ -1102,9 +1102,35 @@ pub(super) fn list_running_apps() -> Result<Vec<AppInfo>, String> {
 
 /// Recheck the approved PID rather than repeating a fuzzy name lookup.
 fn verify_target(target: &AppInfo) -> Result<AppInfo, String> {
-    objc2::rc::autoreleasepool(|_| running_app(target.pid))
-        .filter(|live| live.bundle_id == target.bundle_id)
-        .ok_or_else(|| "The approved application changed. Inspect it again.".to_string())
+    // SAFETY: signal 0 is never delivered; it only asks if the process exists.
+    let runs = || unsafe { libc::kill(target.pid, 0) } == 0;
+    same_app(
+        target,
+        || objc2::rc::autoreleasepool(|_| running_app(target.pid)),
+        runs,
+    )
+    .ok_or_else(|| "The approved application changed. Inspect it again.".to_string())
+}
+
+/// macOS may give no answer about a running app for a moment (once,
+/// 2026-12-22, just after a locked Mac was unlocked). No answer is asked for
+/// again while the process runs; another app's answer counts at once.
+fn same_app(
+    target: &AppInfo,
+    look: impl Fn() -> Option<AppInfo>,
+    runs: impl Fn() -> bool,
+) -> Option<AppInfo> {
+    const LOOKS: u32 = 6;
+    for looked in 1..=LOOKS {
+        if let Some(live) = look() {
+            return (live.bundle_id == target.bundle_id).then_some(live);
+        }
+        if looked == LOOKS || !runs() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
 }
 
 fn resolve_target(app: &str, ctx: &HarnessRequestContext) -> Result<AppInfo, String> {
@@ -2265,6 +2291,30 @@ mod tests {
             .filter(|s| !s.is_empty())
             .map(|p| parse_key_token(p).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn only_no_answer_about_a_running_app_is_asked_again() {
+        let app = |bundle: &str| AppInfo {
+            name: "Notes".into(),
+            bundle_id: bundle.into(),
+            pid: 42,
+        };
+        let target = app("com.example.notes");
+        let looks = std::cell::Cell::new(0);
+        let after = |misses: u32, answer: Option<AppInfo>, runs: bool| {
+            looks.set(0);
+            let look = || {
+                looks.set(looks.get() + 1);
+                answer.clone().filter(|_| looks.get() > misses)
+            };
+            (same_app(&target, look, || runs).is_some(), looks.get())
+        };
+        assert_eq!(after(0, Some(target.clone()), true), (true, 1));
+        assert_eq!(after(2, Some(target.clone()), true), (true, 3));
+        assert_eq!(after(0, Some(app("com.example.other")), true), (false, 1));
+        assert_eq!(after(0, None, false), (false, 1));
+        assert_eq!(after(0, None, true), (false, 6));
     }
 
     #[test]
