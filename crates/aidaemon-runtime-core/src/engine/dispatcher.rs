@@ -715,17 +715,23 @@ pub trait ToolDispatch: TurnHost {
         }
         if dispatch.needs_live_model {
             let runtime = self.llm_runtime().snapshot();
-            let current_model = match tokio::time::timeout(
-                Duration::from_secs(2),
-                self.model_lock().read(),
-            )
-            .await
-            {
-                Ok(guard) => guard.clone(),
-                Err(_) => runtime.primary_model(),
+            let current_model = match ctx.model {
+                Some(model) => model.to_owned(),
+                None => {
+                    match tokio::time::timeout(Duration::from_secs(2), self.model_lock().read())
+                        .await
+                    {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => runtime.primary_model(),
+                    }
+                }
             };
+            let provider_kind = crate::session_model::pickable(&runtime)
+                .into_iter()
+                .find(|provider| provider.models.contains(&current_model))
+                .map_or(runtime.provider_kind(), |provider| provider.kind);
             facts.model = Some(current_model);
-            facts.provider_kind = Some(format!("{:?}", runtime.provider_kind()));
+            facts.provider_kind = Some(format!("{provider_kind:?}"));
             facts.model_chain = runtime.router().map(|router| router.all_models_ordered());
         }
         facts

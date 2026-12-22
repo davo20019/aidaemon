@@ -154,6 +154,7 @@ fn owner_ctx<'a>(
     authority: &'a crate::agent::authority::InheritedAuthority,
 ) -> ToolExecCtx<'a> {
     ToolExecCtx {
+        model: None,
         project: None,
         file_fence: None,
         produced_files: None,
@@ -391,6 +392,14 @@ async fn model_supplied_underscore_keys_have_no_effect() {
             computer.model_chain,
             runtime.router().map(|router| router.all_models_ordered())
         );
+
+        // A conversation can pin another model: the tool hears about the one
+        // that made the call, which is the one that reads its result.
+        let mut pinned = owner_ctx(&roots, &authority);
+        pinned.model = Some("synthetic-pinned-model");
+        let (_, computer) =
+            dispatch_hostile(&mut harness, "computer_use", json!({}), &pinned).await;
+        assert_eq!(computer.model.as_deref(), Some("synthetic-pinned-model"));
     }
 }
 
@@ -410,6 +419,7 @@ async fn workspace_root_and_mandate_fence_are_dispatcher_facts() {
         expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
     };
     let ctx = ToolExecCtx {
+        model: None,
         project: None,
         file_fence: None,
         produced_files: None,
@@ -497,6 +507,7 @@ async fn workspace_root_and_mandate_fence_are_dispatcher_facts() {
 
 fn mandate_free_ctx() -> ToolExecCtx<'static> {
     ToolExecCtx {
+        model: None,
         project: None,
         file_fence: None,
         produced_files: None,

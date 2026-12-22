@@ -1605,6 +1605,7 @@ impl TurnEngine<'_> {
         turn_authority: Option<&'s crate::authority::InheritedAuthority>,
     ) -> ToolExecCtx<'s> {
         ToolExecCtx {
+            model: Some(scope.model),
             file_fence: scope
                 .spawn_family
                 .active_coordination()

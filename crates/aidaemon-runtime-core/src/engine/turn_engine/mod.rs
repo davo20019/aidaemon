@@ -2286,6 +2286,7 @@ impl crate::turn::bootstrap::StopSessionWork for TurnEngine<'_> {
             "cli_agent",
             r#"{"action": "cancel_all"}"#,
             &ToolExecCtx {
+                model: None,
                 file_fence: None,
                 produced_files: None,
                 mcp_tool: None,
