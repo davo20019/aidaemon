@@ -121,6 +121,33 @@ fn inserting(original: &str, (start, len): (usize, usize), text: &str) -> Result
     Ok(format!("{left}{text}{right}"))
 }
 
+/// Whether the browser's own address field has the focus with all of its text
+/// selected: a field of the page must never take an address for one.
+pub(super) fn address_ready(focus: &AXUIElement, element: &IndexedElement) -> bool {
+    if element.role != "AXTextField" {
+        return false;
+    }
+    let mut current = focus.clone();
+    // Up to the window. A chain that does not end there proves nothing.
+    let mut own = false;
+    for _ in 0..32 {
+        match optional_string_attr(&current, AX_ROLE_ATTRIBUTE).as_deref() {
+            Some("AXWebArea") => return false,
+            Some("AXWindow") => {
+                own = true;
+                break;
+            }
+            _ => {}
+        }
+        let Ok(Some(parent)) = current.element_attribute(AX_PARENT_ATTRIBUTE) else {
+            break;
+        };
+        current = parent;
+    }
+    let text = optional_string_attr(focus, AX_VALUE_ATTRIBUTE).unwrap_or_default();
+    own && selection(focus) == Ok((0, text.encode_utf16().count()))
+}
+
 fn ready(app: &AppInfo) -> Result<(), String> {
     verify_foreground(app)?;
     if screen_is_locked() || super::super::live_desktop::owner_holds() {

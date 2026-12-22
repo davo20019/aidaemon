@@ -613,6 +613,16 @@ impl BatchInput for MacBatch {
                     }
                     self.key_target = Some(focus);
                 }
+                BatchStep::Address => {
+                    verify_foreground(&self.app)?;
+                    press_key_combo("Command+l")?;
+                }
+                BatchStep::WaitAddress => {
+                    if !batch_targets::address_ready(&focus, &element) {
+                        return Ok(false);
+                    }
+                    self.key_target = Some(focus);
+                }
                 BatchStep::Tab => self.press_tab()?,
                 BatchStep::WaitMoved => {
                     let from = self.tab_from.as_ref().ok_or("Tab was not pressed")?;

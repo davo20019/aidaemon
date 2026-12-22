@@ -23,6 +23,10 @@ pub enum BatchStep {
     /// A click that opens the item to write in, on the element these typed
     /// arguments name. Always followed by `WaitNew`.
     Open(serde_json::Value),
+    /// Command+l, in a web browser. Always followed by `WaitAddress`.
+    Address,
+    /// The browser's own address field has the focus, all of it selected.
+    WaitAddress,
     /// The new item is in front, with an empty text field in focus. The old
     /// item's field keeps the focus for a moment after the key.
     WaitNew,
@@ -65,6 +69,7 @@ impl BatchStep {
                 | Self::WaitText(_)
                 | Self::WaitNew
                 | Self::WaitMoved
+                | Self::WaitAddress
                 | Self::WaitEmpty
         )
     }

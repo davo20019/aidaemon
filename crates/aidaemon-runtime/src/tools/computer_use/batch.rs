@@ -125,6 +125,10 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                         plan.push(BatchStep::New);
                         BatchStep::WaitNew
                     }
+                    "Command+l" if plan.is_empty() => {
+                        plan.push(BatchStep::Address);
+                        BatchStep::WaitAddress
+                    }
                     "Command+a" => BatchStep::SelectAll,
                     "Return" => BatchStep::Submit,
                     "Tab"
@@ -196,13 +200,15 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     empty: named,
                 }
             }
-            // `WaitNew` already waits for the new item's text field.
+            // These already wait for the text field.
             "wait_for"
-                if matches!(plan.last(), Some(BatchStep::WaitNew))
-                    && matches!(
-                        item["element_role"].as_str(),
-                        Some("AXTextField" | "AXTextArea")
-                    ) =>
+                if matches!(
+                    plan.last(),
+                    Some(BatchStep::WaitNew | BatchStep::WaitAddress)
+                ) && matches!(
+                    item["element_role"].as_str(),
+                    Some("AXTextField" | "AXTextArea")
+                ) =>
             {
                 continue;
             }
@@ -212,6 +218,10 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                 Some("AXTextArea") => BatchStep::WaitText(Some("AXTextArea")),
                 _ => return Err("Expected a text or search field role".into()),
             },
+            // All of the address is selected.
+            "replace_text" | "type_text" if matches!(plan.last(), Some(BatchStep::WaitAddress)) => {
+                BatchStep::InsertText(single_line(&item["text"])?)
+            }
             "replace_text" => {
                 if matches!(plan.last(), Some(BatchStep::Find)) {
                     return Err("Command+f must be followed by wait_for AXSearchField".into());
@@ -267,7 +277,16 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     use BatchStep::*;
     // Keep whole-field replacement, insertion and indexed edits distinct.
     // Mixed plans must not redirect a write with navigation or a shortcut.
+    if let [Address, rest @ ..] = plan.as_slice()
+        && !matches!(
+            rest,
+            [WaitAddress, InsertText(_)] | [WaitAddress, InsertText(_), Submit]
+        )
+    {
+        return Err("After Command+l, batch only the address and then Return".into());
+    }
     let (new, rest) = match plan.as_slice() {
+        [Address, WaitAddress, rest @ ..] => (false, rest),
         [New | Open(_), WaitNew, rest @ ..] => (true, rest),
         rest => (false, rest),
     };
@@ -309,7 +328,8 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         [SelectAll, ReplaceText(_)]
         | [WaitText(_) | WaitSearch, SelectAll, ReplaceText(_)]
         | [Find, WaitSearch, SelectAll, ReplaceText(_)]
-        | [WaitText(_), InsertText(_)] => {}
+        | [WaitText(_), InsertText(_)]
+        | [InsertText(_)] => {}
         _ if edit.iter().all(|s| matches!(s, SetField { .. })) => {}
         [Scroll { horizontal, .. }, ..]
             if edit
@@ -584,6 +604,9 @@ impl ComputerUseTool {
         }
         let resolved = self.resolve_app(&app).await?;
         let key = self.snapshot_key(&resolved.bundle_id, ctx);
+        if plan.contains(&BatchStep::Address) && !types::is_browser_bundle(&resolved.bundle_id) {
+            return Err("Only a web browser takes Command+l in a batch".into());
+        }
         let mut cache = self.cache.lock().await;
         if generation.is_none() && needs_seen_window(&plan) {
             // The state this task saw last. Any input since has dropped it.
@@ -645,13 +668,17 @@ impl ComputerUseTool {
         // Clicking a field to write in it is writing in that field.
         if let Some(field) = opens.as_ref().filter(|e| policy::is_text_input_element(e)) {
             let text = edit_text(&plan).ok_or("Nothing to write")?.to_owned();
+            // Typing must not write over a draft; replacing was asked to.
+            let replaces = args["actions"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().any(|s| s["action"] == "replace_text"));
             // In place of the click, the wait, the selection and the text.
             plan.splice(
                 ..4,
                 [BatchStep::SetField {
                     index: field.index,
                     value: text,
-                    empty: true,
+                    empty: !replaces,
                 }],
             );
         }
@@ -1195,6 +1222,36 @@ mod tests {
             json!([text("a"), tab, {"action":"set_value","element_index":2,"value":"b"}]),
         ] {
             assert!(parse(&call(invalid.clone())).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_typed_into_the_browser_in_one_call() {
+        use BatchStep::*;
+        let go = json!({"action":"press_key","key":"Command+l"});
+        let url = json!({"action":"type_text","text":"https://example.invalid/"});
+        let send = json!({"action":"press_key","key":"Return"});
+        let plan = parse(&json!({"actions":[go, url, send]})).unwrap();
+        assert_eq!(
+            plan,
+            [
+                Address,
+                WaitAddress,
+                InsertText("https://example.invalid/".into()),
+                Submit
+            ]
+        );
+        assert_eq!(submitted_text(&plan), Some("https://example.invalid/"));
+        // It leaves the page in front, so that page must have been seen.
+        assert!(needs_seen_window(&plan));
+        for invalid in [
+            json!([go, send]),
+            json!([go, go]),
+            json!([url, go]),
+            json!([go, url, {"action":"press_key","key":"Tab"}, url]),
+            json!([go, {"action":"press_key","key":"78"}]),
+        ] {
+            assert!(parse(&json!({"actions":invalid})).is_err(), "{invalid}");
         }
     }
 
