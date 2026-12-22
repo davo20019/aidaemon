@@ -6,6 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
 TEAM=${1:-}; [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "usage: sudo $0 <10-character Apple team id>" >&2; exit 1; }
+GUARD=/Library/PrivilegedHelperTools/aidaemon-unlock-guard
+[ ! -e "/Library/Application Support/AIDaemonUnlock/phone" ] || { echo "a phone is already enrolled; run uninstall.sh first" >&2; exit 1; }
+. ./phone-sim.sh
 RIGHT=ai.aidaemon.unlock.test
 LABEL=ai.aidaemon.unlock-guard
 BEFORE=$(security authorizationdb read system.login.screensaver 2>/dev/null | shasum)
@@ -47,7 +50,12 @@ P
 sleep 1
 try() { if security authorize -u "$RIGHT" >/dev/null 2>&1; then echo yes; else echo no; fi; }
 echo "without an approval: $(try) (want no)"
-/Library/PrivilegedHelperTools/aidaemon-unlock-guard grant >/dev/null
+# A key made here plays the phone, for this test only, in root's own folder.
+trap '"$GUARD" unenroll >/dev/null; rm -rf "$STAGE"' EXIT
+phone_new "$STAGE/phone"
+phone_code "$STAGE/phone" | "$GUARD" enroll "${SUDO_UID:?run with sudo}" "$(phone_key "$STAGE/phone")" >/dev/null
+printf 'Install test' | "$GUARD" request > "$STAGE/m"
+phone_sign "$STAGE/phone" "$STAGE/m" | "$GUARD" approve >/dev/null
 echo "with an approval:    $(try) (want yes)"
 echo "approval used again: $(try) (want no)"
 echo "Unlock rule unchanged. Remove everything with: sudo $PWD/uninstall.sh"

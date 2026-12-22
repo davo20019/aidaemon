@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 pub mod media;
 pub mod participants;
 pub mod shell;
+pub mod unlock;
 
 /// Most lines one `client_log` takes.
 pub const CLIENT_LOG_MAX_LINES: usize = 200;

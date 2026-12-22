@@ -7,7 +7,7 @@ FLAGS=(-Wall -Wextra -Werror -O2 -fvisibility=hidden -arch arm64 -arch x86_64 -m
 B=build/AIDaemonUnlock.bundle/Contents
 rm -rf build; mkdir -p "$B/MacOS"
 clang "${FLAGS[@]}" -bundle -framework Security plugin.c -o "$B/MacOS/AIDaemonUnlock"
-clang "${FLAGS[@]}" guard.c -o build/aidaemon-unlock-guard
+clang "${FLAGS[@]}" -framework Security -framework CoreFoundation guard.c -o build/aidaemon-unlock-guard
 for a in arm64 x86_64; do swiftc -O -warnings-as-errors -target $a-apple-macos13.0 cover.swift -o build/cover-$a; done
 lipo -create build/cover-arm64 build/cover-x86_64 -output build/aidaemon-cover; rm build/cover-arm64 build/cover-x86_64
 cat > "$B/Info.plist" <<P
