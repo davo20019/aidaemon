@@ -305,7 +305,11 @@ impl<'a> Readback<'a> {
             Self::Missing(text) => format!(
                 "[NOT CONFIRMED] No display text is exactly {text:?}. Judge by the state below."
             ),
-            Self::Observation => "Check the result in the returned app state.".into(),
+            Self::Observation => {
+                "The state below was read after the input: check the result there. Another \
+                 get_app_state would read the same."
+                    .into()
+            }
         }
     }
 }

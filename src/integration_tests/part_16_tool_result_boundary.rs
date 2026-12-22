@@ -1172,6 +1172,80 @@ async fn a_desktop_batch_with_a_prepared_reply_needs_one_main_loop_call() {
     }
 }
 
+/// A plan declared before the batch is proven by the batch's own receipt,
+/// whatever label the plan gave the change: no second look, no further model
+/// call, and the run is done. A change input cannot prove stays owed.
+#[cfg(feature = "computer_use")]
+#[tokio::test]
+async fn a_confirmed_desktop_batch_closes_the_plan_it_carried_out() {
+    use crate::events::TaskOutcome;
+    use crate::tools::computer_use::{ComputerUseTool, Desktop};
+
+    for (effect, done) in [
+        ("process_state", true),
+        ("local_workspace_write", true),
+        ("unspecified", true),
+        ("external_delivery", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ComputerUseTool::new(
+            crate::config::ComputerUseConfig {
+                enabled: true,
+                always_allowed_apps: vec!["com.apple.calculator".into()],
+                ..Default::default()
+            },
+            crate::config::VisionConfig::from_files(&crate::config::FilesConfig::default()),
+            dir.path().to_path_buf(),
+            tokio::sync::mpsc::channel(1).0,
+            None,
+            Desktop::Scripted,
+        );
+        let plan = json!({"items":[
+            {"text":"Enter 7, 8 and 9","status":"pending","mutation_effects":[effect]},
+            {"text":"Check the display","status":"pending","requires_observation":true,"depends_on":[0]}
+        ]});
+        let batch = json!({
+            "action":"batch","app":"Calculator","observe":"tree","expect":"789","reply":"789",
+            "actions":[{"action":"press_key","key":"789"}]
+        });
+        let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+            MockProvider::with_responses(vec![
+                MockProvider::tool_call_response("track_requirements", &plan.to_string()),
+                MockProvider::tool_call_response("computer_use", &batch.to_string()),
+                MockProvider::text_response("It shows 789."),
+                MockProvider::text_response("It shows 789."),
+                MockProvider::text_response("It shows 789."),
+            ]),
+            vec![Arc::new(tool)],
+            None,
+        )
+        .await
+        .unwrap();
+        let session = "telegram:synthetic-desktop-planned";
+        let reply = harness
+            .agent
+            .handle_message(
+                session,
+                "Press 7, 8 and 9 in Calculator, check the display and reply with its number.",
+                None,
+                UserRole::Owner,
+                ChannelContext::private("telegram"),
+                None,
+            )
+            .await
+            .unwrap();
+        let calls = harness.provider.call_log.lock().await.len();
+        let outcome = unattempted_work_task_end(&harness, session).await.outcome;
+        if done {
+            assert_eq!((reply.as_str(), calls), ("789", 2), "{effect}");
+            assert_eq!(outcome, Some(TaskOutcome::Succeeded), "{effect}");
+        } else {
+            assert!(calls > 2, "{effect}");
+            assert_eq!(outcome, Some(TaskOutcome::Partial), "{effect}");
+        }
+    }
+}
+
 /// A synthetic tool that confirms its result and releases the answer the
 /// call prepared, as a desktop batch does.
 fn confirming_tool(name: &str) -> Arc<MockTool> {

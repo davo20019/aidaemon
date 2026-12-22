@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::settings::{ComputerUseConfig, VisionConfig};
 use crate::tools::traits::{
     Tool, ToolCallContext, ToolCallMetadata, ToolCallOutcome, ToolCallSemantics, ToolCapabilities,
-    ToolRole,
+    ToolMutationEffects, ToolRole,
 };
 use aidaemon_channels::attachments::save_tool_observation_image;
 use aidaemon_channels::hub::{MediaKind, MediaMessage};
@@ -214,13 +214,26 @@ fn bounds_match(a: Option<ElementBounds>, b: Option<ElementBounds>) -> bool {
     }
 }
 
+/// What an action that went through did: input the app took, and the app
+/// state read back after it, so a planned check is proven by the same call.
+/// A coordinate click proves no look: it needs its own.
+fn input_receipt(unverified: bool) -> ToolCallSemantics {
+    let effects = ToolMutationEffects::UNSPECIFIED.union(ToolMutationEffects::DESKTOP_INPUT);
+    if unverified {
+        ToolCallSemantics::mutation_with(effects)
+    } else {
+        ToolCallSemantics::observation_and_mutation_with(effects)
+    }
+}
+
 /// Default guidance for results without a verified batch readback. The
 /// observed derailment was the model *narrating* its next click as a code
 /// comment via edit_file (and grepping saved result files) instead of emitting
 /// the actual call — this reminds it that only a computer_use call does anything.
 const GUI_TASK_ANCHOR: &str = "\n[NEXT] If this fresh observation verifies the requested result, \
 report it now. A coordinate click still needs a separate visual check. If more GUI work is needed, \
-make a computer_use call using the exact element_title and occurrence when available. Never use \
+make a computer_use call: keys and text in one batch, with reply (your final answer, and expect for a display) when it \
+finishes the request; click by the exact element_title and occurrence when available. Never use \
 files, shell commands or comments to perform GUI actions or inspect saved results.";
 
 /// Which desktop a [`ComputerUseTool`] drives. The caller picks it; no
@@ -1872,6 +1885,9 @@ impl Tool for ComputerUseTool {
                 )
                 .await;
                 let mut outcome = outcome;
+                if is_mutation && !self.harness.screen_is_locked() {
+                    outcome.metadata.semantics = input_receipt(click_method == Some("coordinate"));
+                }
                 if self
                     .duplicate_mutation_caution(task_id, is_mutation, &element_target, &args)
                     .await

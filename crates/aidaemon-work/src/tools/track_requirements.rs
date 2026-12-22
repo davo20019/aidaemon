@@ -293,7 +293,8 @@ impl Tool for TrackRequirementsTool {
     fn description(&self) -> &str {
         "Declare the typed checklist of what the current request requires, BEFORE your first \
          operation whenever the request changes anything (a file, a remote system, a deployment, \
-         a schedule, a setting) or sends or publishes anything, even if it is one operation; such \
+         a schedule, a setting) or sends or publishes anything, even if it is one operation (skip it \
+         when one call does all of it and carries your prepared reply for a confirmed result); such \
          a request naming two or more distinct operations, deliverables, or targets gets one item \
          each (an ordered sequence like create/write/read/remove/verify is one item per step). \
          Give each item its exact targets (paths/URLs) and mutation_effects, or requires_observation \

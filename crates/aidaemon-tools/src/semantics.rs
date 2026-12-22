@@ -493,6 +493,11 @@ impl ToolMutationEffects {
     /// Saving to the daemon's own long-term memory. Nothing leaves the
     /// machine and no workspace file changes.
     pub const MEMORY_WRITE: Self = Self(1 << 12);
+    /// Input a desktop app took (keys, text, a click). Reported by receipts
+    /// only, always beside `UNSPECIFIED`: what the app did with it is not
+    /// known, so a call that proposes input is still judged as untyped. Not
+    /// a label a plan can ask for ([`Self::PROTOCOL_NAMES`]).
+    pub const DESKTOP_INPUT: Self = Self(1 << 13);
 
     /// Stable bit representation retained for durable telemetry and audits.
     /// Human-readable names are emitted alongside it; consumers must never
@@ -525,6 +530,7 @@ impl ToolMutationEffects {
             (Self::UNSPECIFIED, "unspecified"),
             (Self::SCHEDULED_WORK, "scheduled_work"),
             (Self::MEMORY_WRITE, "memory_write"),
+            (Self::DESKTOP_INPUT, "desktop_input"),
         ]
         .into_iter()
         .filter_map(|(effect, name)| self.intersects(effect).then_some(name))
@@ -534,7 +540,8 @@ impl ToolMutationEffects {
     /// Machine-readable telemetry projection that keeps unknown future bits
     /// visible instead of silently dropping them.
     pub fn telemetry_value(self) -> serde_json::Value {
-        let known_bits = Self::MEMORY_WRITE.bits()
+        let known_bits = Self::DESKTOP_INPUT.bits()
+            | Self::MEMORY_WRITE.bits()
             | Self::SCHEDULED_WORK.bits()
             | Self::UNSPECIFIED.bits()
             | ((1 << 10) - 1);
@@ -634,6 +641,21 @@ impl ToolMutationEffects {
         // plans one. Added after the workspace widening: it is not a file.
         let widened = if widened.intersects(Self::MEMORY_WRITE) {
             Self(widened.0 | Self::LOCAL_DERIVED_WRITE.0)
+        } else {
+            widened
+        };
+        // Input to an app is what a model means by a change to a running
+        // process or to a document when it plans work on the desktop, and an
+        // app reports neither (live 2026-12-22: four of twelve correct runs
+        // ended partial, after two or three more model calls each). Sending,
+        // deleting and settings stay unproven by input alone.
+        let widened = if widened.intersects(Self::DESKTOP_INPUT) {
+            Self(
+                widened.0
+                    | Self::PROCESS_STATE.0
+                    | Self::LOCAL_WORKSPACE_WRITE.0
+                    | Self::LOCAL_DERIVED_WRITE.0,
+            )
         } else {
             widened
         };
@@ -3745,5 +3767,20 @@ mod local_write_satisfaction_tests {
         assert!(!E::LOCAL_WORKSPACE_WRITE.satisfies(E::LOCAL_SOURCE_WRITE));
         assert!(!E::LOCAL_DERIVED_WRITE.satisfies(E::LOCAL_SOURCE_WRITE));
         assert!(!E::LOCAL_WORKSPACE_WRITE.satisfies(E::EXTERNAL_DELIVERY));
+        // Desktop input proves the change to an app or document it was
+        // planned as, and nothing that needs more than input.
+        let input = E::UNSPECIFIED.union(E::DESKTOP_INPUT);
+        assert!(input.satisfies(E::PROCESS_STATE.union(E::LOCAL_WORKSPACE_WRITE)));
+        assert!(input.satisfies(E::UNSPECIFIED));
+        for unproven in [
+            E::EXTERNAL_DELIVERY,
+            E::DESTRUCTIVE,
+            E::CONFIGURATION,
+            E::REMOTE_MUTATION,
+            E::LOCAL_SOURCE_WRITE,
+        ] {
+            assert!(!input.satisfies(unproven));
+        }
+        assert!(!E::UNSPECIFIED.satisfies(E::PROCESS_STATE));
     }
 }
