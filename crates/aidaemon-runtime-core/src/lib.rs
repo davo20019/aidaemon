@@ -53,6 +53,7 @@ use workspace_hack as _;
 
 pub mod approvals;
 pub mod background_task_lead;
+pub mod call_facts;
 pub mod engine;
 pub mod goal_dispatch;
 pub mod heartbeat;

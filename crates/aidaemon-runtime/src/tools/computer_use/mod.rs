@@ -1249,7 +1249,11 @@ impl ComputerUseTool {
         let ctx = Self::parse_context(facts).ok()?;
         self.approval_state
             .bind_grant_session(&ctx.session_id, facts.grants_session());
-        self.image_model(facts, args, action).ok()?;
+        // The approval step may not know the model yet. Unknown is no reason
+        // to stay silent: the run would then refuse for want of an answer.
+        if facts.model.is_some() {
+            self.image_model(facts, args, action).ok()?;
+        }
         if self.harness.check_permissions().is_err() {
             return None;
         }

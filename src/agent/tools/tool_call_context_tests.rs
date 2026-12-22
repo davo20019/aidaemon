@@ -604,3 +604,148 @@ async fn fact_reading_tools_receive_call_context() {
         );
     }
 }
+
+type Contexts = Arc<StdMutex<Vec<crate::traits::ToolCallContext>>>;
+
+/// Keeps the facts it is judged with and the facts it runs with.
+struct JudgedTool {
+    judged: Contexts,
+    ran: Contexts,
+}
+
+#[async_trait::async_trait]
+impl Tool for JudgedTool {
+    fn name(&self) -> &str {
+        "judged_probe"
+    }
+
+    fn description(&self) -> &str {
+        "Records the facts of its calls"
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "name": "judged_probe",
+            "description": "Records the facts of its calls",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": false}
+        })
+    }
+
+    async fn execute(
+        &self,
+        _arguments: &str,
+        facts: &crate::traits::ToolCallContext,
+    ) -> anyhow::Result<crate::traits::ToolCallOutcome> {
+        self.ran.lock().unwrap().push(facts.clone());
+        Ok(crate::traits::ToolCallOutcome::from_output(
+            "recorded".to_string(),
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::traits::ToolSemantics for JudgedTool {
+    async fn owner_approval_request(
+        &self,
+        _call: &aidaemon_tools::semantics::ApprovalCall<'_>,
+        facts: &crate::traits::ToolCallContext,
+    ) -> aidaemon_tools::semantics::OwnerApprovalNeed {
+        self.judged.lock().unwrap().push(facts.clone());
+        aidaemon_tools::semantics::OwnerApprovalNeed::NotNeeded
+    }
+
+    fn call_semantics(&self, _arguments: &str) -> crate::traits::ToolCallSemantics {
+        crate::traits::ToolCallSemantics::observation()
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities::READ_ONLY
+    }
+}
+
+/// In a real turn, a tool is judged with the facts it runs with
+/// (`call_facts::TurnFacts`). Every field is named, so a new one has to be
+/// placed: shared by both steps, or known only when the call runs.
+#[tokio::test]
+async fn a_tool_is_judged_with_the_facts_it_runs_with() {
+    let (judged, ran) = (Contexts::default(), Contexts::default());
+    let harness = crate::testing::setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        MockProvider::with_responses(vec![
+            MockProvider::tool_call_response("judged_probe", "{}"),
+            MockProvider::text_response("Done."),
+        ]),
+        vec![Arc::new(JudgedTool {
+            judged: judged.clone(),
+            ran: ran.clone(),
+        })],
+        None,
+    )
+    .await
+    .unwrap();
+    harness
+        .agent
+        .handle_message(
+            "telegram:synthetic-owner",
+            "Run the probe",
+            None,
+            UserRole::Owner,
+            crate::types::ChannelContext::private("telegram"),
+            None,
+        )
+        .await
+        .unwrap();
+    let shared = |facts: &crate::traits::ToolCallContext| {
+        let crate::traits::ToolCallContext {
+            session_id,
+            grant_session,
+            task_id,
+            turn_id,
+            user_message,
+            user_role,
+            channel_visibility,
+            channel_id,
+            trusted_session,
+            untrusted_source,
+            project,
+            project_scope,
+            workspace_collaboration_root,
+            scope_escalation,
+            // The mandate's grant is checked per call.
+            mandate_preapproved: _,
+            mandate_execution: _,
+            // Known only when the call runs.
+            mutation_forbidden: _,
+            kernel_approved: _,
+            tool_call_id: _,
+            lone_root_call: _,
+            goal_id: _,
+            goal_run_id: _,
+            task_attempt_id: _,
+            mandate_id: _,
+            mandate_version: _,
+            trust_roots: _,
+            trust_cwd: _,
+            model: _,
+            provider_kind: _,
+            model_chain: _,
+            extensions: _,
+        } = facts.clone();
+        format!(
+            "{:#?}",
+            (
+                (session_id, grant_session, task_id, turn_id, user_message),
+                (user_role, channel_visibility, channel_id),
+                (trusted_session, untrusted_source, scope_escalation),
+                (project, project_scope, workspace_collaboration_root),
+            )
+        )
+    };
+    let judged = judged.lock().unwrap();
+    let ran = ran.lock().unwrap();
+    assert_eq!(ran.len(), 1);
+    assert!(ran[0].task_id.is_some() && ran[0].turn_id.is_some());
+    assert!(!judged.is_empty());
+    for facts in judged.iter() {
+        assert_eq!(shared(facts), shared(&ran[0]));
+    }
+}

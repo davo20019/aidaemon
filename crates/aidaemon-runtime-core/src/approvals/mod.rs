@@ -81,6 +81,20 @@ pub struct AppApprovalRules {
     pub mandate_preapproved: bool,
     /// The turn's session.
     pub session_id: String,
+    /// The turn's task, as its tool calls see it: a tool that keeps state per
+    /// task (computer_use's window snapshots) finds the same state when the
+    /// call is judged as when it runs.
+    pub task_id: Option<String>,
+    /// The turn's id.
+    pub turn_id: Option<String>,
+    /// The message the turn answers.
+    pub user_message: Option<String>,
+    /// The channel the turn came from, when it has an id.
+    pub channel_id: Option<String>,
+    /// The single project the turn is scoped to.
+    pub project_scope: Option<String>,
+    /// A guest's granted workspace root (only under an active grant).
+    pub workspace_collaboration_root: Option<String>,
     /// The chat whose approvals cover the turn (a sub-agent's parent chat).
     pub grant_session: String,
     /// The role of the turn's user (`None` when unknown).
@@ -423,18 +437,25 @@ impl AppApprovalRules {
     /// The dispatcher's facts for a call of this turn, with the scope
     /// escalation the dispatcher judged for it.
     fn call_facts(&self, escalation: Option<ScopeEscalation>) -> ToolCallContext {
-        ToolCallContext {
+        let mut facts = crate::call_facts::TurnFacts {
             session_id: self.session_id.clone(),
             grant_session: self.grant_session.clone(),
+            task_id: self.task_id.clone(),
+            turn_id: self.turn_id.clone(),
+            user_message: self.user_message.clone(),
             user_role: self.user_role,
             channel_visibility: self.channel_visibility,
+            channel_id: self.channel_id.clone(),
             trusted_session: self.trusted_session,
-            mandate_preapproved: self.mandate_preapproved,
             untrusted_source: self.untrusted_trigger_session,
-            scope_escalation: escalation,
             project: self.project.clone(),
-            ..Default::default()
+            project_scope: self.project_scope.clone(),
+            workspace_collaboration_root: self.workspace_collaboration_root.clone(),
+            scope_escalation: escalation,
         }
+        .into_context();
+        facts.mandate_preapproved = self.mandate_preapproved;
+        facts
     }
 
     /// The judged-form tool if `name` is it.
@@ -1961,6 +1982,17 @@ mod tests {
         };
         assert_eq!(rules.call_facts(None).project, project);
         assert_eq!(AppApprovalRules::default().call_facts(None).project, None);
+    }
+
+    /// ... and the turn's task, which computer_use keeps its window
+    /// snapshots under.
+    #[test]
+    fn approval_facts_carry_the_turns_task() {
+        let rules = AppApprovalRules {
+            task_id: Some("task-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(rules.call_facts(None).task_id.as_deref(), Some("task-1"));
     }
 
     /// Only the owner's own request in a private chat may reach a card.

@@ -1214,6 +1214,14 @@ impl TurnEngine<'_> {
             },
             known_project_dir: Some(known_project_dir.clone()),
             session_id: session_id.to_string(),
+            task_id: Some(task_id.to_string()),
+            turn_id: Some(turn_id.to_string()),
+            user_message: Some(user_text.to_string()),
+            channel_id: channel_ctx.channel_id.clone(),
+            project_scope: project_scope.clone(),
+            workspace_collaboration_root: channel_ctx
+                .active_workspace_grant(user_role)
+                .map(|grant| grant.project_root.clone()),
             grant_session: grant_session.clone(),
             user_role: Some(user_role),
             channel_visibility: Some(channel_ctx.visibility),
