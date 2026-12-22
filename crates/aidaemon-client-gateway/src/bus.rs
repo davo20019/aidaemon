@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use aidaemon_client_protocol::{Event, ServerFrame};
+use aidaemon_client_protocol::{CardAction, Event, ServerFrame};
 use aidaemon_store_sqlite::SqliteClientEventLog;
 use tokio::sync::{Mutex, broadcast};
 use tracing::warn;
@@ -170,8 +170,30 @@ impl EventBus {
 }
 
 /// `event` with every string in it through the channels' one redaction
-/// boundary ([`aidaemon_channels::outbound`]).
-fn owner_event(event: Event) -> Event {
+/// boundary ([`aidaemon_channels::outbound`]), but the bytes a phone signs to
+/// unlock the Mac: they carry random ones, which can look like a key, and
+/// with any of them changed the phone refuses the card.
+fn owner_event(mut event: Event) -> Event {
+    let signed = unlock_message(&mut event).map(std::mem::take);
+    let mut event = redacted(event);
+    if let (Some(shown), Some(signed)) = (unlock_message(&mut event), signed) {
+        *shown = signed;
+    }
+    event
+}
+
+/// The message to sign in a card about unlocking the Mac.
+fn unlock_message(event: &mut Event) -> Option<&mut String> {
+    let Event::ApprovalRequested { approval } = event else {
+        return None;
+    };
+    match &mut approval.card.as_mut()?.action {
+        CardAction::Unlock { message } => Some(message),
+        _ => None,
+    }
+}
+
+fn redacted(event: Event) -> Event {
     let Ok(value) = serde_json::to_value(&event) else {
         return event;
     };
@@ -201,6 +223,42 @@ mod tests {
             text: text.to_string(),
             attachments: Vec::new(),
             suggestions: Vec::new(),
+        }
+    }
+
+    /// The random bytes in an unlock's message can look like a key. The
+    /// phone gets them as they are, live and from the log; the rest of the
+    /// card is redacted.
+    #[tokio::test]
+    async fn an_unlock_message_that_looks_like_a_key_arrives_whole() {
+        let key = format!("sk-{}", "a1B2".repeat(8));
+        let message = format!("YWlkYWVtb24-{key}_synthetic");
+        let event: Event = serde_json::from_value(serde_json::json!({
+            "type": "approval_requested",
+            "approval": {
+                "id": "un-1",
+                "session_id": "app:synthetic-unlock",
+                "kind": "command",
+                "risk": "high",
+                "summary": format!("Unlock with {key}"),
+                "options": ["deny"],
+                "requested_at_ms": 5,
+                "card": {"action": {"kind": "unlock", "message": message}},
+            },
+        }))
+        .unwrap();
+        let bus = bus().await;
+        let mut live = bus.subscribe();
+        bus.publish(Some("app:synthetic-unlock".into()), event)
+            .await
+            .unwrap();
+        let sent = serde_json::to_value(&*live.recv().await.unwrap()).unwrap();
+        let logged = serde_json::to_value(&bus.after(0, 10).await.unwrap()[0]).unwrap();
+        for frame in [sent, logged] {
+            let approval = &frame["event"]["approval"];
+            assert_eq!(approval["card"]["action"]["message"], message, "{frame}");
+            let summary = approval["summary"].as_str().unwrap();
+            assert!(!summary.contains(&key), "{summary}");
         }
     }
 
