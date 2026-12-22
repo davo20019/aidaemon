@@ -20,6 +20,9 @@ pub enum BatchStep {
     Find,
     /// Command+n. Always followed by `WaitNew`.
     New,
+    /// A click that opens the item to write in, on the element these typed
+    /// arguments name. Always followed by `WaitNew`.
+    Open(serde_json::Value),
     /// The new item is in front, with an empty text field in focus. The old
     /// item's field keeps the focus for a moment after the key.
     WaitNew,
@@ -31,11 +34,15 @@ pub enum BatchStep {
     /// Pin the recipient. Never send a global select-all.
     SelectAll,
     ReplaceText(String),
-    WaitText(&'static str),
+    /// The role the focused field must have; `None` takes any text field.
+    WaitText(Option<&'static str>),
     InsertText(String),
     SetField {
         index: u32,
         value: String,
+        /// Only into an empty field: the caller typed, it did not ask to
+        /// replace a draft.
+        empty: bool,
     },
     Scroll {
         horizontal: bool,
@@ -72,6 +79,11 @@ pub trait BatchInput: Send {
     /// Bind every indexed field before the first write. No coordinate fallback.
     fn bind_fields(&mut self, _: &[&super::types::IndexedElement]) -> Result<(), String> {
         Err("This desktop cannot bind form fields".into())
+    }
+
+    /// Bind the element an `Open` step clicks.
+    fn bind_open(&mut self, _: &super::types::IndexedElement) -> Result<(), String> {
+        Err("This desktop cannot click in a batch".into())
     }
 
     fn perform(&mut self, step: &BatchStep) -> Result<bool, String>;

@@ -75,7 +75,7 @@ pub(super) fn expose(app: &AppInfo, element: &AXUIElement) {
     while asked.elapsed() < BUILD_TIME {
         std::thread::sleep(Duration::from_millis(50));
         if has_web_area(element) {
-            tracing::debug!(
+            tracing::info!(
                 app = %app.bundle_id,
                 waited_ms = asked.elapsed().as_millis() as u64,
                 "computer_use web content exposed"

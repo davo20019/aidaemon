@@ -1,5 +1,6 @@
 //! Small, same-window sequences. Only a readiness probe may be repeated.
-//! No nested tool calls, launches, arbitrary shortcuts or clicks. A batch may
+//! No nested tool calls, launches or arbitrary shortcuts. One click may come
+//! first, to open the item to write in, never on a confirming button. A batch may
 //! press Return once, last, in the field it just wrote: the same input, under
 //! the same app approval, as a `press_key` call of its own.
 use super::*;
@@ -45,7 +46,31 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         // Exact tool protocol tokens. Validate every field before any input.
         let fields = item.as_object().ok_or("Expected an action object")?;
         let action = required_str(item, "action")?;
-        let arity = if action == "set_value" { 3 } else { 2 };
+        if action == "click" {
+            let target = [
+                "action",
+                "element_index",
+                "element_title",
+                "element_role",
+                "occurrence",
+            ];
+            if !plan.is_empty()
+                || optional_generation(args).is_none()
+                || fields.len() < 2
+                || !fields.keys().all(|name| target.contains(&name.as_str()))
+            {
+                return Err(
+                    "A click must come first, name an element and have the snapshot_generation \
+                     of the latest get_app_state"
+                        .into(),
+                );
+            }
+            plan.extend([BatchStep::Open(item.clone()), BatchStep::WaitNew]);
+            continue;
+        }
+        // Typing into a named field: the same guards as `set_value`.
+        let named = action == "type_text" && fields.contains_key("element_index");
+        let arity = if action == "set_value" || named { 3 } else { 2 };
         if fields.len() != arity {
             return Err("Unexpected batch step arguments".into());
         }
@@ -99,7 +124,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     forward,
                 }
             }
-            "set_value" => {
+            _ if named || action == "set_value" => {
                 let index = optional_u32(item, "element_index")
                     .filter(|i| *i > 0)
                     .ok_or("Missing field index")?;
@@ -114,7 +139,8 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                 }
                 BatchStep::SetField {
                     index,
-                    value: single_line(&item["value"])?,
+                    value: single_line(&item[if named { "text" } else { "value" }])?,
+                    empty: named,
                 }
             }
             // `WaitNew` already waits for the new item's text field.
@@ -129,8 +155,8 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
             }
             "wait_for" => match item["element_role"].as_str() {
                 Some("AXSearchField") => BatchStep::WaitSearch,
-                Some("AXTextField") => BatchStep::WaitText("AXTextField"),
-                Some("AXTextArea") => BatchStep::WaitText("AXTextArea"),
+                Some("AXTextField") => BatchStep::WaitText(Some("AXTextField")),
+                Some("AXTextArea") => BatchStep::WaitText(Some("AXTextArea")),
                 _ => return Err("Expected a text or search field role".into()),
             },
             "replace_text" => {
@@ -151,8 +177,20 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                         BatchStep::ReplaceText(text)
                     }
                     Some(BatchStep::WaitText(_)) => BatchStep::InsertText(text),
+                    // The caller saw this window: its field in focus. Dispatch
+                    // holds the batch to the state the caller saw last.
+                    None => {
+                        plan.push(BatchStep::WaitText(None));
+                        BatchStep::InsertText(text)
+                    }
                     Some(BatchStep::WaitSearch) => BatchStep::TypeSearch(text),
-                    _ => return Err("Batch typing needs a guarded field or Command+a".into()),
+                    _ => {
+                        return Err(
+                            "Batch typing needs a target: start with Command+n, a click or \
+                             wait_for, or type_text first"
+                                .into(),
+                        );
+                    }
                 }
             }
             _ => return Err("Unsupported batch step".into()),
@@ -173,7 +211,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     // Keep whole-field replacement, insertion and indexed edits distinct.
     // Mixed plans must not redirect a write with navigation or a shortcut.
     let (new, rest) = match plan.as_slice() {
-        [New, WaitNew, rest @ ..] => (true, rest),
+        [New | Open(_), WaitNew, rest @ ..] => (true, rest),
         rest => (false, rest),
     };
     let (submit, edit) = match rest {
@@ -181,7 +219,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         edit => (false, edit),
     };
     if new && !matches!(edit, [SelectAll, ReplaceText(_)]) {
-        return Err("After Command+n, batch only type_text and then Return".into());
+        return Err("After Command+n or a click, batch only type_text and then Return".into());
     }
     if submit && edit.iter().filter(|s| s.writes_text()).count() != 1 {
         return Err("Return must come last, right after the one text it submits".into());
@@ -208,10 +246,10 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
     }
     if plan.iter().any(BatchStep::writes_text)
         && let Some(expect) = expected(args)
-        && !edit_text(&plan).is_some_and(|text| text == expect)
+        && edit_text(&plan).or(submitted_text(&plan)) != Some(expect)
     {
         return Err(
-            "Only a focused replacement may specify expect, equal to the replacement".into(),
+            "With text, expect must equal the replacement or the text Return submits".into(),
         );
     }
     Ok(plan)
@@ -236,6 +274,14 @@ fn submitted_text(plan: &[BatchStep]) -> Option<&str> {
         ] => Some(text),
         _ => None,
     }
+}
+
+/// Whether the plan writes or submits in what is already open. That must be
+/// a window the caller has seen: a message must not go to a conversation
+/// nobody looked at.
+fn needs_seen_window(plan: &[BatchStep]) -> bool {
+    use BatchStep::*;
+    !matches!(plan.first(), Some(New)) && (plan.contains(&WaitText(None)) || plan.contains(&Submit))
 }
 
 fn single_line(value: &Value) -> Result<String, String> {
@@ -434,8 +480,8 @@ impl ComputerUseTool {
         args: &Value,
         ctx: &HarnessRequestContext,
     ) -> Result<ToolCallOutcome, String> {
-        let plan = parse(args)?;
-        let generation = optional_generation(args);
+        let mut plan = parse(args)?;
+        let mut generation = optional_generation(args);
         let app = required_str(args, "app")?;
         if app.trim().is_empty() {
             return Err("Batch requires an explicit app".into());
@@ -443,6 +489,12 @@ impl ComputerUseTool {
         let resolved = self.resolve_app(&app).await?;
         let key = self.snapshot_key(&resolved.bundle_id, ctx);
         let mut cache = self.cache.lock().await;
+        if generation.is_none() && needs_seen_window(&plan) {
+            // The state this task saw last. Any input since has dropped it.
+            generation = Some(cache.current_generation(&key).ok_or(
+                "Typing or submitting in what is already open needs a current get_app_state first",
+            )?);
+        }
         if let Some(generation) = generation {
             let snapshot = cache.validate_generation(&key, generation)?;
             if snapshot.generation != generation || snapshot.pid != resolved.pid {
@@ -450,6 +502,33 @@ impl ComputerUseTool {
                     "Batch requires the exact current app snapshot. Call get_app_state.".into(),
                 );
             }
+        }
+        let opens = match (plan.first(), generation) {
+            (Some(BatchStep::Open(target)), Some(generation)) => {
+                let index = resolve_target_index(target, &cache, &key, generation)?
+                    .ok_or("Name the element to click")?;
+                let element = cache.element_by_index(&key, generation, index)?.clone();
+                // Confirming, unknown and secure targets keep their own call,
+                // where the owner is asked.
+                if classify_target(ComputerActionKind::Click, Some(&element))
+                    != ActionClass::LocalMutation
+                {
+                    return Err("This click cannot be in a batch. Click it on its own.".into());
+                }
+                Some(element)
+            }
+            _ => None,
+        };
+        // Clicking a field to write in it is writing in that field.
+        if let Some(field) = opens.as_ref().filter(|e| policy::is_text_input_element(e)) {
+            let text = edit_text(&plan).ok_or("Nothing to write")?.to_owned();
+            let submit = submitted_text(&plan).is_some();
+            plan = vec![BatchStep::SetField {
+                index: field.index,
+                value: text,
+                empty: true,
+            }];
+            plan.extend(submit.then_some(BatchStep::Submit));
         }
         // This action can only perform local inputs covered by app approval.
         // Reserve the whole sequence before sending any input. A partial run
@@ -492,6 +571,8 @@ impl ComputerUseTool {
         let fields = form_targets(&plan, &before)?;
         if !fields.is_empty() {
             input.bind_fields(&fields)?;
+        } else if let Some(element) = &opens {
+            input.bind_open(element)?;
         }
         let edits = plan.iter().filter(|s| s.writes_text()).count();
         run(input.as_mut(), &plan, self.config.action_timeout()).await?;
@@ -802,6 +883,7 @@ mod tests {
         let steps = [1, 2, 3].map(|index| BatchStep::SetField {
             index,
             value: "draft".into(),
+            empty: false,
         });
         let err = run(&mut input, &steps, Duration::from_secs(1))
             .await
@@ -877,9 +959,47 @@ mod tests {
         // A draft, not sent.
         let draft = parse(&json!({"actions":[new, text]})).unwrap();
         assert_eq!(submitted_text(&draft), None);
-        let reply = json!({"actions":[wait, text, send]});
+        let reply = json!({"snapshot_generation":3,"actions":[wait, text, send]});
         assert_eq!(submitted_text(&parse(&reply).unwrap()), Some("hello"));
         assert!(!needs_activation(&parse(&reply).unwrap(), &reply));
+        // The model's own short form, in the window it saw.
+        let short = parse(&json!({"actions":[text, send], "expect":"hello"})).unwrap();
+        assert_eq!(short, [WaitText(None), InsertText("hello".into()), Submit]);
+        // Held to the state the caller saw last; a new item needs none.
+        assert!(needs_seen_window(&short));
+        assert!(needs_seen_window(&parse(&reply).unwrap()));
+        assert!(!needs_seen_window(&sent()));
+        let named = json!({"action":"type_text","element_index":7,"text":"hello"});
+        assert_eq!(
+            parse(&json!({"snapshot_generation":3,"actions":[named, send]})).unwrap(),
+            [
+                SetField {
+                    index: 7,
+                    value: "hello".into(),
+                    empty: true
+                },
+                Submit
+            ]
+        );
+        assert!(parse(&json!({"actions":[named, send]})).is_err());
+        let click = json!({"action":"click","element_title":"New chat"});
+        let open = json!({"snapshot_generation":3,"actions":[click, text, send]});
+        let mut opened = sent();
+        opened[0] = Open(click.clone());
+        assert_eq!(parse(&open).unwrap(), opened);
+        assert_eq!(mutation_count(&open), Ok(4));
+        for invalid in [
+            json!([click, send]),
+            json!([text, click]),
+            json!([click, click, text]),
+            json!([{"action":"click"}, text]),
+            json!([{"action":"click","x":5,"y":5}, text]),
+            json!([click, {"action":"press_key","key":"78"}]),
+        ] {
+            let args = json!({"snapshot_generation":3,"actions":invalid});
+            assert!(parse(&args).is_err(), "{invalid}");
+        }
+        assert!(parse(&json!({"actions":[click, text, send]})).is_err());
         let form = json!({"snapshot_generation":3,"actions":[field(4), send]});
         assert_eq!(submitted_text(&parse(&form).unwrap()), Some("hello"));
         for invalid in [
@@ -888,7 +1008,6 @@ mod tests {
             json!([wait, send]),
             json!([new, text, send, send]),
             json!([new, text, send, text]),
-            json!([text, send]),
             json!([replace, new]),
             json!([new, {"action":"press_key","key":"78"}]),
             json!([new, {"action":"wait_for","element_role":"AXSearchField"}, text]),

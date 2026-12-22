@@ -29,6 +29,10 @@ fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
     a.map(|s| s.trim_end_matches('\n')) == b.map(|s| s.trim_end_matches('\n'))
 }
 
+fn blank(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim_end_matches('\n').is_empty())
+}
+
 /// A new item is trusted once its window has held still this long.
 const NEW_SETTLE: Duration = Duration::from_millis(100);
 const NEW_WAIT: Duration = Duration::from_secs(2);
@@ -131,6 +135,13 @@ impl Field {
         insert: bool,
     ) -> Result<Self, String> {
         check_field(app, &element, index.is_none())?;
+        // An empty field's whole value is what is typed into it. A web page's
+        // editor can accept a selected-text write and do nothing.
+        let insert = insert
+            && !(blank(optional_string_attr(&element, AX_VALUE_ATTRIBUTE).as_deref())
+                && element
+                    .is_attribute_settable(AX_VALUE_ATTRIBUTE)
+                    .unwrap_or(false));
         let attribute = if insert { SELECTED } else { AX_VALUE_ATTRIBUTE };
         if !element.is_attribute_settable(attribute).unwrap_or(false) {
             return Err("This field does not support direct editing".into());
@@ -209,15 +220,31 @@ impl MacBatch {
             .map_or(0, |windows| windows.len())
     }
 
-    pub(super) fn press_new(&mut self) -> Result<(), String> {
+    /// Press Command+n, or click what opens the item, noting what is in front.
+    pub(super) fn open_item(&mut self) -> Result<(), String> {
         let item = NewItem {
             title: optional_string_attr(&self.window, AX_TITLE_ATTRIBUTE),
             windows: self.window_count(),
             pressed: Instant::now(),
             changed: None,
         };
-        ready(&self.app)?;
-        press_key_combo("Command+n")?;
+        match self.opens.take() {
+            Some(wanted) => {
+                let live = self.find_again(&wanted)?;
+                ready(&self.app)?;
+                // A web page may take an accessibility press without acting.
+                if renders_web(&self.app) || live.perform_action(AX_PRESS_ACTION).is_err() {
+                    click_element(&IndexedElement {
+                        bounds: element_bounds(&live),
+                        ..wanted
+                    })?;
+                }
+            }
+            None => {
+                ready(&self.app)?;
+                press_key_combo("Command+n")?;
+            }
+        }
         self.new_item = Some(item);
         Ok(())
     }
@@ -229,7 +256,7 @@ impl MacBatch {
         verify_foreground(&self.app)?;
         let windows = self.window_count();
         let system = axuielement::system_wide().ok_or("Accessibility unavailable")?;
-        let item = self.new_item.as_mut().ok_or("Command+n was not pressed")?;
+        let item = self.new_item.as_mut().ok_or("Nothing was opened")?;
         let window = system
             .focused_window()
             .ok()
@@ -242,7 +269,7 @@ impl MacBatch {
             item.changed = None;
             return if item.pressed.elapsed() > NEW_WAIT {
                 Err(
-                    "Command+n changed nothing (a new item may already be open). Nothing was typed"
+                    "The window did not change (that item may already be open). Nothing was typed"
                         .into(),
                 )
             } else {
@@ -285,7 +312,10 @@ impl MacBatch {
         }
         let text = field.text.as_deref().ok_or("Nothing was written")?;
         let (elements, _) = walk_tree(&self.window, self.limits);
-        let shown_before = super::super::types::times_displayed(&elements, text);
+        // The field holds the text too, as read-only text inside it.
+        let (own, _) = walk_tree(e, self.limits);
+        let shown_before = super::super::types::times_displayed(&elements, text)
+            .saturating_sub(super::super::types::times_displayed(&own, text));
         // Last, right before the key: the same item, the same field, in focus
         // and holding exactly what was written.
         if let Some(item) = &self.new_item
@@ -320,20 +350,57 @@ impl MacBatch {
         }
     }
 
+    /// The live control a snapshot listed. Content added around it moves its
+    /// number, so it may have another one now, but it must be the only control
+    /// with the same role, label and place.
+    fn find_again(&self, wanted: &IndexedElement) -> Result<AXUIElement, String> {
+        let live = |index| {
+            find_live_interactive(
+                &self.window,
+                0,
+                &self.limits,
+                &Instant::now(),
+                &mut 0,
+                index,
+            )
+        };
+        let same = |e: &AXUIElement| {
+            optional_string_attr(e, AX_ROLE_ATTRIBUTE).as_ref() == Some(&wanted.role)
+                && optional_string_attr(e, AX_SUBROLE_ATTRIBUTE) == wanted.subrole
+                && element_bounds(e) == wanted.bounds
+                && pick_label(e) == wanted.title
+        };
+        if let Some(found) = live(wanted.index).filter(same) {
+            return Ok(found);
+        }
+        let (now, truncated) = walk_tree(&self.window, self.limits);
+        let mut matches = now.iter().filter(|e| {
+            e.interactive
+                && e.role == wanted.role
+                && e.subrole == wanted.subrole
+                && e.bounds == wanted.bounds
+                && e.title == wanted.title
+        });
+        if let (Some(only), None, false) = (matches.next(), matches.next(), truncated)
+            && let Some(found) = live(only.index).filter(same)
+        {
+            return Ok(found);
+        }
+        tracing::info!(
+            role = %wanted.role,
+            place_taken_by_same_role = now
+                .iter()
+                .any(|e| e.interactive && e.role == wanted.role && e.bounds == wanted.bounds),
+            truncated,
+            "computer_use batch target is gone"
+        );
+        Err("The window changed and this control is not where it was. Inspect it again.".into())
+    }
+
     pub(super) fn bind_form(&mut self, fields: &[&IndexedElement]) -> Result<(), String> {
-        let start = Instant::now();
         for field in fields {
-            let live =
-                find_live_interactive(&self.window, 0, &self.limits, &start, &mut 0, field.index)
-                    .ok_or("Field is no longer present")?;
-            // Index alone is unsafe when a form has re-rendered.
-            if optional_string_attr(&live, AX_ROLE_ATTRIBUTE).as_ref() != Some(&field.role)
-                || optional_string_attr(&live, AX_SUBROLE_ATTRIBUTE) != field.subrole
-                || element_bounds(&live) != field.bounds
-                || pick_label(&live) != field.title
-            {
-                return Err("Form changed. Inspect it again.".into());
-            }
+            let live = self.find_again(field)?;
+            // Later steps name the field by the number the caller saw.
             let pinned = Field::pin(&self.app, live, Some(field.index), false)?;
             self.targets.fields.push(pinned);
         }
@@ -346,6 +413,14 @@ impl MacBatch {
         }
         let field = Field::pin(&self.app, focus, None, insert)?;
         self.targets.fields.push(field);
+        Ok(())
+    }
+
+    pub(super) fn require_empty(&self, index: u32) -> Result<(), String> {
+        let field = self.targets.fields.iter().find(|f| f.index == Some(index));
+        if !field.is_some_and(|f| blank(Some(&f.original))) {
+            return Err("This field already holds text. Use set_value to replace it".into());
+        }
         Ok(())
     }
 

@@ -155,6 +155,8 @@ impl ComputerHarness for MacOsHarness {
                 window,
                 key_target: None,
                 new_item: None,
+                opens: None,
+                waiting: None,
             }) as Box<dyn BatchInput>)
         })
     }
@@ -496,11 +498,19 @@ struct MacBatch {
     window: AXUIElement,
     key_target: Option<AXUIElement>,
     new_item: Option<batch_targets::NewItem>,
+    /// What an `Open` step clicks.
+    opens: Option<IndexedElement>,
+    /// Since when a text field has been awaited.
+    waiting: Option<Instant>,
 }
 
 impl BatchInput for MacBatch {
     fn bind_fields(&mut self, fields: &[&IndexedElement]) -> Result<(), String> {
         blocking(|| self.bind_form(fields))
+    }
+    fn bind_open(&mut self, element: &IndexedElement) -> Result<(), String> {
+        self.opens = Some(element.clone());
+        Ok(())
     }
     fn verify_edits(&self, count: usize) -> Result<(), String> {
         blocking(|| self.confirm_fields(count))
@@ -552,8 +562,8 @@ impl BatchInput for MacBatch {
             {
                 return Err("Window changed or a dialog needs attention".into());
             }
-            if *step == BatchStep::New {
-                self.press_new()?;
+            if matches!(step, BatchStep::New | BatchStep::Open(_)) {
+                self.open_item()?;
                 return Ok(true);
             }
             let focus = system.focused_ui_element().map_err(|e| e.to_string())?;
@@ -583,9 +593,17 @@ impl BatchInput for MacBatch {
             }
             match step {
                 BatchStep::WaitText(role) => {
-                    if element.role != *role
-                        || optional_bool_attr(&focus, AX_ENABLED_ATTRIBUTE) == Some(false)
-                    {
+                    let fits = match role {
+                        Some(role) => element.role == *role,
+                        None => super::policy::is_text_input_element(&element),
+                    };
+                    if !fits || optional_bool_attr(&focus, AX_ENABLED_ATTRIBUTE) == Some(false) {
+                        let waited = self.waiting.get_or_insert_with(Instant::now).elapsed();
+                        if waited > Duration::from_secs(1) {
+                            return Err("No such text field has the focus. Write in it with \
+                                        set_value and its element_index"
+                                .into());
+                        }
                         return Ok(false);
                     }
                     self.key_target = Some(focus);
@@ -597,7 +615,16 @@ impl BatchInput for MacBatch {
                     self.pin_text(target, true)?;
                     self.write_text(None, text)?;
                 }
-                BatchStep::SetField { index, value } => self.write_text(Some(*index), value)?,
+                BatchStep::SetField {
+                    index,
+                    value,
+                    empty,
+                } => {
+                    if *empty {
+                        self.require_empty(*index)?;
+                    }
+                    self.write_text(Some(*index), value)?
+                }
                 BatchStep::Scroll {
                     horizontal,
                     forward,
@@ -633,7 +660,9 @@ impl BatchInput for MacBatch {
                     }
                 }
                 BatchStep::Submit => self.submit()?,
-                BatchStep::New | BatchStep::WaitNew => unreachable!("handled above"),
+                BatchStep::New | BatchStep::Open(_) | BatchStep::WaitNew => {
+                    unreachable!("handled above")
+                }
                 BatchStep::Find => {
                     verify_foreground(&self.app)?;
                     press_key_combo("Command+f")?;
@@ -1207,23 +1236,32 @@ fn element_at_point(pid: i32, x: f64, y: f64) -> Option<IndexedElement> {
     })
 }
 
+/// Skip an unlabelled group's only child when that child lists nothing itself.
+/// A lone control or text inside a group is content: a chat message is one.
 fn collapse_passthrough(parent: &AXUIElement, children: Vec<AXUIElement>) -> Vec<AXUIElement> {
-    if children.len() != 1 {
+    let [only] = children.as_slice() else {
+        return children;
+    };
+    let role = optional_string_attr(parent, AX_ROLE_ATTRIBUTE).unwrap_or_default();
+    if !role.contains("Group") {
         return children;
     }
-    let role = optional_string_attr(parent, AX_ROLE_ATTRIBUTE).unwrap_or_default();
     // Use the *structural* label (title/description only, NOT AXValue): a wrapper
     // group that merely carries a value is still structurally empty and should be
     // collapsed, otherwise value-bearing groups exhaust the depth budget before
     // the real controls are reached.
-    let title = structural_label(parent);
-    if title.is_empty()
-        && role.contains("Group")
-        && let Ok(grandchildren) = children[0].children()
+    if structural_label(parent).is_empty()
+        && !lists_itself(&optional_string_attr(only, AX_ROLE_ATTRIBUTE).unwrap_or_default())
+        && let Ok(grandchildren) = only.children()
     {
-        return collapse_passthrough(&children[0], grandchildren);
+        return collapse_passthrough(only, grandchildren);
     }
     children
+}
+
+/// Roles the walk records, or reads dialog facts from.
+fn lists_itself(role: &str) -> bool {
+    is_interactive_role(role) || is_context_role(role) || matches!(role, "AXWindow" | "AXSheet")
 }
 
 fn is_interactive_role(role: &str) -> bool {
@@ -1826,6 +1864,23 @@ mod tests {
             .filter(|s| !s.is_empty())
             .map(|p| parse_key_token(p).unwrap())
             .collect()
+    }
+
+    /// The walk skips a group's lone child only when it is layout.
+    #[test]
+    fn a_lone_control_or_text_in_a_group_is_content() {
+        for role in [
+            "AXStaticText",
+            "AXHeading",
+            "AXButton",
+            "AXTextArea",
+            "AXSheet",
+        ] {
+            assert!(lists_itself(role), "{role}");
+        }
+        for role in ["AXGroup", "AXScrollArea", "AXWebArea", "AXSplitGroup", ""] {
+            assert!(!lists_itself(role), "{role}");
+        }
     }
 
     #[test]

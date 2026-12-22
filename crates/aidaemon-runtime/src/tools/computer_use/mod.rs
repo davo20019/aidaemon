@@ -232,7 +232,8 @@ fn input_receipt(unverified: bool) -> ToolCallSemantics {
 /// the actual call — this reminds it that only a computer_use call does anything.
 const GUI_TASK_ANCHOR: &str = "\n[NEXT] If this fresh observation verifies the requested result, \
 report it now. A coordinate click still needs a separate visual check. If more GUI work is needed, \
-make a computer_use call: keys and text in one batch, with reply (your final answer, and expect for a display) when it \
+make a computer_use call: keys and text in one batch (to open a new chat or document and write in it: Command+n, type_text, \
+then Return only to send), with reply (your final answer, and expect for a display) when it \
 finishes the request; click by the exact element_title and occurrence when available. Never use \
 files, shell commands or comments to perform GUI actions or inspect saved results.";
 
@@ -1701,15 +1702,16 @@ impl Tool for ComputerUseTool {
                     },
                     "actions": {
                         "type": "array", "minItems": 1, "maxItems": 8,
-                        "description": "Steps in one window. Choose one sequence: new item: Command+n then type_text; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. No clicks. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends; set_value, Return sends in an inspected field.",
+                        "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
                         "items": {
                             "type":"object", "additionalProperties":false, "required":["action"],
                             "properties":{
-                                "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","replace_text","set_value","scroll"]},
+                                "action":{"type":"string","description":"Local step.","enum":["press_key","wait_for","type_text","replace_text","set_value","scroll","click"]},
                                 "key":{"type":"string","description":"Digits typed in order as one step, such as 789, or one of Return (last), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End."},
                                 "element_role":{"type":"string","description":"Required focus for wait_for.","enum":["AXSearchField","AXTextField","AXTextArea"]},
                                 "text":{"type":"string","description":"type_text or replace_text. One line, 1–1024 bytes."},
-                                "element_index":{"type":"integer","minimum":1,"description":"set_value only. Requires snapshot_generation."},
+                                "element_index":{"type":"integer","minimum":1,"description":"set_value or click. Requires snapshot_generation."},
+                                "element_title":{"type":"string","description":"click only. Exact label. Requires snapshot_generation."},
                                 "value":{"type":"string","description":"set_value only. Replace field with one line, 1–1024 bytes."},
                                 "direction":{"type":"string","description":"One page in the focused scroll area.","enum":["up","down","left","right"]}
                             }

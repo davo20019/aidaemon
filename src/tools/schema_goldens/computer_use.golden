@@ -25,7 +25,7 @@
           "type": "string"
         },
         "actions": {
-          "description": "Steps in one window. Choose one sequence: new item: Command+n then type_text; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. No clicks. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends; set_value, Return sends in an inspected field.",
+          "description": "Steps in one window. Choose one sequence: new item: Command+n (or click what opens it) then type_text; digits/navigation; Command+f, wait_for AXSearchField, type_text; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -37,7 +37,8 @@
                   "type_text",
                   "replace_text",
                   "set_value",
-                  "scroll"
+                  "scroll",
+                  "click"
                 ],
                 "type": "string"
               },
@@ -52,7 +53,7 @@
                 "type": "string"
               },
               "element_index": {
-                "description": "set_value only. Requires snapshot_generation.",
+                "description": "set_value or click. Requires snapshot_generation.",
                 "minimum": 1,
                 "type": "integer"
               },
@@ -63,6 +64,10 @@
                   "AXTextField",
                   "AXTextArea"
                 ],
+                "type": "string"
+              },
+              "element_title": {
+                "description": "click only. Exact label. Requires snapshot_generation.",
                 "type": "string"
               },
               "key": {
