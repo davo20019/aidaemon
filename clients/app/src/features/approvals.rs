@@ -97,7 +97,7 @@ fn impact(impact: &Impact) -> Option<String> {
 fn reason(reason: &AskReason) -> Option<String> {
     match reason {
         AskReason::ReadOutsideContent { check_says } => Some(match check_says {
-            Some(why) => format!("It read content from outside: {why}"),
+            Some(why) => format!("Paused by the safety check: {why}"),
             None => "It read content from outside this conversation.".into(),
         }),
         AskReason::AfterADecline => Some("You declined something like this before.".into()),

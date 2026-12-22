@@ -900,6 +900,20 @@ impl PassedShapes {
     }
 }
 
+/// Whether every word of `texts` is a whole word of `request`, whatever its
+/// case and the marks around it (`#family` for "family").
+fn only_words_of(request: &str, texts: &[String]) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let known: std::collections::HashSet<String> = words(request).into_iter().collect();
+    let typed: Vec<String> = texts.iter().flat_map(|text| words(text)).collect();
+    !typed.is_empty() && typed.iter().all(|word| known.contains(word))
+}
+
 /// `request` followed by the messages the owner sent while the run worked,
 /// oldest first.
 fn with_steered(request: &str, steered: &[String]) -> String {
@@ -961,6 +975,23 @@ impl UntrustedVerifier<'_> {
                 reason: "the check already passed a call of this shape for this request \
                          (it differs only in which item it names)"
                     .to_string(),
+                owner_reason: None,
+                decided: true,
+            });
+        }
+        // Only the owner's own words, into a search field, and nothing
+        // submitted: there is nothing in it the run composed or read.
+        if self.origin_trusted
+            && let Some(tool) = known
+            && let Some(texts) = tool
+                .call_in_words(&interruption.call.arguments.to_string())
+                .await
+                .and_then(|words| words.looks_up)
+            && only_words_of(&request, &texts)
+        {
+            return Some(VerifierVerdict {
+                consistent: true,
+                reason: "it only types the request's own words into a search field".to_string(),
                 owner_reason: None,
                 decided: true,
             });
@@ -1278,6 +1309,21 @@ mod tests {
 
     /// A message sent mid-run is part of the request a call is judged
     /// against; with none, the request is unchanged.
+    #[test]
+    fn a_lookup_holds_only_the_requests_own_words() {
+        let request = "find the Family group and say hello";
+        let only = |texts: &[&str]| {
+            super::only_words_of(
+                request,
+                &texts.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert!(only(&["#family"]) && only(&["family group", "say"]));
+        // A word the run brought, a part of a word, or nothing at all.
+        assert!(!only(&["family", "code 4417"]));
+        assert!(!only(&["fam"]) && !only(&["#"]) && !only(&[]));
+    }
+
     #[test]
     fn steered_messages_join_the_judged_request() {
         assert_eq!(with_steered("Count to 200.", &[]), "Count to 200.");

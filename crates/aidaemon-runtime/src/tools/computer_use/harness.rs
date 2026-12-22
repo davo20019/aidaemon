@@ -135,6 +135,11 @@ pub trait ComputerHarness: Send + Sync {
         false
     }
 
+    /// Where typing would go in `app` now; `None` when it cannot be read.
+    fn focus(&self, _app: &AppInfo) -> Option<super::words::Focus> {
+        None
+    }
+
     /// `bring_forward`: the caller named the exact window state it saw, so the
     /// app may be put in front. Otherwise it must be there already.
     fn begin_batch(

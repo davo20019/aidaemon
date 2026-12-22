@@ -2851,6 +2851,24 @@ pub struct BackgroundJob {
     pub run: Option<String>,
 }
 
+/// A call as [`ToolSemantics::call_in_words`] tells it, from its arguments
+/// and what the tool read from the system; never the model's own account.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallInWords {
+    /// Completes "wants to …", such as `type “hello” in “Message” in Notes`.
+    pub what: String,
+    /// What `what` leaves out: the window, a text too long for one line.
+    pub detail: Option<String>,
+    /// Equal for two calls when the second does the same as the first (the
+    /// same app, field, text and keys) and nothing was done in between: an
+    /// approved call that stopped before it began may then be tried again.
+    /// `None`: a retry is a new call.
+    pub same_as: Option<String>,
+    /// Set for a call that only types these texts into a search field and
+    /// submits nothing.
+    pub looks_up: Option<Vec<String>>,
+}
+
 /// What a tool says about a call without executing it: its capabilities,
 /// typed semantics, access manifest, receipt protocol, effects and trust.
 /// Every method has a conservative default; a tool overrides only what it
@@ -2971,6 +2989,13 @@ pub trait ToolSemantics: Send + Sync {
     /// untrusted content, which otherwise guesses what an identifier means.
     /// Read from the system, never from the model or a result.
     async fn call_target(&self, _arguments: &str) -> Option<String> {
+        None
+    }
+
+    /// What this exact call does, in words for the owner's card and facts
+    /// for the check of a call made after untrusted content. `None`: the
+    /// card shows the call as it is.
+    async fn call_in_words(&self, _arguments: &str) -> Option<CallInWords> {
         None
     }
 

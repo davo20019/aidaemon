@@ -90,6 +90,22 @@ impl ComputerHarness for MacOsHarness {
         screen_is_locked()
     }
 
+    fn focus(&self, app: &AppInfo) -> Option<super::words::Focus> {
+        let element = AXUIElement::from_pid(app.pid)?;
+        let focused = element
+            .element_attribute("AXFocusedUIElement")
+            .ok()
+            .flatten()?;
+        Some(super::words::Focus {
+            role: optional_string_attr(&focused, AX_ROLE_ATTRIBUTE)?,
+            subrole: optional_string_attr(&focused, AX_SUBROLE_ATTRIBUTE),
+            window: focused_or_main_window(&element)
+                .ok()
+                .and_then(|window| optional_string_attr(&window, AX_TITLE_ATTRIBUTE))
+                .unwrap_or_default(),
+        })
+    }
+
     fn check_permissions(&self) -> Result<(), String> {
         // Accessibility — needed for the AX tree walk and AX/enigo input.
         if !is_process_trusted() {

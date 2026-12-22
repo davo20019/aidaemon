@@ -27,8 +27,8 @@ use crate::approval::ApprovalGrants;
 #[derive(Debug, Default)]
 pub struct SessionGrants {
     granted: Mutex<HashSet<(Option<EffectKey>, String)>>,
-    /// Exact calls (by subject) the owner allowed once on another card,
-    /// each good for one later check of that same call.
+    /// Calls ([`one_call`]) the owner allowed once on another card, each
+    /// good for the later approval check of that same call.
     once: Mutex<HashSet<String>>,
 }
 
@@ -37,17 +37,17 @@ impl SessionGrants {
         Self::default()
     }
 
-    /// The owner allowed the exact call `subject` once on another card (the
-    /// safety check's): a later approval rule asking about that same call
-    /// takes it as answered, once.
-    pub fn allow_call_once(&self, subject: &str) {
-        if subject.trim().is_empty() {
+    /// The owner allowed `call` ([`one_call`]) once on another card (the
+    /// safety check's): an approval rule asking about that same call takes
+    /// it as answered, once.
+    pub fn allow_call_once(&self, call: &str) {
+        if call.trim().is_empty() {
             return;
         }
         self.once
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(subject.to_string());
+            .insert(call.to_string());
     }
 
     /// Remember that the owner approved `request`.
@@ -55,6 +55,12 @@ impl SessionGrants {
         let mut granted = self.granted.lock().unwrap_or_else(|e| e.into_inner());
         granted.extend(keys(request));
     }
+}
+
+/// One call of one run, with the arguments it was judged with: the key of an
+/// allowance that no other call, however alike, may use.
+pub fn one_call(run: aidaemon_core::RunId, call: &aidaemon_core::ToolCall) -> String {
+    serde_json::json!([run, call.id, call.name, call.arguments]).to_string()
 }
 
 /// The grant keys a request needs: one per effect, or the subject alone.
@@ -76,11 +82,11 @@ impl ApprovalGrants for SessionGrants {
         keys(request).iter().all(|key| granted.contains(key))
     }
 
-    async fn take_call_allowed_once(&self, subject: &str) -> bool {
+    async fn take_call_allowed_once(&self, call: &str) -> bool {
         self.once
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(subject)
+            .remove(call)
     }
 }
 

@@ -52,7 +52,9 @@ mod shell;
 mod tracing_sink;
 mod untrusted;
 
-pub use approval::{ApprovalGrants, ApprovalMode, ApprovalPolicy, ApprovalRules, RuleDecision};
+pub use approval::{
+    ApprovalGrants, ApprovalMode, ApprovalPolicy, ApprovalRules, RuleDecision, a_yes_answers,
+};
 pub use context_window::{
     CallKind, CallKinds, ContextWindow, RUN_METER_MARKER, call_kinds, estimate_text_tokens,
     estimate_tokens, tool_spec_chars,
@@ -64,7 +66,7 @@ pub use conversation::{
     render_summary_note, turns_to_summarize, verbatim_tokens, wait_threshold,
 };
 pub use egress::EgressGuard;
-pub use grants::{GrantLifetime, GrantOffer, GrantScope, ScopedGrants, SessionGrants};
+pub use grants::{GrantLifetime, GrantOffer, GrantScope, ScopedGrants, SessionGrants, one_call};
 pub use instructions::{
     InstructionSource, NestedInstructions, OBSTACLE_GUIDANCE, ProjectInstructions,
 };

@@ -172,6 +172,12 @@ effects (or `unknown()`).
   when a rule or grant would allow it: an egress or destructive one after any
   decline, any non-read-only one after a declined delete, write,
   configuration or call.
+- One call, one question. An Allow on the safety check's card answers every
+  later approval rule for that call (`one_call`: run, id and arguments), so
+  that card carries the tool's own warnings and rating. An Allow also stands
+  for a later try of a call that never reached its tool, or whose tool says
+  nothing was done since (`Tool::call_in_words`, `same_as`). An unlock or a
+  take-over always asks (`a_yes_answers`).
 - A child agent starts with its parent run's declines
   (`InheritedAuthority::declined`, seeded into the child's `RunState` after
   its user message is set). Session grants are shared with children.

@@ -188,6 +188,16 @@ impl SnapshotCache {
             })
     }
 
+    /// The state of `bundle_id` with exactly this number, whoever read it.
+    pub(super) fn with_generation(&self, bundle_id: &str, generation: u64) -> Option<&AppSnapshot> {
+        self.current
+            .iter()
+            .find(|(key, seen)| {
+                key.bundle_id == bundle_id && seen.snapshot.generation == generation
+            })
+            .map(|(_, seen)| &seen.snapshot)
+    }
+
     pub(super) fn invalidate(&mut self, key: &SnapshotKey) -> Option<AppSnapshot> {
         self.current.remove(key).map(|entry| entry.snapshot)
     }

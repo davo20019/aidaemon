@@ -34,6 +34,7 @@ pub mod pin_registry;
 mod policy;
 mod telemetry;
 pub mod types;
+pub mod words;
 
 #[cfg(test)]
 mod tests;
@@ -162,6 +163,8 @@ pub struct ComputerUseTool {
     cache: Arc<Mutex<SnapshotCache>>,
     /// The owner's approvals the agent kernel delivered (`record_owner_answer`).
     approval_state: ApprovalState,
+    /// How many calls may have sent input, whatever became of them.
+    made: std::sync::atomic::AtomicU64,
     pins: ComputerUsePinRegistry,
     media_tx: mpsc::Sender<MediaMessage>,
     session_telemetry: SessionTelemetry,
@@ -283,6 +286,7 @@ impl ComputerUseTool {
             harness,
             cache: Arc::new(Mutex::new(SnapshotCache::default())),
             approval_state: ApprovalState::new(),
+            made: Default::default(),
             pins: ComputerUsePinRegistry::shared(),
             media_tx,
             session_telemetry: SessionTelemetry::default(),
@@ -593,8 +597,10 @@ impl ComputerUseTool {
 
         if !observation {
             let amount = if action == ComputerActionKind::Batch {
+                // Counted when its input begins (`dispatch_batch`).
                 batch::mutation_count(args)?
             } else {
+                self.input_begins();
                 1
             };
             let budget = self
@@ -1526,6 +1532,12 @@ impl ComputerUseTool {
         })
     }
 
+    /// Something may be done in an app from here on: a call allowed before
+    /// is no longer the same one ([`words`]).
+    fn input_begins(&self) {
+        self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn snapshot_key(&self, bundle_id: &str, ctx: &HarnessRequestContext) -> cache::SnapshotKey {
         cache::SnapshotKey {
             task_id: ctx.task_id.clone(),
@@ -2103,6 +2115,25 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
         let app = resolve_sticky_app(&args, last.as_deref()).ok()?;
         let apps = self.harness.list_apps().await.ok()?;
         match_app(&apps, &app).map(|app| format!("the app {} ({})", app.name, app.bundle_id))
+    }
+
+    async fn call_in_words(
+        &self,
+        arguments: &str,
+    ) -> Option<aidaemon_tools::semantics::CallInWords> {
+        let args = serde_json::from_str::<Value>(arguments).ok()?;
+        let last = self.last_app.lock().await.clone();
+        let app = resolve_sticky_app(&args, last.as_deref()).ok()?;
+        let apps = self.harness.list_apps().await.ok()?;
+        let app = match_app(&apps, &app)?;
+        let focus = self.harness.focus(app);
+        let cache = self.cache.lock().await;
+        // The state the call names, and no other: its numbers mean nothing
+        // in a newer one.
+        let seen = optional_generation(&args)
+            .and_then(|generation| cache.with_generation(&app.bundle_id, generation));
+        let made = self.made.load(std::sync::atomic::Ordering::SeqCst);
+        words::call_in_words(&args, app, seen, focus.as_ref(), made)
     }
 
     async fn owner_approval_request(

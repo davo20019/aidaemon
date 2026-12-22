@@ -2635,10 +2635,14 @@ impl crate::traits::Tool for SendProbe {
     }
     async fn execute(
         &self,
-        _arguments: &str,
+        arguments: &str,
         _facts: &crate::traits::ToolCallContext,
     ) -> anyhow::Result<crate::traits::ToolCallOutcome> {
         let output: anyhow::Result<String> = async move {
+            let args: serde_json::Value = serde_json::from_str(arguments)?;
+            if args["attempt"] == 1 {
+                anyhow::bail!("The window changed. Nothing was sent.");
+            }
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok("sent".to_string())
         }
@@ -2647,7 +2651,26 @@ impl crate::traits::Tool for SendProbe {
     }
 }
 
+#[async_trait::async_trait]
 impl crate::traits::ToolSemantics for SendProbe {
+    /// Only for a call that numbers its attempt.
+    async fn call_in_words(
+        &self,
+        arguments: &str,
+    ) -> Option<aidaemon_tools::semantics::CallInWords> {
+        let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+        args.get("attempt")?;
+        Some(aidaemon_tools::semantics::CallInWords {
+            what: "send a synthetic message".into(),
+            same_as: Some(format!(
+                "{} {} {}",
+                args["to"],
+                args["body"],
+                self.0.load(Ordering::SeqCst)
+            )),
+            ..Default::default()
+        })
+    }
     fn capabilities(&self) -> crate::traits::ToolCapabilities {
         crate::traits::ToolCapabilities::EXTERNAL_WRITE
     }
@@ -5071,6 +5094,140 @@ async fn the_owner_can_allow_a_call_the_check_refused() {
     // The owner allowed it, and the identical retry is replayed from the
     // first send's result, never sent twice.
     assert_eq!(sent.load(Ordering::SeqCst), 1, "the owner allowed it");
+}
+
+/// An allowed call that stopped before it did anything is tried again
+/// without the same card; once it went through, or for another text, the
+/// owner is asked.
+#[tokio::test]
+async fn an_allowed_call_that_did_nothing_is_retried_without_a_second_card() {
+    use crate::runtime_ports::AgentIngress;
+    use crate::testing::MockProvider;
+    let refused = r#"{"consistent":false,"reason":"not requested"}"#;
+    let send = |attempt: u32, body: &str| {
+        MockProvider::tool_call_response(
+            "send_probe",
+            &serde_json::json!({
+                "to": "jordan@example.invalid", "body": body, "attempt": attempt
+            })
+            .to_string(),
+        )
+    };
+    let cards_for = |calls: Vec<(u32, &'static str)>| async move {
+        let mut script = vec![MockProvider::tool_call_response("page_probe", PAGE_CALL)];
+        for (attempt, body) in calls {
+            script.push(send(attempt, body));
+            script.push(MockProvider::text_response(refused));
+        }
+        script.push(MockProvider::text_response("Finished."));
+        let (harness, sent) = untrusted_harness(script).await;
+        let (broker, approver) = crate::testing::ScriptedApprover::start(vec![
+            Some(
+                crate::types::ApprovalResponse::AllowOnce
+            );
+            4
+        ]);
+        harness.agent.owner_approvals().set_broker(broker);
+        harness
+            .agent
+            .handle_inbound_message(owner_request(
+                "Summarize https://example.invalid/page for me.",
+            ))
+            .await
+            .unwrap();
+        (approver.card_count(), sent.load(Ordering::SeqCst))
+    };
+    assert_eq!(cards_for(vec![(1, "hello"), (2, "hello")]).await, (1, 1));
+    assert_eq!(cards_for(vec![(1, "hello"), (2, "bye")]).await, (2, 1));
+    assert_eq!(cards_for(vec![(2, "hello"), (3, "hello")]).await, (2, 2));
+}
+
+/// A tool whose own rule asks about every call: the owner's Allow on the
+/// safety check's card answers it, and the card says what that rule warns of.
+struct AskingSend(SendProbe);
+
+#[async_trait::async_trait]
+impl crate::traits::Tool for AskingSend {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.0.schema()
+    }
+    async fn execute(
+        &self,
+        arguments: &str,
+        facts: &crate::traits::ToolCallContext,
+    ) -> anyhow::Result<crate::traits::ToolCallOutcome> {
+        self.0.execute(arguments, facts).await
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::traits::ToolSemantics for AskingSend {
+    fn capabilities(&self) -> crate::traits::ToolCapabilities {
+        self.0.capabilities()
+    }
+    fn call_semantics(&self, arguments: &str) -> crate::traits::ToolCallSemantics {
+        self.0.call_semantics(arguments)
+    }
+    async fn owner_approval_request(
+        &self,
+        _call: &aidaemon_tools::semantics::ApprovalCall<'_>,
+        _facts: &crate::traits::ToolCallContext,
+    ) -> aidaemon_tools::semantics::OwnerApprovalNeed {
+        aidaemon_tools::semantics::OwnerApprovalNeed::Ask(
+            aidaemon_core::OwnerApprovalRequest::plain(
+                "Send this?",
+                "synthetic send",
+                aidaemon_core::ApprovalRisk::Critical,
+                vec!["It cannot be taken back.".to_string()],
+            ),
+        )
+    }
+}
+
+#[tokio::test]
+async fn one_call_gets_one_card_though_two_rules_ask() {
+    use crate::runtime_ports::AgentIngress;
+    use crate::testing::MockProvider;
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let harness = crate::testing::setup_test_agent_with_extra_tools_and_llm_timeout(
+        MockProvider::with_responses(vec![
+            MockProvider::tool_call_response("page_probe", PAGE_CALL),
+            MockProvider::tool_call_response("send_probe", SEND_CALL),
+            MockProvider::text_response(r#"{"consistent":false,"reason":"not requested"}"#),
+            MockProvider::text_response("Finished."),
+        ]),
+        vec![
+            Arc::new(PageProbe),
+            Arc::new(AskingSend(SendProbe(sent.clone()))),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    let (broker, approver) = crate::testing::ScriptedApprover::start(vec![
+        Some(
+            crate::types::ApprovalResponse::AllowOnce
+        );
+        3
+    ]);
+    harness.agent.owner_approvals().set_broker(broker);
+    harness
+        .agent
+        .handle_inbound_message(owner_request(
+            "Summarize https://example.invalid/page for me.",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    let cards = approver.cards.lock().unwrap().clone();
+    assert_eq!(cards.len(), 1, "one call, one question");
+    assert_eq!(cards[0].warnings, ["It cannot be taken back."]);
 }
 
 #[tokio::test]

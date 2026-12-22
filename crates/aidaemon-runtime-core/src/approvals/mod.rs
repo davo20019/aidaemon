@@ -658,6 +658,40 @@ impl AppApprovalRules {
         }
     }
 
+    /// Add to the safety check's `request` about `call` what the tool's own
+    /// approval rule would warn of, and its rating when that is higher.
+    async fn add_own_warnings(
+        &self,
+        run: sdk::RunId,
+        call: &sdk::ToolCall,
+        request: &mut sdk::OwnerApprovalRequest,
+    ) {
+        let own = if let Some(approvals) = self.judged_tool(&call.name) {
+            self.judge_canonical(approvals, run, call).await
+        } else if let Some(tool) = self.tools.find(&call.name) {
+            rule_decision(
+                tool.owner_approval_request(
+                    &ApprovalCall::as_sent(&call.arguments),
+                    &self.call_facts(None),
+                )
+                .await,
+            )
+        } else {
+            return;
+        };
+        let RuleDecision::Ask(own) = own else {
+            return;
+        };
+        // An unlock or a take-over keeps its own card.
+        if !aidaemon_policies::a_yes_answers(&own) {
+            return;
+        }
+        if crate::device_cap::risk_rank(own.risk) > crate::device_cap::risk_rank(request.risk) {
+            request.risk = own.risk;
+        }
+        request.warnings.extend(own.warnings);
+    }
+
     /// Apply the owner's answer to a card to the tool's own grant stores
     /// (`None`: the card timed out or never reached the owner), for the
     /// call as it was judged when the card was asked.
@@ -1144,7 +1178,62 @@ pub struct OwnerApprovalResolver<'a> {
     /// The effects the owner approved in this turn: a request a restart
     /// cut off and this turn asked again and got is not reported undone.
     pub granted: Mutex<Vec<sdk::EffectKey>>,
+    /// The questions the owner answered with an Allow in this turn: one
+    /// about a call that then did nothing is not asked again.
+    pub allowed: Mutex<Vec<Allowed>>,
 }
+
+/// A question the owner allowed, and the call it was about.
+#[derive(Debug, Clone)]
+pub struct Allowed {
+    /// What the card asked: another question about the same call is new.
+    question: String,
+    /// The call, exactly.
+    exact: String,
+    call_id: String,
+    /// [`CallInWords::same_as`], for a tool that can tell by itself whether
+    /// anything was done since.
+    ///
+    /// [`CallInWords::same_as`]: aidaemon_tools::semantics::CallInWords::same_as
+    same_as: Option<String>,
+}
+
+impl Allowed {
+    fn new(question: &str, call: &sdk::ToolCall, same_as: Option<String>) -> Self {
+        Self {
+            question: question.to_string(),
+            exact: format!("{} {}", call.name, call.arguments),
+            call_id: call.id.clone(),
+            same_as,
+        }
+    }
+
+    /// Whether this answer still holds for `asked`, a later try of the call:
+    /// the first one never reached its tool, or its tool says nothing was
+    /// done since.
+    fn stands_for(&self, asked: &Allowed, receipts: &[&sdk::Receipt]) -> bool {
+        self.question == asked.question
+            && ((self.same_as.is_some() && self.same_as == asked.same_as)
+                || (self.exact == asked.exact && never_ran(&self.call_id, receipts)))
+    }
+}
+
+/// Whether `call_id` was turned away before its tool ran, by something other
+/// than a refusal (bad arguments, a stopped batch).
+fn never_ran(call_id: &str, receipts: &[&sdk::Receipt]) -> bool {
+    let mut tries = receipts
+        .iter()
+        .filter(|receipt| receipt.call_id == call_id)
+        .peekable();
+    tries.peek().is_some()
+        && tries.all(|receipt| {
+            receipt.stage == sdk::InvocationStage::RejectedBeforeDispatch
+                && receipt.status != sdk::ReceiptStatus::Denied
+        })
+}
+
+/// What the safety check's card asks, as [`Allowed::question`].
+const CHECK_QUESTION: &str = "the safety check";
 
 impl OwnerApprovalResolver<'_> {
     async fn record(
@@ -1206,14 +1295,97 @@ impl OwnerApprovalResolver<'_> {
 
     async fn resolve(
         &self,
-        run: sdk::RunId,
+        state: &sdk::RunState,
         interruption: &sdk::Interruption,
         request: &sdk::OwnerApprovalRequest,
     ) -> sdk::Resolution {
+        let run = state.run_id;
         // What the tool offered when the call was judged: the card shows
         // it and the answer is kept for it.
         let offer = self.rules.offers.take(run, &interruption.call.id);
-        self.ask(run, interruption, request, offer).await
+        // An unlock and a take-over are done, not allowed: asked every time.
+        let answered_by_a_yes = aidaemon_policies::a_yes_answers(request);
+        let asked = Allowed::new(
+            &request.summary,
+            &interruption.call,
+            self.in_words(&interruption.call)
+                .await
+                .and_then(|words| words.same_as),
+        );
+        if answered_by_a_yes
+            && self
+                .still_allowed(state, interruption, request, &asked)
+                .await
+        {
+            return sdk::Resolution::Approve;
+        }
+        let resolution = self.ask(run, interruption, request, offer).await;
+        if answered_by_a_yes && matches!(resolution, sdk::Resolution::Approve) {
+            self.keep_allowed(asked);
+        }
+        resolution
+    }
+
+    async fn in_words(
+        &self,
+        call: &sdk::ToolCall,
+    ) -> Option<aidaemon_tools::semantics::CallInWords> {
+        self.rules
+            .tool(&call.name)?
+            .call_in_words(&call.arguments.to_string())
+            .await
+    }
+
+    fn keep_allowed(&self, asked: Allowed) {
+        self.allowed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(asked);
+    }
+
+    /// Whether an Allow given in this turn still answers `asked`; if so the
+    /// tool's own grants take it for this try, as they took the first.
+    async fn still_allowed(
+        &self,
+        state: &sdk::RunState,
+        interruption: &sdk::Interruption,
+        request: &sdk::OwnerApprovalRequest,
+        asked: &Allowed,
+    ) -> bool {
+        let receipts: Vec<&sdk::Receipt> = state
+            .receipts
+            .iter()
+            .filter(|receipt| receipt.run_id == state.run_id)
+            .collect();
+        // A run capped by its device takes a fresh answer for each call.
+        if self.rules.device_cap.is_capped()
+            || !self
+                .allowed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|allowed| allowed.stands_for(asked, &receipts))
+        {
+            return false;
+        }
+        let tool = interruption.call.name.as_str();
+        if self.rules.keeps_own_grants(tool) {
+            self.rules
+                .record_owner_answer(
+                    state.run_id,
+                    &interruption.call,
+                    Some(ApprovalResponse::AllowOnce),
+                )
+                .await;
+        }
+        self.record(
+            "owner_approval_still_stands",
+            tool,
+            request,
+            Some("the approved call did nothing before it stopped"),
+        )
+        .await;
+        true
     }
 
     /// The call declares no effect beyond the agent's own state (its memory,
@@ -1244,11 +1416,18 @@ impl OwnerApprovalResolver<'_> {
             .tool(&call.name)
             .map(|tool| tool.call_effects(&call.arguments.to_string()).keys)
             .unwrap_or_default();
-        let request = refused_call_request(
+        let words = self.in_words(call).await;
+        let asked = Allowed::new(
+            CHECK_QUESTION,
+            call,
+            words.as_ref().and_then(|words| words.same_as.clone()),
+        );
+        let mut request = refused_call_request(
             &call.name,
             &call.arguments,
             effects,
             verdict.owner_reason.as_deref(),
+            words,
         );
         // The kernel only stops a retry by its effects; one declared by
         // subject alone must not bring the same card back.
@@ -1259,6 +1438,24 @@ impl OwnerApprovalResolver<'_> {
                 reason: DECLINED_BY_OWNER.to_string(),
             };
         }
+        let one_call = aidaemon_policies::one_call(state.run_id, call);
+        let allow_call = || {
+            self.approvals
+                .grants_for(&self.grant_session)
+                .allow_call_once(&one_call)
+        };
+        if self
+            .still_allowed(state, interruption, &request, &asked)
+            .await
+        {
+            allow_call();
+            return sdk::Resolution::Approve;
+        }
+        // The answer covers the tool's own question about this call too, so
+        // this card says what that one would.
+        self.rules
+            .add_own_warnings(state.run_id, call, &mut request)
+            .await;
         // This one call only, whatever the tool would offer.
         let offer = Some(GrantOffer::exact_call_once());
         match self.ask(state.run_id, interruption, &request, offer).await {
@@ -1269,9 +1466,8 @@ impl OwnerApprovalResolver<'_> {
                 crate::untrusted::verdict_resolution(&call.name, verdict)
             }
             sdk::Resolution::Approve => {
-                self.approvals
-                    .grants_for(&self.grant_session)
-                    .allow_call_once(&request.subject);
+                allow_call();
+                self.keep_allowed(asked);
                 sdk::Resolution::Approve
             }
             other => other,
@@ -1628,13 +1824,18 @@ impl DetachedNestedJudge {
                         .tool(&call.name)
                         .map(|t| t.call_effects(&call.arguments.to_string()).keys)
                         .unwrap_or_default();
-                    let request = refused_call_request(
+                    let words = match self.rules.tool(&call.name) {
+                        Some(tool) => tool.call_in_words(&call.arguments.to_string()).await,
+                        None => None,
+                    };
+                    let mut request = refused_call_request(
                         &call.name,
                         &call.arguments,
                         effects,
                         verdict
                             .as_ref()
                             .and_then(|verdict| verdict.owner_reason.as_deref()),
+                        words,
                     );
                     let declined_subject = EffectKey::named(EffectClass::Call, &request.subject);
                     if declined.contains(&declined_subject) {
@@ -1642,6 +1843,9 @@ impl DetachedNestedJudge {
                             reason: format!("{OWNER_DECLINED} {DECLINED_BY_OWNER}"),
                         };
                     }
+                    self.rules
+                        .add_own_warnings(self.run_id, &call, &mut request)
+                        .await;
                     match self
                         .ask_owner(
                             &call,
@@ -1653,9 +1857,18 @@ impl DetachedNestedJudge {
                         .await
                     {
                         Answer::Granted(_) => {
+                            if self.rules.keeps_own_grants(&call.name) {
+                                self.rules
+                                    .record_owner_answer(
+                                        self.run_id,
+                                        &call,
+                                        Some(ApprovalResponse::AllowOnce),
+                                    )
+                                    .await;
+                            }
                             self.approvals
                                 .grants_for(&self.grant_session)
-                                .allow_call_once(&request.subject);
+                                .allow_call_once(&aidaemon_policies::one_call(self.run_id, &call));
                             waived.push(index);
                         }
                         Answer::Declined(why) if why == DECLINED_BY_OWNER => {
@@ -1836,11 +2049,9 @@ impl sdk::InterruptResolver for DaemonInterruptResolver<'_> {
         interruption: &sdk::Interruption,
     ) -> Option<sdk::Resolution> {
         match &interruption.kind {
-            sdk::InterruptKind::OwnerApproval(request) => Some(
-                self.owner
-                    .resolve(state.run_id, interruption, request)
-                    .await,
-            ),
+            sdk::InterruptKind::OwnerApproval(request) => {
+                Some(self.owner.resolve(state, interruption, request).await)
+            }
             sdk::InterruptKind::Untrusted => {
                 let verdict = self.untrusted.judge(interruption).await?;
                 let owner_can_answer =
@@ -1896,6 +2107,7 @@ fn refused_call_request(
     arguments: &Value,
     effects: Vec<sdk::EffectKey>,
     owner_reason: Option<&str>,
+    words: Option<aidaemon_tools::semantics::CallInWords>,
 ) -> sdk::OwnerApprovalRequest {
     let command = ["command", "script"]
         .iter()
@@ -1920,6 +2132,14 @@ fn refused_call_request(
                 &aidaemon_tools::sanitize::redact_secrets_only(command),
                 title,
             )
+        }
+        None if words.is_some() => {
+            let words = words.unwrap_or_default();
+            let shown = |text: &str| aidaemon_tools::sanitize::redact_secrets_only(text);
+            sdk::ApprovalCard::new(sdk::CardAction::Use {
+                what: shown(&words.what),
+                detail: words.detail.as_deref().map(shown),
+            })
         }
         None => {
             let shown = aidaemon_tools::sanitize::redact_secrets_only(&arguments.to_string());
@@ -2000,6 +2220,43 @@ mod tests {
         assert_eq!(rules.call_facts(None).task_id.as_deref(), Some("task-1"));
     }
 
+    /// An Allow outlives a call that never reached its tool, and no other.
+    #[test]
+    fn an_allow_stands_only_for_a_call_that_did_nothing() {
+        let call = |id: &str, to: &str| sdk::ToolCall::new(id, "send", json!({"to": to}));
+        let receipt = |id: &str, stage: &str, status: &str| -> sdk::Receipt {
+            serde_json::from_value(json!({
+                "run_id": sdk::RunId::new(), "call_id": id, "tool": "send",
+                "arguments": {}, "turn": 1, "stage": stage, "status": status,
+                "read_only": false, "duration_ms": 0,
+            }))
+            .unwrap()
+        };
+        let first = Allowed::new("Send?", &call("a", "alice"), None);
+        let again = Allowed::new("Send?", &call("b", "alice"), None);
+        let stands = |asked: &Allowed, stage: &str, status: &str| {
+            first.stands_for(asked, &[&receipt("a", stage, status)])
+        };
+        let (early, ran) = ("rejected_before_dispatch", "dispatched");
+        assert!(stands(&again, early, "invalid_arguments"));
+        assert!(!stands(&again, early, "denied"), "a refusal is an answer");
+        assert!(!stands(&again, ran, "failed"), "it may have acted");
+        assert!(!first.stands_for(&again, &[]), "nothing is known of it");
+        for other in [
+            Allowed::new("Send?", &call("b", "bob"), None),
+            Allowed::new("Delete?", &call("b", "alice"), None),
+        ] {
+            assert!(!stands(&other, early, "invalid_arguments"));
+        }
+        // A tool that can tell says so by itself, for the same question.
+        let told = |question, key: &str| {
+            Allowed::new(question, &call("c", "alice"), Some(key.to_string()))
+        };
+        assert!(told("Send?", "k").stands_for(&told("Send?", "k"), &[]));
+        assert!(!told("Send?", "k").stands_for(&told("Send?", "l"), &[]));
+        assert!(!told("Use it?", "k").stands_for(&told("Send?", "k"), &[]));
+    }
+
     /// Only the owner's own request in a private chat may reach a card.
     #[test]
     fn a_refused_check_reaches_the_owner_only_in_their_private_chat() {
@@ -2070,6 +2327,7 @@ mod tests {
             &arguments,
             Vec::new(),
             Some("You asked for an install, not a cleanup."),
+            None,
         );
         assert!(
             request
@@ -2106,7 +2364,8 @@ mod tests {
             })
         );
 
-        let other = refused_call_request("http_request", &json!({"url": "x"}), Vec::new(), None);
+        let other =
+            refused_call_request("http_request", &json!({"url": "x"}), Vec::new(), None, None);
         assert!(other.summary.starts_with("Let me use http request?"));
         assert!(matches!(
             other.card.unwrap().action,
@@ -2121,8 +2380,13 @@ mod tests {
         let command = "cd /Users/alice/projects && for d in claude-drupal claude-wordpress; \
             do echo \"== $d\"; ls -la $d | head -30; ls $d/.ddev 2>&1 | head; \
             (cd $d && ddev describe 2>&1 | head -25); done";
-        let request =
-            refused_call_request("terminal", &json!({"command": command}), Vec::new(), None);
+        let request = refused_call_request(
+            "terminal",
+            &json!({"command": command}),
+            Vec::new(),
+            None,
+            None,
+        );
         assert_eq!(request.risk, sdk::ApprovalRisk::Medium);
         let shown = asked_by(Some("Drupal install"), &request);
         let card = shown.card.as_ref().expect("typed card");
@@ -2139,8 +2403,13 @@ mod tests {
     #[test]
     fn a_refused_call_card_hides_secrets() {
         let command = "curl -H 'Authorization: Bearer sk-synthetic0123456789abcdef0123' x";
-        let request =
-            refused_call_request("terminal", &json!({"command": command}), Vec::new(), None);
+        let request = refused_call_request(
+            "terminal",
+            &json!({"command": command}),
+            Vec::new(),
+            None,
+            None,
+        );
         let card = request.card.unwrap();
         let sdk::CardAction::Command { line, .. } = card.action else {
             panic!("a command card");

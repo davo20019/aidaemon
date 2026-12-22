@@ -67,9 +67,10 @@ pub trait ApprovalRules: Send + Sync {
 pub trait ApprovalGrants: Send + Sync {
     async fn covers(&self, request: &OwnerApprovalRequest) -> bool;
 
-    /// Whether the owner just allowed this exact call (by subject) once on
-    /// another card; consumes that allowance. Default: never.
-    async fn take_call_allowed_once(&self, _subject: &str) -> bool {
+    /// Whether the owner just allowed this one call
+    /// ([`crate::grants::one_call`]) on another card; consumes that
+    /// allowance. Default: never.
+    async fn take_call_allowed_once(&self, _call: &str) -> bool {
         false
     }
 }
@@ -402,6 +403,29 @@ impl ApprovalPolicy {
         }
         interrupt(request, info)
     }
+
+    async fn allowed_on_a_card(&self, ctx: &HookContext<'_>, call: &ToolCall) -> bool {
+        match &self.grants {
+            Some(grants) => {
+                grants
+                    .take_call_allowed_once(&crate::grants::one_call(ctx.run_id, call))
+                    .await
+            }
+            None => false,
+        }
+    }
+}
+
+/// Whether an Allow is all `request` waits for. An unlock waits for the
+/// phone's signature and a take-over for what the owner does there: an Allow
+/// given on another card is neither.
+pub fn a_yes_answers(request: &OwnerApprovalRequest) -> bool {
+    !request.card.as_ref().is_some_and(|card| {
+        matches!(
+            card.action,
+            aidaemon_core::CardAction::Unlock { .. } | aidaemon_core::CardAction::TakeOver { .. }
+        )
+    })
 }
 
 /// The request for a call the policy itself asks about
@@ -549,7 +573,17 @@ impl Hook for ApprovalPolicy {
         };
         let decision = match step {
             Step::Decided(decision) => decision,
-            Step::Ask(request) => self.ask(ctx, request, info).await,
+            Step::Ask(request) => match self.ask(ctx, request, info).await {
+                // One call, one question: the owner already allowed it on
+                // the safety check's card, which showed the call itself.
+                ToolDecision::Interrupt {
+                    kind: InterruptKind::OwnerApproval(request),
+                    ..
+                } if a_yes_answers(&request) && self.allowed_on_a_card(ctx, call).await => {
+                    return ToolDecision::Allow;
+                }
+                decision => decision,
+            },
         };
         if decision == ToolDecision::Allow && needs_reask(ctx, info) {
             // Never silently allow an undeterminable call after a decline;
@@ -562,9 +596,7 @@ impl Hook for ApprovalPolicy {
             }
             // The owner already allowed this exact call on the safety
             // check's card: one answer covers it.
-            if let Some(grants) = &self.grants
-                && grants.take_call_allowed_once(&request.subject).await
-            {
+            if self.allowed_on_a_card(ctx, call).await {
                 return decision;
             }
             if let Some(card) = &mut request.card {
@@ -1103,13 +1135,12 @@ mod rules_tests {
     #[tokio::test]
     async fn an_allow_on_the_checks_card_answers_the_reask_once() {
         let declined = [egress_key()];
+        let ctx = hook_ctx(&declined);
         let opaque = send_info(CallEffects::unknown());
         let grants = Arc::new(SessionGrants::new());
         let never = ApprovalPolicy::new(ApprovalMode::Never).with_grants(grants.clone());
 
-        let reasked = never
-            .before_tool(&hook_ctx(&declined), &post(), &opaque)
-            .await;
+        let reasked = never.before_tool(&ctx, &post(), &opaque).await;
         let card = owner_request(&reasked).card.clone().expect("a typed card");
         assert!(
             matches!(
@@ -1124,18 +1155,55 @@ mod rules_tests {
             aidaemon_core::CardAction::Use { ref what, .. } if what == "use http request"
         ));
 
-        let subject = owner_request(&reasked).subject.clone();
-        grants.allow_call_once(&subject);
+        grants.allow_call_once(&crate::grants::one_call(ctx.run_id, &post()));
         assert_eq!(
-            never
-                .before_tool(&hook_ctx(&declined), &post(), &opaque)
-                .await,
+            never.before_tool(&ctx, &post(), &opaque).await,
             ToolDecision::Allow
         );
         // Once only.
+        owner_request(&never.before_tool(&ctx, &post(), &opaque).await);
+    }
+
+    /// The owner allowed a command on the safety check's card, and the
+    /// tool's own rule asked about it again at once (live 2026-12-21).
+    #[tokio::test]
+    async fn an_allow_on_the_checks_card_answers_the_tools_own_question() {
+        let info = send_info(CallEffects::unknown());
+        let ask = |card: Option<aidaemon_core::CardAction>| {
+            let mut request =
+                OwnerApprovalRequest::plain("Send?", "send", ApprovalRisk::Critical, Vec::new());
+            request.card = card.map(|action| Box::new(aidaemon_core::ApprovalCard::new(action)));
+            RuleDecision::Ask(request)
+        };
+        let grants = Arc::new(SessionGrants::new());
+        let policy = |rule: RuleDecision| {
+            ApprovalPolicy::new(ApprovalMode::Never)
+                .with_rules(Fixed::new(rule))
+                .with_grants(grants.clone())
+        };
+        let ctx = hook_ctx(&[]);
+        let allowed = crate::grants::one_call(ctx.run_id, &post());
+
+        // Another call of the same text is another call.
+        grants.allow_call_once(&allowed);
+        let mut again = post();
+        again.id = "another".into();
+        owner_request(&policy(ask(None)).before_tool(&ctx, &again, &info).await);
+        assert_eq!(
+            policy(ask(None)).before_tool(&ctx, &post(), &info).await,
+            ToolDecision::Allow
+        );
+        owner_request(&policy(ask(None)).before_tool(&ctx, &post(), &info).await);
+
+        // A yes is no signature: unlocking the computer still asks.
+        grants.allow_call_once(&allowed);
+        let unlock = aidaemon_core::CardAction::Unlock {
+            message: "synthetic".into(),
+            expires_at_ms: 1,
+        };
         owner_request(
-            &never
-                .before_tool(&hook_ctx(&declined), &post(), &opaque)
+            &policy(ask(Some(unlock)))
+                .before_tool(&ctx, &post(), &info)
                 .await,
         );
     }

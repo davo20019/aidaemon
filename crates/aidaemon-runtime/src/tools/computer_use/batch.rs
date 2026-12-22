@@ -727,6 +727,7 @@ impl ComputerUseTool {
             input.bind_open(element)?;
         }
         let edits = plan.iter().filter(|s| s.writes_text()).count();
+        self.input_begins();
         run(input.as_mut(), &plan, self.config.action_timeout()).await?;
         let refresh_failed = |e: String| {
             format!("All batch inputs were sent, refresh failed: {e}. Inspect before retrying.")

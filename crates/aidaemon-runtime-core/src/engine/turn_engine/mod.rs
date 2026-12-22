@@ -1860,6 +1860,7 @@ impl TurnEngine<'_> {
                 task_id: &task_id,
                 cancel: cancel.clone(),
                 granted: Default::default(),
+                allowed: Default::default(),
             },
         };
         // A run the daemon stopped on (a crash, a restart) is settled first:
