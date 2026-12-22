@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc;
 
 use crate::settings::{ComputerUseConfig, VisionConfig};
 use crate::tools::traits::{
@@ -32,6 +32,7 @@ pub mod macos;
 mod mock;
 pub mod pin_registry;
 mod policy;
+mod seats;
 mod telemetry;
 pub mod types;
 pub mod words;
@@ -160,7 +161,8 @@ pub struct ComputerUseTool {
     vision: VisionConfig,
     inbox_dir: PathBuf,
     harness: Arc<dyn ComputerHarness>,
-    cache: Arc<Mutex<SnapshotCache>>,
+    /// What each agent sees and does, apart.
+    seats: seats::Seats,
     /// The owner's approvals the agent kernel delivered (`record_owner_answer`).
     approval_state: ApprovalState,
     /// How many calls may have sent input, whatever became of them.
@@ -168,16 +170,10 @@ pub struct ComputerUseTool {
     pins: ComputerUsePinRegistry,
     media_tx: mpsc::Sender<MediaMessage>,
     session_telemetry: SessionTelemetry,
-    pending_meta: tokio::sync::Mutex<PendingActionMeta>,
     /// Per-task signature of the last element-targeted mutation, to flag an
     /// immediate exact repeat (e.g. clicking a Like/toggle twice) that could
     /// undo the first action. Cleared by any other action (observation included).
     last_mutation_sig: tokio::sync::Mutex<std::collections::HashMap<String, String>>,
-    /// Name of the most recently resolved app, updated on every successful
-    /// `resolve_app`. Lets an action that omits `app` resume on the app the model
-    /// is already operating instead of dead-ending into a validation error — a
-    /// small-model derail trigger (it abandons computer_use and flails).
-    last_app: tokio::sync::Mutex<Option<String>>,
     /// Optional events store: when present, every action is also persisted as a
     /// structured event so the full trajectory (incl. click_method/outcome/
     /// timing) is auditable from the DB, not only from stdout logs.
@@ -284,15 +280,13 @@ impl ComputerUseTool {
             vision,
             inbox_dir,
             harness,
-            cache: Arc::new(Mutex::new(SnapshotCache::default())),
+            seats: Default::default(),
             approval_state: ApprovalState::new(),
             made: Default::default(),
             pins: ComputerUsePinRegistry::shared(),
             media_tx,
             session_telemetry: SessionTelemetry::default(),
-            pending_meta: tokio::sync::Mutex::new(PendingActionMeta::default()),
             last_mutation_sig: tokio::sync::Mutex::new(std::collections::HashMap::new()),
-            last_app: tokio::sync::Mutex::new(None),
             events,
             locked_use: None,
         }
@@ -449,21 +443,27 @@ impl ComputerUseTool {
         repeat
     }
 
+    /// The running call's seat.
+    fn seat(&self) -> Arc<seats::Seat> {
+        seats::current().unwrap_or_default()
+    }
+
     async fn clear_pending_meta(&self) {
-        *self.pending_meta.lock().await = PendingActionMeta::default();
+        *self.seat().pending.lock().await = PendingActionMeta::default();
     }
 
     async fn set_element_target(&self, element: Option<&IndexedElement>, index: Option<u32>) {
-        let mut meta = self.pending_meta.lock().await;
+        let seat = self.seat();
+        let mut meta = seat.pending.lock().await;
         meta.element_target = element_target_from(element, index);
     }
 
     async fn set_click_method(&self, method: &'static str) {
-        self.pending_meta.lock().await.click_method = Some(method.to_string());
+        self.seat().pending.lock().await.click_method = Some(method.to_string());
     }
 
     async fn take_pending_meta(&self) -> PendingActionMeta {
-        std::mem::take(&mut *self.pending_meta.lock().await)
+        std::mem::take(&mut *self.seat().pending.lock().await)
     }
 
     fn parse_provider_kind(facts: &ToolCallContext) -> ProviderKind {
@@ -610,7 +610,7 @@ impl ComputerUseTool {
                 .approval_state
                 .reserve_mutations(&ctx.task_id, &self.config, amount)
                 .await?;
-            self.pending_meta.lock().await.mutation_budget = Some(budget);
+            self.seat().pending.lock().await.mutation_budget = Some(budget);
         }
         Ok(())
     }
@@ -777,6 +777,7 @@ impl ComputerUseTool {
             self.harness.check_capture_permission()?;
         }
 
+        let seat = self.seats.of(&ctx.session_id);
         match action {
             ComputerActionKind::Batch => self.dispatch_batch(args, &ctx).await,
             ComputerActionKind::GetAppState => {
@@ -794,7 +795,7 @@ impl ComputerUseTool {
                     None,
                 )
                 .await?;
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let before = if args["observe"] == "changes" {
                     let key = self.snapshot_key(&resolved.bundle_id, &ctx);
                     let generation = required_generation(args)?;
@@ -843,7 +844,7 @@ impl ComputerUseTool {
                 .await?;
                 let snapshot = self.harness.capture_screenshot(&resolved).await?;
                 let generation_hint = {
-                    let cache = self.cache.lock().await;
+                    let cache = seat.cache.lock().await;
                     let key = self.snapshot_key(&resolved.bundle_id, &ctx);
                     match cache.current_generation(&key) {
                         Some(g) => format!(
@@ -893,6 +894,7 @@ impl ComputerUseTool {
                     Err(_) => self.harness.launch_app(&app).await?,
                 };
                 ctx.target = Some(resolved.clone());
+                let _turn = self.app_turn(&seat, &resolved, &ctx).await?;
                 self.ensure_action_approvals(
                     &ctx,
                     args,
@@ -904,7 +906,7 @@ impl ComputerUseTool {
                     None,
                 )
                 .await?;
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let snapshot = self
                     .harness
                     .activate_app(&app, generation, &ctx, &mut cache)
@@ -933,8 +935,9 @@ impl ComputerUseTool {
                 };
                 let resolved = self.resolve_app(&app).await?;
                 ctx.target = Some(resolved.clone());
+                let _turn = self.app_turn(&seat, &resolved, &ctx).await?;
                 let bundle_id = resolved.bundle_id.clone();
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let key = self.snapshot_key(&bundle_id, &ctx);
                 let element_index = resolve_target_index(args, &cache, &key, generation)?;
                 let mut action_class = ActionClass::LocalMutation;
@@ -1051,6 +1054,7 @@ impl ComputerUseTool {
                 let text = required_str(args, "text")?;
                 let resolved = self.resolve_app(&app).await?;
                 ctx.target = Some(resolved.clone());
+                let _turn = self.app_turn(&seat, &resolved, &ctx).await?;
                 let class = classify_target(action, None);
                 if class == ActionClass::Prohibited {
                     return Err("Typed content is prohibited".to_string());
@@ -1066,7 +1070,7 @@ impl ComputerUseTool {
                     Some(&format!("Type text into {}", resolved.name)),
                 )
                 .await?;
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let key = self.snapshot_key(&resolved.bundle_id, &ctx);
                 let element_index = resolve_target_index(args, &cache, &key, generation)?;
                 if let Some(index) = element_index {
@@ -1089,6 +1093,7 @@ impl ComputerUseTool {
                 let key = required_str(args, "key")?;
                 let resolved = self.resolve_app(&app).await?;
                 ctx.target = Some(resolved.clone());
+                let _turn = self.app_turn(&seat, &resolved, &ctx).await?;
                 self.ensure_action_approvals(
                     &ctx,
                     args,
@@ -1100,7 +1105,7 @@ impl ComputerUseTool {
                     Some(&format!("Press key {key} in {}", resolved.name)),
                 )
                 .await?;
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let snapshot = self
                     .harness
                     .press_key(&app, generation, &key, &ctx, &mut cache)
@@ -1115,10 +1120,11 @@ impl ComputerUseTool {
                 let pages = args.get("pages").and_then(|v| v.as_f64()).unwrap_or(1.0);
                 let resolved = self.resolve_app(&app).await?;
                 ctx.target = Some(resolved.clone());
+                let _turn = self.app_turn(&seat, &resolved, &ctx).await?;
                 // Element target is optional: with no element, scroll the focused
                 // window/page — the common "scroll the feed" case.
                 let element = {
-                    let cache = self.cache.lock().await;
+                    let cache = seat.cache.lock().await;
                     let key = self.snapshot_key(&resolved.bundle_id, &ctx);
                     match resolve_target_index(args, &cache, &key, generation)? {
                         Some(index) => Some((
@@ -1143,7 +1149,7 @@ impl ComputerUseTool {
                     None,
                 )
                 .await?;
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let (snapshot, focus) = self
                     .harness
                     .scroll(
@@ -1165,8 +1171,9 @@ impl ComputerUseTool {
                 let value = required_str(args, "value")?;
                 let resolved = self.resolve_app(&app).await?;
                 ctx.target = Some(resolved.clone());
+                let _turn = self.app_turn(&seat, &resolved, &ctx).await?;
                 let bundle_id = resolved.bundle_id.clone();
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let key = self.snapshot_key(&bundle_id, &ctx);
                 let element_index = resolve_target_index(args, &cache, &key, generation)?
                     .ok_or_else(|| {
@@ -1223,7 +1230,7 @@ impl ComputerUseTool {
                 if let Some(file) = &file {
                     self.harness.open_file(&resolved, file).await?;
                 }
-                let mut cache = self.cache.lock().await;
+                let mut cache = seat.cache.lock().await;
                 let snapshot = self
                     .harness
                     .get_app_state(&resolved.name, &ctx, &mut cache)
@@ -1252,7 +1259,7 @@ impl ComputerUseTool {
     /// explicit `app` arg, else the last-focused app, else a literal-next-step
     /// error. Keeps small models from abandoning computer_use on a missing `app`.
     async fn sticky_app(&self, args: &Value) -> Result<String, String> {
-        let last = self.last_app.lock().await.clone();
+        let last = self.seat().last_app.lock().await.clone();
         resolve_sticky_app(args, last.as_deref())
     }
 
@@ -1261,7 +1268,7 @@ impl ComputerUseTool {
         match match_app(&apps, app) {
             Some(a) => {
                 // Remember the app so a later action that omits `app` resumes here.
-                *self.last_app.lock().await = Some(a.name.clone());
+                *self.seat().last_app.lock().await = Some(a.name.clone());
                 Ok(a.clone())
             }
             None => Err(policy::no_running_app_message(app)),
@@ -1301,6 +1308,7 @@ impl ComputerUseTool {
         app: &types::AppInfo,
     ) -> TargetClass {
         let key = self.snapshot_key(&app.bundle_id, ctx);
+        let seat = self.seats.of(&ctx.session_id);
         match action {
             ComputerActionKind::Click => {
                 let is_coordinate_click = optional_f64(args, "x").is_some()
@@ -1318,7 +1326,7 @@ impl ComputerUseTool {
                         Err(_) => return TargetClass::NoAsk,
                     }
                 };
-                let cache = self.cache.lock().await;
+                let cache = seat.cache.lock().await;
                 let index = match resolve_target_index(args, &cache, &key, generation) {
                     Ok(Some(index)) => index,
                     Ok(None) if is_coordinate_click => {
@@ -1362,7 +1370,7 @@ impl ComputerUseTool {
                 if required_str(args, "value").is_err() {
                     return TargetClass::NoAsk;
                 }
-                let cache = self.cache.lock().await;
+                let cache = seat.cache.lock().await;
                 let Ok(Some(index)) = resolve_target_index(args, &cache, &key, generation) else {
                     return TargetClass::NoAsk;
                 };
@@ -1429,7 +1437,13 @@ impl ComputerUseTool {
         if self.harness.check_permissions().is_err() {
             return None;
         }
-        let last = self.last_app.lock().await.clone();
+        let last = self
+            .seats
+            .of(&facts.session_id)
+            .last_app
+            .lock()
+            .await
+            .clone();
         let app = resolve_sticky_app(args, last.as_deref()).ok()?;
         let apps = self.harness.list_apps().await.unwrap_or_default();
         let running = match_app(&apps, &app).cloned();
@@ -1562,6 +1576,215 @@ impl ComputerUseTool {
     /// is no longer the same one ([`words`]).
     fn input_begins(&self) {
         self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.seat()
+            .acted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn run(
+        &self,
+        arguments: &str,
+        facts: &crate::tools::traits::ToolCallContext,
+    ) -> anyhow::Result<crate::tools::traits::ToolCallOutcome> {
+        let facts = facts.clone();
+
+        let args: Value = serde_json::from_str(arguments)?;
+        let args = batch::alone(&args).unwrap_or(args);
+        // While the owner drives the desktop from a paired app, the agent's
+        // own desktop actions wait for them.
+        #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
+        live_desktop::wait_for_owner().await;
+        self.clear_pending_meta().await;
+        let started = std::time::Instant::now();
+        // Nothing was done, and the same call may run later: its receipt must
+        // not answer the next one.
+        let mut not_started = false;
+        let result = match self.locked_use_for(&args) {
+            Some(locked) => {
+                let caller = Self::caller(&facts, &args);
+                match locked.begin(&caller, self.harness.screen_is_locked()).await {
+                    Ok(unlocked) => {
+                        locked.acted(&caller.task_id).await;
+                        let result = self.dispatch(&args, &facts).await;
+                        locked.acted(&caller.task_id).await;
+                        // The phone was asked about the unlock, and nothing
+                        // else this call may need the owner for.
+                        result.map_err(|error| match unlocked {
+                            true => format!(
+                                "The Mac is unlocked for this task now, but this call did not \
+                                 finish: {error}. Make the call again if it is still needed."
+                            ),
+                            false => error,
+                        })
+                    }
+                    Err(error) => {
+                        not_started = !matches!(error, NotRun::Refused(_));
+                        let why = match error {
+                            NotRun::NotAsked => self.why_not_asked(&args, &facts).await,
+                            _ => None,
+                        };
+                        Err(error.message(why))
+                    }
+                }
+            }
+            None => self.dispatch(&args, &facts).await,
+        };
+        let pending = self.take_pending_meta().await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("?");
+        let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("");
+        let generation = args.get("snapshot_generation").and_then(|v| v.as_u64());
+        let task_id = facts.task_id.as_deref().unwrap_or("default");
+        let session_id = facts.session_id.as_str();
+        let is_mutation = !matches!(action, "list_apps" | "get_app_state" | "screenshot");
+
+        let mut element_target = pending.element_target;
+        if element_target.index.is_none()
+            && let Some(index) = optional_u32(&args, "element_index")
+        {
+            element_target.index = Some(index);
+        }
+        let click_method = pending.click_method.as_deref();
+        let mut budget = pending.mutation_budget;
+        if is_mutation && budget.is_none() {
+            let used = self.approval_state.mutations_used(task_id).await;
+            budget = Some(ApprovalState::mutation_budget(&self.config, used));
+        }
+
+        match result {
+            Ok(outcome) => {
+                let screenshot_bytes: usize = outcome
+                    .metadata
+                    .attachments
+                    .iter()
+                    .map(|a| a.size_bytes as usize)
+                    .sum();
+                let screenshot_path = outcome
+                    .metadata
+                    .attachments
+                    .first()
+                    .map(|a| a.local_path.as_str())
+                    .filter(|p| !p.is_empty());
+                let truncated = outcome.output.contains("TRUNCATED");
+                telemetry::log_action(&ActionLog {
+                    task_id,
+                    action,
+                    app,
+                    generation,
+                    target: Some(&element_target),
+                    click_method,
+                    duration_ms,
+                    success: true,
+                    error: None,
+                    screenshot_bytes,
+                    screenshot_path,
+                    truncated,
+                    budget,
+                    is_mutation,
+                });
+                self.session_telemetry
+                    .record_action(&ActionRecord {
+                        task_id,
+                        action,
+                        app,
+                        is_mutation,
+                        success: true,
+                        budget,
+                        target: Some(&element_target),
+                    })
+                    .await;
+                self.record_action_event(
+                    session_id,
+                    task_id,
+                    action,
+                    app,
+                    true,
+                    None,
+                    click_method,
+                    duration_ms,
+                    is_mutation,
+                    &element_target,
+                )
+                .await;
+                let mut outcome = outcome;
+                if is_mutation && !self.harness.screen_is_locked() {
+                    outcome.metadata.semantics = input_receipt(click_method == Some("coordinate"));
+                }
+                if self
+                    .duplicate_mutation_caution(task_id, is_mutation, &element_target, &args)
+                    .await
+                {
+                    outcome.output.push_str(DUPLICATE_MUTATION_CAUTION);
+                }
+                Ok(outcome)
+            }
+            Err(err) => {
+                telemetry::log_action(&ActionLog {
+                    task_id,
+                    action,
+                    app,
+                    generation,
+                    target: Some(&element_target),
+                    click_method,
+                    duration_ms,
+                    success: false,
+                    error: Some(&err),
+                    screenshot_bytes: 0,
+                    screenshot_path: None,
+                    truncated: false,
+                    budget,
+                    is_mutation,
+                });
+                self.session_telemetry
+                    .record_action(&ActionRecord {
+                        task_id,
+                        action,
+                        app,
+                        is_mutation,
+                        success: false,
+                        budget,
+                        target: Some(&element_target),
+                    })
+                    .await;
+                self.record_action_event(
+                    session_id,
+                    task_id,
+                    action,
+                    app,
+                    false,
+                    Some(&err),
+                    click_method,
+                    duration_ms,
+                    is_mutation,
+                    &element_target,
+                )
+                .await;
+                // A failed action didn't take effect — reset so a later retry
+                // isn't wrongly flagged as a no-op repeat.
+                self.last_mutation_sig.lock().await.remove(task_id);
+                let mut outcome = ToolCallOutcome::from_output(format!("Error: {err}"));
+                if not_started {
+                    outcome.metadata.outcome_status =
+                        Some(aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable);
+                    outcome.metadata.invocation_stage =
+                        aidaemon_tools::semantics::ToolInvocationStage::RejectedBeforeIo;
+                }
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// This agent's turn in `app`, acting on the state it last read there.
+    async fn app_turn(
+        &self,
+        seat: &Arc<seats::Seat>,
+        app: &types::AppInfo,
+        ctx: &HarnessRequestContext,
+    ) -> Result<seats::Turn, String> {
+        let key = self.snapshot_key(&app.bundle_id, ctx);
+        let seen = seat.cache.lock().await.current_generation(&key);
+        self.seats.turn(seat, &app.bundle_id, seen).await
     }
 
     fn snapshot_key(&self, bundle_id: &str, ctx: &HarnessRequestContext) -> cache::SnapshotKey {
@@ -1853,7 +2076,13 @@ impl Tool for ComputerUseTool {
                 }
                 // Not running yet: the app that starts takes it.
                 (ApprovalResponse::AllowSession | ApprovalResponse::AllowAlways, None) => {
-                    let last = self.last_app.lock().await.clone();
+                    let last = self
+                        .seats
+                        .of(&facts.session_id)
+                        .last_app
+                        .lock()
+                        .await
+                        .clone();
                     if let Ok(app) = resolve_sticky_app(call.arguments, last.as_deref()) {
                         self.approval_state
                             .approve_named_for_session(session_id, &app)
@@ -1984,193 +2213,8 @@ impl Tool for ComputerUseTool {
         arguments: &str,
         facts: &crate::tools::traits::ToolCallContext,
     ) -> anyhow::Result<crate::tools::traits::ToolCallOutcome> {
-        let facts = facts.clone();
-
-        let args: Value = serde_json::from_str(arguments)?;
-        let args = batch::alone(&args).unwrap_or(args);
-        // While the owner drives the desktop from a paired app, the agent's
-        // own desktop actions wait for them.
-        #[cfg(all(target_os = "macos", feature = "computer_use-macos"))]
-        live_desktop::wait_for_owner().await;
-        self.clear_pending_meta().await;
-        let started = std::time::Instant::now();
-        // Nothing was done, and the same call may run later: its receipt must
-        // not answer the next one.
-        let mut not_started = false;
-        let result = match self.locked_use_for(&args) {
-            Some(locked) => {
-                let caller = Self::caller(&facts, &args);
-                match locked.begin(&caller, self.harness.screen_is_locked()).await {
-                    Ok(unlocked) => {
-                        locked.acted(&caller.task_id).await;
-                        let result = self.dispatch(&args, &facts).await;
-                        locked.acted(&caller.task_id).await;
-                        // The phone was asked about the unlock, and nothing
-                        // else this call may need the owner for.
-                        result.map_err(|error| match unlocked {
-                            true => format!(
-                                "The Mac is unlocked for this task now, but this call did not \
-                                 finish: {error}. Make the call again if it is still needed."
-                            ),
-                            false => error,
-                        })
-                    }
-                    Err(error) => {
-                        not_started = !matches!(error, NotRun::Refused(_));
-                        let why = match error {
-                            NotRun::NotAsked => self.why_not_asked(&args, &facts).await,
-                            _ => None,
-                        };
-                        Err(error.message(why))
-                    }
-                }
-            }
-            None => self.dispatch(&args, &facts).await,
-        };
-        let pending = self.take_pending_meta().await;
-        let duration_ms = started.elapsed().as_millis() as u64;
-
-        let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("?");
-        let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("");
-        let generation = args.get("snapshot_generation").and_then(|v| v.as_u64());
-        let task_id = facts.task_id.as_deref().unwrap_or("default");
-        let session_id = facts.session_id.as_str();
-        let is_mutation = !matches!(action, "list_apps" | "get_app_state" | "screenshot");
-
-        let mut element_target = pending.element_target;
-        if element_target.index.is_none()
-            && let Some(index) = optional_u32(&args, "element_index")
-        {
-            element_target.index = Some(index);
-        }
-        let click_method = pending.click_method.as_deref();
-        let mut budget = pending.mutation_budget;
-        if is_mutation && budget.is_none() {
-            let used = self.approval_state.mutations_used(task_id).await;
-            budget = Some(ApprovalState::mutation_budget(&self.config, used));
-        }
-
-        match result {
-            Ok(outcome) => {
-                let screenshot_bytes: usize = outcome
-                    .metadata
-                    .attachments
-                    .iter()
-                    .map(|a| a.size_bytes as usize)
-                    .sum();
-                let screenshot_path = outcome
-                    .metadata
-                    .attachments
-                    .first()
-                    .map(|a| a.local_path.as_str())
-                    .filter(|p| !p.is_empty());
-                let truncated = outcome.output.contains("TRUNCATED");
-                telemetry::log_action(&ActionLog {
-                    task_id,
-                    action,
-                    app,
-                    generation,
-                    target: Some(&element_target),
-                    click_method,
-                    duration_ms,
-                    success: true,
-                    error: None,
-                    screenshot_bytes,
-                    screenshot_path,
-                    truncated,
-                    budget,
-                    is_mutation,
-                });
-                self.session_telemetry
-                    .record_action(&ActionRecord {
-                        task_id,
-                        action,
-                        app,
-                        is_mutation,
-                        success: true,
-                        budget,
-                        target: Some(&element_target),
-                    })
-                    .await;
-                self.record_action_event(
-                    session_id,
-                    task_id,
-                    action,
-                    app,
-                    true,
-                    None,
-                    click_method,
-                    duration_ms,
-                    is_mutation,
-                    &element_target,
-                )
-                .await;
-                let mut outcome = outcome;
-                if is_mutation && !self.harness.screen_is_locked() {
-                    outcome.metadata.semantics = input_receipt(click_method == Some("coordinate"));
-                }
-                if self
-                    .duplicate_mutation_caution(task_id, is_mutation, &element_target, &args)
-                    .await
-                {
-                    outcome.output.push_str(DUPLICATE_MUTATION_CAUTION);
-                }
-                Ok(outcome)
-            }
-            Err(err) => {
-                telemetry::log_action(&ActionLog {
-                    task_id,
-                    action,
-                    app,
-                    generation,
-                    target: Some(&element_target),
-                    click_method,
-                    duration_ms,
-                    success: false,
-                    error: Some(&err),
-                    screenshot_bytes: 0,
-                    screenshot_path: None,
-                    truncated: false,
-                    budget,
-                    is_mutation,
-                });
-                self.session_telemetry
-                    .record_action(&ActionRecord {
-                        task_id,
-                        action,
-                        app,
-                        is_mutation,
-                        success: false,
-                        budget,
-                        target: Some(&element_target),
-                    })
-                    .await;
-                self.record_action_event(
-                    session_id,
-                    task_id,
-                    action,
-                    app,
-                    false,
-                    Some(&err),
-                    click_method,
-                    duration_ms,
-                    is_mutation,
-                    &element_target,
-                )
-                .await;
-                // A failed action didn't take effect — reset so a later retry
-                // isn't wrongly flagged as a no-op repeat.
-                self.last_mutation_sig.lock().await.remove(task_id);
-                let mut outcome = ToolCallOutcome::from_output(format!("Error: {err}"));
-                if not_started {
-                    outcome.metadata.outcome_status =
-                        Some(aidaemon_tools::semantics::ToolOutcomeStatus::FailedRetryable);
-                    outcome.metadata.invocation_stage =
-                        aidaemon_tools::semantics::ToolInvocationStage::RejectedBeforeIo;
-                }
-                Ok(outcome)
-            }
-        }
+        let seat = self.seats.of(&facts.session_id);
+        seats::within(seat, self.run(arguments, facts)).await
     }
 }
 
@@ -2201,7 +2245,8 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
     /// be what the call names.
     async fn call_target(&self, arguments: &str) -> Option<String> {
         let args = serde_json::from_str::<Value>(arguments).ok()?;
-        let last = self.last_app.lock().await.clone();
+        let seat = self.seats.described(None, optional_generation(&args)).await;
+        let last = seat.last_app.lock().await.clone();
         let app = resolve_sticky_app(&args, last.as_deref()).ok()?;
         let apps = self.harness.list_apps().await.ok()?;
         let app = match_app(&apps, &app)?;
@@ -2262,13 +2307,20 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
             Ok(generation) => generation,
             Err(reason) => return Some(reason),
         };
-        let last = self.last_app.lock().await.clone();
+        let last = self
+            .seats
+            .of(&facts.session_id)
+            .last_app
+            .lock()
+            .await
+            .clone();
         let app = resolve_sticky_app(args, last.as_deref()).ok()?;
         let apps = self.harness.list_apps().await.ok()?;
         let app = match_app(&apps, &app)?;
         let ctx = Self::parse_context(facts).ok()?;
         let key = self.snapshot_key(&app.bundle_id, &ctx);
-        let cache = self.cache.lock().await;
+        let seat = self.seats.of(&ctx.session_id);
+        let cache = seat.cache.lock().await;
         resolve_target_index(args, &cache, &key, generation)
             .and_then(|index| match index {
                 Some(index) => cache.element_by_index(&key, generation, index).map(|_| ()),
@@ -2282,12 +2334,13 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
         arguments: &str,
     ) -> Option<aidaemon_tools::semantics::CallInWords> {
         let args = serde_json::from_str::<Value>(arguments).ok()?;
-        let last = self.last_app.lock().await.clone();
+        let seat = self.seats.described(None, optional_generation(&args)).await;
+        let last = seat.last_app.lock().await.clone();
         let app = resolve_sticky_app(&args, last.as_deref()).ok()?;
         let apps = self.harness.list_apps().await.ok()?;
         let app = match_app(&apps, &app)?;
         let focus = self.harness.focus(app);
-        let cache = self.cache.lock().await;
+        let cache = seat.cache.lock().await;
         // The state the call names, and no other: its numbers mean nothing
         // in a newer one.
         let seen = optional_generation(&args)
@@ -2356,7 +2409,12 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
         if let Some(locked) = &self.locked_use {
             locked.finish(task_id).await;
         }
-        self.cache.lock().await.clear_task(task_id);
+        self.seats
+            .of(session_id)
+            .cache
+            .lock()
+            .await
+            .clear_task(task_id);
         self.pins.clear_task(task_id).await;
         self.approval_state.clear_task(task_id).await;
         self.last_mutation_sig.lock().await.remove(task_id);

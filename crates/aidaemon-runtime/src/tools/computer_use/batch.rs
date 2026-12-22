@@ -607,7 +607,9 @@ impl ComputerUseTool {
         if plan.contains(&BatchStep::Address) && !types::is_browser_bundle(&resolved.bundle_id) {
             return Err("Only a web browser takes Command+l in a batch".into());
         }
-        let mut cache = self.cache.lock().await;
+        let seat = self.seats.of(&ctx.session_id);
+        let _turn = self.app_turn(&seat, &resolved, ctx).await?;
+        let mut cache = seat.cache.lock().await;
         if generation.is_none() && needs_seen_window(&plan) {
             // The state this task saw last. Any input since has dropped it.
             generation = cache.current_generation(&key);
@@ -717,9 +719,12 @@ impl ComputerUseTool {
         if before.pid != resolved.pid {
             return Err("App changed before batch input. Inspect before retrying.".into());
         }
-        let mut input = self
-            .harness
-            .begin_batch(&resolved, &before, generation.is_some())?;
+        let mut input = self.harness.begin_batch(
+            &resolved,
+            &before,
+            // Another agent may have come forward since the activation.
+            generation.is_some() || needs_activation(&plan, args),
+        )?;
         let fields = form_targets(&plan, &before)?;
         if !fields.is_empty() {
             input.bind_fields(&fields)?;

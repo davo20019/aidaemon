@@ -155,6 +155,7 @@ impl ComputerHarness for MacOsHarness {
     ) -> Result<Box<dyn BatchInput>, String> {
         blocking(|| {
             verify_target(app)?;
+            let front = front::hold();
             if bring_forward {
                 ensure_foreground(app)?;
             } else {
@@ -177,6 +178,7 @@ impl ComputerHarness for MacOsHarness {
                 targets: Default::default(),
                 limits: walk_limits(&self.config, app),
                 app: app.clone(),
+                _front: front,
                 window,
                 key_target: None,
                 new_item: None,
@@ -323,6 +325,7 @@ impl ComputerHarness for MacOsHarness {
             if let Some(generation) = generation {
                 cache.validate_generation(&key, generation)?;
             }
+            let _front = front::hold();
             activate_app(&resolved)?;
             // Setting a windowless process frontmost does not necessarily create a
             // window. Re-open it through LaunchServices when needed, then wait for
@@ -373,10 +376,10 @@ impl ComputerHarness for MacOsHarness {
                 // cache and skip this — they need no prior get_app_state.
                 cache.validate_generation(&key, generation)?;
                 let element = cache.element_by_index(&key, generation, index)?.clone();
-                // Make the action visible: move the real pointer onto the target so
-                // the user can see where the agent is clicking (AX-press itself moves
-                // nothing). On by default; AIDAEMON_CU_SHOW_CURSOR=0 disables it.
-                show_cursor_on_element(&element);
+                // An AX press moves nothing: show the owner where it is.
+                if let Some(bounds) = element.bounds {
+                    show_pointer(&bounds, true);
+                }
                 // Web content frequently accepts an AX press without firing the page's
                 // JS click handler — AX reports success but nothing happens (e.g. a
                 // LinkedIn Like). So for browsers, and apps drawn by one, go straight to a real synthetic
@@ -387,6 +390,7 @@ impl ComputerHarness for MacOsHarness {
                     let refreshed = capture_after_input(resolved, &self.config, cache, ctx)?;
                     return Ok((refreshed, Some(index), "ax_press"));
                 }
+                let _front = front::hold();
                 ensure_foreground(&resolved)?;
                 click_element(&element)?;
                 let method = if web { "cursor_web" } else { "cursor" };
@@ -413,6 +417,8 @@ impl ComputerHarness for MacOsHarness {
             let frame = window_frame(resolved.pid, &resolved.name)
                 .ok_or_else(|| no_capturable_window_message(resolved.pid, &resolved.name))?;
             let (px, py) = normalized_to_global_point(nx, ny, frame);
+            cursors::show(px, py, true);
+            let _front = front::hold();
             ensure_foreground(&resolved)?;
             click_global_point(px, py)?;
             Ok((
@@ -436,12 +442,26 @@ impl ComputerHarness for MacOsHarness {
             let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
             cache.validate_generation(&key, generation)?;
+            // A field that takes the text as a value needs neither the
+            // keyboard nor the front.
+            let named = match element_index {
+                Some(index) => {
+                    is_text_input_element(cache.element_by_index(&key, generation, index)?)
+                }
+                None => true,
+            };
+            if named && front::write_behind(&resolved, element_index, text, &self.config)? {
+                return capture_after_input(resolved, &self.config, cache, ctx);
+            }
+            let _front = front::hold();
             // If a target field was named, focus it first so the keystrokes land
             // there instead of in whatever control currently holds focus. Prefer an
             // AX press (no foreground needed); fall back to a synthetic cursor click.
             if let Some(index) = element_index {
                 let element = cache.element_by_index(&key, generation, index)?.clone();
-                show_cursor_on_element(&element);
+                if let Some(bounds) = element.bounds {
+                    show_pointer(&bounds, true);
+                }
                 if !press_element_via_ax(&resolved, index, &self.config)? {
                     ensure_foreground(&resolved)?;
                     click_element(&element)?;
@@ -475,6 +495,7 @@ impl ComputerHarness for MacOsHarness {
             let resolved = resolve_target(app, ctx)?;
             let key_id = snapshot_key(resolved.bundle_id.clone(), ctx);
             cache.validate_generation(&key_id, generation)?;
+            let _front = front::hold();
             ensure_foreground(&resolved)?;
             press_key_combo(key)?;
             capture_after_input(resolved, &self.config, cache, ctx)
@@ -494,6 +515,7 @@ impl ComputerHarness for MacOsHarness {
         blocking(|| {
             let resolved = resolve_target(app, ctx)?;
             let key = snapshot_key(resolved.bundle_id.clone(), ctx);
+            let _front = front::hold();
             // A named element scopes the scroll to that pane: move the cursor over it
             // so the wheel events target it. With no element, scroll the focused
             // window (the common "scroll the page/feed" case).
@@ -502,6 +524,7 @@ impl ComputerHarness for MacOsHarness {
                     let element = cache.element_by_index(&key, generation, index)?.clone();
                     ensure_foreground(&resolved)?;
                     if let Some(bounds) = element.bounds {
+                        show_pointer(&bounds, false);
                         let _ = move_cursor_to_element(&bounds);
                     }
                 }
@@ -533,7 +556,17 @@ impl ComputerHarness for MacOsHarness {
             let element = cache
                 .element_by_index(&key, generation, element_index)?
                 .clone();
+            if front::write_behind(&resolved, Some(element_index), value, &self.config)? {
+                return Ok((
+                    capture_after_input(resolved, &self.config, cache, ctx)?,
+                    element_index,
+                ));
+            }
+            let _front = front::hold();
             ensure_foreground(&resolved)?;
+            if let Some(bounds) = element.bounds {
+                show_pointer(&bounds, true);
+            }
             click_element(&element)?;
             let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
             enigo.text(value).map_err(|e| e.to_string())?;
@@ -560,11 +593,15 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 /// A batch never activates or reclaims a window. Keep the original AX
 /// objects alive so losing focus invalidates the sequence, even in one app.
 mod batch_targets;
+mod cursors;
+mod front;
 mod instances;
 pub(super) mod lock_screen;
 mod web_content;
 
 struct MacBatch {
+    /// Its steps are one piece of work at the keyboard.
+    _front: front::Front,
     targets: batch_targets::Targets,
     limits: AxWalkLimits,
     app: AppInfo,
@@ -1817,18 +1854,30 @@ fn press_element_via_ax(
     target_index: u32,
     config: &ComputerUseConfig,
 ) -> Result<bool, String> {
+    Ok(live_element(app, target_index, config)?
+        .is_some_and(|live| live.perform_action(AX_PRESS_ACTION).is_ok()))
+}
+
+/// The control a snapshot of `app` numbered `target_index`, as it is now.
+fn live_element(
+    app: &AppInfo,
+    target_index: u32,
+    config: &ComputerUseConfig,
+) -> Result<Option<AXUIElement>, String> {
     let app_element = AXUIElement::from_pid(app.pid)
         .ok_or_else(|| format!("No AX element for pid {}", app.pid))?;
     let window = focused_or_main_window(&app_element)?;
     let limits = walk_limits(config, app);
     let started = Instant::now();
     let mut counter = 0u32;
-    let Some(live) =
-        find_live_interactive(&window, 0, &limits, &started, &mut counter, target_index)
-    else {
-        return Ok(false);
-    };
-    Ok(live.perform_action(AX_PRESS_ACTION).is_ok())
+    Ok(find_live_interactive(
+        &window,
+        0,
+        &limits,
+        &started,
+        &mut counter,
+        target_index,
+    ))
 }
 
 /// Re-resolve the live `AXUIElement` for the `target`-th interactive control,
@@ -1880,10 +1929,8 @@ fn click_element(element: &IndexedElement) -> Result<(), String> {
     click_global_point(cx, cy)
 }
 
-/// Whether to move the real pointer to an element before acting on it via the
-/// (otherwise invisible) AX path, so the user can watch where the agent is
-/// working. On by default; set `AIDAEMON_CU_SHOW_CURSOR=0` to disable (e.g. to
-/// avoid hover side effects or cursor hijacking while you use the Mac).
+/// Whether to show each agent's pointer where it works. On by default; set
+/// `AIDAEMON_CU_SHOW_CURSOR=0` to turn it off.
 fn show_cursor_enabled() -> bool {
     std::env::var("AIDAEMON_CU_SHOW_CURSOR")
         .map(|v| {
@@ -1893,15 +1940,13 @@ fn show_cursor_enabled() -> bool {
         .unwrap_or(true)
 }
 
-/// Move the real pointer onto an element (best-effort, ignores errors) so an
-/// AX-press is visible. Skipped when `show_cursor_enabled()` is off.
-fn show_cursor_on_element(element: &IndexedElement) {
-    if !show_cursor_enabled() {
-        return;
-    }
-    if let Some(bounds) = element.bounds {
-        let _ = move_cursor_to_element(&bounds);
-    }
+/// Move the agent's own pointer onto what it acts on.
+fn show_pointer(bounds: &ElementBounds, press: bool) {
+    cursors::show(
+        bounds.x + bounds.width / 2.0,
+        bounds.y + bounds.height / 2.0,
+        press,
+    );
 }
 
 /// Move the cursor over an element's center without clicking — used to scope a

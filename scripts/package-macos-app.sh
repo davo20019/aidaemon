@@ -79,6 +79,17 @@ if codesign --verify --strict "$LOCKED_USE/aidaemon-unlock-guard" 2>/dev/null; t
   cp -R "$LOCKED_USE/" "$APP/Contents/Resources/locked-use/"
 fi
 
+# Each agent's own pointer on the screen. Without it, none is shown.
+CURSORS="$APP/Contents/Resources/aidaemon-cursors"
+mkdir -p "$APP/Contents/Resources"
+if command -v swiftc >/dev/null; then
+  if [ ! -x "$CURSORS" ] || [ "$PROJECT_DIR/macos/agent-cursors/cursors.swift" -nt "$CURSORS" ]; then
+    swiftc -O -target "$(uname -m)-apple-macos13.0" "$PROJECT_DIR/macos/agent-cursors/cursors.swift" -o "$CURSORS"
+  fi
+else
+  echo "warning: no swiftc, so agents' pointers will not be shown." >&2
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -104,6 +115,7 @@ else
   echo "warning: '$IDENTITY' identity not found — using ad-hoc signature." >&2
   echo "         Grants will reset on each rebuild. Run scripts/create-signing-identity.sh." >&2
 fi
+[ ! -x "$CURSORS" ] || codesign -f -s "$SIGN_AS" --identifier "$BUNDLE_ID.cursors" --timestamp=none "$CURSORS"
 codesign -f -s "$SIGN_AS" --identifier "$BUNDLE_ID" --timestamp=none "$APP"
 codesign --verify --deep --strict "$APP"
 

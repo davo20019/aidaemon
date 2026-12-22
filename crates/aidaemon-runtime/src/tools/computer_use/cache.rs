@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::types::{AppSnapshot, IndexedElement};
 
@@ -19,14 +21,30 @@ struct CachedSnapshot {
 
 #[derive(Debug, Default)]
 pub struct SnapshotCache {
-    generation_counter: u64,
+    generation_counter: Arc<AtomicU64>,
     current: HashMap<SnapshotKey, CachedSnapshot>,
 }
 
 impl SnapshotCache {
+    /// A cache whose generations are numbered by `counter`, shared with
+    /// others so that no number names two states.
+    pub(super) fn counting_with(counter: Arc<AtomicU64>) -> Self {
+        Self {
+            generation_counter: counter,
+            ..Default::default()
+        }
+    }
+
+    /// Whether `generation` is a state held here, of `bundle_id` if given.
+    pub(super) fn saw(&self, bundle_id: Option<&str>, generation: u64) -> bool {
+        self.current.iter().any(|(key, seen)| {
+            seen.snapshot.generation == generation
+                && bundle_id.is_none_or(|bundle_id| key.bundle_id == bundle_id)
+        })
+    }
+
     pub fn next_generation(&mut self) -> u64 {
-        self.generation_counter = self.generation_counter.saturating_add(1);
-        self.generation_counter
+        self.generation_counter.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     pub fn store(&mut self, key: SnapshotKey, mut snapshot: AppSnapshot) -> AppSnapshot {

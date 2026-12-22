@@ -309,6 +309,8 @@ async fn a_confirming_click_is_asked_with_the_approval_steps_facts() {
         ..Default::default()
     };
     let generation = tool
+        .seats
+        .of(&run_facts.session_id)
         .cache
         .lock()
         .await
@@ -1618,7 +1620,8 @@ async fn focused_replacement_is_an_approved_mutation_and_never_global_select_all
         session_id: "telegram:1".into(),
         bundle_id: "com.apple.calculator".into(),
     };
-    assert!(tool.cache.lock().await.current_generation(&key).is_none());
+    let seat = tool.seats.of("telegram:1");
+    assert!(seat.cache.lock().await.current_generation(&key).is_none());
 }
 
 #[tokio::test]
