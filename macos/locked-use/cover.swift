@@ -43,15 +43,43 @@ let lockNow: (@convention(c) () -> Int32)? = {
     return unsafeBitCast(call, to: (@convention(c) () -> Int32).self)
 }()
 
+/// A space above the lock screen's for the cover's windows. The desktop's own
+/// spaces go behind the lock screen and are swapped in by an unlock, and an
+/// ordinary window is gone from the screen for a moment then. Apple has no
+/// public call for this either.
+struct AboveLockScreen {
+    // The lock screen is at 300, its notifications at 400.
+    static let level: Int32 = 400
+    let add: ([NSWindow]) -> Void
+    init?() {
+        guard let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW),
+              let main = dlsym(lib, "SLSMainConnectionID"), let create = dlsym(lib, "SLSSpaceCreate"),
+              let setLevel = dlsym(lib, "SLSSpaceSetAbsoluteLevel"), let show = dlsym(lib, "SLSShowSpaces"),
+              let move = dlsym(lib, "SLSSpaceAddWindowsAndRemoveFromSpaces") else { return nil }
+        let me = unsafeBitCast(main, to: (@convention(c) () -> Int32).self)()
+        let space = unsafeBitCast(create, to: (@convention(c) (Int32, Int32, Int32) -> Int32).self)(me, 1, 0)
+        guard space != 0 else { return nil }
+        _ = unsafeBitCast(setLevel, to: (@convention(c) (Int32, Int32, Int32) -> Int32).self)(me, space, Self.level)
+        _ = unsafeBitCast(show, to: (@convention(c) (Int32, CFArray) -> Int32).self)(me, [space] as CFArray)
+        add = { windows in
+            _ = unsafeBitCast(move, to: (@convention(c) (Int32, Int32, CFArray, Int32) -> Int32).self)(
+                me, space, windows.map(\.windowNumber) as CFArray, 7)
+        }
+    }
+}
+
 /// Whether a window of `pid` at or above the shielding level covers each
 /// display whole, as the window server has it, not as this process meant it.
 /// Every connected display counts, asleep or not: a locked Mac's are asleep
-/// when the cover goes up, and none is "active" then.
+/// when the cover goes up, and none is "active" then. A window behind the
+/// lock screen's does not count: an unlock would show the desktop first.
 func everyDisplayCovered() -> Bool {
     var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
     guard CGGetOnlineDisplayList(16, &ids, &n) == .success, n > 0 else { return false }
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-    let mine = windows.filter {
+    // Front to back.
+    let front = windows.prefix { $0[kCGWindowOwnerName as String] as? String != "loginwindow" }
+    let mine = front.filter {
         $0[kCGWindowOwnerPID as String] as? Int32 == getpid()
             && ($0[kCGWindowLayer as String] as? Int ?? 0) >= Int(CGShieldingWindowLevel())
             && ($0[kCGWindowAlpha as String] as? Double ?? 0) == 1
@@ -76,6 +104,7 @@ final class Cover: NSObject, NSApplicationDelegate {
         if lockNow == nil { fail("this macOS has no instant lock") }
         // Asked without a prompt; the daemon already holds this permission.
         if !AXIsProcessTrusted() { fail("no Accessibility permission, so local input cannot be blocked") }
+        guard let above = AboveLockScreen() else { fail("this macOS has no place above the lock screen") }
         for screen in NSScreen.screens {
             let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
@@ -97,6 +126,7 @@ final class Cover: NSObject, NSApplicationDelegate {
             w.orderFrontRegardless()
             windows.append(w)
         }
+        above.add(windows)
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
             self.watch.displaysChanged = true; self.check()
         }

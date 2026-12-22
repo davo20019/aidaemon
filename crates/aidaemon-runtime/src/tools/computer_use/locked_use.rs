@@ -112,6 +112,8 @@ enum Refused {
     /// The owner said yes and the Mac did not unlock: asking again would
     /// only end the same way.
     DidNotUnlock,
+    /// It unlocked, and the cover locked it for a reason of its own.
+    LockedAgain,
 }
 
 impl State {
@@ -121,8 +123,13 @@ impl State {
             && let Some(ended) = open.screen.ended()
         {
             tracing::info!(?ended, "The Mac was locked again during a task");
-            if ended == Ended::LocalInput {
-                self.refused.insert(open.task_id.clone(), Refused::ByOwner);
+            let refused = match ended {
+                Ended::LocalInput => Some(Refused::ByOwner),
+                Ended::Idle => None,
+                Ended::Fault => Some(Refused::LockedAgain),
+            };
+            if let Some(refused) = refused {
+                self.refused.insert(open.task_id.clone(), refused);
             }
             self.open = None;
         }
@@ -134,7 +141,11 @@ impl State {
 pub enum Ended {
     /// Someone touched the Mac.
     LocalInput,
-    Other,
+    /// The task did nothing for a while: it may ask for another unlock.
+    Idle,
+    /// The cover could not go on hiding the screen or keeping input out.
+    /// Another unlock would only end the same way.
+    Fault,
 }
 
 /// Unlocks the Mac behind the cover once the guard holds a yes.
@@ -356,6 +367,11 @@ impl LockedUse {
                     "The Mac is locked: the owner approved unlocking it, but that failed. Do not \
                      ask again or try another way in this task: tell the owner."
                 }
+                Refused::LockedAgain => {
+                    "The Mac is locked: the owner approved unlocking it, and it locked itself \
+                     again because the screen could not be kept covered. Do not ask again or try \
+                     another way in this task: tell the owner."
+                }
             }
             .into()),
             _ => Err(
@@ -530,10 +546,13 @@ impl CoverScreen {
                     "lock: local input" => {
                         let _ = now.send(CoverState::Ended(Ended::LocalInput));
                     }
+                    "lock: nothing happened for a while" => {
+                        let _ = now.send(CoverState::Ended(Ended::Idle));
+                    }
                     line => {
                         tracing::info!(line, "The cover");
                         if line.starts_with("lock: ") {
-                            let _ = now.send(CoverState::Ended(Ended::Other));
+                            let _ = now.send(CoverState::Ended(Ended::Fault));
                         }
                     }
                 }
@@ -541,7 +560,7 @@ impl CoverScreen {
             now.send_if_modified(|state| {
                 let running = !matches!(state, CoverState::Ended(_));
                 if running {
-                    *state = CoverState::Ended(Ended::Other);
+                    *state = CoverState::Ended(Ended::Fault);
                 }
                 running
             });
@@ -663,14 +682,14 @@ mod tests {
     /// Unlocks the scripted Mac; dropping what it opened locks it.
     struct FakeScreen {
         locked: Arc<AtomicBool>,
-        touched: Arc<AtomicBool>,
+        ended: Arc<std::sync::Mutex<Option<Ended>>>,
         stuck: Arc<AtomicBool>,
         log: Log,
     }
 
     struct FakeOpen {
         locked: Arc<AtomicBool>,
-        touched: Arc<AtomicBool>,
+        ended: Arc<std::sync::Mutex<Option<Ended>>>,
         log: Log,
     }
 
@@ -684,7 +703,7 @@ mod tests {
             self.locked.store(false, Ordering::SeqCst);
             Ok(Box::new(FakeOpen {
                 locked: self.locked.clone(),
-                touched: self.touched.clone(),
+                ended: self.ended.clone(),
                 log: self.log.clone(),
             }))
         }
@@ -693,9 +712,7 @@ mod tests {
     impl OpenScreen for FakeOpen {
         fn acted(&self) {}
         fn ended(&self) -> Option<Ended> {
-            self.touched
-                .load(Ordering::SeqCst)
-                .then_some(Ended::LocalInput)
+            *self.ended.lock().unwrap()
         }
     }
 
@@ -710,7 +727,7 @@ mod tests {
         tool: ComputerUseTool,
         guard: Arc<FakeGuard>,
         locked: Arc<AtomicBool>,
-        touched: Arc<AtomicBool>,
+        ended: Arc<std::sync::Mutex<Option<Ended>>>,
         /// macOS does not unlock.
         stuck: Arc<AtomicBool>,
         log: Log,
@@ -737,19 +754,19 @@ mod tests {
             log: log.clone(),
             status: std::sync::Mutex::new(GuardStatus::Ready),
         });
-        let touched = Arc::new(AtomicBool::new(false));
+        let ended: Arc<std::sync::Mutex<Option<Ended>>> = Arc::default();
         let stuck = Arc::new(AtomicBool::new(false));
         let screen = FakeScreen {
             stuck: stuck.clone(),
             locked: locked.clone(),
-            touched: touched.clone(),
+            ended: ended.clone(),
             log: log.clone(),
         };
         Mac {
             tool: tool.with_locked_use(LockedUse::new(guard.clone(), Arc::new(screen))),
             guard,
             locked,
-            touched,
+            ended,
             stuck,
             log,
             _dir: dir,
@@ -913,11 +930,28 @@ mod tests {
     async fn touching_the_mac_ends_it_for_the_task() {
         let mac = mac().await;
         mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
-        mac.touched.store(true, Ordering::SeqCst);
+        *mac.ended.lock().unwrap() = Some(Ended::LocalInput);
         let run = mac.look("task-1", Some(ApprovalResponse::AllowOnce)).await;
         assert!(run.asked.is_none());
         assert!(run.output.contains("is using it"), "{}", run.output);
         assert!(mac.locked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_cover_that_failed_is_not_asked_about_again_but_an_idle_task_is() {
+        let mac = mac().await;
+        for (ended, asks) in [(Ended::Fault, false), (Ended::Idle, true)] {
+            *mac.ended.lock().unwrap() = None;
+            let task = format!("{ended:?}");
+            mac.look(&task, Some(ApprovalResponse::AllowOnce)).await;
+            // The cover has the Mac locked before anyone hears why.
+            *mac.ended.lock().unwrap() = Some(ended);
+            mac.locked.store(true, Ordering::SeqCst);
+            let run = mac.look(&task, None).await;
+            assert_eq!(run.asked.is_some(), asks, "{ended:?}: {}", run.output);
+            assert!(mac.locked.load(Ordering::SeqCst));
+            mac.tool.on_task_end(&task, "telegram:1").await.unwrap();
+        }
     }
 
     #[tokio::test]
