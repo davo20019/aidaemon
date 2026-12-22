@@ -450,6 +450,9 @@ pub struct ToolReceiptV1 {
     /// from its metadata.
     #[serde(default, skip_serializing_if = "is_zero_runs")]
     pub launched_runs: usize,
+    /// How many separate changes the call made, from its metadata.
+    #[serde(default, skip_serializing_if = "is_zero_runs")]
+    pub changes_made: usize,
 }
 
 fn is_zero_runs(value: &usize) -> bool {
@@ -508,6 +511,7 @@ impl ToolReceiptV1 {
             mandate_authority: None,
             checklist_items: metadata.checklist_items.clone(),
             launched_runs: metadata.launched_runs,
+            changes_made: metadata.changes_made,
         }
     }
 
@@ -542,6 +546,7 @@ impl ToolReceiptV1 {
             collection_observations: self.collection_observations.clone(),
             checklist_items: self.checklist_items.clone(),
             launched_runs: self.launched_runs,
+            changes_made: self.changes_made,
             ..ToolCallMetadata::default()
         }
     }

@@ -307,6 +307,7 @@ fn result(
                 mandate_authority: None,
                 checklist_items: Vec::new(),
                 launched_runs: 0,
+                changes_made: 0,
             }),
         },
     )

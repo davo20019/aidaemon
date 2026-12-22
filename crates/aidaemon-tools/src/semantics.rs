@@ -1752,6 +1752,11 @@ pub struct ToolCallMetadata {
     /// ends within the call took on the whole request.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub launched_runs: usize,
+    /// How many separate changes this one call made (a desktop batch that
+    /// opened a new item and wrote in it made two), set by the adapter once
+    /// all of them were done. Zero: not counted, one at most.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changes_made: usize,
     /// The call changed something its semantics could not type (a write
     /// inside `docker exec` or `ssh`, judged from the command's structure):
     /// the runtime may attribute it to the one checklist item in progress.

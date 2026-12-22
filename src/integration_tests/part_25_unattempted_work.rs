@@ -832,6 +832,7 @@ fn release_units_late(
 /// verdict: a run that made a change, for a message asking for one at most,
 /// ends without them. A message asking for several still waits, and its
 /// second change holds the prepared answer.
+#[cfg(feature = "computer_use")]
 #[tokio::test]
 async fn a_stop_waits_for_owner_units_only_when_they_could_hold_it() {
     use crate::tools::computer_use::{ComputerUseTool, Desktop};

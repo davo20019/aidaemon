@@ -284,6 +284,14 @@ fn needs_seen_window(plan: &[BatchStep]) -> bool {
     !matches!(plan.first(), Some(New)) && (plan.contains(&WaitText(None)) || plan.contains(&Submit))
 }
 
+/// The separate changes a finished plan made: opening an item is one, and so
+/// is each text written, Return included. Keys and scrolls together are one.
+fn changes(plan: &[BatchStep]) -> usize {
+    let opened = matches!(plan.first(), Some(BatchStep::New | BatchStep::Open(_)));
+    let written = plan.iter().filter(|s| s.writes_text()).count();
+    (usize::from(opened) + written).max(1)
+}
+
 fn single_line(value: &Value) -> Result<String, String> {
     value
         .as_str()
@@ -664,6 +672,7 @@ impl ComputerUseTool {
         let mut outcome = self
             .observation_outcome(body, after, ctx, false, guidance)
             .await?;
+        outcome.metadata.changes_made = changes(&plan);
         if settled && !self.harness.screen_is_locked() {
             outcome.metadata.ready_reply = prepared_reply(args);
         }
@@ -956,6 +965,7 @@ mod tests {
             // Activation, Command+n, select, write and Return.
             assert_eq!(mutation_count(&args), Ok(5));
         }
+        assert_eq!(changes(&sent()), 2);
         // A draft, not sent.
         let draft = parse(&json!({"actions":[new, text]})).unwrap();
         assert_eq!(submitted_text(&draft), None);
@@ -967,6 +977,7 @@ mod tests {
         assert_eq!(short, [WaitText(None), InsertText("hello".into()), Submit]);
         // Held to the state the caller saw last; a new item needs none.
         assert!(needs_seen_window(&short));
+        assert_eq!(changes(&short), 1);
         assert!(needs_seen_window(&parse(&reply).unwrap()));
         assert!(!needs_seen_window(&sent()));
         let named = json!({"action":"type_text","element_index":7,"text":"hello"});

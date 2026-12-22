@@ -183,6 +183,10 @@ pub struct RunOperation {
     /// child), from its receipt. Zero on older records: one at most.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub launched_runs: usize,
+    /// How many separate changes this one call made, from its receipt.
+    /// Zero: not counted, one at most.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changes_made: usize,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -208,12 +212,13 @@ impl DeclaredStep {
 
 impl RunOperation {
     /// How many items this operation can have taken on without naming
-    /// them: one per run it left working, one for any other attempt.
+    /// them: one per run it left working, one per change its receipt
+    /// counts, one for any other attempt.
     fn attempts(&self) -> usize {
         if self.is_background_in_flight() {
             self.launched_runs.max(1)
         } else {
-            1
+            self.changes_made.max(1)
         }
     }
 
@@ -1627,6 +1632,7 @@ impl RunAggregate {
                 operation_lineage: None,
                 checklist_items: Vec::new(),
                 launched_runs: 0,
+                changes_made: 0,
             });
         operation.dispatched = true;
         operation.outcome = Some(ToolOutcomeStatus::Backgrounded);
@@ -1754,6 +1760,7 @@ impl RunAggregate {
                 operation_lineage: call.operation_lineage,
                 checklist_items: Vec::new(),
                 launched_runs: 0,
+                changes_made: 0,
             },
         );
     }
@@ -1899,6 +1906,7 @@ impl RunAggregate {
                 operation_lineage: None,
                 checklist_items: Vec::new(),
                 launched_runs: 0,
+                changes_made: 0,
             });
         operation.outcome = Some(receipt.outcome_status);
         // The items a call names are read from its first receipt. A later
@@ -1913,6 +1921,7 @@ impl RunAggregate {
             }
         }
         operation.launched_runs = operation.launched_runs.max(receipt.launched_runs);
+        operation.changes_made = operation.changes_made.max(receipt.changes_made);
         operation.dispatched = operation.dispatched || receipt.invocation_stage.reached_dispatch();
         operation.policy_denied =
             operation.policy_denied || (!operation.dispatched && receipt.access_denial.is_some());
@@ -3608,6 +3617,7 @@ mod tests {
                     mandate_authority: None,
                     checklist_items: Vec::new(),
                     launched_runs: 0,
+                    changes_made: 0,
                 }),
             },
         )
@@ -7997,6 +8007,37 @@ mod tests {
             RunAggregate::replay("task-1", &plain).uncovered_owner_units(),
             vec![0]
         );
+    }
+
+    /// One call that made two changes took on two of the owner's units; an
+    /// uncounted one took on one.
+    #[test]
+    fn a_call_covers_a_unit_per_change_its_receipt_counts() {
+        for (changes, uncovered) in [(0, vec![1, 2]), (1, vec![1, 2]), (2, vec![2])] {
+            let mut batch = result(
+                "batch",
+                "computer_use",
+                ToolOutcomeStatus::Succeeded,
+                1,
+                ToolCallSemantics::mutation(),
+            );
+            batch.data["receipt"]["changes_made"] = serde_json::json!(changes);
+            let mut events = vec![
+                owner_contract(&[
+                    ("Open a new note", true),
+                    ("Write the list in it", true),
+                    ("Close the window", true),
+                ]),
+                call("batch", "computer_use"),
+                batch,
+            ];
+            renumber(&mut events);
+            assert_eq!(
+                RunAggregate::replay("task-1", &events).uncovered_owner_units(),
+                uncovered,
+                "{changes} changes"
+            );
+        }
     }
 
     fn batch_launch(items: serde_json::Value, runs: usize) -> Vec<Event> {
