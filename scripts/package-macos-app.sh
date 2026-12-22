@@ -127,6 +127,7 @@ if [[ -z "$WORK_DIR" && -f "$PLIST" ]]; then
 fi
 WORK_DIR="${WORK_DIR:-$PROJECT_DIR}"
 
+# ProcessType Interactive: see write_launch_agent in src/daemon.rs.
 cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -140,6 +141,7 @@ cat > "$PLIST" <<PLISTEOF
     <dict><key>PATH</key><string>$DAEMON_PATH</string></dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
+    <key>ProcessType</key><string>Interactive</string>
     <key>StandardOutPath</key><string>/dev/null</string>
     <key>StandardErrorPath</key><string>$LOG_DIR/stderr.log</string>
 </dict>

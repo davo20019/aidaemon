@@ -487,13 +487,13 @@ impl TurnEngine<'_> {
                 None => call.await,
             }
         };
-        let result = match with_idle_timeout(
+        let (called, stream_timing) = aidaemon_providers::timing::observed(with_idle_timeout(
             idle_timeout,
             idle_timeout.max(STREAMING_MAX_MODEL_CALL),
             call,
-        )
-        .await
-        {
+        ))
+        .await;
+        let result = match called {
             Ok(result) => result,
             Err(timeout) => {
                 if let Ok(mut slot) = scope.last_model_timeout.lock() {
@@ -623,6 +623,15 @@ impl TurnEngine<'_> {
                     latency_ms,
                     prompt_ms: usage.as_ref().and_then(|usage| usage.prompt_ms),
                     decode_ms: usage.as_ref().and_then(|usage| usage.decode_ms),
+                    stream_timing: stream_timing.map(|timing| {
+                        aidaemon_events::payloads::StreamTiming {
+                            headers_ms: timing.headers_ms,
+                            first_output_ms: timing.first_output_ms,
+                            first_visible_ms: timing.first_visible_ms,
+                            total_ms: timing.total_ms,
+                            reasoning_tokens: timing.reasoning_tokens,
+                        }
+                    }),
                     input_tokens,
                     output_tokens,
                     cached_input_tokens: usage.as_ref().and_then(|u| u.cached_input_tokens),

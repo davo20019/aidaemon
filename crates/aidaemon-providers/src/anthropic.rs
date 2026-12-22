@@ -13,6 +13,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
 use crate::sse::SseEvent;
+use crate::timing;
 use crate::transport::{
     ConfigError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_TIMEOUT, Secret, SseDecoder, body_excerpt,
     build_client, drive, header_map, parse_arguments,
@@ -853,6 +854,10 @@ impl SseDecoder for MessagesDecoder {
                     Some("redacted_thinking") => Block::RedactedThinking(block),
                     _ => Block::Other,
                 };
+                match parsed {
+                    Block::Thinking { .. } | Block::RedactedThinking(_) => timing::reasoning(),
+                    Block::Text | Block::ToolUse { .. } | Block::Other => timing::visible(),
+                }
                 self.blocks.insert(index, parsed);
             }
             "content_block_delta" => {

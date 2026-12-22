@@ -287,6 +287,79 @@ fn consequential_subject_binds_the_exact_action() {
     );
 }
 
+/// A click the run holds for the owner's answer is asked about beforehand,
+/// with only the facts the approval step has (the task, but no model). It
+/// was judged without them: "Create" in a template chooser was never asked
+/// about, and then refused because nobody had answered.
+#[tokio::test]
+async fn a_confirming_click_is_asked_with_the_approval_steps_facts() {
+    use crate::tools::traits::{ApprovalCall, OwnerApprovalNeed, ToolSemantics};
+    use aidaemon_tools::semantics::ApprovalResponse;
+
+    let dir = TempDir::new().unwrap();
+    let config = ComputerUseConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let tool = test_tool(config, dir.path().to_path_buf()).await;
+    let run_facts = cu_facts("task-create");
+    let judge_facts = crate::tools::traits::ToolCallContext {
+        session_id: run_facts.session_id.clone(),
+        task_id: run_facts.task_id.clone(),
+        ..Default::default()
+    };
+    let generation = tool
+        .cache
+        .lock()
+        .await
+        .store(
+            super::cache::SnapshotKey {
+                task_id: "task-create".into(),
+                session_id: run_facts.session_id.clone(),
+                bundle_id: "com.apple.calculator".into(),
+            },
+            super::types::AppSnapshot {
+                generation: 0,
+                bundle_id: "com.apple.calculator".into(),
+                app_name: "Calculator".into(),
+                pid: 4242,
+                window_id: 99,
+                window_title: String::new(),
+                elements: vec![super::types::IndexedElement {
+                    index: 17,
+                    role: "AXButton".into(),
+                    title: "Create".into(),
+                    enabled: true,
+                    interactive: true,
+                    default_button: true,
+                    ..Default::default()
+                }],
+                truncated: false,
+                png: Vec::new(),
+            },
+        )
+        .generation;
+    for args in [
+        json!({"action":"click","app":"Calculator","element_index":17,"snapshot_generation":generation}),
+        json!({"action":"click","app":"Calculator","x":500,"y":950,"snapshot_generation":generation}),
+    ] {
+        let call = ApprovalCall::as_sent(&args);
+        let need = tool.owner_approval_request(&call, &judge_facts).await;
+        assert!(
+            matches!(need, OwnerApprovalNeed::Ask(_)),
+            "{args}: {need:?}"
+        );
+        let raw = args.to_string();
+        let run = || aidaemon_tools::testing::call_with_facts(&tool, &raw, run_facts.clone());
+        let refused = run().await.unwrap();
+        assert!(refused.contains("none was given"), "{refused}");
+        tool.record_owner_answer(&call, &judge_facts, Some(ApprovalResponse::AllowOnce))
+            .await;
+        let out = run().await.unwrap();
+        assert!(!out.contains("none was given"), "{out}");
+    }
+}
+
 #[tokio::test]
 async fn app_control_is_asked_through_the_kernel() {
     use crate::tools::traits::{ApprovalCall, OwnerApprovalNeed, ToolSemantics};

@@ -244,6 +244,48 @@ fn chatgpt_tool() -> String {
 }
 
 #[tokio::test]
+async fn a_streamed_call_reports_its_stages_and_reasoning() {
+    let body = data_events(&[
+        json!({"type": "response.output_item.added", "item": {"type": "reasoning"}}),
+        json!({"type": "response.output_item.done", "item": {"type": "reasoning", "summary": []}}),
+        json!({"type": "response.output_item.added", "item": {"type": "function_call"}}),
+        json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "call_a", "name": "get_time", "arguments": "{}"}}),
+        json!({"type": "response.completed", "response": {"output": [], "usage": {"input_tokens": 30, "output_tokens": 9, "output_tokens_details": {"reasoning_tokens": 5}}}}),
+    ]);
+    let server = MockServer::start(vec![MockResponse::sse(body, 32)]).await;
+    let provider = aidaemon_providers::ChatGpt::builder()
+        .base_url(&server.base)
+        .auth(aidaemon_providers::StaticChatGptAuth(
+            aidaemon_providers::ChatGptCredentials {
+                access_token: "synthetic-token".into(),
+                account_id: "acct-synthetic".into(),
+            },
+        ))
+        .build()
+        .unwrap();
+    let request = aidaemon_core::ModelRequest {
+        model: "gpt-synthetic".into(),
+        messages: vec![aidaemon_core::Message::user("What time is it?")],
+        ..Default::default()
+    };
+    let (response, timing) = aidaemon_providers::timing::observed(async {
+        aidaemon_core::Provider::complete(&provider, &request).await
+    })
+    .await;
+    assert_eq!(response.unwrap().tool_calls.len(), 1);
+    let timing = timing.expect("a streamed call is observed");
+    assert_eq!(timing.reasoning_tokens, Some(5));
+    let stages = [
+        timing.headers_ms,
+        timing.first_output_ms,
+        timing.first_visible_ms,
+        timing.total_ms,
+    ]
+    .map(|stage| stage.expect("every stage is noted"));
+    assert!(stages.is_sorted(), "{stages:?}");
+}
+
+#[tokio::test]
 async fn chatgpt_passes_the_provider_kit() {
     let server = MockServer::start(queue(chatgpt_text(), chatgpt_tool())).await;
     let provider = aidaemon_providers::ChatGpt::builder()

@@ -520,6 +520,9 @@ pub fn run() -> anyhow::Result<()> {
         }
     };
 
+    #[cfg(target_os = "macos")]
+    daemon::refresh_launch_agent();
+
     // Keep the Mac awake while the daemon runs. The launchd plist launches the
     // binary directly (not via a caffeinate wrapper) to keep a clean TCC code
     // identity for computer_use, so the daemon prevents idle sleep itself.

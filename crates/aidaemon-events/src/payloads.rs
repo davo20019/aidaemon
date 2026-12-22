@@ -732,6 +732,26 @@ impl ResourceInvalidatedData {
 
 /// Data for LlmCall event — per-call latency and token telemetry.
 ///
+/// The stages of one streamed model call, in milliseconds from the start of
+/// its last attempt (`latency_ms - total_ms` is time spent before it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamTiming {
+    /// Response headers arrived: connection, upload and admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_ms: Option<u64>,
+    /// First sign of generation: reasoning, text or a tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_output_ms: Option<u64>,
+    /// First text or tool-call output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_visible_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_ms: Option<u64>,
+    /// Output tokens spent on reasoning (included in `output_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+}
+
 /// Emitted once per LLM provider call in the agent loop (including the root
 /// orchestrator turns that `task_activity` rows do not cover). Captures the
 /// missing "how long did the model take?" signal plus fallback metadata.
@@ -771,6 +791,9 @@ pub struct LlmCallData {
     /// (llama.cpp `timings.predicted_ms`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decode_ms: Option<f64>,
+    /// Where the answering attempt spent its time, seen from this side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_timing: Option<StreamTiming>,
     /// Actual input (prompt) tokens reported by the provider.
     #[serde(default)]
     pub input_tokens: u32,
@@ -2056,6 +2079,11 @@ mod tests {
             latency_ms: 1234,
             prompt_ms: Some(800.0),
             decode_ms: Some(400.0),
+            stream_timing: Some(StreamTiming {
+                first_output_ms: Some(700),
+                reasoning_tokens: Some(12),
+                ..Default::default()
+            }),
             input_tokens: 100,
             output_tokens: 50,
             cached_input_tokens: Some(60),
@@ -2096,6 +2124,7 @@ mod tests {
         assert_eq!(back.latency_ms, 1234);
         assert_eq!(back.prompt_ms, Some(800.0));
         assert_eq!(back.decode_ms, Some(400.0));
+        assert_eq!(back.stream_timing, data.stream_timing);
         assert_eq!(back.input_tokens, 100);
         assert_eq!(back.output_tokens, 50);
         assert_eq!(

@@ -287,9 +287,25 @@ index idx_episodes_session_end_event on episodes
 CREATE INDEX idx_episodes_session_end_event
          ON episodes(session_id, end_event_id)
 
+index idx_episodes_rank on episodes
+CREATE INDEX idx_episodes_rank ON episodes(recall_count, channel_id)
+
+index idx_procedures_rank on procedures
+CREATE INDEX idx_procedures_rank
+         ON procedures(success_count DESC, failure_count)
+
+index idx_error_solutions_rank on error_solutions
+CREATE INDEX idx_error_solutions_rank
+         ON error_solutions(success_count, failure_count, last_used_at, created_at)
+
 index idx_facts_active_unique on facts
 CREATE UNIQUE INDEX idx_facts_active_unique
          ON facts(category, key) WHERE superseded_at IS NULL
+
+index idx_facts_active_category on facts
+CREATE INDEX idx_facts_active_category
+         ON facts(LOWER(TRIM(category)), updated_at)
+         WHERE superseded_at IS NULL AND archived_at IS NULL
 
 index idx_facts_archived on facts
 CREATE INDEX idx_facts_archived ON facts(archived_at)

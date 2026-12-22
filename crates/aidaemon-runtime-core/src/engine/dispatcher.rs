@@ -616,27 +616,14 @@ pub trait ToolDispatch: TurnHost {
         trusted: bool,
         workspace_grant: Option<&WorkspaceGrant>,
     ) -> ToolCallContext {
-        let mut facts = ToolCallContext {
-            mandate_preapproved: false,
-            mandate_execution: under_mandate,
-            mutation_forbidden: ctx.mutation_forbidden,
-            kernel_approved: ctx.owner_approval_by_kernel.then_some(ApprovalScope::Call),
-            trusted_session: trusted,
-            user_role: Some(ctx.user_role),
-            untrusted_source: crate::turn::loop_utils::is_trigger_session(ctx.session_id),
-            scope_escalation: ctx.scope_escalation.filter(|e| !e.is_empty()).cloned(),
+        let mut facts = crate::call_facts::TurnFacts {
             session_id: ctx.session_id.to_string(),
             // A sub-agent's own grants are its parent chat's.
             grant_session: crate::approvals::grant_session(
                 self.approval_session_id(),
                 ctx.session_id,
             ),
-            channel_visibility: Some(ctx.channel_visibility),
-            channel_id: ctx.channel_id.map(str::to_string),
             task_id: ctx.task_id.map(str::to_string),
-            user_message: ctx.user_text.map(str::to_string),
-            tool_call_id: ctx.tool_call_id.map(str::to_string),
-            lone_root_call: ctx.lone_root_call,
             turn_id: self
                 .turn_runtime()
                 .current_turn_ids
@@ -644,11 +631,23 @@ pub trait ToolDispatch: TurnHost {
                 .await
                 .get(ctx.session_id)
                 .cloned(),
-            project_scope: ctx.project_scope.map(str::to_string),
+            user_message: ctx.user_text.map(str::to_string),
+            user_role: Some(ctx.user_role),
+            channel_visibility: Some(ctx.channel_visibility),
+            channel_id: ctx.channel_id.map(str::to_string),
+            trusted_session: trusted,
+            untrusted_source: crate::turn::loop_utils::is_trigger_session(ctx.session_id),
             project: ctx.project.cloned(),
+            project_scope: ctx.project_scope.map(str::to_string),
             workspace_collaboration_root: workspace_grant.map(|grant| grant.project_root.clone()),
-            ..Default::default()
-        };
+            scope_escalation: ctx.scope_escalation.filter(|e| !e.is_empty()).cloned(),
+        }
+        .into_context();
+        facts.mandate_execution = under_mandate;
+        facts.mutation_forbidden = ctx.mutation_forbidden;
+        facts.kernel_approved = ctx.owner_approval_by_kernel.then_some(ApprovalScope::Call);
+        facts.tool_call_id = ctx.tool_call_id.map(str::to_string);
+        facts.lone_root_call = ctx.lone_root_call;
         if let Some(produced) = ctx.produced_files.clone() {
             facts.extensions.insert(produced);
         }

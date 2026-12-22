@@ -72,6 +72,7 @@ mod openai;
 mod responses;
 pub mod routing;
 mod sse;
+pub mod timing;
 mod transport;
 pub mod usage;
 mod xai;
