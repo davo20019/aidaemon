@@ -378,11 +378,10 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         && !plan.contains(&Tab)
         && !goes_to_page(&plan)
         && let Some(expect) = expected(args)
-        && edit_text(&plan).or(submitted_text(&plan)) != Some(expect)
+        // Every written text is read back whole, so any part of it is proven.
+        && !plan.iter().any(|s| s.text().is_some_and(|text| text.contains(expect)))
     {
-        return Err(
-            "With text, expect must equal the replacement or the text Return submits".into(),
-        );
+        return Err("With text, expect must be part of the text written".into());
     }
     Ok(plan)
 }
@@ -542,6 +541,8 @@ const VERIFIED_NEXT: &str = "\n[NEXT] Verification complete for this result. If 
     answer now from the verified value. No additional get_app_state is needed for it.";
 
 enum Readback<'a> {
+    /// The page an address opened.
+    Opened(String),
     Display(&'a str),
     Replacement(&'a str),
     Fields(usize),
@@ -552,7 +553,53 @@ enum Readback<'a> {
     Observation,
 }
 
+/// Whether a page that was just opened shows `text`: on the page or as its
+/// title.
+fn page_shows(snapshot: &AppSnapshot, text: &str) -> bool {
+    snapshot.displays(text)
+        // Until a page is there, a browser's title is the address typed.
+        || (snapshot.page.is_some()
+            && types::display_text(&snapshot.window_title).contains(text.trim()))
+}
+
+/// Whether the window shows the page `typed` names, however either is
+/// written (`example.com` opens `https://www.example.com/`).
+fn at_address(snapshot: &AppSnapshot, typed: &str) -> bool {
+    fn plain(address: &str) -> &str {
+        let address = address.trim();
+        let address = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let address = address.split('#').next().unwrap_or_default();
+        address
+            .strip_prefix("www.")
+            .unwrap_or(address)
+            .trim_end_matches('/')
+    }
+    !plain(typed).is_empty()
+        && snapshot
+            .page
+            .as_deref()
+            .is_some_and(|page| plain(page) == plain(typed))
+}
+
 impl<'a> Readback<'a> {
+    /// What opening `address` led to. The page it left may have shown the
+    /// same text; the address tells the two apart.
+    fn page(
+        address: Option<&'a str>,
+        expect: Option<&'a str>,
+        before: &AppSnapshot,
+        after: &AppSnapshot,
+    ) -> Self {
+        let there = address.is_some_and(|address| at_address(after, address));
+        match expect {
+            Some(text) if !page_shows(after, text) => Self::Missing(text),
+            Some(text) if there || !page_shows(before, text) => Self::Display(text),
+            Some(text) => Self::Unchanged(text),
+            None if there => Self::Opened(after.page.clone().unwrap_or_default()),
+            None => Self::Observation,
+        }
+    }
+
     fn display(text: &'a str, before: &AppSnapshot, after: &AppSnapshot) -> Self {
         match (before.displays(text), after.displays(text)) {
             (false, true) => Self::Display(text),
@@ -565,6 +612,7 @@ impl<'a> Readback<'a> {
         matches!(
             self,
             Self::Display(_)
+                | Self::Opened(_)
                 | Self::Replacement(_)
                 | Self::Fields(_)
                 | Self::Submitted(_, Submission::Shown)
@@ -573,6 +621,7 @@ impl<'a> Readback<'a> {
 
     fn summary(&self) -> String {
         match self {
+            Self::Opened(page) => format!("[CONFIRMED] The window shows the page {page}"),
             Self::Display(text) => format!("[CONFIRMED] Newly displayed value = {text:?}"),
             Self::Replacement(text) => format!(
                 "[CONFIRMED] Complete focused field value read back after replacement = {text:?}"
@@ -623,7 +672,11 @@ async fn run(
     for (i, step) in plan.iter().enumerate() {
         let result = loop {
             if Instant::now() >= deadline {
-                break Err("Timed out waiting for the expected UI".to_string());
+                let on = input.waits_on().map(|on| format!(". {on}"));
+                break Err(format!(
+                    "Timed out waiting for the expected UI{}",
+                    on.unwrap_or_default()
+                ));
             }
             match input.perform(step) {
                 Ok(false) if step.probe() => {
@@ -811,7 +864,7 @@ impl ComputerUseTool {
             read.capture_image = false;
         }
         let deadline = Instant::now()
-            + match page && expect.is_some() {
+            + match page {
                 true => PAGE_WAIT,
                 false => EXPECT_WAIT,
             };
@@ -827,7 +880,9 @@ impl ComputerUseTool {
             }
             if awaited && !read.capture_image {
                 let arrived = match expect {
+                    Some(text) if page => page_shows(&snapshot, text),
                     Some(text) => snapshot.displays(text),
+                    None if page => submitted.is_some_and(|typed| at_address(&snapshot, typed)),
                     None => input.submission(&snapshot) == Submission::Shown,
                 };
                 if !arrived && Instant::now() < deadline {
@@ -842,8 +897,8 @@ impl ComputerUseTool {
             break snapshot;
         };
         drop(cache);
-        let checked = if let Some(text) = expect.filter(|_| page) {
-            Readback::display(text, &before, &after)
+        let checked = if page {
+            Readback::page(submitted, expect, &before, &after)
         } else if let Some(text) = submitted {
             Readback::Submitted(text, input.submission(&after))
         } else if edits > 0 {
@@ -1380,6 +1435,43 @@ mod tests {
         ] {
             assert!(parse(&json!({"actions":invalid})).is_err(), "{invalid}");
         }
+    }
+
+    /// Live 2026-12-22: a page that opened as asked read as not confirmed,
+    /// because its name was only in the window's title.
+    #[test]
+    fn an_opened_page_is_proven_by_its_address_or_title() {
+        let window = |title: &str, page: Option<&str>| AppSnapshot {
+            window_title: title.into(),
+            page: page.map(str::to_owned),
+            ..Default::default()
+        };
+        let start = window("Start", None);
+        let zinc = window("Zinc - Example", Some("https://www.example.com/zinc/"));
+        let typed = Some("example.com/zinc");
+        assert!(Readback::page(typed, Some("Zinc"), &start, &zinc).confirmed());
+        // The same page in a new tab: the title was there before too.
+        assert!(Readback::page(typed, Some("Zinc"), &zinc, &zinc).confirmed());
+        assert!(Readback::page(typed, None, &start, &zinc).confirmed());
+        assert!(!Readback::page(typed, Some("Copper"), &start, &zinc).confirmed());
+        // Another page than the one asked for, or none yet.
+        let other = window("Sign in", Some("https://example.com/login?next=zinc"));
+        assert!(!Readback::page(typed, None, &start, &other).confirmed());
+        assert!(!Readback::page(typed, Some("Sign in"), &other, &other).confirmed());
+        let loading = window("example.com/zinc", None);
+        assert!(!Readback::page(typed, Some("zinc"), &start, &loading).confirmed());
+    }
+
+    /// Live 2026-12-22: text added at the end was refused because the result
+    /// it expected was only its last line.
+    #[test]
+    fn part_of_the_written_text_may_be_expected() {
+        let batch = |expect: &str| {
+            parse(&json!({"expect":expect,"actions":[
+                {"action":"type_text","text":"Total: 465\nMelting point: 419.53"}]}))
+        };
+        assert!(batch("Melting point: 419.53").is_ok());
+        assert!(batch("Total: 466").is_err());
     }
 
     #[test]

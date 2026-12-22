@@ -183,6 +183,8 @@ impl ComputerHarness for MacOsHarness {
                 opens: None,
                 waiting: None,
                 tab_from: None,
+                in_focus: None,
+                find_from: None,
             }) as Box<dyn BatchInput>)
         })
     }
@@ -680,11 +682,19 @@ struct MacBatch {
     opens: Option<IndexedElement>,
     /// Since when a text field has been awaited.
     waiting: Option<Instant>,
-    /// Where the focus was when Tab or Command+f was pressed.
+    /// Where the focus was when Tab was pressed.
     tab_from: Option<AXUIElement>,
+    /// What had the focus when the last step looked: its role and place.
+    in_focus: Option<(String, Option<ElementBounds>)>,
+    /// `in_focus` when Command+f was pressed.
+    find_from: Option<(String, Option<ElementBounds>)>,
 }
 
 impl BatchInput for MacBatch {
+    fn waits_on(&self) -> Option<String> {
+        let (role, _) = self.in_focus.as_ref()?;
+        Some(format!("The focus is in an {role}"))
+    }
     fn bind_fields(&mut self, fields: &[&IndexedElement]) -> Result<(), String> {
         blocking(|| self.bind_form(fields))
     }
@@ -761,6 +771,7 @@ impl BatchInput for MacBatch {
             {
                 return Err("Cannot verify a non-secure target in this app".into());
             }
+            self.in_focus = Some((element.role.clone(), element_bounds(&focus)));
             let search = (element.role == "AXSearchField"
                 || element.subrole.as_deref() == Some("AXSearchField"))
                 && optional_bool_attr(&focus, AX_ENABLED_ATTRIBUTE) == Some(true);
@@ -848,13 +859,14 @@ impl BatchInput for MacBatch {
                 } => self.scroll_pane(focus, *horizontal, *forward)?,
                 BatchStep::WaitSearch => {
                     // Many apps find with a plain text field: it is the one
-                    // Command+f moved the focus to.
+                    // Command+f moved the focus to. A page the focus left
+                    // may go on saying that it has it, so the control that
+                    // has it now is compared with the one before.
                     let moved = || {
                         element.role == "AXTextField"
                             && optional_bool_attr(&focus, AX_ENABLED_ATTRIBUTE) == Some(true)
-                            && self.tab_from.as_ref().is_some_and(|from| {
-                                optional_bool_attr(from, AX_FOCUSED_ATTRIBUTE) != Some(true)
-                            })
+                            && self.find_from.is_some()
+                            && self.find_from != self.in_focus
                     };
                     let found = search || moved();
                     if found {
@@ -892,7 +904,7 @@ impl BatchInput for MacBatch {
                     unreachable!("handled above")
                 }
                 BatchStep::Find => {
-                    self.tab_from = Some(focus);
+                    self.find_from = self.in_focus.clone();
                     self.hands.check(&self.app)?;
                     self.hands.press(&self.app, "Command+f")?;
                 }

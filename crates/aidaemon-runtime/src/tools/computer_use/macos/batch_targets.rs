@@ -48,6 +48,28 @@ pub(super) struct NewItem {
     changed: Option<Instant>,
 }
 
+/// Whether a window only helps the app's main one, such as a browser's find
+/// bar: neither a window of its own nor a dialog that asks something.
+fn is_panel(subrole: Option<&str>) -> bool {
+    matches!(subrole, Some("AXUnknown" | "AXFloatingWindow"))
+}
+
+/// Whether the app itself names `element` as what has the focus. The library
+/// cannot compare two elements, so this goes by role and exact place.
+fn has_the_focus(app: &AppInfo, element: &AXUIElement) -> bool {
+    let at = |e: &AXUIElement| {
+        Some((
+            optional_string_attr(e, AX_ROLE_ATTRIBUTE)?,
+            element_bounds(e)?,
+        ))
+    };
+    front::own(app, "AXFocusedUIElement")
+        .ok()
+        .flatten()
+        .and_then(|focus| at(&focus))
+        .is_some_and(|focus| Some(focus) == at(element))
+}
+
 fn check_recipient(app: &AppInfo, element: &AXUIElement, focused: bool) -> Result<(), String> {
     if element.pid().ok() != Some(app.pid)
         || (focused && optional_bool_attr(element, AX_FOCUSED_ATTRIBUTE) != Some(true))
@@ -57,7 +79,9 @@ fn check_recipient(app: &AppInfo, element: &AXUIElement, focused: bool) -> Resul
             .flatten()
             .is_some_and(|w| {
                 w.pid().ok() == Some(app.pid)
-                    && optional_bool_attr(&w, AX_MAIN_ATTRIBUTE) == Some(true)
+                    && (optional_bool_attr(&w, AX_MAIN_ATTRIBUTE) == Some(true)
+                        || (is_panel(optional_string_attr(&w, AX_SUBROLE_ATTRIBUTE).as_deref())
+                            && has_the_focus(app, element)))
             })
     {
         return Err("The batch target changed or lost focus".into());
@@ -648,6 +672,19 @@ fn page_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_dialog_or_another_window_is_not_a_panel() {
+        assert!(is_panel(Some("AXUnknown")) && is_panel(Some("AXFloatingWindow")));
+        for other in [
+            Some("AXStandardWindow"),
+            Some("AXDialog"),
+            Some("AXSystemDialog"),
+            None,
+        ] {
+            assert!(!is_panel(other), "{other:?}");
+        }
+    }
+
     #[test]
     fn page_scroll_respects_range_and_edges() {
         assert_eq!(page_position(0.0, 100.0, 500.0, true, 1.0).unwrap(), 0.25);

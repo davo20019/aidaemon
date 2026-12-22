@@ -89,7 +89,7 @@ impl Hands {
     }
 }
 
-fn own(app: &AppInfo, attribute: &str) -> Result<Option<AXUIElement>, String> {
+pub(super) fn own(app: &AppInfo, attribute: &str) -> Result<Option<AXUIElement>, String> {
     AXUIElement::from_pid(app.pid)
         .ok_or("Accessibility unavailable")?
         .element_attribute(attribute)

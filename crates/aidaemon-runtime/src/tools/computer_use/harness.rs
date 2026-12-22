@@ -83,11 +83,18 @@ impl BatchStep {
         )
     }
 
+    /// The text the step writes, if it writes any.
+    pub(super) fn text(&self) -> Option<&str> {
+        match self {
+            Self::ReplaceText(text)
+            | Self::InsertText(text)
+            | Self::SetField { value: text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
     pub(super) fn writes_text(&self) -> bool {
-        matches!(
-            self,
-            Self::ReplaceText(_) | Self::InsertText(_) | Self::SetField { .. }
-        )
+        self.text().is_some()
     }
 }
 
@@ -115,6 +122,11 @@ pub trait BatchInput: Send {
     }
 
     fn perform(&mut self, step: &BatchStep) -> Result<bool, String>;
+
+    /// What a step still waits on, for the error when its time is up.
+    fn waits_on(&self) -> Option<String> {
+        None
+    }
 
     /// Read the same retained controls after refresh, never an unrelated label.
     fn verify_edits(&self, _: usize) -> Result<(), String> {
