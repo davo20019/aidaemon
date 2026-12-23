@@ -200,7 +200,10 @@ fn only_moves(action: &Value, step: &Step<'_>) -> bool {
 fn step<'a>(action: &'a Value, elements: Option<&'a AppSnapshot>) -> Option<Step<'a>> {
     let index = action["element_index"].as_u64();
     let title = action["element_title"].as_str();
-    let element = elements.and_then(|state| {
+    // With another name given, either of two controls may be the one it
+    // clicks: the card names both and takes nothing about it as known.
+    let known = elements.filter(|_| action["or_title"].is_null());
+    let element = known.and_then(|state| {
         let mut named = state.elements.iter().filter(|e| {
             e.interactive
                 && match (index, title) {
@@ -230,7 +233,13 @@ fn step<'a>(action: &'a Value, elements: Option<&'a AppSnapshot>) -> Option<Step
         "click" if index.is_none() && title.is_none() => {
             ("click a point on the screen".into(), None)
         }
-        "click" => (on("click"), None),
+        "click" => match action["or_title"].as_str() {
+            Some(other) => (
+                format!("{} or {}", on("click"), quoted(other, NAME_CHARS)),
+                None,
+            ),
+            None => (on("click"), None),
+        },
         "scroll" => ("scroll".into(), None),
         "launch_app" => match action["file"].as_str() {
             Some(file) => (format!("open the file {}", quoted(file, TEXT_CHARS)), None),
@@ -416,6 +425,20 @@ mod tests {
             call_in_words(&json!({"action":"other"}), &app(), None, None, 0),
             None
         );
+    }
+
+    #[test]
+    fn a_click_with_another_name_shows_both_and_is_taken_as_neither() {
+        let seen = state(&[(1, "AXTextArea", "Search")]);
+        let call = json!({"action":"batch","app":"Chat","actions":[
+            {"action":"click","element_title":"Search","or_title":"Message"},
+            {"action":"type_text","text":"hello"}]});
+        let words = call_in_words(&call, &app(), Some(&seen), None, 0).unwrap();
+        assert_eq!(
+            words.what,
+            "click “Search” or “Message” and type “hello” in Chat"
+        );
+        assert!(!words.only_moves && words.same_as.is_none() && words.looks_up.is_none());
     }
 
     /// Live 2026-12-22: a click on a row of a file window was a "control

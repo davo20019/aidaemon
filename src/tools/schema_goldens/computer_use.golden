@@ -75,6 +75,10 @@
                 "description": "Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+l or Command+t (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End.",
                 "type": "string"
               },
+              "or_title": {
+                "description": "click only. The same control's other possible label, if you have not seen which it has now (Clear / All Clear).",
+                "type": "string"
+              },
               "text": {
                 "description": "type_text or replace_text. 1–1024 bytes; several lines only in a text area.",
                 "type": "string"

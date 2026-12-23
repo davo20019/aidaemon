@@ -2078,8 +2078,14 @@ fn resolve_target_index(
         .get("occurrence")
         .and_then(|v| v.as_u64())
         .map(|n| n.max(1) as usize);
-    snapshot_cache
-        .resolve_descriptor(key, generation, role, title, occurrence)
+    let named = |title| snapshot_cache.resolve_descriptor(key, generation, role, title, occurrence);
+    // The control's other name counts only where the first is not there, and
+    // is matched as exactly.
+    named(title)
+        .or_else(|why| match args["or_title"].as_str() {
+            Some(other) if title.is_some() => named(Some(other)).map_err(|_| why),
+            _ => Err(why),
+        })
         .map(Some)
 }
 
@@ -2226,6 +2232,10 @@ impl Tool for ComputerUseTool {
                                 "text":{"type":"string","description":"type_text or replace_text. 1–1024 bytes; several lines only in a text area."},
                                 "element_index":{"type":"integer","minimum":1,"description":"set_value, or click as the first step. Requires snapshot_generation."},
                                 "element_title":{"type":"string","description":"click only. Exact label."},
+                                "or_title": {
+                                    "type": "string",
+                                    "description": "click only. The same control's other possible label, if you have not seen which it has now (Clear / All Clear)."
+                                },
                                 "value":{"type":"string","description":"set_value only. Replace field with one line, 1–1024 bytes."},
                                 "direction":{"type":"string","description":"One page in the focused scroll area.","enum":["up","down","left","right"]}
                             }

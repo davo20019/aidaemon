@@ -115,6 +115,7 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                 "action",
                 "element_index",
                 "element_title",
+                "or_title",
                 "element_role",
                 "occurrence",
             ];

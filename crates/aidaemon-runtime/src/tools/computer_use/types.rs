@@ -259,7 +259,32 @@ impl AppSnapshot {
     /// values). A control's own label is not a display.
     pub fn displays(&self, text: &str) -> bool {
         times_displayed(&self.elements, text) > 0
+            || ungrouped(&display_text(text)).is_some_and(|wanted| {
+                self.elements.iter().any(|el| {
+                    !el.interactive && ungrouped(&display_text(&el.title)).as_ref() == Some(&wanted)
+                })
+            })
     }
+}
+
+/// A number without the commas between its thousands (`23,936` is `23936`),
+/// or `None` for text that is not one written that way.
+fn ungrouped(text: &str) -> Option<String> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (unsigned, None),
+    };
+    let mut groups = whole.split(',');
+    let first = groups.next()?;
+    let mut rest = groups.peekable();
+    let grouped = rest.peek().is_some();
+    (digits(first)
+        && (!grouped || first.len() <= 3)
+        && rest.all(|group| group.len() == 3 && digits(group))
+        && fraction.is_none_or(digits))
+    .then(|| text.replace(',', ""))
 }
 
 /// How many read-only elements show exactly `text`.
@@ -640,5 +665,38 @@ mod tests {
         assert!(around.contains("419.53 °C"), "{around}");
         assert!(!around.contains("Paragraph 199"), "{around}");
         assert!(format_around(&snapshot, "Boiling point").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod number_tests {
+    use super::*;
+
+    #[test]
+    fn a_number_is_displayed_with_or_without_commas_between_thousands() {
+        let shows = |shown: &str, wanted: &str| {
+            let snapshot = AppSnapshot {
+                elements: vec![IndexedElement {
+                    title: shown.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            snapshot.displays(wanted)
+        };
+        assert!(shows("23,936", "23936"));
+        assert!(shows("23936", "23,936"));
+        assert!(shows("\u{200e}-1,234,567.5", "-1234567.5"));
+        for (shown, wanted) in [
+            ("23,936", "23937"),
+            ("23.936", "23936"),
+            ("1,2", "12"),
+            ("1234,567", "1234567"),
+            ("23,936", "-23936"),
+            ("a,bcd", "abcd"),
+            ("1,234 items", "1234"),
+        ] {
+            assert!(!shows(shown, wanted), "{shown} {wanted}");
+        }
     }
 }

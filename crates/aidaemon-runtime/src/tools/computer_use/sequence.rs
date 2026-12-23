@@ -18,6 +18,9 @@ use tokio::time::Instant;
 
 /// How long a control named ahead has to appear after the step before it.
 const APPEAR_WAIT: Duration = Duration::from_secs(2);
+/// The same once the window shows a control of nearly that name: it is there,
+/// under a name the model did not know.
+const NEAR_WAIT: Duration = Duration::from_millis(300);
 const APPEAR_POLL: Duration = Duration::from_millis(60);
 
 tokio::task_local! {
@@ -286,7 +289,7 @@ impl ComputerUseTool {
     ) -> Result<u64, String> {
         let app = required_str(args, "app")?;
         let ctx = Self::parse_context(facts)?;
-        let deadline = Instant::now() + APPEAR_WAIT;
+        let start = Instant::now();
         let mut current = self.seen(&app, facts).await;
         loop {
             let generation = match current {
@@ -302,13 +305,19 @@ impl ComputerUseTool {
             let found = self.resolve_app(&app).await?;
             let key = self.snapshot_key(&found.bundle_id, &ctx);
             let seat = self.seats.of(&ctx.session_id);
-            let target = {
+            let (target, wait) = {
                 let cache = seat.cache.lock().await;
-                resolve_target_index(first, &cache, &key, generation)
+                let near = first["element_title"]
+                    .as_str()
+                    .is_some_and(|title| cache.names_nearly(&key, title));
+                (
+                    resolve_target_index(first, &cache, &key, generation),
+                    if near { NEAR_WAIT } else { APPEAR_WAIT },
+                )
             };
             match target {
                 Ok(_) => return Ok(generation),
-                Err(why) if Instant::now() >= deadline => return Err(why),
+                Err(why) if start.elapsed() >= wait => return Err(why),
                 Err(_) => tokio::time::sleep(APPEAR_POLL).await,
             }
             current = None;
@@ -482,6 +491,29 @@ mod tests {
             assert!(out.contains("Stopped at step 3"), "{out}");
             assert!(out.contains("Steps 1 to 2 were done"), "{out}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_click_takes_the_controls_other_name_and_never_a_similar_one() {
+        let dir = TempDir::new().unwrap();
+        let (tool, harness) = desk(&dir).await;
+        let either =
+            |a: &str, b: &str| json!({"action": "click", "element_title": a, "or_title": b});
+        let mut call = batch(json!([open(), either("Clear", "+"), key("23936")]));
+        call["expect"] = json!("23936");
+        let out = run(&tool, "names", &call).await.output;
+        assert!(out.contains("[CONFIRMED]"), "{out}");
+        // Neither is there: near names are listed, not clicked.
+        let steps = json!([open(), either("Clear", "Al"), key("78")]);
+        let out = run(&tool, "names", &batch(steps)).await.output;
+        assert!(out.contains("Stopped at step 2"), "{out}");
+        // The other name is judged like the first.
+        harness
+            .confirms
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let steps = json!([open(), either("Clear", "+"), key("78")]);
+        let out = run(&tool, "names", &batch(steps)).await.output;
+        assert!(out.contains("Stopped at step 2"), "{out}");
     }
 
     #[tokio::test]

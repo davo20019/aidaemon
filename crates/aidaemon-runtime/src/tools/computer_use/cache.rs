@@ -187,6 +187,22 @@ impl SnapshotCache {
         }
     }
 
+    /// Whether a control of the latest state has a name that contains `title`
+    /// or lies in it: the window is there, and names the control another way.
+    /// Nothing is ever clicked by this.
+    pub(super) fn names_nearly(&self, key: &SnapshotKey, title: &str) -> bool {
+        let wanted = normalize_title(title);
+        !wanted.is_empty()
+            && self.current.get(key).is_some_and(|seen| {
+                seen.snapshot.elements.iter().any(|e| {
+                    let name = normalize_title(&e.title);
+                    e.interactive
+                        && !name.is_empty()
+                        && (name.contains(&wanted) || wanted.contains(&name))
+                })
+            })
+    }
+
     pub fn element_by_index(
         &self,
         key: &SnapshotKey,
@@ -395,6 +411,10 @@ mod tests {
             .resolve_descriptor(&key(), g, None, Some("like"), None)
             .unwrap_err();
         assert!(err.contains("[1], [3]"), "{err}");
+        // It only says that waiting for the exact name is of no use.
+        assert!(cache.names_nearly(&key(), "Address"));
+        assert!(cache.names_nearly(&key(), "Like this"));
+        assert!(!cache.names_nearly(&key(), "Send"));
         // A substring is not a match, but is listed to choose from.
         let err = cache
             .resolve_descriptor(&key(), g, None, Some("address"), None)
