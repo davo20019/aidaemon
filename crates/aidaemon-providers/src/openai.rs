@@ -530,14 +530,17 @@ impl SseDecoder for ChatDecoder {
                     deltas.push(text.to_string());
                 }
                 // DeepSeek and Moonshot send `reasoning_content`, OpenRouter
-                // sends `reasoning`.
-                let thought = ["reasoning_content", "reasoning"]
+                // sends `reasoning`. SubQ streams hidden reasoning as
+                // `"reasoning": null`, for over a minute at times: the field
+                // alone says the model is working.
+                let fields = ["reasoning_content", "reasoning"];
+                if fields.iter().any(|field| delta.get(*field).is_some()) {
+                    timing::reasoning();
+                }
+                let thought = fields
                     .iter()
                     .find_map(|field| delta.get(*field).and_then(Value::as_str));
                 if let Some(thought) = thought {
-                    // Empty pieces too: SubQ streams hidden reasoning as
-                    // those, for over a minute at times.
-                    timing::reasoning();
                     self.reasoning.push_str(thought);
                 }
                 if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {

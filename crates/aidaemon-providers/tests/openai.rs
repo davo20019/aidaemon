@@ -625,7 +625,7 @@ async fn answer_of(pieces: Vec<String>) -> aidaemon_core::ModelResponse {
     chain.complete(&request).await.unwrap()
 }
 
-/// The shape SubQ streams (2026-12-22): hidden reasoning as empty pieces, a
+/// The shape SubQ streams (2026-12-22): hidden reasoning as null pieces, a
 /// tool call announced, then only keep-alives until the call is whole.
 #[tokio::test]
 async fn a_tool_call_that_takes_longer_than_the_limit_is_waited_for() {
@@ -636,7 +636,7 @@ async fn a_tool_call_that_takes_longer_than_the_limit_is_waited_for() {
         )
     };
     let mut pieces = vec![data(json!({"role": "assistant", "content": ""}))];
-    pieces.extend(vec![data(json!({"reasoning": ""})); 5]);
+    pieces.extend(vec![data(json!({"reasoning": null})); 5]);
     pieces.push(data(
         json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
         "function": {"name": "write_file", "arguments": ""}}]}),
