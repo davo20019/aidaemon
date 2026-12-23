@@ -1033,6 +1033,27 @@ impl DispatchResult {
             semantics: None,
         }
     }
+
+    /// The text of an action that ran on the page at `url`, which its
+    /// arguments cannot name.
+    fn on_page(text: String, url: Option<String>) -> Self {
+        Self {
+            semantics: url.map(|url| on_page(ToolCallSemantics::default(), Some(url))),
+            ..Self::text_only(text)
+        }
+    }
+}
+
+/// `semantics` with the page the action ran on as its target, as the live
+/// page gave it: the receipt then proves work on that page and no other.
+fn on_page(semantics: ToolCallSemantics, url: Option<String>) -> ToolCallSemantics {
+    match url {
+        Some(url) => semantics.with_target_hint(
+            ToolTargetHintKind::Url,
+            aidaemon_tools::sanitize::redact_secrets_only(&url),
+        ),
+        None => semantics,
+    }
 }
 
 pub struct BrowserTool {
@@ -2005,14 +2026,15 @@ impl BrowserTool {
     /// screenshotted, or evaluated.
     ///
     /// On block, returns a structured host-CLASS error only — never the URL,
-    /// path, query, or any embedded credentials.
+    /// path, query, or any embedded credentials. Otherwise returns the URL.
     async fn ensure_current_url_allowed(
         &self,
         page: &Arc<dyn PageHandle>,
         session_id: &str,
-    ) -> Result<(), String> {
-        if let Some(current_url) = page.url().await
-            && let Err(blocked) = self.check_network(session_id, &current_url).await
+    ) -> Result<Option<String>, String> {
+        let current_url = page.url().await;
+        if let Some(current_url) = &current_url
+            && let Err(blocked) = self.check_network(session_id, current_url).await
         {
             warn!(
                 class = blocked.class.label(),
@@ -2023,7 +2045,7 @@ impl BrowserTool {
                 blocked.class.label()
             ));
         }
-        Ok(())
+        Ok(current_url)
     }
 
     async fn action_navigate(&self, args: &Value, session_id: &str) -> Result<String, String> {
@@ -2131,7 +2153,7 @@ impl BrowserTool {
 
         // Defense-in-depth: refuse to capture if the live committed URL is a
         // blocked host (e.g. reached via post-load JS-redirect/meta-refresh).
-        self.ensure_current_url_allowed(&page, session_id).await?;
+        let page_url = self.ensure_current_url_allowed(&page, session_id).await?;
 
         let selector = args.get("selector").and_then(|v| v.as_str());
         // Default to a VIEWPORT capture; full-page must be opted into explicitly.
@@ -2203,7 +2225,7 @@ impl BrowserTool {
                     saved_attachment.local_path
                 ),
                 attachments: vec![saved_attachment],
-                semantics: None,
+                semantics: Some(on_page(ToolCallSemantics::default(), page_url)),
             });
         }
 
@@ -2264,7 +2286,7 @@ impl BrowserTool {
                             saved_attachment.local_path
                         ),
                         attachments: vec![saved_attachment],
-                        semantics: None,
+                        semantics: Some(on_page(ToolCallSemantics::default(), page_url)),
                     });
                 }
             },
@@ -2290,7 +2312,7 @@ impl BrowserTool {
                     saved_attachment.local_path
                 ),
                 attachments: vec![saved_attachment],
-                semantics: None,
+                semantics: Some(on_page(ToolCallSemantics::default(), page_url)),
             });
         }
         if let Err(reason) = (deliverable.send)().await {
@@ -2530,6 +2552,11 @@ impl BrowserTool {
             .map(|ts| ts.into_iter().map(|t| t.target_id).collect())
             .unwrap_or_default();
 
+        // The page the click ran on: it may lead to another.
+        let semantics = match click_semantics(&facts) {
+            Some(semantics) => Some(on_page(semantics, page.url().await)),
+            None => None,
+        };
         page.click(selector).await?;
 
         // Nav-race (replaces the old fixed 500ms sleep): race a navigation
@@ -2591,7 +2618,7 @@ impl BrowserTool {
         Ok(DispatchResult {
             text,
             attachments: Vec::new(),
-            semantics: click_semantics(&facts),
+            semantics,
         })
     }
 
@@ -2659,7 +2686,7 @@ impl BrowserTool {
         args: &Value,
         session_id: &str,
         clearance: &Clearance,
-    ) -> Result<String, String> {
+    ) -> Result<DispatchResult, String> {
         let selector = args
             .get("selector")
             .and_then(|v| v.as_str())
@@ -2673,6 +2700,7 @@ impl BrowserTool {
         self.recheck_target(&*page, session_id, "fill", selector, clearance)
             .await?;
 
+        let page_url = page.url().await;
         page.replace_text(selector, value).await?;
 
         tracing::info!(
@@ -2682,15 +2710,22 @@ impl BrowserTool {
             "browser fill"
         );
 
-        Ok(format!("Filled '{}'", selector))
+        Ok(DispatchResult::on_page(
+            format!("Filled '{}'", selector),
+            page_url,
+        ))
     }
 
-    async fn action_get_text(&self, args: &Value, session_id: &str) -> Result<String, String> {
+    async fn action_get_text(
+        &self,
+        args: &Value,
+        session_id: &str,
+    ) -> Result<DispatchResult, String> {
         let (page, _guard) = self.page_for(session_id).await?;
 
         // Defense-in-depth: refuse to read if the live committed URL is a blocked
         // host (e.g. reached via post-load JS-redirect/meta-refresh).
-        self.ensure_current_url_allowed(&page, session_id).await?;
+        let page_url = self.ensure_current_url_allowed(&page, session_id).await?;
 
         let text = if let Some(selector) = args.get("selector").and_then(|v| v.as_str()) {
             page.inner_text(selector).await?
@@ -2706,23 +2741,26 @@ impl BrowserTool {
         // not reach the user or event persistence in their raw form.
         let text = aidaemon_tools::sanitize::redact_secrets(&text);
 
-        Ok(text)
+        Ok(DispatchResult::on_page(text, page_url))
     }
 
     /// Return a bounded, structured snapshot of the current page without
     /// accepting caller-supplied JavaScript. This covers the common research
     /// need for title, text, links, forms, and iframes while keeping arbitrary
     /// script execution behind point-of-action approval.
-    async fn action_inspect_page(&self, session_id: &str) -> Result<String, String> {
+    async fn action_inspect_page(&self, session_id: &str) -> Result<DispatchResult, String> {
         let (page, _guard) = self.page_for(session_id).await?;
-        self.ensure_current_url_allowed(&page, session_id).await?;
+        let page_url = self.ensure_current_url_allowed(&page, session_id).await?;
 
         let result = page.evaluate(INSPECT_PAGE_SCRIPT).await?;
         let value_str = match result {
             Some(value) => inspect_page_output(value),
             None => "{}".to_string(),
         };
-        Ok(aidaemon_tools::sanitize::redact_secrets(&value_str))
+        Ok(DispatchResult::on_page(
+            aidaemon_tools::sanitize::redact_secrets(&value_str),
+            page_url,
+        ))
     }
 
     async fn action_scroll(&self, args: &Value, session_id: &str) -> Result<String, String> {
@@ -2773,7 +2811,7 @@ impl BrowserTool {
         args: &Value,
         session_id: &str,
         clearance: &Clearance,
-    ) -> Result<String, String> {
+    ) -> Result<DispatchResult, String> {
         let script = args
             .get("script")
             .and_then(|v| v.as_str())
@@ -2786,7 +2824,7 @@ impl BrowserTool {
         // This runs AFTER the approval gate (which fires in `call()` before
         // dispatch) but BEFORE the script is evaluated, so an approved execute_js
         // still cannot read out a private host the page redirected to post-load.
-        self.ensure_current_url_allowed(&page, session_id).await?;
+        let page_url = self.ensure_current_url_allowed(&page, session_id).await?;
         self.recheck_js_clearance(&*page, session_id, clearance)
             .await?;
 
@@ -2813,10 +2851,10 @@ impl BrowserTool {
         // reaches the user and event persistence — never the raw secret.
         let value_str = aidaemon_tools::sanitize::redact_secrets(&value_str);
 
-        Ok(value_str)
+        Ok(DispatchResult::on_page(value_str, page_url))
     }
 
-    async fn action_wait(&self, args: &Value, session_id: &str) -> Result<String, String> {
+    async fn action_wait(&self, args: &Value, session_id: &str) -> Result<DispatchResult, String> {
         let selector = args
             .get("selector")
             .and_then(|v| v.as_str())
@@ -2864,7 +2902,12 @@ impl BrowserTool {
                 .evaluate_wait_condition(&page, condition, selector, needle)
                 .await
             {
-                Ok(true) => return Ok(condition.success_message(selector, needle)),
+                Ok(true) => {
+                    return Ok(DispatchResult::on_page(
+                        condition.success_message(selector, needle),
+                        page.url().await,
+                    ));
+                }
                 Ok(false) => {}
                 Err(e) => {
                     if self.connection_lost_since(faults) {
@@ -3021,30 +3064,15 @@ impl BrowserTool {
             "screenshot" => self.action_screenshot(args, session_id, files).await,
             "render_pdf" => return self.action_render_pdf(args, clearance).await,
             "click" => self.action_click(args, session_id, clearance).await,
-            "fill" => self
-                .action_fill(args, session_id, clearance)
-                .await
-                .map(DispatchResult::text_only),
-            "get_text" => self
-                .action_get_text(args, session_id)
-                .await
-                .map(DispatchResult::text_only),
-            "inspect_page" => self
-                .action_inspect_page(session_id)
-                .await
-                .map(DispatchResult::text_only),
+            "fill" => self.action_fill(args, session_id, clearance).await,
+            "get_text" => self.action_get_text(args, session_id).await,
+            "inspect_page" => self.action_inspect_page(session_id).await,
             "scroll" => self
                 .action_scroll(args, session_id)
                 .await
                 .map(DispatchResult::text_only),
-            "execute_js" => self
-                .action_execute_js(args, session_id, clearance)
-                .await
-                .map(DispatchResult::text_only),
-            "wait" => self
-                .action_wait(args, session_id)
-                .await
-                .map(DispatchResult::text_only),
+            "execute_js" => self.action_execute_js(args, session_id, clearance).await,
+            "wait" => self.action_wait(args, session_id).await,
             "list_tabs" => self
                 .action_list_tabs(session_id)
                 .await

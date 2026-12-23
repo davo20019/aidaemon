@@ -6690,6 +6690,51 @@ mod tests {
         );
     }
 
+    /// Live 2026-12-22: a form was sent and its page read, but neither
+    /// receipt named the page, so the run was sent back twice for proof.
+    #[test]
+    fn a_form_sent_and_read_on_its_page_closes_the_checklist() {
+        let url = "http://localhost:4173/contact";
+        let sent =
+            ToolMutationEffects::REMOTE_MUTATION.union(ToolMutationEffects::EXTERNAL_DELIVERY);
+        let run = |on_page: bool| {
+            let at = |semantics: ToolCallSemantics| match on_page {
+                true => semantics.with_target_hint(ToolTargetHintKind::Url, url),
+                false => semantics,
+            };
+            let look = || {
+                ToolCallSemantics::observation()
+                    .with_verification_mode(crate::traits::ToolVerificationMode::ResultContent)
+            };
+            let ok = ToolOutcomeStatus::Succeeded;
+            let mut events = vec![
+                executor_expectations(vec![
+                    checklist_item(0, sent, false, &[url], "pending"),
+                    checklist_item(1, ToolMutationEffects::NONE, true, &[url], "pending"),
+                ]),
+                call("open", "browser"),
+                result("open", "browser", ok, 0, url_observation_semantics(url)),
+                call("send", "browser"),
+                result(
+                    "send",
+                    "browser",
+                    ok,
+                    0,
+                    at(ToolCallSemantics::mutation_with(sent)),
+                ),
+                call("read", "browser"),
+                result("read", "browser", ok, 0, at(look())),
+            ];
+            renumber(&mut events);
+            let aggregate = RunAggregate::replay("task-1", &events);
+            [0, 1].map(|item| {
+                aggregate.obligations[&format!("task:task-1/obligation:checklist:{item}")].state
+            })
+        };
+        assert_eq!(run(true), [RunObligationState::Satisfied; 2]);
+        assert_eq!(run(false)[0], RunObligationState::Pending);
+    }
+
     #[test]
     fn mutation_invalidates_only_observations_of_state_it_could_have_changed() {
         let url = "https://blog.example.test/posts/synthetic-post/";

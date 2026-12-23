@@ -6515,3 +6515,36 @@ async fn browser_approval_grant_captures_origin_against_tab_navigation_race() {
         "site the tab navigated to while waiting must NOT receive the grant"
     );
 }
+
+/// What an action did is proven for the page it ran on, as the live page
+/// names it; an ordinary click is no look at the page and names none.
+#[tokio::test]
+async fn page_actions_name_the_page_they_ran_on() {
+    let (tool, _backend, _rx) = mock_tool();
+    let facts = aidaemon_tools::testing::call_facts("sess-page");
+    let targets = async |args: serde_json::Value| -> Vec<String> {
+        let outcome = tool.execute(&args.to_string(), &facts).await.unwrap();
+        assert!(!outcome.output.starts_with("Error"), "{}", outcome.output);
+        let hints = outcome.metadata.semantics.target_hints;
+        hints.into_iter().map(|hint| hint.value).collect()
+    };
+    targets(json!({"action": "navigate", "url": "https://a.example/"})).await;
+    tool.sessions
+        .mark_session_approved("sess-page", "https://mock.example")
+        .await;
+    let page = tool.sessions.active_target_id("sess-page").await.unwrap();
+    let page = tool.sessions.tab("sess-page", &page).await.unwrap().page;
+    let url = page.url().await.unwrap();
+    for args in [
+        json!({"action": "get_text"}),
+        json!({"action": "inspect_page"}),
+        json!({"action": "wait", "selector": "#ok"}),
+    ] {
+        assert_eq!(targets(args.clone()).await, [url.clone()], "{args}");
+    }
+    assert!(
+        targets(json!({"action": "click", "selector": "#a-link"}))
+            .await
+            .is_empty()
+    );
+}
