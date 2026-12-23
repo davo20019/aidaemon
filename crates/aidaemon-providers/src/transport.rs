@@ -18,6 +18,10 @@ use crate::timing;
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 /// Default TCP/TLS connect timeout.
 pub(crate) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a connection with a request open is asked whether it is still
+/// there, and how long its answer may take.
+const HEALTH_CHECK_EVERY: Duration = Duration::from_secs(10);
+const HEALTH_CHECK_ANSWER: Duration = Duration::from_secs(10);
 
 const BODY_EXCERPT_CHARS: usize = 300;
 
@@ -116,11 +120,31 @@ pub(crate) fn build_client(connect_timeout: Duration) -> Result<reqwest::Client,
     // carry the request body and custom key headers (`x-api-key`,
     // `x-goog-api-key`, extra headers) to whatever host it names; reqwest
     // strips only `Authorization` across hosts.
-    reqwest::Client::builder()
-        .connect_timeout(connect_timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|err| ConfigError::Client(err.to_string()))
+    health_checked(
+        reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .redirect(reqwest::redirect::Policy::none()),
+        HEALTH_CHECK_EVERY,
+        HEALTH_CHECK_ANSWER,
+    )
+    .build()
+    .map_err(|err| ConfigError::Client(err.to_string()))
+}
+
+/// Drops an HTTP/2 connection whose other end stopped answering. A network
+/// change can leave one open but dead: the system resends for a minute or
+/// more before giving up, and every request on it waits (live 2026-12-22:
+/// 70 seconds, then the retry took 4). The server answers the ping itself,
+/// so a model that thinks for minutes is not cut off. HTTP/1 has no ping;
+/// such a connection still ends at the request's own limits.
+fn health_checked(
+    builder: reqwest::ClientBuilder,
+    every: Duration,
+    answer: Duration,
+) -> reqwest::ClientBuilder {
+    builder
+        .http2_keep_alive_interval(every)
+        .http2_keep_alive_timeout(answer)
 }
 
 /// An API key whose `Debug` output is redacted.
@@ -419,6 +443,97 @@ mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// An HTTP/2 server for one connection. It answers pings if `alive`, and
+    /// the request with a bare 200 once it has seen `reply_after` pings.
+    async fn h2_server(alive: bool, reply_after: usize) -> String {
+        const PING: u8 = 6;
+        const SETTINGS: u8 = 4;
+        const HEADERS: u8 = 1;
+        fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+            let mut out = (payload.len() as u32).to_be_bytes()[1..].to_vec();
+            out.extend([kind, flags]);
+            out.extend(stream.to_be_bytes());
+            out.extend(payload);
+            out
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut preface = [0u8; 24];
+            socket.read_exact(&mut preface).await.unwrap();
+            socket.write_all(&frame(SETTINGS, 0, 0, &[])).await.unwrap();
+            let mut pings = 0;
+            let mut head = [0u8; 9];
+            while socket.read_exact(&mut head).await.is_ok() {
+                let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+                let mut payload = vec![0u8; len];
+                socket.read_exact(&mut payload).await.unwrap();
+                let ack = head[4] & 1 == 1;
+                if !alive || ack {
+                    continue;
+                }
+                match head[3] {
+                    SETTINGS => socket.write_all(&frame(SETTINGS, 1, 0, &[])).await.unwrap(),
+                    PING => {
+                        socket
+                            .write_all(&frame(PING, 1, 0, &payload))
+                            .await
+                            .unwrap();
+                        pings += 1;
+                        if pings == reply_after {
+                            // END_STREAM | END_HEADERS, `:status: 200`.
+                            let reply = frame(HEADERS, 5, 1, &[0x88]);
+                            socket.write_all(&reply).await.unwrap();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        url
+    }
+
+    fn quick_client() -> reqwest::Client {
+        health_checked(
+            reqwest::Client::builder()
+                .no_proxy()
+                .http2_prior_knowledge(),
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+        )
+        .build()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dead_connection_fails_the_request_instead_of_hanging() {
+        let url = h2_server(false, 0).await;
+        let sent = quick_client().get(url).send();
+        let result = tokio::time::timeout(Duration::from_secs(20), sent).await;
+        let error = result
+            .expect("the request ends")
+            .expect_err("no answer came");
+        // The retry policy takes it as a passing fault.
+        assert!(
+            matches!(map_reqwest_error(error), ProviderError::Transient(_)),
+            "a dead connection is retried"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_on_a_live_connection_is_waited_for() {
+        let url = h2_server(true, 15).await;
+        let started = std::time::Instant::now();
+        let sent = quick_client().get(url).send();
+        let result = tokio::time::timeout(Duration::from_secs(20), sent).await;
+        let response = result.expect("pings were sent").expect("answered");
+        assert_eq!(response.status(), StatusCode::OK);
+        // Longer than the interval and the answer time together.
+        assert!(started.elapsed() > Duration::from_millis(1_100));
+    }
 
     #[test]
     fn status_mapping() {
