@@ -142,6 +142,23 @@ const REPLACE_TEXT_FN: &str = r#"function(value) {
 /// shutdown) indefinitely.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A page at one moment ([`PageHandle::mark`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageMark {
+    /// Which document it is: a new page, or a reload, is another one.
+    pub document: String,
+    /// The document is parsed.
+    pub ready: bool,
+    /// The size of its content, which changes when the page does.
+    pub content: String,
+}
+
+/// Constant script behind [`PageHandle::mark`].
+const PAGE_MARK_JS: &str = "[performance.timeOrigin, document.readyState !== 'loading', \
+     [document.getElementsByTagName('*').length, (document.body?.textContent ?? '').length]]";
+/// A page stopped by a dialog answers no script: it is not waited for.
+const PAGE_MARK_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// A handle to a single browser page/tab. Methods mirror the chromiumoxide
 /// `Page` operations the tool's actions need today. Some methods (e.g. the tab
 /// target operations) are declared so later tasks can fill them in; the
@@ -164,6 +181,10 @@ pub trait PageHandle: Send + Sync {
     /// `load` must not hard-fail navigate). Implementations bound the wait
     /// internally so a wedged page cannot hang the action.
     async fn wait_for_navigation(&self, timeout: Duration) -> Result<(), String>;
+
+    /// What the page is right now, to tell whether it has reacted to a click;
+    /// `None` when it cannot say (it is between two documents).
+    async fn mark(&self) -> Option<PageMark>;
 
     /// Whether the element matching `selector` is currently VISIBLE — present in
     /// the DOM, laid out (non-zero box / has an `offsetParent`), and not hidden
@@ -1530,6 +1551,18 @@ impl PageHandle for ChromiumoxidePage {
         }
     }
 
+    async fn mark(&self) -> Option<PageMark> {
+        let mark = tokio::time::timeout(PAGE_MARK_TIMEOUT, self.evaluate(PAGE_MARK_JS))
+            .await
+            .ok()?
+            .ok()??;
+        Some(PageMark {
+            document: mark.get(0)?.to_string(),
+            ready: mark.get(1)?.as_bool()?,
+            content: mark.get(2)?.to_string(),
+        })
+    }
+
     async fn evaluate(&self, script: &str) -> Result<Option<serde_json::Value>, String> {
         let result = self.page.evaluate(script).await.map_err(|e| {
             self.faults
@@ -2130,11 +2163,11 @@ pub struct MockBackend {
     /// teardown) by recording a `Shutdown` when a browser is live. Defaults to
     /// `true` (headless), matching the common config default.
     headless: AtomicBool,
-    /// When `true`, `wait_for_navigation` resolves immediately (modeling a click
-    /// that triggered a navigation, or a navigate whose load event fires fast).
-    /// When `false` (default), navigation resolves immediately anyway — see
-    /// `nav_never_settles` for the never-resolving case. Shared with pages.
+    /// When `true`, a click leads to a new document after a few looks at the
+    /// page (`PageHandle::mark`). Shared with pages.
     click_navigates: Arc<AtomicBool>,
+    /// How often the page was looked at since the click.
+    marks_after_click: Arc<std::sync::atomic::AtomicUsize>,
     /// When `true`, `wait_for_navigation` sleeps the FULL `timeout` before
     /// returning, modeling a page whose `load` event never fires (e.g. a
     /// long-poll or streaming page). This is the OPT-IN path for tests that
@@ -2229,6 +2262,7 @@ impl Default for MockBackend {
             graceful_fails: false,
             headless: AtomicBool::new(true),
             click_navigates: Arc::new(AtomicBool::new(false)),
+            marks_after_click: Default::default(),
             nav_never_settles: Arc::new(AtomicBool::new(false)),
             pdf_never_finishes: Arc::new(AtomicBool::new(false)),
             element_state: Arc::new(Mutex::new(MockElementState::default())),
@@ -2342,10 +2376,8 @@ impl MockBackend {
             .insert(selector.to_string(), facts);
     }
 
-    /// Model a click that triggers a navigation: `wait_for_navigation` resolves
-    /// immediately so the click nav-race's nav branch wins. The default also
-    /// resolves immediately, so this flag's primary effect is semantic clarity in
-    /// tests that distinguish "navigating" from "non-navigating" clicks.
+    /// Model a click that leads to a new page, which a server takes a moment
+    /// to answer with.
     pub fn with_click_navigates(self) -> Self {
         self.click_navigates.store(true, Ordering::SeqCst);
         self
@@ -2480,6 +2512,8 @@ struct MockPage {
     /// Shared click-navigation flag for the click nav-race tests.
     #[allow(dead_code)]
     click_navigates: Arc<AtomicBool>,
+    /// How often the page was looked at since the click.
+    marks_after_click: Arc<std::sync::atomic::AtomicUsize>,
     /// Shared never-settles flag: when `true`, `wait_for_navigation` sleeps the
     /// full timeout (opt-in for bounded-timeout tests under paused clock).
     nav_never_settles: Arc<AtomicBool>,
@@ -2623,6 +2657,31 @@ impl PageHandle for MockPage {
             return Err(err);
         }
         Ok(())
+    }
+
+    async fn mark(&self) -> Option<PageMark> {
+        let clicked = self
+            .calls
+            .lock()
+            .await
+            .iter()
+            .any(|call| matches!(call, MockCall::Click(_)));
+        let mark = |document: &str, ready| PageMark {
+            document: document.into(),
+            ready,
+            content: String::new(),
+        };
+        if !clicked || !self.click_navigates.load(Ordering::SeqCst) {
+            return Some(mark("first", true));
+        }
+        // A server that takes a moment, the gap between the documents, then
+        // the new one loading.
+        match self.marks_after_click.fetch_add(1, Ordering::SeqCst) {
+            0..8 => Some(mark("first", true)),
+            8 => None,
+            9..12 => Some(mark("second", false)),
+            _ => Some(mark("second", true)),
+        }
     }
 
     async fn evaluate(&self, script: &str) -> Result<Option<serde_json::Value>, String> {
@@ -2824,6 +2883,7 @@ impl BrowserBackend for MockBackend {
                 pending_page_error: Arc::clone(&self.pending_page_error),
                 element_state: Arc::clone(&self.element_state),
                 click_navigates: Arc::clone(&self.click_navigates),
+                marks_after_click: Arc::clone(&self.marks_after_click),
                 nav_never_settles: Arc::clone(&self.nav_never_settles),
                 pdf_never_finishes: Arc::clone(&self.pdf_never_finishes),
                 diagnostic_console: Arc::clone(&self.diagnostic_console),
@@ -2909,6 +2969,7 @@ impl BrowserBackend for MockBackend {
             pending_page_error: Arc::clone(&self.pending_page_error),
             element_state: Arc::clone(&self.element_state),
             click_navigates: Arc::clone(&self.click_navigates),
+            marks_after_click: Arc::clone(&self.marks_after_click),
             nav_never_settles: Arc::clone(&self.nav_never_settles),
             pdf_never_finishes: Arc::clone(&self.pdf_never_finishes),
             diagnostic_console: Arc::clone(&self.diagnostic_console),

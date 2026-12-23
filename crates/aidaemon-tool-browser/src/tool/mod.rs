@@ -1110,10 +1110,12 @@ const IDLE_CHECK_EVERY: Duration = Duration::from_secs(30);
 /// clock, tests advance by this step to drive the loop deterministically.
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Short stable-DOM settle used by the click nav-race for a NON-navigating
-/// click: long enough for click-side JS to run, short enough that a plain click
-/// returns fast. Bounded well under `action_timeout`.
+/// How long an ordinary click waits for the page to react before it returns.
 const CLICK_SETTLE: Duration = Duration::from_millis(300);
+/// The same for a click that sends or changes something: a server answers it.
+const CLICK_EFFECT_SETTLE: Duration = Duration::from_millis(1500);
+/// How often the page is looked at meanwhile.
+const CLICK_POLL: Duration = Duration::from_millis(50);
 
 fn validate_pdf_filename(filename: &str) -> Result<(), String> {
     if filename.is_empty()
@@ -2114,6 +2116,7 @@ impl BrowserTool {
                 .update_active_tab_url(session_id, final_url)
                 .await;
         }
+        self.sessions.set_acted_on(session_id, None).await;
 
         // Where the navigation ended, its HTTP status and the page title, so
         // the model need not check them with curl (live 2026-11-14 to 11-20:
@@ -2154,6 +2157,10 @@ impl BrowserTool {
         // Defense-in-depth: refuse to capture if the live committed URL is a
         // blocked host (e.g. reached via post-load JS-redirect/meta-refresh).
         let page_url = self.ensure_current_url_allowed(&page, session_id).await?;
+
+        let looked = self
+            .looked_at(ToolCallSemantics::default(), session_id, page_url)
+            .await;
 
         let selector = args.get("selector").and_then(|v| v.as_str());
         // Default to a VIEWPORT capture; full-page must be opted into explicitly.
@@ -2225,7 +2232,7 @@ impl BrowserTool {
                     saved_attachment.local_path
                 ),
                 attachments: vec![saved_attachment],
-                semantics: Some(on_page(ToolCallSemantics::default(), page_url)),
+                semantics: Some(looked),
             });
         }
 
@@ -2286,7 +2293,7 @@ impl BrowserTool {
                             saved_attachment.local_path
                         ),
                         attachments: vec![saved_attachment],
-                        semantics: Some(on_page(ToolCallSemantics::default(), page_url)),
+                        semantics: Some(looked),
                     });
                 }
             },
@@ -2312,7 +2319,7 @@ impl BrowserTool {
                     saved_attachment.local_path
                 ),
                 attachments: vec![saved_attachment],
-                semantics: Some(on_page(ToolCallSemantics::default(), page_url)),
+                semantics: Some(looked),
             });
         }
         if let Err(reason) = (deliverable.send)().await {
@@ -2553,37 +2560,22 @@ impl BrowserTool {
             .unwrap_or_default();
 
         // The page the click ran on: it may lead to another.
-        let semantics = match click_semantics(&facts) {
-            Some(semantics) => Some(on_page(semantics, page.url().await)),
-            None => None,
+        let (semantics, acted_on) = match click_semantics(&facts) {
+            Some(semantics) => {
+                let url = page.url().await;
+                (Some(on_page(semantics, url.clone())), url)
+            }
+            None => (None, None),
         };
+        let before = page.mark().await;
         page.click(selector).await?;
+        self.sessions.set_acted_on(session_id, acted_on).await;
 
-        // Nav-race (replaces the old fixed 500ms sleep): race a navigation
-        // signal against a short stable-DOM settle. A click that triggers a
-        // navigation waits for that navigation (bounded by `nav_timeout`, itself
-        // capped under `action_timeout`); a click that does NOT navigate returns
-        // quickly after `CLICK_SETTLE`. `wait_for_navigation` resolves only when
-        // a navigation actually completes, so for a non-navigating click the
-        // settle timer wins and we return fast.
-        let nav_budget = self.nav_timeout.min(self.action_timeout);
         let faults = self.backend.connection_faults();
-        tokio::select! {
-            biased;
-            _ = tokio::time::sleep(CLICK_SETTLE) => {
-                // Non-navigating (or fast) click: settle elapsed first. Return fast.
-            }
-            nav = page.wait_for_navigation(nav_budget) => {
-                // A navigation completed (or its bounded wait returned). Surface a
-                // connection-class error so recovery can classify it; otherwise
-                // proceed to popup detection.
-                if let Err(e) = nav {
-                    if self.connection_lost_since(faults) {
-                        return Err(e);
-                    }
-                    warn!(error = %e, "click navigation wait reported a non-connection error");
-                }
-            }
+        self.settle_after_click(&*page, before, semantics.is_some())
+            .await;
+        if self.connection_lost_since(faults) {
+            return Err("Browser connection lost after the click".to_string());
         }
 
         // Popup detection: diff the live targets against what the session knew
@@ -2620,6 +2612,69 @@ impl BrowserTool {
             attachments: Vec::new(),
             semantics,
         })
+    }
+
+    /// Wait until the page has reacted to a click, so what is read next is
+    /// what the click led to: a new document that is parsed, or a changed page
+    /// that has stopped changing. A page that does nothing is waited for only
+    /// `CLICK_SETTLE`, or `CLICK_EFFECT_SETTLE` where a server must answer; a
+    /// new document that has begun, as long as a navigation is.
+    async fn settle_after_click(
+        &self,
+        page: &dyn PageHandle,
+        before: Option<backend::PageMark>,
+        has_effect: bool,
+    ) {
+        let settle = if has_effect {
+            CLICK_EFFECT_SETTLE
+        } else {
+            CLICK_SETTLE
+        };
+        let begun = tokio::time::Instant::now();
+        let mut limit = settle;
+        let mut last = before.clone();
+        while begun.elapsed() < limit {
+            tokio::time::sleep(CLICK_POLL).await;
+            let now = page.mark().await;
+            if let (Some(before), Some(now)) = (&before, &now)
+                && before.document != now.document
+            {
+                if now.ready {
+                    return;
+                }
+                limit = self.nav_timeout.min(self.action_timeout);
+            } else if now.is_some() && now != before && now == last {
+                return;
+            }
+            last = now;
+        }
+    }
+
+    /// The result of an action that only looked at the active page.
+    async fn look(&self, text: String, session_id: &str, url: Option<String>) -> DispatchResult {
+        DispatchResult {
+            semantics: Some(
+                self.looked_at(ToolCallSemantics::default(), session_id, url)
+                    .await,
+            ),
+            ..DispatchResult::text_only(text)
+        }
+    }
+
+    /// The pages a look at the active page is a look at: itself, and the one
+    /// whose click led to it, as its outcome.
+    async fn looked_at(
+        &self,
+        semantics: ToolCallSemantics,
+        session_id: &str,
+        url: Option<String>,
+    ) -> ToolCallSemantics {
+        let acted_on = self
+            .sessions
+            .acted_on(session_id)
+            .await
+            .filter(|acted_on| url.is_some() && url.as_ref() != Some(acted_on));
+        on_page(on_page(semantics, url), acted_on)
     }
 
     /// After an action that may spawn a popup, diff the browser's live targets
@@ -2741,7 +2796,7 @@ impl BrowserTool {
         // not reach the user or event persistence in their raw form.
         let text = aidaemon_tools::sanitize::redact_secrets(&text);
 
-        Ok(DispatchResult::on_page(text, page_url))
+        Ok(self.look(text, session_id, page_url).await)
     }
 
     /// Return a bounded, structured snapshot of the current page without
@@ -2757,10 +2812,8 @@ impl BrowserTool {
             Some(value) => inspect_page_output(value),
             None => "{}".to_string(),
         };
-        Ok(DispatchResult::on_page(
-            aidaemon_tools::sanitize::redact_secrets(&value_str),
-            page_url,
-        ))
+        let text = aidaemon_tools::sanitize::redact_secrets(&value_str);
+        Ok(self.look(text, session_id, page_url).await)
     }
 
     async fn action_scroll(&self, args: &Value, session_id: &str) -> Result<String, String> {
@@ -2903,10 +2956,8 @@ impl BrowserTool {
                 .await
             {
                 Ok(true) => {
-                    return Ok(DispatchResult::on_page(
-                        condition.success_message(selector, needle),
-                        page.url().await,
-                    ));
+                    let text = condition.success_message(selector, needle);
+                    return Ok(self.look(text, session_id, page.url().await).await);
                 }
                 Ok(false) => {}
                 Err(e) => {

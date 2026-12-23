@@ -51,6 +51,9 @@ pub struct TabEntry {
     /// shared default context, which is never disposed). Stored so eviction/close
     /// can dispose the per-session context via the backend.
     pub context_id: Option<String>,
+    /// The page the last click that changed something ran on, while the tab
+    /// still shows what that click led to.
+    pub acted_on: Option<String>,
 }
 
 /// Per-session browser state: the tabs the session owns, which one is active,
@@ -319,6 +322,30 @@ impl BrowserSessionRegistry {
         true
     }
 
+    /// Set or clear the page whose outcome the active tab shows
+    /// (`TabEntry::acted_on`).
+    pub async fn set_acted_on(&self, session_id: &str, url: Option<String>) {
+        if let Some(state) = self.sessions.lock().await.get_mut(session_id)
+            && let Some(tab) = state
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.target_id == state.active_target_id)
+        {
+            tab.acted_on = url;
+        }
+    }
+
+    /// The page whose outcome the active tab shows, if a click led here.
+    pub async fn acted_on(&self, session_id: &str) -> Option<String> {
+        self.sessions
+            .lock()
+            .await
+            .get(session_id)?
+            .active_tab()?
+            .acted_on
+            .clone()
+    }
+
     /// Resolve the ACTIVE tab's page + the session action lock, creating a fresh
     /// first tab on the backend the first time a session is seen.
     ///
@@ -384,6 +411,7 @@ impl BrowserSessionRegistry {
                 last_url: None,
                 title: None,
                 context_id,
+                acted_on: None,
             };
             state.active_target_id = page_id;
             state.tabs.push(tab);
@@ -398,6 +426,7 @@ impl BrowserSessionRegistry {
             last_url: None,
             title: None,
             context_id,
+            acted_on: None,
         };
         let state = BrowserSessionState {
             tabs: vec![tab],
@@ -445,6 +474,7 @@ impl BrowserSessionRegistry {
             last_url: url,
             title,
             context_id,
+            acted_on: None,
         };
         let id = tab.tab_id.clone();
         state.tabs.push(tab);
@@ -669,6 +699,7 @@ impl BrowserSessionRegistry {
                 last_url: None,
                 title: None,
                 context_id,
+                acted_on: None,
             })
             .collect();
         let active_target_id = tab_entries

@@ -440,15 +440,13 @@ async fn dispatch_mutation_click_routes_through_backend() {
         .unwrap();
     assert_eq!(out, "Clicked element '#submit'");
 
-    // Exact sequence: ensure_ready -> create_page -> click(selector) -> a
-    // navigation-readiness probe (Task 13 nav-race; the non-navigating default
-    // returns fast via the short settle while still recording the probe), then
+    // Exact sequence: ensure_ready -> create_page -> click(selector), then
     // read the live URL to refresh the origin used by later approval prompts.
     // Asserts the click is recorded and that we did NOT route through
     // goto/find_element.
     let calls = backend.calls();
     let calls = calls.lock().await;
-    assert_eq!(calls.len(), 5, "expected 5 recorded calls: {calls:?}");
+    assert_eq!(calls.len(), 4, "expected 4 recorded calls: {calls:?}");
     assert_eq!(calls[0], MockCall::EnsureReady);
     assert!(
         matches!(calls[1], MockCall::CreatePage(_)),
@@ -461,11 +459,6 @@ async fn dispatch_mutation_click_routes_through_backend() {
     );
     assert_eq!(
         calls[3],
-        MockCall::WaitForNavigation,
-        "click must run the nav-race probe (no fixed sleep): {calls:?}"
-    );
-    assert_eq!(
-        calls[4],
         MockCall::Url,
         "click must refresh the current URL for later approval prompts: {calls:?}"
     );
@@ -4962,46 +4955,52 @@ async fn navigate_bounds_when_navigation_never_settles() {
 
 // --- click nav-race --------------------------------------------------------
 
+/// A click that leads to a new page returns once that page is there, and a
+/// look at it is a look at what the click on the first page did.
 #[tokio::test(start_paused = true)]
-async fn click_that_navigates_waits_for_navigation() {
-    // A click that triggers navigation: wait_for_navigation resolves immediately,
-    // so the nav branch of the race wins and the probe is recorded.
+async fn a_click_waits_for_the_page_it_leads_to() {
     let (tool, backend) = wait_tool(MockBackend::new().with_click_navigates());
-    let args = json!({ "action": "click", "selector": "#go"});
-    let out = aidaemon_tools::testing::call_through_kernel(
-        &tool,
-        &args.to_string(),
-        aidaemon_tools::testing::call_facts("s"),
-        Some(ApprovalResponse::AllowOnce),
-    )
-    .await
-    .unwrap()
-    .output;
-    assert_eq!(out, "Clicked element '#go'");
-    let calls = backend.calls();
-    let calls = calls.lock().await;
-    let click_pos = calls
-        .iter()
-        .position(|c| matches!(c, MockCall::Click(_)))
-        .expect("click recorded");
-    let nav_pos = calls
-        .iter()
-        .position(|c| matches!(c, MockCall::WaitForNavigation))
-        .expect("nav probe recorded");
-    assert!(
-        click_pos < nav_pos,
-        "a navigating click must wait for navigation after clicking: {calls:?}"
+    tool.sessions
+        .approve_button_site("s", "https://mock.example".into())
+        .await;
+    let facts = aidaemon_tools::testing::call_facts("s");
+    let targets = async |args: serde_json::Value| -> Vec<String> {
+        let outcome = tool.execute(&args.to_string(), &facts).await.unwrap();
+        assert!(!outcome.output.starts_with("Error"), "{}", outcome.output);
+        let hints = outcome.metadata.semantics.target_hints;
+        hints.into_iter().map(|hint| hint.value).collect()
+    };
+    let button = super::backend::MockFacts::Element(super::policy::ElementFacts {
+        tag: "button".into(),
+        ..Default::default()
+    });
+    backend.set_element_facts("#send", button).await;
+    let first = "https://mock.example/form";
+    backend.set_page_url(first).await;
+    targets(json!({"action": "navigate", "url": first})).await;
+    let begun = tokio::time::Instant::now();
+    let clicked = targets(json!({"action": "click", "selector": "#send"})).await;
+    // Past the settle of an ordinary click, not to the limit.
+    let waited = begun.elapsed();
+    assert!(waited > super::CLICK_SETTLE && waited < super::CLICK_EFFECT_SETTLE);
+    assert_eq!(clicked, [first]);
+
+    let second = "https://mock.example/thanks";
+    backend.set_page_url(second).await;
+    assert_eq!(
+        targets(json!({"action": "get_text"})).await,
+        [second, first]
     );
+    // Going elsewhere ends it.
+    targets(json!({"action": "navigate", "url": second})).await;
+    assert_eq!(targets(json!({"action": "get_text"})).await, [second]);
 }
 
+/// A click the page does not react to returns after the short settle.
 #[tokio::test(start_paused = true)]
-async fn click_that_does_not_navigate_returns_fast_via_settle() {
-    // Non-navigating click: wait_for_navigation returns immediately (default fast
-    // path — no sleep). The click nav-race still launches the nav probe (recorded),
-    // but the result is the fast settle path. Under the paused clock the test
-    // completes instantly. Use `with_nav_never_settles()` to exercise the
-    // bounded-timeout path specifically.
-    let (tool, backend) = wait_tool(MockBackend::new());
+async fn an_ordinary_click_returns_after_the_short_settle() {
+    let (tool, _backend) = wait_tool(MockBackend::new());
+    let begun = tokio::time::Instant::now();
     let args = json!({ "action": "click", "selector": "#noop"});
     let out = aidaemon_tools::testing::call_through_kernel(
         &tool,
@@ -5013,12 +5012,7 @@ async fn click_that_does_not_navigate_returns_fast_via_settle() {
     .unwrap()
     .output;
     assert_eq!(out, "Clicked element '#noop'");
-    // The race still launched the nav probe (recorded), but the result is the
-    // fast settle path — the click succeeded without a popup/navigation.
-    assert!(
-        calls_contains(&backend, &MockCall::Click("#noop".to_string())).await,
-        "click must be recorded"
-    );
+    assert!(begun.elapsed() <= super::CLICK_SETTLE + super::CLICK_POLL);
 }
 
 #[tokio::test(start_paused = true)]
