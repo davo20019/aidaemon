@@ -513,7 +513,8 @@ impl LockedUse {
             }
             _ if state.open.is_some() || !locked => Ok(false),
             _ if !self.guard.ready().await => Ok(false),
-            _ if let Some(refused) = state.refused.get(&caller.task_id) => Err(NotRun::Refused(match refused {
+            _ => match state.refused.get(&caller.task_id) {
+            Some(refused) => Err(NotRun::Refused(match refused {
                 Refused::ByOwner => {
                     "The Mac is locked, and the owner said no to unlocking it or is using it. Do \
                      not ask again or try another way in this task: tell the owner."
@@ -529,8 +530,9 @@ impl LockedUse {
                 }
             }
             .into())),
-            _ if self.commands.has_free_command(&caller.task_id) => Err(NotRun::NotYet(RUNNING_COMMAND.into())),
-            _ => Err(NotRun::NotAsked),
+            None if self.commands.has_free_command(&caller.task_id) => Err(NotRun::NotYet(RUNNING_COMMAND.into())),
+            None => Err(NotRun::NotAsked),
+            },
         }
     }
 

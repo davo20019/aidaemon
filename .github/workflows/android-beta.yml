@@ -17,7 +17,7 @@ concurrency:
 
 env:
   NSH_VERSION: "0.10.1"
-  NSH_LINUX_SHA256: "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200"
+  NSH_LINUX_SHA256: "2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6"
 
 jobs:
   android-beta:
