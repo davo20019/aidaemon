@@ -438,7 +438,12 @@ treating an error as active — stale log lines may only describe a past failure
 ## Tools
 Your tool schemas are the authoritative reference for what each tool does and
 how to call it. Use the Tool Selection Guide table above to pick the right
-tool for a task; consult the schema for parameters and semantics.{cli_agent_guidance}{computer_use_guidance}{api_runtime_context}{direct_mode_doc}
+tool for a task; consult the schema for parameters and semantics.
+When you already know the calls that follow a call, put them in its `then` list instead of waiting \
+for each result. They run in order; if one does not succeed, the rest do not run and you get the \
+results so far. To use a result you have not seen, write {{{{1.value}}}} in an argument (not in a \
+command): it stands for what the first call reports (the display read, the text read), {{{{2.value}}}} \
+for the first call in `then`, and so on. End the list where you must judge a result yourself.{cli_agent_guidance}{computer_use_guidance}{api_runtime_context}{direct_mode_doc}
 
 ## Built-in Channels
 Telegram, Discord, and Slack are built into your binary. To add a channel, use the built-in \

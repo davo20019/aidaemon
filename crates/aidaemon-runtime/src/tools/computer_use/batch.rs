@@ -1201,6 +1201,19 @@ impl ComputerUseTool {
             GUI_TASK_ANCHOR
         };
         // The caller never saw the state its input landed on.
+        let reported = match &checked {
+            Readback::Display(text) | Readback::Replacement(text) | Readback::Holds(text) => {
+                Some(text.to_string())
+            }
+            _ if !plan.is_empty()
+                && plan
+                    .iter()
+                    .all(|s| calculation(s) || *s == BatchStep::Enter) =>
+            {
+                after.new_number(&before)
+            }
+            _ => None,
+        };
         let found = match generation {
             Some(_) => String::new(),
             // The page it left says nothing about the one it went to.
@@ -1227,6 +1240,9 @@ impl ComputerUseTool {
             .observation_outcome(body, after, ctx, false, guidance)
             .await?;
         outcome.metadata.changes_made = changes(&plan);
+        outcome.metadata.unconfirmed =
+            !checked.confirmed() && !matches!(checked, Readback::Observation);
+        outcome.metadata.value = Some(reported.unwrap_or_default());
         if settled && !self.harness.screen_is_locked() {
             outcome.metadata.ready_reply = answer(args, shown.as_deref());
         }

@@ -659,6 +659,24 @@ impl<'a> Driver<'a> {
             if self.is_done(&call.id) {
                 continue;
             }
+            if self.agent.hooks.iter().any(|h| h.continues_batch(&call)) {
+                if let Some(end) = self
+                    .flush_or_stop(&mut group, &mut nudge, &mut stop, &calls[index..])
+                    .await?
+                {
+                    return Ok(end);
+                }
+                let skip = self
+                    .agent
+                    .hooks
+                    .iter()
+                    .find_map(|hook| hook.skip_continuation(&call));
+                if let Some(reason) = skip {
+                    self.skip_rest(std::slice::from_ref(&call), ReceiptStatus::Skipped, &reason)
+                        .await?;
+                    continue;
+                }
+            }
 
             // A deferred tool called before it was loaded is loaded now and
             // runs like any other call: the schema check below still judges

@@ -12,6 +12,8 @@ pub use crate::engine::hooks::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookSlot {
     AfterCall,
+    /// Calls written ahead (`followups`), before anything judges them.
+    Followups,
     Canonical,
     Authority,
     SameToolLimit,
@@ -43,8 +45,8 @@ pub enum HookSlot {
     Meter,
 }
 
-/// The turn's hooks, registered in the pinned order: the canonical form of
-/// the call first, so every later hook judges the call that runs; authority; the
+/// The turn's hooks, registered in the pinned order: a call written ahead gets
+/// the values it names, and the call its canonical form, first, so every later hook judges the call that runs; authority; the
 /// daemon's loop guard and ledger stop; memory; the outbound secret scan,
 /// so no secret reaches the untrusted-content verifier or an approval card;
 /// the untrusted-content rule; and owner approval last, so the owner is
@@ -53,6 +55,7 @@ pub enum HookSlot {
 /// No hook after `UntrustedHook` may rewrite a call. The kernel's decline
 /// check runs before all of them.
 pub struct TurnHooks {
+    pub followups: super::followups::Followups,
     pub canonical: super::tool_calls::CanonicalCallHook,
     pub authority: sdk::AuthorityHook,
     pub same_tool: aidaemon_policies::SameToolStreakGuard,
@@ -81,6 +84,7 @@ impl TurnHooks {
     pub fn chain(self) -> Vec<(HookSlot, Arc<dyn sdk::Hook>)> {
         let mut chain: Vec<(HookSlot, Arc<dyn sdk::Hook>)> = vec![
             (HookSlot::AfterCall, Arc::new(self.after_call)),
+            (HookSlot::Followups, Arc::new(self.followups)),
             (HookSlot::Canonical, Arc::new(self.canonical)),
             (HookSlot::Authority, Arc::new(self.authority)),
             (HookSlot::SameToolLimit, Arc::new(self.same_tool)),

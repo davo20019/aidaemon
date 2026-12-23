@@ -780,6 +780,11 @@ impl TurnEngine<'_> {
             *latest = Some(note);
         }
         let mut response = from_provider_response(response);
+        if self.mandate_execution().is_none() {
+            followups::split(&mut response.tool_calls, |name| {
+                self.tools().iter().any(|tool| tool.name() == name)
+            });
+        }
         // The one checklist tool this call was offered: without it no tool
         // had the field.
         if let Some(checklist) = request.tools.iter().find(|tool| {
@@ -1077,7 +1082,8 @@ fn spent_nothing(error: &anyhow::Error) -> bool {
 /// Whether the result of `call_id` is the one thing the transcript holds
 /// that the model has not read: the last message, answering the only call of
 /// the message before it. A checklist taken down before that call in the same
-/// batch does not count; one that was refused does.
+/// batch does not count, nor do the calls whose list it ends: it was written,
+/// answer included, for the case that they succeed. One that failed does.
 fn only_new_result(
     messages: &[sdk::Message],
     call_id: &str,
@@ -1097,7 +1103,10 @@ fn only_new_result(
         && asked.tool_calls.split_last().is_some_and(|(call, lists)| {
             call.id == call_id
                 && lists.len() == others.len()
-                && lists.iter().all(|list| is_checklist(&list.name))
+                && lists.iter().all(|before| {
+                    is_checklist(&before.name)
+                        || followups::in_list_of(&before.id, followups::first_of(call_id))
+                })
         })
 }
 

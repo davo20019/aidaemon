@@ -953,6 +953,12 @@ impl TurnEngine<'_> {
             } => {
                 let evidence =
                     crate::turn::loop_utils::tool_outcome_evidence_source(&outcome.metadata);
+                scope.step_results.record(
+                    &request.call_id,
+                    &outcome.output,
+                    &outcome.metadata,
+                    status,
+                );
                 // What the model sees: untrusted output wrapped, oversized
                 // output capped. Fitted before the receipt so its provenance
                 // records how much the model saw; status and contract binding

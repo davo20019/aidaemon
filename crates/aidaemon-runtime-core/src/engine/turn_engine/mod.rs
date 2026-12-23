@@ -62,6 +62,7 @@ use aidaemon_channels::owner_wait::ProgressClock;
 mod carried_checklist;
 pub mod entry;
 mod events;
+pub mod followups;
 pub mod main_loop;
 pub mod model_call;
 pub mod model_pin;
@@ -991,6 +992,9 @@ impl TurnEngine<'_> {
                     && tool.dispatch_facts().requirement_checklist
             })
             .map(|tool| tool.schema());
+        // A mandate's calls are fenced and accounted for one by one.
+        let offers_followups = self.mandate_execution().is_none();
+        let step_results = followups::StepResults::default();
         if user_role != UserRole::Public {
             for tool in self
                 .tools()
@@ -1017,6 +1021,9 @@ impl TurnEngine<'_> {
                     && let Some(checklist) = &checklist_schema
                 {
                     carried_checklist::offer(&mut spec, checklist);
+                }
+                if offers_followups {
+                    followups::offer(&mut spec);
                 }
                 let bridged: Arc<dyn sdk::Tool> = Arc::new(
                     turn_tool(
@@ -1324,6 +1331,10 @@ impl TurnEngine<'_> {
                 .bind_root(session_id, user_text, &turn_id);
         }
         let hooks = TurnHooks {
+            followups: followups::Followups {
+                results: step_results.clone(),
+                tools: turn_tools.clone(),
+            },
             coordination: crate::coordination::CoordinationHook {
                 family: std::sync::Arc::new(spawn_family.clone()),
                 member: session_id.to_string(),
@@ -1410,7 +1421,8 @@ impl TurnEngine<'_> {
             .filter(|(slot, _)| {
                 matches!(
                     slot,
-                    HookSlot::Canonical
+                    HookSlot::Followups
+                        | HookSlot::Canonical
                         | HookSlot::Authority
                         | HookSlot::ProtectedPaths
                         | HookSlot::Network
@@ -1771,6 +1783,7 @@ impl TurnEngine<'_> {
             project: memory_turn.project.clone(),
             latest_tool_output: std::sync::Mutex::new(None),
             ready_reply: std::sync::Mutex::new(None),
+            step_results,
             stop_budgets: crate::engine::scope::StopBudgets::default(),
             text_only_next_call: text_only_next_call.clone(),
             pending_charge: std::sync::Mutex::new(None),

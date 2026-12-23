@@ -3845,6 +3845,10 @@ async fn hook_order_is_pinned() {
         .unwrap();
     let (calls, _rx) = mpsc::channel(1);
     let hooks = TurnHooks {
+        followups: aidaemon_runtime::engine::turn_engine::followups::Followups {
+            results: Default::default(),
+            tools: Arc::new(Default::default()),
+        },
         canonical: super::tool_calls::CanonicalCallHook {
             backend: crate::execution::active_execution_backend(),
             paths: Default::default(),
@@ -3919,6 +3923,7 @@ async fn hook_order_is_pinned() {
         slots,
         [
             HookSlot::AfterCall,
+            HookSlot::Followups,
             HookSlot::Canonical,
             HookSlot::Authority,
             HookSlot::SameToolLimit,

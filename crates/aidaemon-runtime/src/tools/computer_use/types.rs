@@ -261,6 +261,19 @@ impl AppSnapshot {
         self.shown_as(text).is_some()
     }
 
+    /// The one number the app shows now and did not show before, as it writes
+    /// it; `None` if there are more, or none.
+    pub fn new_number(&self, before: &Self) -> Option<String> {
+        let mut new = self
+            .elements
+            .iter()
+            .filter(|el| !el.interactive)
+            .map(|el| display_text(&el.title))
+            .filter(|text| ungrouped(text).is_some() && !before.displays(text));
+        let number = new.next()?;
+        new.all(|other| other == number).then_some(number)
+    }
+
     /// `text` as the app itself writes it: a number may have commas there
     /// that `text` has not. `None` if it is not displayed.
     pub fn shown_as(&self, text: &str) -> Option<String> {

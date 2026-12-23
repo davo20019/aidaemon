@@ -1651,6 +1651,17 @@ pub struct ToolCallMetadata {
     /// every stop check still judges it. In-process only, never stored.
     #[serde(skip)]
     pub ready_reply: Option<String>,
+    /// The one value this call was made to find (what a display shows, say),
+    /// where the output says more than that. A call written ahead may use it
+    /// in its arguments; without it, the whole output stands for it.
+    /// In-process only, never stored.
+    #[serde(skip)]
+    pub value: Option<String>,
+    /// The call ran, and its tool could not confirm the result it was made
+    /// for, or its output is no value to build on: calls written ahead of
+    /// that result do not run. In-process only, never stored.
+    #[serde(skip)]
+    pub unconfirmed: bool,
     /// Protocol family for fields whose applicability differs by adapter.
     /// The dispatcher stamps this from the registered tool before completion
     /// evaluation; tools do not need to repeat the declaration per result.

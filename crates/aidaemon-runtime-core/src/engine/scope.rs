@@ -105,6 +105,8 @@ pub struct TurnScope<'a> {
     /// result (`ToolCallMetadata::ready_reply`), with the call's id; the next
     /// model call takes it (`sdk_ready_reply`).
     pub ready_reply: std::sync::Mutex<Option<(String, String)>>,
+    /// How each call ended, for the calls written ahead of its result.
+    pub step_results: super::turn_engine::followups::StepResults,
     /// The next model call runs with tools disabled (empty-reply retry).
     pub text_only_next_call: Arc<AtomicBool>,
     /// The usage of the latest model call, until its budget check takes it.

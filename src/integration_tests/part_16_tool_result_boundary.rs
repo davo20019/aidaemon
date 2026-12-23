@@ -1385,3 +1385,127 @@ async fn a_confirmed_calls_own_answer_replaces_the_last_model_call_but_no_stop_c
     .await;
     assert_eq!((reply.as_str(), main), ("Both done.", 2));
 }
+
+/// Says what it is told to, or fails, and keeps what it was called with.
+struct SyntheticStep {
+    name: &'static str,
+    read_only: bool,
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl crate::traits::Tool for SyntheticStep {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "A synthetic step"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        json!({
+            "name": self.name, "description": "A synthetic step",
+            "parameters": {"type": "object", "additionalProperties": false, "properties": {
+                "say": {"type": "string"}, "code": {"type": "integer"}, "reply": {"type": "string"}
+            }}
+        })
+    }
+
+    async fn execute(
+        &self,
+        arguments: &str,
+        _facts: &crate::traits::ToolCallContext,
+    ) -> anyhow::Result<crate::traits::ToolCallOutcome> {
+        let args: serde_json::Value = serde_json::from_str(arguments)?;
+        let say = args["say"].as_str().unwrap_or("ok").to_string();
+        self.calls.lock().unwrap().push(say.clone());
+        let mut outcome = crate::traits::ToolCallOutcome::from_output(say);
+        outcome.metadata.exit_code = args["code"].as_i64().map(|code| code as i32);
+        outcome.metadata.ready_reply = args["reply"].as_str().map(Into::into);
+        Ok(outcome)
+    }
+}
+
+impl crate::traits::ToolSemantics for SyntheticStep {
+    fn capabilities(&self) -> crate::traits::ToolCapabilities {
+        crate::traits::ToolCapabilities {
+            read_only: self.read_only,
+            ..Default::default()
+        }
+    }
+}
+
+/// Runs one call with `then` in it: the reply, what the steps were called
+/// with, and how many model calls it took.
+async fn run_followups(arguments: serde_json::Value) -> (String, Vec<String>, usize) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let step = |name, read_only| -> Arc<dyn aidaemon_tools::OutcomeTool> {
+        Arc::new(SyntheticStep {
+            name,
+            read_only,
+            calls: calls.clone(),
+        })
+    };
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        MockProvider::with_responses(vec![
+            MockProvider::tool_call_response("synthetic_look", &arguments.to_string()),
+            MockProvider::text_response("Judged by the model."),
+        ]),
+        vec![step("synthetic_look", true), step("synthetic_act", false)],
+        None,
+    )
+    .await
+    .unwrap();
+    let reply = harness
+        .agent
+        .handle_message(
+            "telegram:synthetic-followups",
+            "Look, then act on it.",
+            None,
+            UserRole::Owner,
+            ChannelContext::private("telegram"),
+            None,
+        )
+        .await
+        .unwrap();
+    let log = harness.provider.call_log.lock().await;
+    let main = log.iter().filter(|call| !call.tools.is_empty()).count();
+    let said = calls.lock().unwrap().clone();
+    (reply, said, main)
+}
+
+/// Calls written ahead run in one model call, each on what the one before it
+/// found (reads too, which otherwise run side by side), and the last one's
+/// prepared answer settles the turn.
+#[tokio::test]
+async fn calls_written_ahead_run_in_order_on_earlier_values() {
+    let (reply, said, main) = run_followups(json!({"say": "7,153", "then": [
+        {"tool": "synthetic_look", "arguments": {"say": "Total {{1.value}}"}},
+        {"tool": "synthetic_act", "arguments": {"say": "[{{2.value}}]", "reply": "All {{1.value}}."}}
+    ]}))
+    .await;
+    assert_eq!(said, ["7,153", "Total 7,153", "[Total 7,153]"]);
+    assert_eq!((reply.as_str(), main), ("All 7,153.", 1));
+}
+
+/// A step that did not succeed ends the list, however long the rest is, and
+/// the model judges what happened.
+#[tokio::test]
+async fn a_failed_step_ends_the_calls_written_ahead() {
+    let next = |say: &str| json!({"tool": "synthetic_act", "arguments": {"say": say, "reply": "UNREACHED"}});
+    let (reply, said, main) = run_followups(json!({"say": "tests failed", "code": 1, "then": [
+        next("a"), next("b"), next("c"), next("d"), next("e"), next("f")
+    ]}))
+    .await;
+    assert_eq!(said, ["tests failed"]);
+    assert_eq!((reply.as_str(), main), ("Judged by the model.", 2));
+
+    // A result too long to be one value is not passed on.
+    let long = "x".repeat(3_000);
+    let (_, said, _) = run_followups(json!({"say": long, "then": [
+        {"tool": "synthetic_act", "arguments": {"say": "is {{1.value}}"}}, next("after")
+    ]}))
+    .await;
+    assert_eq!(said, [long]);
+}

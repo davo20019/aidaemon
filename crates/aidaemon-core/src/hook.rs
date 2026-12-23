@@ -270,6 +270,20 @@ pub trait Hook: Send + Sync {
         None
     }
 
+    /// Whether `call` carries on from earlier calls of its batch, so it must
+    /// not be judged, or run beside them, before their results are recorded.
+    fn continues_batch(&self, _call: &ToolCall) -> bool {
+        false
+    }
+
+    /// Asked about a call that [`Hook::continues_batch`], once the calls
+    /// before it have their results: why it must not run after all. It is
+    /// then recorded as [`crate::ReceiptStatus::Skipped`], and no other hook
+    /// or person is asked about it.
+    fn skip_continuation(&self, _call: &ToolCall) -> Option<String> {
+        None
+    }
+
     /// The authority this hook enforces, if it enforces one. Passed to
     /// tools so a tool that starts another run can hold it to the same.
     fn authority(&self) -> Option<Authority> {
