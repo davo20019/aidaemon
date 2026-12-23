@@ -478,7 +478,7 @@ pub struct CallFacts<'a> {
     /// ([`aidaemon_tools::semantics::ToolSemantics::reads_public_page`]).
     pub reads_public_page: bool,
     /// The address the call acts on is a site this request's own work runs
-    /// on this computer ([`runs_site`]).
+    /// on this computer (`runs_site`).
     pub acts_on_own_site: bool,
     /// The assistant's message the owner's request replies to
     /// ([`UntrustedVerifier::answers`]).
