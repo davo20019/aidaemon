@@ -258,12 +258,21 @@ impl AppSnapshot {
     /// direction marks and spacing (a machine format macOS adds to display
     /// values). A control's own label is not a display.
     pub fn displays(&self, text: &str) -> bool {
-        times_displayed(&self.elements, text) > 0
-            || ungrouped(&display_text(text)).is_some_and(|wanted| {
-                self.elements.iter().any(|el| {
-                    !el.interactive && ungrouped(&display_text(&el.title)).as_ref() == Some(&wanted)
-                })
-            })
+        self.shown_as(text).is_some()
+    }
+
+    /// `text` as the app itself writes it: a number may have commas there
+    /// that `text` has not. `None` if it is not displayed.
+    pub fn shown_as(&self, text: &str) -> Option<String> {
+        if times_displayed(&self.elements, text) > 0 {
+            return Some(text.to_string());
+        }
+        let wanted = ungrouped(&display_text(text))?;
+        self.elements
+            .iter()
+            .filter(|el| !el.interactive)
+            .map(|el| display_text(&el.title))
+            .find(|shown| ungrouped(shown).as_ref() == Some(&wanted))
     }
 }
 
@@ -685,6 +694,15 @@ mod number_tests {
             snapshot.displays(wanted)
         };
         assert!(shows("23,936", "23936"));
+        let shown = AppSnapshot {
+            elements: vec![IndexedElement {
+                title: "\u{200e}23,936".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(shown.shown_as("23936").as_deref(), Some("23,936"));
+        assert_eq!(shown.shown_as("23,936").as_deref(), Some("23,936"));
         assert!(shows("23936", "23,936"));
         assert!(shows("\u{200e}-1,234,567.5", "-1234567.5"));
         for (shown, wanted) in [

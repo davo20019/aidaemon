@@ -517,6 +517,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_picture_is_taken_of_a_confirmed_result_that_is_answered() {
+        let dir = TempDir::new().unwrap();
+        let (tool, _) = desk(&dir).await;
+        let mut call = batch(json!([open(), click("+"), key("78")]));
+        call["observe"] = json!("auto");
+        call["expect"] = json!("78");
+        // Without an answer the model goes on from here, and may look.
+        let out = run(&tool, "looks", &call).await;
+        assert!(out.output.contains("[CONFIRMED]"), "{}", out.output);
+        assert_eq!(out.metadata.attachments.len(), 1);
+        call["reply"] = json!("78");
+        let out = run(&tool, "answers", &call).await;
+        assert_eq!(out.metadata.ready_reply.as_deref(), Some("78"));
+        assert!(out.metadata.attachments.is_empty());
+        // Not what was expected: the model has to see.
+        call["expect"] = json!("79");
+        let out = run(&tool, "wrong", &call).await;
+        assert!(out.metadata.ready_reply.is_none());
+        assert_eq!(out.metadata.attachments.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_prepared_answer_does_not_speak_for_clicks_nothing_confirmed() {
         let dir = TempDir::new().unwrap();
         let (tool, _) = desk(&dir).await;

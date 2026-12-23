@@ -595,6 +595,38 @@ fn prepared_reply(args: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The prepared answer once the app shows the result as `shown`. An answer
+/// that is the expected text itself was written before anyone saw it, so it
+/// becomes what the app shows. Any other wording is the model's own.
+fn answer(args: &Value, shown: Option<&str>) -> Option<String> {
+    let reply = prepared_reply(args)?;
+    match shown {
+        Some(shown) if expected(args).is_some_and(|text| text.trim() == reply.trim()) => {
+            Some(shown.to_string())
+        }
+        _ => Some(reply),
+    }
+}
+
+/// What a batch that wrote nothing, or opened an address, led to. `None` if
+/// it was for something else.
+fn led_to<'a>(
+    page: bool,
+    submitted: Option<&'a str>,
+    writes: bool,
+    expect: Option<&'a str>,
+    before: &AppSnapshot,
+    after: &AppSnapshot,
+) -> Option<Readback<'a>> {
+    match expect {
+        _ if page => Some(Readback::page(submitted, expect, before, after)),
+        Some(text) if submitted.is_none() && !writes => {
+            Some(Readback::display(text, before, after))
+        }
+        _ => None,
+    }
+}
+
 // Only the verifier can select the completed-read guidance. A label in an
 // application window can contain arbitrary text, including our own markers.
 const VERIFIED_NEXT: &str = "\n[NEXT] Verification complete for this result. If this settles the request, \
@@ -993,6 +1025,17 @@ impl ComputerUseTool {
         if awaited {
             read.capture_image = false;
         }
+        // The answer is written, so once its result is confirmed nobody
+        // looks at a picture of it.
+        let writes = edits > 0 || searched.is_some();
+        let start = cleared.as_ref().unwrap_or(&before);
+        let answered = prepared_reply(args).is_some()
+            && !self.config.mirror_screenshots_to_channel
+            && !self.harness.screen_is_locked()
+            && !self
+                .pins
+                .has_unverified_coordinate_click(&ctx.task_id)
+                .await;
         let deadline = Instant::now()
             + match page {
                 true => PAGE_WAIT,
@@ -1019,7 +1062,10 @@ impl ComputerUseTool {
                     tokio::time::sleep(EXPECT_POLL).await;
                     continue;
                 }
-                if bound.capture_image {
+                let done = answered
+                    && led_to(page, submitted, writes, expect, start, &snapshot)
+                        .is_some_and(|result| result.confirmed());
+                if bound.capture_image && !done {
                     read.capture_image = true;
                     continue;
                 }
@@ -1027,8 +1073,11 @@ impl ComputerUseTool {
             break snapshot;
         };
         drop(cache);
-        let checked = if page {
-            Readback::page(submitted, expect, &before, &after)
+        let shown = expect.and_then(|text| after.shown_as(text));
+        let as_shown = shown.as_deref().or(expect);
+        let checked = if let Some(result) = led_to(page, submitted, writes, as_shown, start, &after)
+        {
+            result
         } else if let (Some(text), Some(_)) = (expect, searched)
             // Return in a search may also open what it found.
             && (submitted.is_none() || input.submission(&after) == Submission::Held)
@@ -1052,8 +1101,6 @@ impl ComputerUseTool {
                 Some(BatchStep::ReplaceText(text)) => Readback::Replacement(text),
                 _ => Readback::Fields(edits),
             }
-        } else if let Some(text) = expect {
-            Readback::display(text, cleared.as_ref().unwrap_or(&before), &after)
         } else {
             Readback::Observation
         };
@@ -1074,7 +1121,7 @@ impl ComputerUseTool {
             None if page => format!("[before this input] window_title={}\n", before.window_title),
             None => types::format_display_before(&before),
         };
-        let around = match (expect, &checked) {
+        let around = match (as_shown, &checked) {
             (Some(text), Readback::Display(_)) if page => types::format_around(&after, text),
             (Some(text), Readback::Found(_)) => types::format_around(&after, text),
             _ => String::new(),
@@ -1095,7 +1142,7 @@ impl ComputerUseTool {
             .await?;
         outcome.metadata.changes_made = changes(&plan);
         if settled && !self.harness.screen_is_locked() {
-            outcome.metadata.ready_reply = prepared_reply(args);
+            outcome.metadata.ready_reply = answer(args, shown.as_deref());
         }
         Ok(outcome)
     }
@@ -1159,6 +1206,17 @@ mod tests {
         assert!(prepared_reply(&json!({"reply":exact,"observe":"image"})).is_none());
         assert!(prepared_reply(&json!({"reply":"   "})).is_none());
         assert!(prepared_reply(&json!({"expect":"789"})).is_none());
+        // Only an answer that is the expected text takes the app's writing.
+        let answers = |reply: &str| {
+            answer(
+                &json!({"expect":"12311","reply":reply,"observe":"tree"}),
+                Some("12,311"),
+            )
+        };
+        assert_eq!(answers("12311").as_deref(), Some("12,311"));
+        assert_eq!(answers("It is 12311").as_deref(), Some("It is 12311"));
+        let own = json!({"expect":"12,311","reply":"12311"});
+        assert_eq!(answer(&own, Some("12,311")).as_deref(), Some("12311"));
     }
 
     #[test]
