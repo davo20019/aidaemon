@@ -232,6 +232,11 @@ pub enum Ended {
 /// Unlocks the Mac behind the cover once the guard holds a yes.
 #[async_trait]
 pub trait UnlockScreen: Send + Sync {
+    /// The phone has the question now, and the Mac is still locked: whatever
+    /// can get ready for a yes meanwhile, without waiting here. It may never
+    /// come.
+    fn asked(&self) {}
+
     /// On an error the Mac is locked and the guard holds no yes.
     async fn open(&self, guard: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String>;
 }
@@ -284,6 +289,8 @@ impl LockedUse {
                 "/usr/bin/caffeinate".into(),
                 vec!["-u".into(), "-t".into(), "1".into()],
             ),
+            rouse: super::macos::lock_screen::rouse,
+            roused: std::sync::Mutex::default(),
             prepare: super::macos::lock_screen::rest_if_blank,
             submit: super::macos::lock_screen::submit,
             is_locked: super::macos::screen_is_locked,
@@ -379,6 +386,10 @@ impl LockedUse {
             desk: request.desk,
         };
         let request = request_for(&ask);
+        // Not while it is open for another app: that screen is in use.
+        if state.open.is_none() {
+            self.screen.asked();
+        }
         state.asked = Some(Asked {
             caller: caller.clone(),
             ask,
@@ -643,6 +654,12 @@ pub struct CoverScreen {
     pub cover: PathBuf,
     /// Wakes the display, as a touched key would.
     pub wake: (PathBuf, Vec<String>),
+    /// Brings the lock screen up while the phone has the question, and waits
+    /// until the displays are settled, so that the time goes by beside the
+    /// owner's answer and not after it. Unlocks nothing.
+    pub rouse: fn(),
+    /// The last `rouse`, which may still run at the yes.
+    pub roused: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Makes sure that waking the display will bring up the password box.
     /// Before the cover, which takes a display that goes for a change.
     pub prepare: fn(),
@@ -749,7 +766,27 @@ impl CoverScreen {
 
 #[async_trait]
 impl UnlockScreen for CoverScreen {
+    fn asked(&self) {
+        let rousing = tokio::task::spawn_blocking(self.rouse);
+        *self
+            .roused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rousing);
+    }
+
     async fn open(&self, guard: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String> {
+        let roused = self
+            .roused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        // A quick yes waits for what is left of it: a display that drops off
+        // as it wakes would end the task.
+        if let Some(roused) = roused {
+            let _ = roused.await;
+        }
+        // The answer took long and the screen went dark or blank again: the
+        // cover then wakes it, and waits, as if nothing had been done.
         let _ = tokio::task::spawn_blocking(self.prepare).await;
         let opened = async {
             let mut covered = self.raise().map_err(|why| (None, why))?;
@@ -766,11 +803,11 @@ impl UnlockScreen for CoverScreen {
                 ));
             }
             // The cover woke the displays and waited for them. One installed
-            // before it did so leaves that to this.
+            // before it did so leaves that to this. It lasts a second, which
+            // nothing here waits for: the submit waits for the lock screen.
             let woken = tokio::process::Command::new(&self.wake.0)
                 .args(&self.wake.1)
-                .status()
-                .await;
+                .spawn();
             // Once: without a waiting yes it counts as a wrong password.
             let submitted = if covered.ended().is_none() && (self.is_locked)() {
                 tokio::task::spawn_blocking(self.submit)
@@ -876,6 +913,7 @@ mod tests {
 
     /// Unlocks the scripted Mac; dropping what it opened locks it.
     struct FakeScreen {
+        asked: Arc<std::sync::atomic::AtomicUsize>,
         locked: Arc<AtomicBool>,
         ended: Arc<std::sync::Mutex<Option<Ended>>>,
         stuck: Arc<AtomicBool>,
@@ -890,6 +928,11 @@ mod tests {
 
     #[async_trait]
     impl UnlockScreen for FakeScreen {
+        fn asked(&self) {
+            assert!(self.locked.load(Ordering::SeqCst), "only a locked Mac");
+            self.asked.fetch_add(1, Ordering::SeqCst);
+        }
+
         async fn open(&self, _: &dyn UnlockGuard) -> Result<Box<dyn OpenScreen>, String> {
             self.log.lock().unwrap().push("unlock".into());
             if self.stuck.load(Ordering::SeqCst) {
@@ -919,6 +962,8 @@ mod tests {
     }
 
     struct Mac {
+        /// How often the screen was told that the phone has the question.
+        asked: Arc<std::sync::atomic::AtomicUsize>,
         tool: ComputerUseTool,
         guard: Arc<FakeGuard>,
         locked: Arc<AtomicBool>,
@@ -950,7 +995,9 @@ mod tests {
         });
         let ended: Arc<std::sync::Mutex<Option<Ended>>> = Arc::default();
         let stuck = Arc::new(AtomicBool::new(false));
+        let asked = Arc::default();
         let screen = FakeScreen {
+            asked: Arc::clone(&asked),
             stuck: stuck.clone(),
             locked: locked.clone(),
             ended: ended.clone(),
@@ -958,6 +1005,7 @@ mod tests {
         };
         Mac {
             tool: tool.with_locked_use(LockedUse::new(guard.clone(), Arc::new(screen))),
+            asked,
             guard,
             locked,
             ended,
@@ -1007,6 +1055,7 @@ mod tests {
         let signed = UnlockMessage::read(&URL_SAFE_NO_PAD.decode(message).unwrap()).unwrap();
         assert_eq!(signed.text.task, "Add 239 and 139");
         assert_eq!(signed.text.apps, ["Calculator"]);
+        assert_eq!(mac.asked.load(Ordering::SeqCst), 1, "ready by the yes");
         assert_eq!(run.offer, Some(GrantOffer::exact_call_once()));
         assert!(run.output.contains("AXButton"), "{}", run.output);
         let log = mac.log();
@@ -1621,6 +1670,7 @@ mod tests {
         static LOCKED: AtomicBool = AtomicBool::new(true);
         static SUBMITTED: AtomicBool = AtomicBool::new(false);
         static PREPARED: AtomicBool = AtomicBool::new(false);
+        static ROUSED: AtomicBool = AtomicBool::new(false);
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
@@ -1641,6 +1691,12 @@ mod tests {
                 script("wake", "touch \"$1\""),
                 vec![woke.display().to_string()],
             ),
+            rouse: || {
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!PREPARED.load(Ordering::SeqCst), "a yes waits for it");
+                ROUSED.store(true, Ordering::SeqCst);
+            },
+            roused: std::sync::Mutex::default(),
             prepare: || {
                 assert!(!SUBMITTED.load(Ordering::SeqCst));
                 PREPARED.store(true, Ordering::SeqCst);
@@ -1652,7 +1708,9 @@ mod tests {
             },
             is_locked: || LOCKED.load(Ordering::SeqCst),
         };
+        screen.asked();
         let why = screen.open(&guard).await.err().unwrap();
+        assert!(ROUSED.load(Ordering::SeqCst));
         assert!(why.contains("could not be covered"), "{why}");
         assert!(!woke.exists(), "macOS is never asked");
         assert!(!SUBMITTED.load(Ordering::SeqCst));
@@ -1665,7 +1723,14 @@ mod tests {
         );
         let open = screen.open(&guard).await.unwrap();
         assert!(PREPARED.load(Ordering::SeqCst));
-        assert!(woke.exists() && SUBMITTED.load(Ordering::SeqCst));
+        assert!(SUBMITTED.load(Ordering::SeqCst));
+        for _ in 0..200 {
+            if woke.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(woke.exists());
         assert_eq!(open.ended(), None);
         open.acted();
         drop(open);

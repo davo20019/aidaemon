@@ -46,6 +46,7 @@ fn filled() -> Result<(AXUIElement, AXUIElement), String> {
 unsafe extern "C" {
     fn CGMainDisplayID() -> u32;
     fn CGDisplayIsAsleep(display: u32) -> u32;
+    fn CGGetOnlineDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
 }
 
 fn display_sleeps() -> bool {
@@ -79,6 +80,60 @@ pub fn rest_if_blank() {
         asleep = display_sleeps(),
         "The lock screen was blank, so the display was turned off to wake it again"
     );
+}
+
+/// How long a lock screen brought up for a question stays lit: most answers
+/// come within it. After a later one it is woken again.
+const LIT_FOR: &str = "20";
+/// How long the displays have to stay as they are to count as settled. A
+/// monitor may drop off as it wakes: one was gone from 0.65 to 1.9 s after
+/// (`whenAwake` in `cover.swift`, which waits as long for a dark screen).
+const STAYS: Duration = Duration::from_millis(2100);
+const SETTLES_WITHIN: Duration = Duration::from_millis(4500);
+
+/// Brings up the lock screen while the owner's phone has the question, so
+/// that a yes finds it awake and settled. The Mac stays locked.
+pub fn rouse() {
+    if !screen_is_locked() {
+        return;
+    }
+    rest_if_blank();
+    let dark = display_sleeps();
+    match Command::new("/usr/bin/caffeinate")
+        .args(["-u", "-t", LIT_FOR])
+        .spawn()
+    {
+        Ok(mut lit) => {
+            std::thread::spawn(move || lit.wait());
+        }
+        Err(error) => {
+            tracing::warn!(%error, "The lock screen could not be woken for a question");
+            return;
+        }
+    }
+    if !dark {
+        return;
+    }
+    let give_up = Instant::now() + SETTLES_WITHIN;
+    let mut last = online_displays();
+    let mut since = Instant::now();
+    while since.elapsed() < STAYS && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = online_displays();
+        if now != last || display_sleeps() {
+            last = now;
+            since = Instant::now();
+        }
+    }
+}
+
+fn online_displays() -> Vec<u32> {
+    let mut displays = vec![0; 16];
+    let mut count = 0;
+    // SAFETY: at most 16 ids are written to a buffer of 16, and the count.
+    let failed = unsafe { CGGetOnlineDisplayList(16, displays.as_mut_ptr(), &mut count) };
+    displays.truncate(if failed == 0 { count as usize } else { 0 });
+    displays
 }
 
 fn lock_screen() -> Result<AXUIElement, String> {

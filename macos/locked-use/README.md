@@ -65,7 +65,9 @@ finds the Mac locked asks for an unlock (`tools/computer_use/locked_use.rs`):
 1. Its app, arguments and task are checked first: a call that could not run
    anyway is answered with what is wrong with it, and the phone is not asked.
 2. The card shows the owner's own words and the app. Chats can only deny it.
-3. After the phone's yes the cover goes up first. Then the display wakes and
+   Meanwhile the lock screen is woken, for 20 seconds, so that a yes does not
+   wait for the displays to settle.
+3. After the phone's yes the cover goes up first, waking a dark display. Then
    the lock screen is submitted once with a fixed word (never a password),
    because macOS reads the unlock rule only on a submit
    (`tools/computer_use/macos/lock_screen.rs`). No cover, no submit. If the
