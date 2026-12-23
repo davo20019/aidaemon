@@ -396,6 +396,19 @@ jobs:
           # shellcheck disable=SC2046,SC2086 # one -p per crate
           cargo package --locked "${verify[@]}" $(printf -- '-p %s ' $packages)
 
+  # The Swift and C programs the macOS disk image carries. Only the release
+  # built them, on this same image, whose compiler is older than most Macs'.
+  mac-helpers:
+    name: macOS helper programs
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Build them
+        run: |
+          macos/locked-use/build.sh
+          macos/agent-cursors/build.sh "$RUNNER_TEMP/aidaemon-cursors"
+
   # Semver check of the public-contract tier against the last published
   # version on crates.io. Before the first publish there is no baseline, so a
   # crate that is not on crates.io yet is skipped with a notice instead of

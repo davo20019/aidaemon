@@ -84,7 +84,7 @@ CURSORS="$APP/Contents/Resources/aidaemon-cursors"
 mkdir -p "$APP/Contents/Resources"
 if command -v swiftc >/dev/null; then
   if [ ! -x "$CURSORS" ] || [ "$PROJECT_DIR/macos/agent-cursors/cursors.swift" -nt "$CURSORS" ]; then
-    swiftc -O -target "$(uname -m)-apple-macos13.0" "$PROJECT_DIR/macos/agent-cursors/cursors.swift" -o "$CURSORS"
+    "$PROJECT_DIR/macos/agent-cursors/build.sh" "$CURSORS"
   fi
 else
   echo "warning: no swiftc, so agents' pointers will not be shown." >&2

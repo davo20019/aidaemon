@@ -43,6 +43,10 @@ if [ "$identity" != "-" ]; then
   cp -R "$here/macos/locked-use/build/" "$helper/Contents/Resources/locked-use/"
 fi
 
+# Each agent's own pointer on the screen, beside the daemon that starts it.
+mkdir -p "$helper/Contents/Resources"
+"$here/macos/agent-cursors/build.sh" "$helper/Contents/Resources/aidaemon-cursors"
+
 # The icon: the brand's macOS icon (generated in assets/brand/, tracked).
 cp "$here/assets/brand/macos/AIDaemon.icns" "$app/Contents/Resources/AIDaemon.icns"
 
@@ -95,6 +99,7 @@ sign() {
     codesign --force --options runtime --timestamp --sign "$identity" "$@"
   fi
 }
+sign --identifier ai.aidaemon.cursors "$helper/Contents/Resources/aidaemon-cursors"
 sign --identifier ai.aidaemon "$helper"
 # The app dictates (microphone and speech recognition): its Info.plist
 # explains both, and the hardened runtime allows audio input only with this
