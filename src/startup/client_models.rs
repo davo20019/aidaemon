@@ -564,6 +564,7 @@ mod tests {
 
     #[tokio::test]
     async fn providers_are_named_as_settings_names_them() {
+        let _keychain = crate::testing::KeychainIsolation::acquire();
         let config: toml::Table = r#"
             [provider]
             kind = "anthropic"

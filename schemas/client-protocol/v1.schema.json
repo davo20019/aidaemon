@@ -9885,7 +9885,7 @@
           "type": "object"
         },
         {
-          "description": "Let the phone with this key approve unlocking the Mac (protocol\n1.95): macOS asks for an administrator's password on the Mac, in a\nwindow that names the key's code ([`unlock::key_code`]). The phone\nshows the code it worked out itself, so another key is noticed.",
+          "description": "Let the phone with this key approve unlocking the Mac (protocol\n1.95): macOS asks for an administrator's password on the Mac, in a\nwindow that names the key's code. The phone\nshows the code it worked out itself, so another key is noticed.",
           "properties": {
             "kind": {
               "const": "turn_on_locked_use",

@@ -2988,7 +2988,22 @@ allowed_user_ids = [1]
         assert!(!guarded("memory.retention_days"));
     }
 
-    async fn host(config: &str) -> (tempfile::TempDir, SettingsHost) {
+    /// A host's folder, and secrets kept away from the real keychain while
+    /// the test runs (reading it can ask for the computer's password).
+    struct Home {
+        dir: tempfile::TempDir,
+        _secrets: crate::testing::KeychainIsolation,
+    }
+
+    impl std::ops::Deref for Home {
+        type Target = tempfile::TempDir;
+        fn deref(&self) -> &Self::Target {
+            &self.dir
+        }
+    }
+
+    async fn host(config: &str) -> (Home, SettingsHost) {
+        let secrets = crate::testing::KeychainIsolation::acquire();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, config).unwrap();
@@ -3004,7 +3019,11 @@ allowed_user_ids = [1]
             .unwrap(),
         );
         let host = SettingsHost::new(path, state, None, None);
-        (dir, host)
+        let home = Home {
+            dir,
+            _secrets: secrets,
+        };
+        (home, host)
     }
 
     /// An agent that can sign in with a key offers it, with its note, and
@@ -3442,7 +3461,6 @@ default = "synthetic-model-1"
 
     #[tokio::test]
     async fn a_failover_change_from_an_out_of_date_page_is_refused() {
-        let _keychain = crate::testing::KeychainIsolation::acquire();
         let (_dir, host) = host(
             r#"
 [provider]
@@ -3499,7 +3517,6 @@ api_key = "keychain"
 
     #[tokio::test]
     async fn a_failover_turned_off_from_settings_shows_off_and_comes_back() {
-        let _keychain = crate::testing::KeychainIsolation::acquire();
         let (_dir, host) = host(
             r#"
 [provider]
@@ -3547,7 +3564,6 @@ api_key = "keychain"
 
     #[tokio::test]
     async fn a_new_main_provider_never_inherits_another_provider_s_key() {
-        let _keychain = crate::testing::KeychainIsolation::acquire();
         let (_dir, host) = host(
             r#"
 [provider]
@@ -3610,7 +3626,7 @@ api_key = "keychain"
 
     #[tokio::test]
     async fn connector_setup_uses_desktop_deep_link_on_loopback_and_web_on_remote() {
-        let (_dir, local_host) = host(CONFIG).await;
+        let (home, local_host) = host(CONFIG).await;
         let local_settings = local_host.settings().await.unwrap();
         let local_setup = local_settings.connector_setup.expect("connector_setup");
         assert!(local_setup.oauth_callback_is_loopback);
@@ -3637,7 +3653,9 @@ api_key = "keychain"
 
         let remote_cfg =
             format!("{CONFIG}\n[oauth]\ncallback_url = \"https://agent.example.invalid\"\n");
-        let (_dir2, remote_host) = host(&remote_cfg).await;
+        // One host at a time: each holds the crate-wide secrets lock.
+        drop((home, local_host));
+        let (_dir, remote_host) = host(&remote_cfg).await;
         let remote_settings = remote_host.settings().await.unwrap();
         let remote_setup = remote_settings.connector_setup.expect("connector_setup");
         assert!(!remote_setup.oauth_callback_is_loopback);
