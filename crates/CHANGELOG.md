@@ -12,6 +12,18 @@ stability promise.
 
 ## [Unreleased]
 
+## [0.30.3] - 2026-12-23
+
+### Added
+
+- `aidaemon-core`: `Hook::continues_batch` and `Hook::skip_continuation` (both defaulted), for calls that carry on from earlier ones of their batch; `liveness` (`CallLiveness`), what a model call has shown of itself so far; `CardAction::Unlock`, `CardAction::only_a_phone_allows` and `CardAction::expires_at_ms`; `RunState::run_proposals`.
+- `aidaemon-client-protocol` 1.95: unlocking the Mac for one task from the owner's phone, and setting it up. 1.94: the work's result apart from the reply's delivery.
+- `aidaemon-tools` (outside the public-contract tier): `ToolCallMetadata::value` and `unconfirmed`, `ToolDispatchFacts::carries_checklist`.
+
+### Fixed
+
+- `aidaemon-tool-browser`: a click waits for the page it leads to; actions on a page name it on their receipts.
+
 ## [0.30.2] - 2026-12-14
 
 ### Added

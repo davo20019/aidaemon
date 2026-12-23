@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.3] - 2026-12-23
+
 ### Added
 
 - **AIDaemon can use your Mac while it is locked**, one task at a time. Turn it on from your phone (Settings → "Use this Mac while it's locked") and enter the Mac's password in the macOS window. From then on, a task that needs an app asks your phone, which approves with your fingerprint, face or PIN. The screen stays covered, the task uses only the apps you allowed, and the Mac locks again when it ends or when anyone touches it. Mac app only.
+
+- **Several agents can use your Mac at once.** Each has its own view, app and turn, and a named pointer of its own on the screen. Buttons, fields and keys go to an app where it is, behind your windows, without moving your pointer. One card names every app the helpers of a request need.
+- **A request can split a job among hundreds of helpers.** `for_each` writes the work once for up to 300 items; eight run at a time and the rest wait their turn.
+- **Desktop control works in any app you name**, your own browser with its sign-ins included, and reads apps built with Electron or Chromium, which showed only their window buttons before.
 
 ### Changed
 
@@ -17,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Memory loads faster before an answer.** Facts are scored beside the other lookups instead of ahead of them, and learning something new reads one stored vector again instead of all of them (each turn reloaded thousands). On a memory of 4,300 facts, about half the time. Past conversations, procedures and error fixes are ranked from small indexes, and only the ones chosen are read.
 - **A fast pass for plainly harmless commands** (`decisions.mode.command_risk_clear`, off by default). A calibrated decision backend can clear a terminal command without the full model check when it is confident of no risk at all and of what the command does. `aidaemon decision-check commands` tries a backend on your own cases first.
 - **Steps the model already knows run in one go.** Any tool call can carry the calls that follow it (`then`). They run in order, each with its own checks, approval and record, and stop at the first one that does not succeed. A later call can use what an earlier one reported, except in a shell command. An edit, its tests and the commit now take one model call instead of three.
+- **One call, one question.** An Allow on the safety check's card also answers the tool's own rule about the same call, and stands for a retry of a call that never ran. Desktop steps that send nothing raise no card.
+- **ChatGPT models reuse the prompt cache again**, so long conversations answer sooner and use less of your limits.
 - **Less waiting around the work.** A locked Mac wakes its screen while your phone has the question, so an approved task starts seconds sooner. On the desktop, the list of what a request needs comes with the first action instead of in a model call of its own.
 - **Desktop work takes fewer model calls.** `computer_use` batches can look first by themselves, so a request that names its keys goes in with one call, and `expect` names the text the app must then display: the tool waits for it and confirms it, instead of the model looking again. With `reply`, the model writes its answer beside the input and a confirmed result sends it without a second model call. Every check on an answer still applies. Runs of digits and `replace_text` are single steps.
 
