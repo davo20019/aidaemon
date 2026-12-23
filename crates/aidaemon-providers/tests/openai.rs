@@ -579,3 +579,80 @@ fn other_servers_keep_forced_tool_choices() {
         json!({"type": "function", "function": {"name": "get_weather"}})
     );
 }
+
+/// Serves one request with `pieces`, one every 300 ms.
+async fn slow_stream(pieces: Vec<String>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 16_384];
+        let _ = socket.read(&mut request).await;
+        let head =
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+        let _ = socket.write_all(head.as_bytes()).await;
+        for piece in pieces {
+            if socket.write_all(piece.as_bytes()).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+    base
+}
+
+/// The slow stream first, with a one-second limit, then a quick fallback.
+async fn answer_of(pieces: Vec<String>) -> aidaemon_core::ModelResponse {
+    use aidaemon_core::{Failover, FailoverStep, Provider};
+    let provider = OpenAiCompatible::builder()
+        .base_url(slow_stream(pieces).await)
+        .build()
+        .unwrap();
+    let fallback =
+        aidaemon_core::testing::ScriptedProvider::new(vec![aidaemon_core::testing::text(
+            "fallback",
+        )]);
+    let chain = Failover::new(vec![
+        FailoverStep::new(provider).deadline(Duration::from_secs(1)),
+        FailoverStep::new(fallback),
+    ]);
+    let request = aidaemon_core::ModelRequest {
+        model: "synthetic".into(),
+        messages: vec![aidaemon_core::Message::user("Write the page.")],
+        ..Default::default()
+    };
+    chain.complete(&request).await.unwrap()
+}
+
+/// The shape SubQ streams (2026-12-22): hidden reasoning as empty pieces, a
+/// tool call announced, then only keep-alives until the call is whole.
+#[tokio::test]
+async fn a_tool_call_that_takes_longer_than_the_limit_is_waited_for() {
+    let data = |delta: serde_json::Value| {
+        format!(
+            "data: {}\n\n",
+            json!({"choices": [{"index": 0, "delta": delta}]})
+        )
+    };
+    let mut pieces = vec![data(json!({"role": "assistant", "content": ""}))];
+    pieces.extend(vec![data(json!({"reasoning": ""})); 5]);
+    pieces.push(data(
+        json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+        "function": {"name": "write_file", "arguments": ""}}]}),
+    ));
+    pieces.extend(vec![": keepalive\n\n".to_string(); 5]);
+    pieces.push(data(json!({"tool_calls": [{"index": 0,
+        "function": {"arguments": "{\"path\":\"a.html\"}"}}]})));
+    pieces.push("data: [DONE]\n\n".into());
+    let answer = answer_of(pieces).await;
+    assert_eq!(answer.tool_calls.len(), 1, "{answer:?}");
+    assert_eq!(answer.tool_calls[0].name, "write_file");
+}
+
+/// A request that only ever gets keep-alives is queued, not answered.
+#[tokio::test]
+async fn keep_alives_without_any_output_still_fall_back() {
+    let answer = answer_of(vec![": keepalive\n\n".to_string(); 12]).await;
+    assert_eq!(answer.text, "fallback");
+}

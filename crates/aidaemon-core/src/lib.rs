@@ -31,6 +31,7 @@ mod event;
 mod failover;
 mod hook;
 mod limits;
+pub mod liveness;
 pub mod mandate_card;
 mod message;
 mod nested;

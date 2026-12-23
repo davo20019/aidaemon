@@ -3,6 +3,7 @@
 //! took. A caller wraps its call in [`observed`]; the streaming providers of
 //! this crate note each stage as it happens. Kept beside the reply instead of
 //! in [`aidaemon_core::Usage`], which is part of the public contract.
+//! The same notes tell [`aidaemon_core::liveness`] that the call is alive.
 //!
 //! Notes reach the caller only when the provider's stream is polled in the
 //! caller's own task (retry, failover and quota wrappers do); anywhere else
@@ -11,6 +12,8 @@
 use std::cell::Cell;
 use std::future::Future;
 use std::time::Instant;
+
+use aidaemon_core::liveness;
 
 /// The stages of the last attempt of a call. Every time counts from that
 /// attempt's start, so a retry's wait is the call's latency minus `total_ms`.
@@ -54,6 +57,7 @@ pub async fn observed<F: Future>(call: F) -> (F::Output, Option<CallTiming>) {
 
 /// A request is about to be sent: forget any earlier attempt.
 pub(crate) fn attempt_started() {
+    liveness::note_attempt();
     let _ = ATTEMPT.try_with(|slot| {
         slot.set(Some(Attempt {
             started: Instant::now(),
@@ -78,6 +82,7 @@ pub(crate) fn headers() {
 
 /// Reasoning is being generated (its text may be hidden).
 pub(crate) fn reasoning() {
+    liveness::note_output();
     note(|timing, at| {
         timing.first_output_ms.get_or_insert(at);
     });
@@ -85,6 +90,7 @@ pub(crate) fn reasoning() {
 
 /// Text or a tool call is being generated.
 pub(crate) fn visible() {
+    liveness::note_output();
     note(|timing, at| {
         timing.first_output_ms.get_or_insert(at);
         timing.first_visible_ms.get_or_insert(at);

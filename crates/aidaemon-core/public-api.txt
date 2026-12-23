@@ -146,6 +146,19 @@ pub fn aidaemon_core::conformance::check_tool(&dyn aidaemon_core::Tool) -> aidae
 pub fn aidaemon_core::conformance::check_tool_with(&dyn aidaemon_core::Tool, aidaemon_core::conformance::ToolKitOptions) -> aidaemon_core::conformance::ConformanceReport
 pub fn aidaemon_core::conformance::probe_requests() -> alloc::vec::Vec<(&'static str, aidaemon_core::ModelRequest)>
 pub fn aidaemon_core::conformance::sample_arguments(&serde_json::value::Value) -> serde_json::value::Value
+pub mod aidaemon_core::liveness
+pub struct aidaemon_core::liveness::CallLiveness
+impl aidaemon_core::liveness::CallLiveness
+pub fn aidaemon_core::liveness::CallLiveness::has_activity(&self) -> bool
+pub fn aidaemon_core::liveness::CallLiveness::last_activity(&self) -> tokio::time::instant::Instant
+pub fn aidaemon_core::liveness::CallLiveness::new() -> Self
+pub async fn aidaemon_core::liveness::CallLiveness::scope<F: core::future::future::Future>(&self, F) -> <F as core::future::future::Future>::Output
+impl core::default::Default for aidaemon_core::liveness::CallLiveness
+pub fn aidaemon_core::liveness::CallLiveness::default() -> Self
+pub fn aidaemon_core::liveness::note_attempt()
+pub fn aidaemon_core::liveness::note_bytes()
+pub fn aidaemon_core::liveness::note_event()
+pub fn aidaemon_core::liveness::note_output()
 pub mod aidaemon_core::mandate_card
 pub enum aidaemon_core::mandate_card::Essential
 pub aidaemon_core::mandate_card::Essential::CanDo

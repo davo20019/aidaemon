@@ -2,66 +2,20 @@
 //! stream event, so a slow but live stream is not mistaken for a hang.
 
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
 
-/// Liveness of the streaming call in flight: milliseconds since `started`
-/// at the latest received chunk. A caller that bounds a call by idleness
-/// rather than wall-clock time scopes a call with [`with_stream_progress`];
-/// streaming providers report each chunk with [`note_stream_progress`].
-#[derive(Debug, Clone)]
-pub struct StreamProgress {
-    started: Instant,
-    last_chunk_ms: Arc<AtomicU64>,
-    any_chunk: Arc<AtomicBool>,
-}
+/// Liveness of the model call in flight, for a caller that bounds it by
+/// idleness rather than wall-clock time.
+pub use aidaemon_core::liveness::CallLiveness as StreamProgress;
 
-impl Default for StreamProgress {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl StreamProgress {
-    pub fn new() -> Self {
-        Self {
-            started: Instant::now(),
-            last_chunk_ms: Arc::new(AtomicU64::new(0)),
-            any_chunk: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// When the latest chunk arrived; the call's start if none has.
-    pub fn last_activity(&self) -> Instant {
-        self.started + std::time::Duration::from_millis(self.last_chunk_ms.load(Ordering::Relaxed))
-    }
-
-    /// Whether any chunk has arrived since the call started.
-    pub fn has_chunk(&self) -> bool {
-        self.any_chunk.load(Ordering::Relaxed)
-    }
-
-    fn note(&self) {
-        let elapsed = self.started.elapsed().as_millis() as u64;
-        self.last_chunk_ms.fetch_max(elapsed, Ordering::Relaxed);
-        self.any_chunk.store(true, Ordering::Relaxed);
-    }
-}
-
-tokio::task_local! {
-    static STREAM_PROGRESS: StreamProgress;
-}
-
-/// Run `call` with `progress` receiving the chunk reports of any streaming
-/// provider it reaches on this task (retries and fallbacks included).
+/// Run `call` with `progress` receiving what any streaming provider it
+/// reaches on this task shows of its work (retries and fallbacks included).
 pub async fn with_stream_progress<F: Future>(progress: StreamProgress, call: F) -> F::Output {
-    STREAM_PROGRESS.scope(progress, call).await
+    progress.scope(call).await
 }
 
-/// A streaming provider received a chunk. No-op outside a progress scope.
+/// A streamed event reached the caller. No-op outside a progress scope.
 pub fn note_stream_progress() {
-    let _ = STREAM_PROGRESS.try_with(StreamProgress::note);
+    aidaemon_core::liveness::note_event();
 }
 
 tokio::task_local! {

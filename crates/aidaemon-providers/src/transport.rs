@@ -418,6 +418,7 @@ fn run<D: SseDecoder>(
                 }
                 Phase::Body(mut body) => match body.next().await {
                     Some(Ok(chunk)) => {
+                        aidaemon_core::liveness::note_bytes();
                         let events = d.parser.push(&chunk);
                         if !d.feed(events) {
                             d.phase = Phase::Body(body);

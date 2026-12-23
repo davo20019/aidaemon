@@ -8,6 +8,7 @@ use futures::channel::mpsc;
 use futures::stream::{self, BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};
 
+use crate::liveness::CallLiveness;
 use crate::provider::{ModelRequest, ModelResponse, Provider, ProviderError, StreamEvent};
 
 /// Longest wait between attempts on the same step, whatever a rate limit
@@ -15,7 +16,7 @@ use crate::provider::{ModelRequest, ModelResponse, Provider, ProviderError, Stre
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// One link of a [`Failover`] chain: a provider, the model it is asked for,
-/// how long an attempt may take to start answering, and how many attempts
+/// how long an attempt may show no sign of an answer, and how many attempts
 /// it gets before the chain moves on.
 #[derive(Clone)]
 pub struct FailoverStep {
@@ -45,8 +46,11 @@ impl FailoverStep {
         self
     }
 
-    /// How long one attempt may take to produce its first stream event (or,
-    /// through [`Provider::complete`], its whole response). Default 90s.
+    /// How long one attempt may go without a sign of its answer, until its
+    /// first stream event (or, through [`Provider::complete`], its whole
+    /// response). Default 90s. A provider that reports to
+    /// [`crate::liveness`] is not cut off while it writes a long tool call
+    /// or reasons; one that does not gets this long in all.
     /// Each attempt gets the full deadline, whatever earlier ones used.
     pub fn deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
@@ -82,7 +86,7 @@ impl FailoverStep {
 pub enum SwitchReason {
     /// The step failed with this error.
     Failed { error: String },
-    /// No answer started within the step's deadline.
+    /// The step showed no sign of an answer for its deadline.
     TimedOut { after_ms: u64 },
 }
 
@@ -292,6 +296,7 @@ impl Provider for Failover {
     }
 
     async fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ProviderError> {
+        let liveness = CallLiveness::current();
         let mut last = None;
         for step in &self.steps {
             let mut step_request = step.request(request);
@@ -305,18 +310,16 @@ impl Provider for Failover {
                         dispatched = false;
                         error
                     }
-                    Ok(()) => match tokio::time::timeout(
-                        step.deadline,
-                        step.provider.complete(&step_request),
-                    )
-                    .await
+                    Ok(()) => match liveness
+                        .within_silence(step.deadline, step.provider.complete(&step_request))
+                        .await
                     {
-                        Ok(Ok(response)) => return Ok(response),
-                        Ok(Err(error)) => error,
+                        Some(Ok(response)) => return Ok(response),
+                        Some(Err(error)) => error,
                         // A step that hung is not retried: the next step
                         // gets the time instead (a single-attempt request
                         // stops below).
-                        Err(_) => {
+                        None => {
                             self.policy.step_timed_out(&step_request, step.deadline);
                             if !step_request.options.single_attempt {
                                 break timed_out(step.deadline);
@@ -348,6 +351,7 @@ impl Provider for Failover {
         // borrows it, so events reach the caller through a channel.
         let (tx, rx) = mpsc::unbounded::<Result<StreamEvent, ProviderError>>();
         let driver = async move {
+            let liveness = CallLiveness::current();
             let mut last = None;
             for (index, step) in self.steps.iter().enumerate() {
                 let mut step_request = step.request(request);
@@ -363,8 +367,8 @@ impl Provider for Failover {
                         }
                         Ok(()) => {
                             let mut events = step.provider.stream(&step_request);
-                            match tokio::time::timeout(step.deadline, events.next()).await {
-                                Ok(Some(Ok(first))) => {
+                            match liveness.within_silence(step.deadline, events.next()).await {
+                                Some(Some(Ok(first))) => {
                                     // Committed to this step: forward everything.
                                     if tx.unbounded_send(Ok(first)).is_err() {
                                         return;
@@ -376,14 +380,14 @@ impl Provider for Failover {
                                     }
                                     return;
                                 }
-                                Ok(Some(Err(error))) => error,
-                                Ok(None) => ProviderError::Other(
+                                Some(Some(Err(error))) => error,
+                                Some(None) => ProviderError::Other(
                                     "provider stream ended without a response".into(),
                                 ),
                                 // A step that hung is not retried: the next
                                 // step gets the time instead (a single-attempt
                                 // request stops below).
-                                Err(_) => {
+                                None => {
                                     self.policy.step_timed_out(&step_request, step.deadline);
                                     if !step_request.options.single_attempt {
                                         break timed_out(step.deadline);
@@ -494,6 +498,45 @@ mod tests {
             Some(Ok(StreamEvent::Done(response))) => assert_eq!(response.text, "from the fallback"),
             other => panic!("expected the fallback's answer, got {other:?}"),
         }
+    }
+
+    /// Writes a tool call for `secs`, then answers. Its stream shows nothing
+    /// before the end, as every provider's does for a tool call.
+    struct LongToolCall {
+        secs: u64,
+    }
+
+    #[async_trait]
+    impl Provider for LongToolCall {
+        fn name(&self) -> &str {
+            "long-tool-call"
+        }
+
+        async fn complete(&self, _: &ModelRequest) -> Result<ModelResponse, ProviderError> {
+            crate::liveness::note_attempt();
+            for _ in 0..self.secs {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                crate::liveness::note_output();
+            }
+            Ok(text("written"))
+        }
+    }
+
+    /// Live 2026-12-22: twelve `write_file` calls that took over 88 seconds
+    /// to write were each dropped and written again by the fallback model.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_tool_call_is_not_taken_for_a_hung_step() {
+        let chain = Failover::new(vec![
+            FailoverStep::new(LongToolCall { secs: 200 }).deadline(Duration::from_secs(30)),
+            FailoverStep::new(ScriptedProvider::new(vec![text("fallback")])),
+        ]);
+        let events = collect(&chain).await;
+        assert!(
+            matches!(&events[..], [Ok(StreamEvent::Done(response))] if response.text == "written"),
+            "{events:?}"
+        );
+        let whole = chain.complete(&request()).await.unwrap();
+        assert_eq!(whole.text, "written");
     }
 
     #[tokio::test(start_paused = true)]

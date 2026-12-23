@@ -35,11 +35,6 @@ pub const STEERING_CHECKLIST_NOTE: &str = "[You declared a checklist for this re
      work, call track_requirements with the full revised list before continuing. If it only \
      clarifies or grants permission, leave the list as it is.]";
 
-/// Run `call`, failing once it has been silent for `idle` or has run for
-/// `hard` in all. Silence is measured from the latest streamed chunk, so a
-/// streaming call that keeps producing output is not cut off at `idle`; a
-/// provider that does not stream reports nothing and gets `idle` in all.
-/// The error carries the limit that fired.
 /// The first provider attempt's own deadline under an idle watchdog of
 /// `idle`: a little shorter, so a hung primary hands over to the fallback
 /// chain (whose switch event counts as progress) instead of the watchdog
@@ -49,13 +44,19 @@ pub fn first_attempt_deadline(idle: Duration) -> Duration {
         .max(Duration::from_secs(10))
 }
 
+/// Run `call`, failing once it has been silent for `idle` or has run for
+/// `hard` in all. Silence is measured from the latest sign of work
+/// ([`aidaemon_core::liveness`]), so a call that keeps producing (text, a tool
+/// call, reasoning) is not cut off at `idle`; a
+/// provider that does not stream reports nothing and gets `idle` in all.
+/// The error carries the limit that fired.
 pub async fn with_idle_timeout<F: std::future::Future>(
     idle: Duration,
     hard: Duration,
     call: F,
 ) -> Result<F::Output, ModelTimeout> {
     let progress = crate::chat_bridge::streaming::StreamProgress::new();
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let call = crate::chat_bridge::streaming::with_stream_progress(progress.clone(), call);
     tokio::pin!(call);
     loop {
@@ -63,13 +64,13 @@ pub async fn with_idle_timeout<F: std::future::Future>(
         let hard_deadline = started + hard;
         tokio::select! {
             output = &mut call => return Ok(output),
-            _ = tokio::time::sleep_until(idle_deadline.min(hard_deadline).into()) => {
-                let now = Instant::now();
+            _ = tokio::time::sleep_until(idle_deadline.min(hard_deadline)) => {
+                let now = tokio::time::Instant::now();
                 if now >= hard_deadline {
                     return Err(ModelTimeout::Total(hard));
                 }
                 if now >= progress.last_activity() + idle {
-                    return Err(if progress.has_chunk() {
+                    return Err(if progress.has_activity() {
                         ModelTimeout::Stalled(idle)
                     } else {
                         ModelTimeout::Silent(idle)

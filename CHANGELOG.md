@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A model writing a long file is no longer cut off after 88 seconds.** Only the reply's text counted as a sign of life, so a tool call that took longer to write (a big page, a long file) was dropped as "no answer" and written again by a fallback model. Reasoning and tool calls count now, including SubQ's hidden reasoning. A request that shows nothing at all still moves to the fallback after the same time.
 - **"Yes" is read with the question it answers.** When AIDaemon asked "Did you mean Jordan?" and you said yes, the safety check saw only your messages, held the send as the wrong person and asked again. In your private chats it now also sees the message you replied to, marked as AIDaemon's words: it explains your answer and is never a permission by itself.
 - **The safety check knows which field text goes into.** Text typed where the focus already is was described as "a text field", so the check could pause it. It and the card now name the field, and when the field has no name the agent has to point at it before you are asked.
 - **A reply no longer hangs when the network changes under it.** Switching networks or waking the computer could leave a dead connection to the model, and the run waited over a minute for the system to give up on it. The connection is now checked every 10 seconds while a request is open, so the run retries on a new one after about 20 seconds. A model that takes long to answer is not cut off.

@@ -535,9 +535,9 @@ impl SseDecoder for ChatDecoder {
                     .iter()
                     .find_map(|field| delta.get(*field).and_then(Value::as_str));
                 if let Some(thought) = thought {
-                    if !thought.is_empty() {
-                        timing::reasoning();
-                    }
+                    // Empty pieces too: SubQ streams hidden reasoning as
+                    // those, for over a minute at times.
+                    timing::reasoning();
                     self.reasoning.push_str(thought);
                 }
                 if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {

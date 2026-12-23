@@ -248,7 +248,7 @@ impl aidaemon_core::FailoverPolicy for DaemonRecovery {
         warn!(
             model = %request.model,
             deadline_secs = deadline.as_secs(),
-            "LLM call failed: no answer started within the attempt's deadline"
+            "LLM call failed: no sign of an answer within the attempt's deadline"
         );
         self.record_failure(crate::chat_bridge::ModelFailure {
             model: request.model.clone(),
